@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.screen
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -101,6 +102,9 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
     }
 }
 
+fun LazyListState.showsGroup(key: Any, index: Int? = null): Boolean =
+    !isScrollInProgress && layoutInfo.visibleItemsInfo.any { it.key == key && (index == null || it.index == index) }
+
 fun LazyListState.showsItem(key: Any, index: Int? = null): Boolean {
     val layout = layoutInfo
     return !isScrollInProgress && layout.visibleItemsInfo.any {
@@ -110,6 +114,14 @@ fun LazyListState.showsItem(key: Any, index: Int? = null): Boolean {
 }
 
 fun LazyGridState.showsItem(key: Any, index: Int): Boolean {
+    val layout = layoutInfo
+    return !isScrollInProgress && layout.visibleItemsInfo.any {
+        it.key == key && it.index == index &&
+            it.offset.y >= layout.viewportStartOffset && it.offset.y + it.size.height <= layout.viewportEndOffset
+    }
+}
+
+fun LazyStaggeredGridState.showsItem(key: Any, index: Int): Boolean {
     val layout = layoutInfo
     return !isScrollInProgress && layout.visibleItemsInfo.any {
         it.key == key && it.index == index &&

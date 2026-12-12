@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -132,7 +134,9 @@ internal fun WalletPassesDeck(
     val bankLinks = remember(filtered) { filtered.filter { !it.archived && it.kind == PassKind.BANK_LINK } }
     val archivedPasses = remember(filtered) { filtered.filter { it.archived } }
 
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
@@ -215,7 +219,7 @@ internal fun WalletPassesDeck(
                 PassSecondaryActionPill(
                     icon = Icons.Rounded.Add,
                     label = WALLET_ADD_PASS,
-                    modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS),
+                    modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS) { list.showsGroup("passes-actions") },
                     palette = palette,
                     onClick = { onOpenAddPass(AddPassMode.MANUAL) },
                 )
@@ -307,7 +311,7 @@ internal fun WalletPassesDeck(
                             }
                             Surface(
                                 onClick = { onOpenAddPass(AddPassMode.MANUAL) },
-                                modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS_EMPTY),
+                                modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS_EMPTY) { list.showsGroup("passes-empty") },
                                 shape = CircleShape,
                                 color = palette.bg,
                                 border = BorderStroke(1.dp, palette.border),

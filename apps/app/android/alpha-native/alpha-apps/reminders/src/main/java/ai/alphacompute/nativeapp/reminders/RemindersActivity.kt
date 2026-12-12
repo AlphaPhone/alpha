@@ -118,9 +118,15 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val screenFrames = RemindersScreenFrames()
     private val foreground = MutableStateFlow<Any?>(null)
     private val renderedReminders = MutableStateFlow<RemindersScreenFrame?>(null)
-    private data class PlacedRow(val state: RemindersUiState, val row: ReminderRow, val coordinates: LayoutCoordinates)
+    private data class PlacedRow(
+        val state: RemindersUiState,
+        val row: ReminderRow,
+        val coordinates: LayoutCoordinates,
+        val current: () -> Boolean,
+    )
+    private data class PlacedControl(val visit: Long?, val coordinates: LayoutCoordinates, val current: () -> Boolean)
     private val placedRows = mutableMapOf<Int, PlacedRow>()
-    private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
+    private val placedControls = mutableMapOf<String, PlacedControl>()
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
@@ -265,16 +271,16 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onDeleteList = { id, mode -> sessionScope.launch { store.deleteList(id, mode) } },
                 onClearCompleted = { sessionScope.launch { store.clearCompleted() } },
                 onClearNotice = store::clearStatusNotice,
-                onControlPlaced = { label, coordinates ->
+                reportControl = { label, coordinates, current ->
                     val owner = when (label) {
                         REMINDERS_LIST_HEADING, REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL -> uiState.listDraft?.visit
                         else -> uiState.editorDraft?.visit
                     }
-                    placedControls[label] = owner to coordinates
+                    placedControls[label] = PlacedControl(owner, coordinates, current)
                     currentScreen()
                 },
-                onRowPlaced = { row, coordinates ->
-                    placedRows[row.position] = PlacedRow(uiState, row, coordinates)
+                reportRow = { row, coordinates, current ->
+                    placedRows[row.position] = PlacedRow(uiState, row, coordinates, current)
                     currentScreen()
                 },
                 onEditorViewportPlaced = { coordinates ->
@@ -363,8 +369,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 rowViewportBottom(),
                 window.decorView.height - DockClearanceBottom.value * resources.displayMetrics.density,
             )
-            placedRows.values.mapNotNull { (owner, row, coordinates) ->
-                if (owner !== state) return@mapNotNull null
+            placedRows.values.mapNotNull { (owner, row, coordinates, current) ->
+                if (owner !== state || !current()) return@mapNotNull null
                 val bounds = coordinates.boundsInWindow()
                 row.takeIf {
                     !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
@@ -373,8 +379,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             }.sortedBy { it.position }
         }
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
-            val (owner, coordinates) = placement
-            if (owner != visit || !coordinates.isAttached) return@filter false
+            val (owner, coordinates, current) = placement
+            if (owner != visit || !coordinates.isAttached || !current()) return@filter false
             val bounds = coordinates.boundsInWindow()
             val inWindow = !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                 bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom

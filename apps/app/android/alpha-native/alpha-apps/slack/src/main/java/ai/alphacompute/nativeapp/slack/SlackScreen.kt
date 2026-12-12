@@ -18,6 +18,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1483,7 +1484,7 @@ private fun SlackConversationScreen(
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
                     threadModifier = if (!isThread && msg.replyCount > 0) {
-                        Modifier.screenPlacement(mounts.controls, panel, msg.threadAnchor)
+                        Modifier.screenPlacement(mounts.controls, panel, msg.threadAnchor) { listState.showsGroup(msg.ts) }
                     } else Modifier,
                     onLongPress = { onMessageActionTargetChange(msg) },
                     onToggleReaction = onToggleReaction,

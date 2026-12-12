@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -40,10 +42,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -115,6 +119,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -279,10 +284,9 @@ internal fun NotesScreen(
     onCreateVoiceNote: () -> Unit = onCreateNote,
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
-    onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates) -> Unit,
+    onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates?, () -> Boolean) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
-    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
@@ -349,10 +353,10 @@ internal fun NotesScreen(
             onRenameFolder = onRenameFolder,
             onDeleteFolder = onDeleteFolder,
             onMoveNoteToFolder = onMoveNoteToFolder,
-            onListControlPlaced = { control, coordinates -> onControlPlaced(control, null, coordinates) },
+            onListControlPlaced = { control, coordinates -> onControlPlaced(control, null, coordinates) { true } },
             onListPlaced = onListPlaced,
             onSnackbarPlaced = onSnackbarPlaced,
-            onSavedCardPlaced = onSavedCardPlaced,
+            onSavedCardPlaced = { card, coordinates, current -> onControlPlaced(card, null, coordinates, current) },
         )
     } else {
         key(editor.visit) {
@@ -368,7 +372,7 @@ internal fun NotesScreen(
                 transcribingClipId = uiState.transcribingClipId,
                 voiceStatusMessage = uiState.voiceStatusMessage,
                 onOverflowChange = onEditorMenuChange,
-                onControlPlaced = { control, coordinates -> onControlPlaced(control, editor.visit, coordinates) },
+                reportControl = { control, coordinates, current -> onControlPlaced(control, editor.visit, coordinates, current) },
                 onCoverChanged = onCoverChanged,
                 onCoverControlPlaced = onCoverControlPlaced,
                 onBack = onCloseEditor,
@@ -461,7 +465,7 @@ private fun NotesHomeScreen(
     onListControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
-    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
+    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?, () -> Boolean) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val selecting = uiState.listMode as? NotesListMode.Selecting
@@ -522,6 +526,12 @@ private fun NotesHomeScreen(
         NotesOrganizer.filterAndPartition(uiState.notes, uiState.searchQuery, uiState.selectedFolderId)
     }
     val hasVisibleNotes = partitions.hasVisibleNotes
+    val pinnedCount by rememberUpdatedState(partitions.pinned.size)
+    fun lazyCardIndex(position: Int) = when {
+        pinnedCount == 0 -> position - 1
+        position <= pinnedCount -> position
+        else -> position + 1
+    }
 
     LaunchedEffect(hasVisibleNotes) {
         if (!hasVisibleNotes && isSelecting) {
@@ -1054,7 +1064,12 @@ private fun NotesHomeScreen(
                 Spacer(modifier = Modifier.weight(0.62f))
             }
         } else if (!uiState.isGridMode) {
+            val list = rememberLazyListState()
+            val placeCard: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit = { card, coordinates ->
+                onSavedCardPlaced(card, coordinates) { list.showsItem(card.note.id, lazyCardIndex(card.position)) }
+            }
             LazyColumn(
+                state = list,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -1087,7 +1102,7 @@ private fun NotesHomeScreen(
                             isSelecting = isSelecting,
                             isSelected = isSelected,
                             showDivider = index < partitions.pinned.lastIndex,
-                            onPlaced = onSavedCardPlaced,
+                            onPlaced = placeCard,
                             onClick = {
                                 if (isSelecting) {
                                     toggleSelection(note.id)
@@ -1126,7 +1141,7 @@ private fun NotesHomeScreen(
                             isSelecting = isSelecting,
                             isSelected = isSelected,
                             showDivider = index < partitions.others.lastIndex,
-                            onPlaced = onSavedCardPlaced,
+                            onPlaced = placeCard,
                             onClick = {
                                 if (isSelecting) {
                                     toggleSelection(note.id)
@@ -1144,7 +1159,12 @@ private fun NotesHomeScreen(
                 }
             }
         } else {
+            val grid = rememberLazyStaggeredGridState()
+            val placeCard: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit = { card, coordinates ->
+                onSavedCardPlaced(card, coordinates) { grid.showsItem(card.note.id, lazyCardIndex(card.position)) }
+            }
             LazyVerticalStaggeredGrid(
+                state = grid,
                 columns = StaggeredGridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
@@ -1179,7 +1199,7 @@ private fun NotesHomeScreen(
                             position = index + 1,
                             isSelecting = isSelecting,
                             isSelected = isSelected,
-                            onPlaced = onSavedCardPlaced,
+                            onPlaced = placeCard,
                             onClick = {
                                 if (isSelecting) {
                                     toggleSelection(note.id)
@@ -1218,7 +1238,7 @@ private fun NotesHomeScreen(
                             position = partitions.pinned.size + index + 1,
                             isSelecting = isSelecting,
                             isSelected = isSelected,
-                            onPlaced = onSavedCardPlaced,
+                            onPlaced = placeCard,
                             onClick = {
                                 if (isSelecting) {
                                     toggleSelection(note.id)
@@ -1799,7 +1819,7 @@ private fun NoteEditorScreen(
     transcribingClipId: String?,
     voiceStatusMessage: String?,
     onOverflowChange: (Boolean) -> Unit,
-    onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
+    reportControl: (NotesScreenControl, LayoutCoordinates, () -> Boolean) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onBack: () -> Unit,
@@ -1830,6 +1850,20 @@ private fun NoteEditorScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val fields = rememberLazyListState()
+    val onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit = { control, coordinates ->
+        val itemKey = when (control) {
+            NotesScreenControl.TITLE -> "title"
+            NotesScreenControl.BODY -> "body"
+            NotesScreenControl.ADD_ITEM -> "add-checklist-item"
+            is NotesScreenControl.ChecklistField -> control.itemId
+            is NotesScreenControl.ChecklistToggle -> control.itemId
+            else -> null
+        }
+        reportControl(control, coordinates) {
+            itemKey == null || fields.showsGroup(itemKey)
+        }
+    }
     var showMoveSheet by remember(note.id) { mutableStateOf(false) }
     val currentFolder = remember(note.folderId, folders) {
         note.folderId?.let { id -> folders.firstOrNull { it.id == id } }
@@ -2083,6 +2117,7 @@ private fun NoteEditorScreen(
             note.checklist.withIndex().associate { (index, item) -> item.id to index }
         }
         LazyColumn(
+            state = fields,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),

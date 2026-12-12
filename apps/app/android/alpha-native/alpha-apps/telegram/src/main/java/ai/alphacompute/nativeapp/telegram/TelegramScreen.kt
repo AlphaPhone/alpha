@@ -15,6 +15,7 @@ import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
@@ -1022,7 +1023,9 @@ private fun TelegramChatsListScreen(
             }
         },
     ) { innerPadding ->
+        val list = rememberLazyListState()
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
@@ -1104,6 +1107,7 @@ private fun TelegramChatsListScreen(
                 TelegramChatRow(
                     chat = chat,
                     isSavedMessages = uiState.isSavedMessages(chat),
+                    current = { list.showsItem(chat.chat) },
                     savedRows = savedRows,
                     mediaLoader = mediaLoader,
                     onClick = { onOpenChat(chat.chat) },
@@ -1127,6 +1131,7 @@ internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String
 private fun TelegramChatRow(
     chat: TelegramChat,
     isSavedMessages: Boolean,
+    current: () -> Boolean,
     savedRows: ScreenPlacements<String>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onClick: () -> Unit,
@@ -1147,7 +1152,7 @@ private fun TelegramChatRow(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = (if (isSavedMessages) Modifier.screenPlacement(savedRows, chat.chat, TELEGRAM_SAVED_LABEL) else Modifier)
+            modifier = (if (isSavedMessages) Modifier.screenPlacement(savedRows, chat.chat, TELEGRAM_SAVED_LABEL, current) else Modifier)
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 20.dp, vertical = 11.dp),

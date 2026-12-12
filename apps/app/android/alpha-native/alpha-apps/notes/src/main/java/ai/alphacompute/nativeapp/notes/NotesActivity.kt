@@ -80,7 +80,7 @@ internal class NotesTask : ViewModel() {
 
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private val task by viewModels<NotesTask>()
-    private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
+    private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates, val current: () -> Boolean)
 
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
@@ -281,7 +281,6 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     listSnackbar = coordinates
                     currentScreen()
                 },
-                onSavedCardPlaced = ::savedCardPlaced,
                 onCoverChanged = ::coverChanged,
                 onCoverControlPlaced = ::coverControlPlaced,
                 onUpdateTitle = store::updateNoteTitle,
@@ -408,7 +407,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             listSnackbar?.visibleWindowBounds(),
         )
         val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
-            placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
+            placed.visit === state.editor?.visit && placed.coordinates.isAttached && placed.current() && when (control) {
                 is NotesScreenControl.SavedCard ->
                     viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle ->
@@ -537,11 +536,6 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         store.deleteNote(noteId)
     }
 
-    private fun savedCardPlaced(card: NotesScreenControl.SavedCard, coordinates: LayoutCoordinates?) {
-        if (coordinates == null) placedControls.remove(card) else placedControls[card] = Placement(null, coordinates)
-        currentScreen()
-    }
-
     private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
         if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
 
@@ -553,11 +547,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         return viewport.containsScreenRow(bounds, rowBottom) && obstructions.none(bounds::overlaps)
     }
 
-    private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {
+    private fun controlPlaced(
+        control: NotesScreenControl,
+        visit: NotesEditorVisit?,
+        coordinates: LayoutCoordinates?,
+        current: () -> Boolean,
+    ) {
         if (control is NotesScreenControl.ChecklistToggle) {
             placedControls.remove(control.copy(checked = !control.checked))
         }
-        placedControls[control] = Placement(visit, coordinates)
+        if (coordinates == null) placedControls.remove(control)
+        else placedControls[control] = Placement(visit, coordinates, current)
         currentScreen()
     }
 

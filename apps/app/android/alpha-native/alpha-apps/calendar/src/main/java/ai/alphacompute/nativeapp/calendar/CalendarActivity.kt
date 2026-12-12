@@ -100,7 +100,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private val navigation = ScreenPlacements<CalendarPanel>(CalendarPanel.Closed) { currentScreen() }
     private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
     private var draftViewport: Pair<Long, LayoutCoordinates>? = null
-    private data class PlacedEventRow(val owner: CalendarUiState, val event: CalendarEvent, val coordinates: LayoutCoordinates)
+    private data class PlacedEventRow(
+        val owner: CalendarUiState,
+        val event: CalendarEvent,
+        val coordinates: LayoutCoordinates,
+        val current: () -> Boolean,
+    )
     private val placedEventRows = mutableMapOf<Int, PlacedEventRow>()
     private var placedEventDetail: Pair<CalendarUiState, LayoutCoordinates>? = null
 
@@ -247,8 +252,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         draftViewport = uiState.draft?.let { it.visit to coordinates }
                         currentScreen()
                     },
-                    onEventRowPlaced = { position, event, coordinates ->
-                        placedEventRows[position] = PlacedEventRow(uiState, event, coordinates)
+                    onEventRowPlaced = { position, event, coordinates, current ->
+                        placedEventRows[position] = PlacedEventRow(uiState, event, coordinates, current)
                         currentScreen()
                     },
                     onEventDetailPlaced = { coordinates ->
@@ -364,7 +369,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                     bounds.height + 1 >= coordinates.size.height && bounds.bottom <= bottom
             val rows = if (!state.canOpenVisibleEventRows()) emptyList() else {
-                val placed = placedEventRows.filterValues { it.owner === state }
+                val placed = placedEventRows.filterValues { it.owner === state && it.current() }
                 val bounds = placed.mapValues { (_, row) -> row.coordinates.boundsInWindow() }
                 val timeline = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
                 placed.mapNotNull { (position, row) ->

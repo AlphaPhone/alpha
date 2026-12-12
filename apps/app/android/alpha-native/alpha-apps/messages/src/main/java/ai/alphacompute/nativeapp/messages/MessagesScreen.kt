@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -229,7 +231,8 @@ private fun ConversationListScreen(
     onRequestPermissions: () -> Unit,
 ) {
     val view = LocalView.current
-    val layout = remember(view) { MessageListLayout(view) }
+    val list = rememberLazyListState()
+    val layout = remember(view, list) { MessageListLayout(view, list) }
     fun report() {
         if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
     }
@@ -305,6 +308,7 @@ private fun ConversationListScreen(
         },
     ) { innerPadding ->
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -1344,15 +1348,15 @@ internal fun NewConversationSheetContent(
     }
 }
 
-private class MessageListLayout(private val view: View) {
+private class MessageListLayout(private val view: View, private val list: LazyListState) {
     var attached = false
     var viewport: LayoutCoordinates? = null
     val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val mount = MountedMessageList(content.mount, startChat.mount)
 
-    fun showsRow(row: LayoutCoordinates, bottom: Float): Boolean {
-        if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
+    fun showsRow(key: String, row: LayoutCoordinates, bottom: Float): Boolean {
+        if (!attached || !view.isAttachedToWindow || !view.isShown || !list.showsItem(key) || !row.fullyVisible()) return false
         val bounds = row.boundsInWindow()
         val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
         val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
@@ -1365,7 +1369,7 @@ private class MessageListLayout(private val view: View) {
 private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
     var coordinates: LayoutCoordinates? = null
     val mount = MountedMessageRow(list.mount, thread, position) { bottom ->
-        coordinates?.let { list.showsRow(it, bottom) } == true
+        coordinates?.let { list.showsRow(thread.id, it, bottom) } == true
     }
 }
 

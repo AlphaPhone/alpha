@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -85,9 +88,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -121,10 +127,10 @@ internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
-private class CityResultMount(val result: CityResult)
+internal class ClockControlMount(val label: String, val result: CityResult?, val current: State<Boolean>?)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
-    private val controls = mutableMapOf<Any, Pair<String, LayoutCoordinates>>()
+    private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
     private val fieldText = mutableMapOf<String, String>()
     private val covers = mutableSetOf<Any>()
     private val searchFrames = SearchPillFrames<ClockScreenPage.CityPicker> { it.query }
@@ -132,14 +138,14 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
     val covered: Boolean get() = covers.isNotEmpty()
 
     fun visibleControls(page: ClockScreenPage, rowBottom: Float): Map<String, Any> = buildMap {
-        for ((token, control) in controls) {
-            val (label, placement) = control
-            if (!placement.isAttached) continue
+        for ((token, placement) in controls) {
+            val label = token.label
+            if (!placement.isAttached || token.current?.value == false) continue
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
-            if (token is CityResultMount) {
+            if (token.result != null) {
                 if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
                 if (put(label, token to bounds) != null) {
                     clear()
@@ -160,14 +166,14 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
         }
     }
 
-    fun placed(token: Any, label: String, placement: LayoutCoordinates) {
-        controls[token] = label to placement
+    fun placed(token: ClockControlMount, placement: LayoutCoordinates) {
+        controls[token] = placement
         changed()
     }
 
-    fun remove(token: Any) {
-        val removed = controls.remove(token) ?: return
-        fieldText.remove(removed.first)
+    fun remove(token: ClockControlMount) {
+        controls.remove(token) ?: return
+        fieldText.remove(token.label)
         changed()
     }
 
@@ -196,22 +202,32 @@ private class DrawnPlacement {
 }
 
 @Composable
-private fun Modifier.clockControl(label: String, result: CityResult? = null, drawing: Any? = null): Modifier {
+private fun Modifier.clockControl(
+    label: String,
+    result: CityResult? = null,
+    drawing: Any? = null,
+    current: (() -> Boolean)? = null,
+): Modifier {
     val mounts = LocalClockScreenMounts.current ?: return this
-    val token = remember(label, result, drawing) { result?.let(::CityResultMount) ?: Any() }
+    val visible = if (current == null) null else {
+        val check = rememberUpdatedState(current)
+        remember { derivedStateOf { check.value() } }
+    }
+    if (visible?.value == false) return this
+    val token = remember(label, result, drawing, visible) { ClockControlMount(label, result, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
-    if (drawing == null) return onGloballyPositioned { mounts.placed(token, label, it) }
+    if (drawing == null) return onGloballyPositioned { mounts.placed(token, it) }
     val layout = remember(token) { DrawnPlacement() }
     return onGloballyPositioned {
         layout.coordinates = it
-        if (layout.drawn) mounts.placed(token, label, it)
+        if (layout.drawn) mounts.placed(token, it)
     }.drawWithContent {
         drawContent()
         if (!layout.drawn) {
             layout.drawn = true
-            layout.coordinates?.let { mounts.placed(token, label, it) }
+            layout.coordinates?.let { mounts.placed(token, it) }
         }
     }
 }
@@ -661,6 +677,7 @@ private fun OgEmptyState(
     icon: ImageVector,
     title: String,
     actionLabel: String,
+    current: () -> Boolean,
     palette: OgClockPalette,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
@@ -693,7 +710,7 @@ private fun OgEmptyState(
                 contentColor = Color.White,
             ),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-            modifier = Modifier.height(48.dp).clockControl(actionLabel),
+            modifier = Modifier.height(48.dp).clockControl(actionLabel, current = current),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
@@ -795,6 +812,7 @@ private fun WorldClockTabContent(
                     icon = Icons.Outlined.Public,
                     title = "No cities",
                     actionLabel = ADD_CITY_LABEL,
+                    current = { list.showsGroup("world-empty", 1) },
                     palette = palette,
                     onAction = onOpenAddCity,
                 )
@@ -813,7 +831,7 @@ private fun WorldClockTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.clockControl(ADD_CITY_LABEL).height(44.dp),
+                        modifier = Modifier.clockControl(ADD_CITY_LABEL) { list.showsItem("world-add-row", 1) }.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -830,9 +848,10 @@ private fun WorldClockTabContent(
                 }
             }
 
-            items(uiState.worldCities, key = { it.id }) { city ->
+            itemsIndexed(uiState.worldCities, key = { _, city -> city.id }) { index, city ->
                 WorldCityCard(
                     city = city,
+                    current = { list.showsItem(city.id, index + 2) },
                     nowEpochMs = uiState.nowEpochMs,
                     localZone = localZone,
                     palette = palette,
@@ -846,6 +865,7 @@ private fun WorldClockTabContent(
 @Composable
 private fun WorldCityCard(
     city: WorldCityRecord,
+    current: () -> Boolean,
     nowEpochMs: Long,
     localZone: ZoneId,
     palette: OgClockPalette,
@@ -862,7 +882,7 @@ private fun WorldCityCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth().clockControl(city.cardKey),
+        modifier = Modifier.fillMaxWidth().clockControl(city.cardKey, current = current),
     ) {
         Row(
             modifier = Modifier
@@ -967,7 +987,9 @@ private fun AlarmsTabContent(
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -985,6 +1007,7 @@ private fun AlarmsTabContent(
                     icon = Icons.Outlined.Alarm,
                     title = "No alarms",
                     actionLabel = NEW_ALARM_LABEL,
+                    current = { list.showsGroup("alarms-empty", 0) },
                     palette = palette,
                     onAction = onNewAlarm,
                 )
@@ -1038,7 +1061,7 @@ private fun AlarmsTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.clockControl(NEW_ALARM_LABEL).height(44.dp),
+                        modifier = Modifier.clockControl(NEW_ALARM_LABEL) { list.showsItem("alarms-header-row", 0) }.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -1209,7 +1232,9 @@ private fun TimerTabContent(
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -1255,7 +1280,7 @@ private fun TimerTabContent(
                         color = AlphaElectricBlue,
                         modifier = Modifier
                             .weight(1f)
-                            .clockControl(NEW_TIMER_LABEL)
+                            .clockControl(NEW_TIMER_LABEL) { list.showsItem("presets-row", 0) }
                             .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1277,6 +1302,7 @@ private fun TimerTabContent(
                     icon = Icons.Outlined.Timer,
                     title = "No timers",
                     actionLabel = NEW_TIMER_LABEL,
+                    current = { list.showsGroup("timers-empty", 1) },
                     palette = palette,
                     onAction = onOpenNewTimerPage,
                 )
@@ -1732,8 +1758,11 @@ private fun StopwatchTabContent(
     val isPaused = toggleLabel == RESUME_STOPWATCH_LABEL
     val lastLapTotal = stopwatch.laps.firstOrNull()?.totalElapsedMs ?: 0L
     val currentSplitMs = (stopwatch.currentElapsedMs - lastLapTotal).coerceAtLeast(0L)
+    val list = rememberLazyListState()
+    val controlsVisible = { list.showsItem("stopwatch-controls", 1) }
 
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -1824,7 +1853,7 @@ private fun StopwatchTabContent(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .then(if (stopwatch.canLap) Modifier.clockControl(LAP_STOPWATCH_LABEL) else Modifier),
+                            .then(if (stopwatch.canLap) Modifier.clockControl(LAP_STOPWATCH_LABEL, current = controlsVisible) else Modifier),
                     ) {
                         Text(
                             text = LAP_STOPWATCH_LABEL,
@@ -1844,7 +1873,7 @@ private fun StopwatchTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .clockControl(toggleLabel),
+                        .clockControl(toggleLabel, current = controlsVisible),
                 ) {
                     Icon(
                         imageVector = if (stopwatch.isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -1918,7 +1947,9 @@ private fun StopwatchTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(if (lap === stopwatch.laps.first()) Modifier.clockControl(lap.rowLabel) else Modifier)
+                                    .then(if (lap === stopwatch.laps.first()) Modifier.clockControl(lap.rowLabel) {
+                                        list.showsGroup("stopwatch-laps-table", 2)
+                                    } else Modifier)
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -2593,7 +2624,9 @@ private fun AddWorldCitySheetOverlay(
                             .padding(vertical = 32.dp),
                     )
                 } else {
+                    val list = rememberLazyListState()
                     LazyColumn(
+                        state = list,
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2623,7 +2656,9 @@ private fun AddWorldCitySheetOverlay(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .then(if (result.enabled) Modifier.clockControl(result.label, result) else Modifier)
+                                                .then(if (result.enabled) Modifier.clockControl(result.label, result) {
+                                                    list.showsGroup("city-list-group", 0)
+                                                } else Modifier)
                                                 .clickable(enabled = result.enabled) { onSelectCity(result) }
                                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically,

@@ -1026,9 +1026,12 @@ unavailable. While Ask Alpha has focus, the list keeps the keyboard inset
 it had when the owner left it, including zero. Typing a request cannot
 hide a row or reveal one under the owner's keyboard. The limit on controls
 in a single offer still applies. The owner app checks the same row and
-position again before acting. Core can describe public
-selections such as the active Recents filter while keeping personal row
-contents and field values private.
+position again before acting. A scrolling list or grid offers its rows
+only after it settles. A row retained outside the visible layout is
+unavailable. For a control inside a group taller than the screen, the
+group must still be in view and the control itself must be fully visible.
+Core can describe public selections such as the active Recents filter
+while keeping personal row contents and field values private.
 
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved

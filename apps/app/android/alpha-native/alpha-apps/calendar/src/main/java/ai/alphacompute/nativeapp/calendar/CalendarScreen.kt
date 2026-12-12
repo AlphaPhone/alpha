@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -41,6 +43,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -227,6 +230,8 @@ private fun rememberOgCalendarPalette(): OgCalendarPalette {
 
 internal fun shouldCalendarHomeConsumeBack(searchOpen: Boolean): Boolean = searchOpen
 
+typealias CalendarRowPlacement = (Int, CalendarEvent, LayoutCoordinates, () -> Boolean) -> Unit
+
 @Composable
 fun CalendarScreen(
     uiState: CalendarUiState,
@@ -261,7 +266,7 @@ fun CalendarScreen(
     onDismissStatusBanner: () -> Unit,
     onDraftControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
     onDraftViewportPlaced: (LayoutCoordinates) -> Unit,
-    onEventRowPlaced: (Int, CalendarEvent, LayoutCoordinates) -> Unit,
+    onEventRowPlaced: CalendarRowPlacement,
     onEventDetailPlaced: (LayoutCoordinates) -> Unit,
     onScreenRendered: (Boolean) -> Unit,
     onJoinMeeting: (String) -> Unit = {},
@@ -1121,7 +1126,7 @@ private fun OgCalendarTimelineView(
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
     onTapEmptyHour: (Int) -> Unit,
-    onRowPlaced: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)? = null,
+    onRowPlaced: CalendarRowPlacement? = null,
 ) {
     val allDayEvents = remember(events) { events.filter { it.isAllDay } }
     val timedEvents = remember(events) { events.filterNot { it.isAllDay } }
@@ -1402,7 +1407,7 @@ private fun OgCalendarScheduleView(
     onOpenEvent: (String) -> Unit,
     onSwitchToDay: () -> Unit,
     dayButtonModifier: Modifier,
-    onRowPlaced: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)?,
+    onRowPlaced: CalendarRowPlacement?,
 ) {
     val grouped = remember(events, selectedDate, zone) {
         CalendarDateMath.groupAgendaEvents(events, selectedDate, 30, zone)
@@ -1465,7 +1470,9 @@ private fun OgCalendarScheduleView(
                 }
             }
         } else {
+            val agenda = rememberLazyListState()
             LazyColumn(
+                state = agenda,
                 modifier = Modifier
                     .fillMaxSize()
                     .navigationBarsPadding(),
@@ -1478,6 +1485,8 @@ private fun OgCalendarScheduleView(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 itemsIndexed(grouped, key = { _, group -> group.first.toString() }) { groupIndex, (date, dayEvents) ->
+                    val dateKey = date.toString()
+                    val currentDay = { agenda.showsGroup(dateKey, groupIndex) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = CalendarDateMath.dayHeader(date, today),
@@ -1492,7 +1501,7 @@ private fun OgCalendarScheduleView(
                                 event = ev,
                                 zone = zone,
                                 onClick = { onOpenEvent(ev.id) },
-                                modifier = Modifier.calendarEventRow(groupOffsets[groupIndex] + eventIndex + 1, ev, onRowPlaced),
+                                modifier = Modifier.calendarEventRow(groupOffsets[groupIndex] + eventIndex + 1, ev, onRowPlaced, currentDay),
                             )
                         }
                     }
@@ -1564,7 +1573,7 @@ private fun OgCalendarSearchResults(
     results: List<CalendarEvent>,
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
-    onRowPlaced: (Int, CalendarEvent, LayoutCoordinates) -> Unit,
+    onRowPlaced: CalendarRowPlacement,
 ) {
     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
     if (query.isBlank()) {
@@ -1596,7 +1605,9 @@ private fun OgCalendarSearchResults(
             )
         }
     } else {
+        val search = rememberLazyListState()
         LazyColumn(
+            state = search,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
@@ -1614,7 +1625,7 @@ private fun OgCalendarSearchResults(
                     event = ev,
                     zone = zone,
                     onClick = { onOpenEvent(ev.id) },
-                    modifier = Modifier.calendarEventRow(index + 1, ev, onRowPlaced),
+                    modifier = Modifier.calendarEventRow(index + 1, ev, onRowPlaced) { search.showsItem(ev.id, index) },
                 )
             }
         }
@@ -1624,8 +1635,9 @@ private fun OgCalendarSearchResults(
 private fun Modifier.calendarEventRow(
     position: Int,
     event: CalendarEvent,
-    placed: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)?,
-): Modifier = if (placed == null) this else onGloballyPositioned { placed(position, event, it) }
+    placed: CalendarRowPlacement?,
+    current: () -> Boolean = { true },
+): Modifier = if (placed == null) this else onGloballyPositioned { placed(position, event, it, current) }
 
 @Composable
 private fun CalendarEventPage(

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -101,6 +102,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -593,7 +595,9 @@ private fun InboxListView(
                 val canSwipeArchiveFolder = uiState.folder == MailFolder.INBOX ||
                     uiState.folder == MailFolder.STARRED ||
                     uiState.folder == MailFolder.ALL
+                val list = rememberLazyListState()
                 LazyColumn(
+                    state = list,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
                 ) {
@@ -630,7 +634,9 @@ private fun InboxListView(
                             ) {
                                 OutlinedButton(
                                     onClick = onLoadMore,
-                                    modifier = Modifier.mailTarget(INBOX_LOAD_MORE),
+                                    modifier = Modifier.screenPlacement(LocalInboxPlacements.current, InboxGroup.MAIN, INBOX_LOAD_MORE) {
+                                        list.showsGroup("load-more", visible.size)
+                                    },
                                     enabled = !uiState.isLoadingList,
                                     shape = CircleShape,
                                 ) {

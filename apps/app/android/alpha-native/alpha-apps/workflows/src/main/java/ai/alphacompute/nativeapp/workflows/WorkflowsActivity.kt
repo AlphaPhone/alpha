@@ -94,7 +94,12 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
-    private data class PlacedRoutine(val owner: WorkflowsUiState, val routine: RoutineItem, val coordinates: LayoutCoordinates)
+    private data class PlacedRoutine(
+        val owner: WorkflowsUiState,
+        val routine: RoutineItem,
+        val coordinates: LayoutCoordinates,
+        val current: () -> Boolean,
+    )
     private val placedRoutines = mutableMapOf<Int, PlacedRoutine>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,8 +174,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onSearchChange = store::updateSearch,
                     onRefresh = { sessionScope.launch { store.refreshAll() } },
                     onOpenRoutine = { id -> store.launchRoutineDetail(sessionScope, id) },
-                    onRoutinePlaced = { position, routine, coordinates ->
-                        placedRoutines[position] = PlacedRoutine(uiState, routine, coordinates)
+                    onRoutinePlaced = { position, routine, coordinates, current ->
+                        placedRoutines[position] = PlacedRoutine(uiState, routine, coordinates, current)
                         currentScreen()
                     },
                     onCloseRoutine = store::closeRoutineDetail,
@@ -296,7 +301,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         val rows = if (state?.offersRoutineRows() != true) emptyList() else {
             val bottom = rowViewportBottom()
             placedRoutines.mapNotNull { (position, placed) ->
-                if (placed.owner !== state) return@mapNotNull null
+                if (placed.owner !== state || !placed.current()) return@mapNotNull null
                 val bounds = placed.coordinates.boundsInWindow()
                 if (bounds.isEmpty || bounds.width + 1 < placed.coordinates.size.width ||
                     bounds.height + 1 < placed.coordinates.size.height || bounds.bottom > bottom
