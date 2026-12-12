@@ -240,7 +240,22 @@ interface AlbumRead {
   readonly trashCount: number
 }
 
-effect function loadNativeAlbums(client: PhotosClient, withCovers: boolean): (AlbumRead | undefined)!!Catalog {
+// spec/app/photos/index.md, "The phone can say its library is locked until the phone is unlocked"
+effect function libraryLocked(): boolean!!PhotosPort {
+  const { reviewed: deviceLibrary } = try PhotosPort
+  if (Option.isNone(deviceLibrary)) return false
+  const scope = tryPromise(() => deviceLibrary.value.scope()) catch () => undefined
+  return scope?.locked === true
+}
+
+type AlbumResult = AlbumRead | "Locked" | undefined
+
+effect function loadNativeAlbums(client: PhotosClient, withCovers: boolean): AlbumResult!!(Catalog | PhotosPort) {
+  const read = try nativeAlbumCards(client, withCovers)
+  return (try libraryLocked()) ? "Locked" : read
+}
+
+effect function nativeAlbumCards(client: PhotosClient, withCovers: boolean): (AlbumRead | undefined)!!Catalog {
   const [shelves, totals] = try.all [
     effect { return tryPromise(() => client.albums()) catch () => undefined },
     effect { return tryPromise(() => client.summary()) catch () => undefined },
@@ -282,38 +297,38 @@ effect function loadBrowserAlbums(live: readonly BrowserCapture[], allCount: num
   return { cards: [...defaults, ...personal], trashCount: Math.max(0, allCount - live.length) }
 }
 
-effect function listedAlbums(ticket: number, read: AlbumRead | undefined): Library.Event!!(Catalog | Library.Machine) {
+/** Resolve the grid's album or answer the Albums tab, installing a fresh shelf only for the current read. */
+effect function albumFor(request: Fetch, load: AlbumResult!!(Catalog | PhotosPort)): (ListedAlbum | Library.Event | undefined)!!(Catalog | PhotosPort | Library.Machine) {
+  const { album, ticket } = request
+  if (album === 0 && request.tab !== "Albums") return undefined
+  const cache = try Catalog
+  if (album !== 0) {
+    const known = (try cache.displayed()).albums.get(album)
+    if (known !== undefined) return known
+  }
+  const read = try load
+  if (read === "Locked") return { type: "lockedOut", ticket }
   const fail = failedList(ticket)
   if (read === undefined || !Library.canListed(try (try Library.Machine).get(), ticket, "Phone")) return fail
-  const albums = try (try Catalog).shelves(read.cards, read.trashCount)
-  return { ...fail, ok: true, rows: albums, made: try madeOf(albums), revision: try (try Catalog).revision() }
+  const albums = try cache.shelves(read.cards, read.trashCount)
+  if (album !== 0) return (try cache.displayed()).albums.get(album) ?? fail
+  return { ...fail, ok: true, rows: albums, made: try madeOf(albums), revision: try cache.revision() }
 }
 
 /** Read the requested page and keep its payload only when the matching ticket can still answer. */
 effect function fetched(request: Fetch): Library.Event!!(PhotosPort | Catalog | Library.Machine) {
-  const { phone, browser, reviewed: deviceLibrary, peekHandoff } = try PhotosPort
+  const { phone, browser, peekHandoff } = try PhotosPort
   const cache = try Catalog
   const machine = try Library.Machine
   const cursor = request.page ? try cache.cursor(false) : null
   const fail = failedList(request.ticket)
   if (Option.isSome(browser)) return try fetchedBrowser(request)
-  if (request.tab === "Albums" && request.album === 0) {
-    if (Option.isNone(phone)) return fail
-    return try listedAlbums(request.ticket, try loadNativeAlbums(phone.value, true))
-  }
-  let album = request.album === 0 ? undefined : (try cache.displayed()).albums.get(request.album)
-  if (request.album !== 0 && album === undefined && Option.isSome(phone)) {
-    const read = try loadNativeAlbums(phone.value, false)
-    if (read === undefined || !Library.canListed(try machine.get(), request.ticket, "Phone")) return fail
-    try cache.shelves(read.cards, read.trashCount)
-    album = (try cache.displayed()).albums.get(request.album)
-  }
-  if (request.album !== 0 && album === undefined) return fail
+  const album = try albumFor(request, Option.isSome(phone) ? loadNativeAlbums(phone.value, request.album === 0) : succeed(undefined))
+  if (album !== undefined && "type" in album) return album
   const listed = Option.isSome(phone) ? (tryPromise(() => phonePage(phone.value, request, cursor, album)) catch () => undefined) : undefined
   if (listed !== undefined && !hasUniqueMediaIds(listed)) return fail
   if (Option.isSome(phone) && listed === undefined) {
-    const scope = Option.isSome(deviceLibrary) ? (tryPromise(() => deviceLibrary.value.scope()) catch () => undefined) : undefined
-    return scope?.locked ? { type: "lockedOut", ticket: request.ticket } : fail
+    return (try libraryLocked()) ? { type: "lockedOut", ticket: request.ticket } : fail
   }
   const revision = try cache.revision()
   const state = try machine.get()
@@ -377,17 +392,8 @@ effect function fetchedBrowser(request: Fetch): Library.Event!!(PhotosPort | Cat
   const cache = try Catalog
   const machine = try Library.Machine
   if (!Library.canListed(try machine.get(), request.ticket, "Phone")) return fail
-  if (request.tab === "Albums" && request.album === 0) {
-    return try listedAlbums(request.ticket, try loadBrowserAlbums(live, all.length))
-  }
-  let album = request.album === 0 ? undefined : (try cache.displayed()).albums.get(request.album)
-  if (request.album !== 0 && album === undefined) {
-    const read = try loadBrowserAlbums(live, all.length)
-    if (read === undefined || !Library.canListed(try machine.get(), request.ticket, "Phone")) return fail
-    try cache.shelves(read.cards, read.trashCount)
-    album = (try cache.displayed()).albums.get(request.album)
-  }
-  if (request.album !== 0 && album === undefined) return fail
+  const album = try albumFor(request, loadBrowserAlbums(live, all.length))
+  if (album !== undefined && "type" in album) return album
   const members = new Set(album?.owned?.memberIds ?? [])
   const query = request.query.toLocaleLowerCase()
   const rows = live.filter((item) => browserBelongs(item, album?.target, members) && (request.filter === "Favorites" ? item.favorite === true
@@ -516,7 +522,7 @@ effect function cameraAlbums(photo: number, ticket: number): void!!(PhotosPort |
     const viewer = try (try Viewer.Machine).get()
     if (viewer.open !== photo || !Viewer.shown(viewer)) return
   }
-  let read: AlbumRead | undefined
+  let read: AlbumResult
   if (Option.isSome(phone)) {
     read = try loadNativeAlbums(phone.value, false)
   } else if (Option.isSome(browser)) {
@@ -531,8 +537,9 @@ effect function cameraAlbums(photo: number, ticket: number): void!!(PhotosPort |
     if (viewer.open !== photo || !Viewer.shown(viewer)) return
   }
   if (!Library.canCameraAlbumsLoaded(try machine.get(), photo, ticket, "Phone")) return
-  if (read === undefined) {
-    try ignore(machine.send({ type: "cameraAlbumsFailed", photo, ticket }, From.phone))
+  if (read === undefined || read === "Locked") {
+    const type = read === "Locked" ? "cameraAlbumsLocked" : "cameraAlbumsFailed"
+    try ignore(machine.send({ type, photo, ticket }, From.phone))
     return
   }
   const choices = try (try Catalog).shelves(read.cards, read.trashCount)
@@ -671,14 +678,13 @@ const lifecycle = started(effect {
   const device = try Device
   const photos = try Library.Machine
   const cache = try Catalog
-  const { phone, reviewed: deviceLibrary, hasHandoff, peekHandoff, takeHandoff } = try PhotosPort
+  const { phone, hasHandoff, peekHandoff, takeHandoff } = try PhotosPort
   const picker = try PhotoChooser
   const visibility = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
   try Stream.runForEach(Stream.changesWith(Stream.zipLatestWith(Stream.map(shell.changes, (state) => showing(state, "Photos")), visibility, (front, visible) => ({ front, visible })), (a, b) => a.front === b.front && a.visible === b.visible), effect ({ front, visible }) => {
     const state = try photos.get()
     if (front && !visible && (try picker.pending())) {
-      const scope = Option.isSome(deviceLibrary) ? (tryPromise(() => deviceLibrary.value.scope()) catch () => undefined) : undefined
-      if (scope?.locked !== true) return
+      if (!(try libraryLocked())) return
       try picker.finish()
     }
     if (!front || !visible) {

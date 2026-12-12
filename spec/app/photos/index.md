@@ -353,8 +353,10 @@ lists and whether it has access as they open. A locked library closes
 both and discards the cached library just as revoking access does.
 
 ```quint
+pure def lockReported(via: str): bool = via == "lockedOut" or via == "cameraAlbumsLocked"
+
 pure def stepLosingAccessClosesWhatShowsTheLibrary(before: Photos, via: str, after: Photos, out: List[Effect]): bool =
-  ((via == "accessIs" and not(P::allows(after.access))) or via == "lockedOut")
+  ((via == "accessIs" and not(P::allows(after.access))) or lockReported(via))
     iff out.some(e => match e { | Revoke => true | _ => false })
 ```
 
@@ -503,7 +505,7 @@ pure def stepAPageKeepsWhatWasListed(before: Photos, via: str, after: Photos): b
     implies (before.rows.subseteq(after.rows) and allOlder(after.rows.exclude(before.rows), before.rows))
 
 pure def stepFailedReadClearsTheGrid(before: Photos, via: str, after: Photos): bool =
-  ((via == "listed" or via == "lockedOut") and after.library.status == R::Failed)
+  ((via == "listed" or lockReported(via)) and after.library.status == R::Failed)
     implies (after.rows.size() == 0 and not(after.selecting) and not(after.more) and after.shelf.dialog == AL::NoDialog
       and (not(showsItems(after)) implies (after.albums.size() == 0 and after.made.size() == 0)))
 ```
@@ -515,7 +517,9 @@ outstanding preview answer obsolete.
 
 ### The phone can say its library is locked until the phone is unlocked
 
-Photos then forgets the grid, albums, search and selection and says
+The phone can report a lock while reading the grid, albums or the current
+album chooser, even if it returned some album details. Photos then
+forgets the grid, albums, search and selection and says
 "Unlock the phone, then reopen Photos". A library change cannot reopen it.
 
 ```quint
@@ -1016,7 +1020,8 @@ In standalone Photos, Ask Alpha can press Add to album over the owner's
 nonempty grid selection, then press the chooser's Cancel to return to that
 same grid and selection. Opening only reads the available albums. Until
 that read succeeds, Photos offers neither a cached album nor New album.
-If it fails, the owner can close the chooser and try again. The
+If the phone reports a lock, Photos closes the chooser and clears the
+library. For other failures the owner can close the chooser and try again. The
 screen offer gives the fixed action labels and keeps the photos, album
 names and album choices with the owner.
 
@@ -1057,8 +1062,8 @@ pure def closeDialog(s: Photos, by: Actor): Photos = { ...s, cameraAlbum: 0, she
 The owner opens the album chooser for the exact Camera capture in the
 Viewer. Photos closes Info first and reads its current album choices for
 that chooser's ticket. Only the first answer for the current chooser counts.
-Closing the chooser or refreshing the library clears
-its capture subject.
+If that answer reports a lock, Photos closes the Viewer and clears the library.
+Closing the chooser or refreshing the library clears its capture subject.
 
 ```quint
 pure def canChooseCameraAlbum(s: Photos, photo: int, revision: int, by: Actor): bool =
@@ -1084,6 +1089,17 @@ pure def canCameraAlbumsFailed(s: Photos, photo: int, ticket: int, by: Actor): b
 
 pure def cameraAlbumsFailed(s: Photos, photo: int, ticket: int, by: Actor): Photos =
   { ...s, cameraAlbumStatus: R::Failed }
+
+pure def canCameraAlbumsLocked(s: Photos, photo: int, ticket: int, by: Actor): bool =
+  canCameraAlbumsLoaded(s, photo, ticket, by)
+
+pure def cameraAlbumsLocked(s: Photos, photo: int, ticket: int, by: Actor): Done =
+  lockedOut(cameraAlbumsFailed(s, photo, ticket, by), s.library.ticket, by)
+
+pure val eval_witness_canCameraAlbumsLocked = (
+  ("accessIs", P::Granted, true, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 2, 1, false, Set(), Phone),
+  ("chooseCameraAlbum", 2, 1, Owner), ("cameraAlbumsLocked", 2, 1, Phone))
 
 pure val eval_witness_canCameraAlbumsFailed = (
   ("accessIs", P::Granted, true, Phone),
