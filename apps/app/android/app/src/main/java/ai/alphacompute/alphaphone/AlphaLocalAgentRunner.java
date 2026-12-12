@@ -380,6 +380,7 @@ public final class AlphaLocalAgentRunner {
   // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
   Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
     var environment = new LinkedHashMap<>(base);
+    AlphaAgentService.refreshLocalLaunchPreferences(appContext, environment);
     bridgeEpoch = epoch;
     AlphaAgentService.injectResidentBridges(appContext, environment, owner, epoch,
       () -> bridgeEpoch == epoch && status.epoch() == epoch && matchesOwner(owner));
@@ -588,6 +589,10 @@ public final class AlphaLocalAgentRunner {
     if (epoch <= store.getLong(LAST_LOCAL_EPOCH, 0L) || epoch > MAX_SAFE_EPOCH
         || !store.edit().putLong(LAST_LOCAL_EPOCH, epoch).commit()) {
       failLocked(epoch, "storage", "Could not reserve local agent epoch");
+      return false;
+    }
+    if (!AlphaAgentService.isUnlockedForegroundUser(appContext) || !matchesOwner(AlphaAgentCredentials.owner(appContext))) {
+      failLocked(epoch, "owner", "Resident owner changed before readiness");
       return false;
     }
     synchronized (lifecycleLock) {

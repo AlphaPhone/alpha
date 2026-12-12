@@ -86,6 +86,7 @@ public final class AlphaAgentService extends AgentService {
   });
   private static SpeechHost sharedSpeech;
   private static AutoCloseable pendingStartModeSync;
+  private static long startModeSyncRevision;
 
   private record SpeechHost(String name, InferenceHost host) {}
 
@@ -319,7 +320,11 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       if (held(context)) return;
       if (shouldUseLocalRunner(context)) {
-        if (AlphaLocalAgentRunner.shared(context).exhausted()) return;
+        var runner = AlphaLocalAgentRunner.shared(context);
+        if (runner.exhausted()) {
+          var owner = AlphaAgentCredentials.owner(context);
+          if (owner == null || runner.matchesOwner(owner)) return;
+        }
       } else if (!hasCloudCredentials(context)) return;
       startConfigured(context, false);
     }
@@ -518,14 +523,7 @@ public final class AlphaAgentService extends AgentService {
   private static void configureLocalLlm(Context context, Map<String, String> variables) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(context);
     String llmMode = resolvedLlmMode(context);
-    String voiceMode = isLocalVoiceMode(context) ? "local" : "cloud";
-    String prefModel = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_LOCAL_MODEL);
-    String localModel = prefModel != null && !prefModel.isBlank()
-      ? prefModel.trim()
-      : manager.activeModelId();
-    if (localModel == null || localModel.isBlank()) {
-      localModel = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
-    }
+    String localModel = resolvedLocalModel(context);
     if (!llmMode.equals(manager.mode()) || !localModel.equals(manager.activeModelId())) {
       try {
         manager.setMode(llmMode, AlphaLocalLlmCatalog.byId(localModel) != null ? localModel : null);
@@ -535,7 +533,7 @@ public final class AlphaAgentService extends AgentService {
     manager.fetchSelectedWhenLocal();
     variables.put(AI_MODE_ENV, llmMode);
     variables.put(LLM_MODE_ENV, llmMode);
-    variables.put(VOICE_MODE_ENV, voiceMode);
+    variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
     variables.put(LOCAL_MODEL_ENV, localModel);
     try {
       AlphaLocalInferenceHost localHost = AlphaLocalInferenceHost.shared(context);
@@ -590,10 +588,7 @@ public final class AlphaAgentService extends AgentService {
       if (held(appContext)) return;
       AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
       String resolvedMode = resolvedLlmMode(appContext);
-      String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
-      String resolvedModel = prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null
-        ? prefModel.trim()
-        : manager.activeModelId();
+      String resolvedModel = resolvedLocalModel(appContext);
       if (!resolvedMode.equals(manager.mode()) || !Objects.equals(resolvedModel, manager.activeModelId())) {
         try {
           manager.setMode(resolvedMode, resolvedModel);
@@ -625,8 +620,8 @@ public final class AlphaAgentService extends AgentService {
         boolean launchConfigChanged = !desiredLaunchMode.equals(localRunner.activeLaunchMode())
           || desiredDirectVersion != localRunner.activeDirectLlmVersion()
           || desiredVoiceUpdatedAtMs != localRunner.activeDirectVoiceUpdatedAtMs();
-        if (localRunner.isRunning() && !launchConfigChanged) {
-          notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
+        if (localRunner.isRunning() && !launchConfigChanged && localRunner.matchesOwner(AlphaAgentCredentials.owner(appContext))) {
+          notifyRunningAgentModeAsync(appContext, localRunner.statusJson().optLong("epoch"));
         } else {
           launchLocalRunner(appContext, localRunner.isActive());
         }
@@ -644,12 +639,13 @@ public final class AlphaAgentService extends AgentService {
         }
         return;
       }
-      String state = AgentService.status(appContext).optString("state");
+      JSONObject cloud = AgentService.status(appContext);
+      String state = cloud.optString("state");
       if ("running".equals(state)) {
         cancelPendingStartModeSyncLocked();
-        notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
+        notifyRunningAgentModeAsync(appContext, cloud.optLong("epoch"));
       } else if ("starting".equals(state)) {
-        scheduleStartModeSyncLocked(appContext);
+        scheduleStartModeSyncLocked(appContext, cloud.optLong("epoch"));
       } else if (shouldStartCloudAgentOnPreferenceChange(state, hasCloudCredentials(appContext))) {
         cancelPendingStartModeSyncLocked();
         AlphaControlRuntimeBridge.attach(appContext);
@@ -746,44 +742,58 @@ public final class AlphaAgentService extends AgentService {
   private static String resolvedLocalModel(Context appContext) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
     String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
-    return prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null
-      ? prefModel.trim()
-      : manager.activeModelId();
+    if (prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null) return prefModel.trim();
+    String active = manager.activeModelId();
+    return active == null || active.isBlank() ? AlphaLocalLlmCatalog.DEFAULT_MODEL_ID : active;
+  }
+
+  static void refreshLocalLaunchPreferences(Context context, Map<String, String> variables) {
+    if (variables.containsKey(LOCAL_MODEL_ENV)) variables.put(LOCAL_MODEL_ENV, resolvedLocalModel(context));
+    if (variables.containsKey(VOICE_MODE_ENV)) variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
   }
 
   private static void cancelPendingStartModeSyncLocked() {
+    startModeSyncRevision++;
     closeQuietly(pendingStartModeSync);
     pendingStartModeSync = null;
   }
 
-  private static void scheduleStartModeSyncLocked(Context appContext) {
+  private static void scheduleStartModeSyncLocked(Context appContext, long epoch) {
     cancelPendingStartModeSyncLocked();
-    pendingStartModeSync = AgentService.onReady(() -> {
+    long revision = startModeSyncRevision;
+    Runnable ready = () -> {
       synchronized (AI_MODE_LOCK) {
+        if (revision != startModeSyncRevision) return;
         cancelPendingStartModeSyncLocked();
+        if (!shouldUseLocalRunner(appContext)) notifyRunningAgentModeAsync(appContext, epoch);
       }
-      if (!shouldUseLocalRunner(appContext)) {
-        notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
-      }
-    });
-    if ("running".equals(AgentService.status(appContext).optString("state"))) {
-      cancelPendingStartModeSyncLocked();
-      notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
+    };
+    pendingStartModeSync = AgentService.onReady(ready);
+    if ("running".equals(AgentService.status(appContext).optString("state"))) ready.run();
+  }
+
+  static void dispatchMode(Context context, Session expected, Runnable send) {
+    if (expected == null || !expected.equals(servingSession(context))) return;
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      if (expected.epoch() == policy.servingEpoch()) send.run();
     }
   }
 
-  private static void notifyRunningAgentModeAsync(String mode, String modelId) {
+  private static void notifyRunningAgentModeAsync(Context context, long epoch) {
+    Session expected = servingSession(context);
+    if (expected == null || expected.epoch() != epoch) return;
     MODE_SYNC_EXECUTOR.execute(() -> {
-      AgentChannel channel = AgentService.channel();
-      if (channel.policy().servingEpoch() <= 0L) return;
       try {
+        String mode = resolvedLlmMode(context);
+        String modelId = resolvedLocalModel(context);
         JSONObject payload = new JSONObject().put("mode", mode);
         if (modelId != null && !modelId.isBlank()) {
           payload.put("modelId", modelId);
         }
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
         String id = "llm-mode-" + UUID.randomUUID();
-        channel.ask(
+        dispatchMode(context, expected, () -> AgentService.channel().ask(
           CallerKind.RENDERER,
           "alpha-llm-mode-sync",
           id,
@@ -798,7 +808,7 @@ public final class AlphaAgentService extends AgentService {
             @Override public void event(String callId, long index, JSONObject event) {}
             @Override public void settled(String callId, Outcome outcome, byte[] bytes) {}
           }
-        );
+        ));
       } catch (JSONException | RuntimeException ignored) {
       }
     });
