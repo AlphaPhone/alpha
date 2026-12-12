@@ -81,6 +81,22 @@ public final class AlphaLocalLlmTest {
         assertEquals(4, json.getJSONArray("models").length());
     }
 
+    @Test public void bothFamiliesStopBeforeLegacyBoundariesAndSuppressIncompletePrivateChannels() {
+        for (String family : List.of("gemma4", "qwen35")) {
+            for (String stop : List.of("<turn|>", "<end_of_turn>", "<eos>", "<|im_end|>", "<|endoftext|>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family,
+                    "Visible" + stop + "discard<tool_call>{\"name\":\"VIEWS\",\"arguments\":{}}</tool_call>", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+            for (String marker : List.of("<think>", "<|thought>", "<|thought|>", "<|channel>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family, "Visible" + marker + "private", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+        }
+    }
+
     @Test public void gemma4AndQwen35TemplatesRoundTripToolCalls() throws Exception {
         JSONObject params = new JSONObject()
             .put("type", "object")
@@ -521,8 +537,13 @@ public final class AlphaLocalLlmTest {
 
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int turn;
+            private int step;
+            private boolean qwen;
             @Override public boolean isAvailable() { return true; }
-            @Override public long openContext(String bundleDir) { return 100L + openContexts.incrementAndGet(); }
+            @Override public long openContext(String bundleDir) {
+                qwen = bundleDir.equals(manager.modelBundleDir("qwen3.5-4b-q4").getAbsolutePath());
+                return 100L + openContexts.incrementAndGet();
+            }
             @Override public void closeContext(long contextHandle) {
                 closeOrder.add("context:" + contextHandle);
                 closeContexts.incrementAndGet();
@@ -531,9 +552,14 @@ public final class AlphaLocalLlmTest {
             @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
                 return 200L + openStreams.incrementAndGet();
             }
-            @Override public void prefill(long streamHandle, int[] tokens) { turn++; }
+            @Override public void prefill(long streamHandle, int[] tokens) { turn++; step = 0; }
             @Override public String nextStep(long streamHandle, int maxStepTokens) {
-                return "{\"text\":\"Turn " + turn + " ok<end_of_turn>\",\"done\":true,\"nout\":3}";
+                if (!qwen) return "{\"text\":\"Turn " + turn + " ok<turn|>\",\"done\":true,\"nout\":3}";
+                List<String> pieces = turn == 4
+                    ? List.of("<thi", "nk>private reasoning across two chunks", "</think>Turn 4 ok<|im", "_end|>discard")
+                    : List.of("Turn 5 ok<end_", "of_turn>discard");
+                String piece = pieces.get(step++);
+                return "{\"text\":" + JSONObject.quote(piece) + ",\"done\":" + (step == pieces.size()) + ",\"nout\":1}";
             }
             @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
             @Override public boolean tryResetStream(long streamHandle) {
@@ -606,8 +632,14 @@ public final class AlphaLocalLlmTest {
         assertEquals(1, closeStreams.get());
 
         allowReset.set(true);
-        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, null);
+        StringBuilder streamed = new StringBuilder();
+        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
         assertEquals("Turn 4 ok", switched.text());
+        assertEquals("Turn 4 ok", streamed.toString());
+        streamed.setLength(0);
+        var legacy = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
+        assertEquals("Turn 5 ok", legacy.text());
+        assertEquals("Turn 5 ok", streamed.toString());
         assertEquals(2, openContexts.get());
         assertEquals(3, openStreams.get());
         assertEquals(2, closeStreams.get());

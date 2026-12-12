@@ -69,6 +69,7 @@ interface MapsCloudBrokerProbe {
 
 class AndroidMapsPlatformBrokerProbe(
     private val context: Context,
+    private val isCurrent: () -> Boolean = { true },
 ) : MapsCloudBrokerProbe {
     private val lock = Any()
     private var connection: Binding? = null
@@ -148,7 +149,7 @@ class AndroidMapsPlatformBrokerProbe(
             binder = binding.binder ?: return null
         }
         fun current() = synchronized(lock) {
-            connection === binding && binding.binder === binder && binder.isBinderAlive
+            connection === binding && binding.binder === binder && binder.isBinderAlive && isCurrent()
         }
 
         val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
@@ -259,6 +260,7 @@ class HybridMapsRemoteService(
     private val cloudProbe: MapsCloudBrokerProbe,
     private val httpGateway: MapsHttpGateway = AndroidMapsHttpGateway(),
     private val connectAwaitTimeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS,
+    private val isCurrent: () -> Boolean = { true },
 ) : MapsRemoteService {
 
     @Volatile private var visit = Any()
@@ -270,12 +272,16 @@ class HybridMapsRemoteService(
         cloudProbe.disconnect()
     }
 
-    private suspend fun requestCloud(prefix: String, path: String, body: String): String? {
-        val started = visit
+    private suspend fun requireCurrent(started: Any) {
+        currentCoroutineContext().ensureActive()
+        if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
+    }
+
+    private suspend fun requestCloud(started: Any, prefix: String, path: String, body: String): String? {
+        requireCurrent(started)
         val response = try {
             if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
-                currentCoroutineContext().ensureActive()
-                if (visit !== started) throw CancellationException("Maps closed")
+                requireCurrent(started)
                 val request = CloudProxyRequest(nextCallId(prefix), "POST", path, bodyJson = body)
                 cloudProbe.request(request)?.takeIf { it.callId == request.callId && it.isSuccess }
             } else null
@@ -284,8 +290,7 @@ class HybridMapsRemoteService(
         } catch (_: Exception) {
             null
         }
-        currentCoroutineContext().ensureActive()
-        if (visit !== started) throw CancellationException("Maps closed")
+        requireCurrent(started)
         return response?.bodyText
     }
 
@@ -295,11 +300,14 @@ class HybridMapsRemoteService(
             return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
         }
 
-        requestCloud("maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
+        val started = visit
+        requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
             ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { return it }
 
         val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near)
+        requireCurrent(started)
         val nominatimJson = httpGateway.getText(url)
+        requireCurrent(started)
         if (!nominatimJson.isNullOrBlank()) {
             val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson)
             return MapsSearchOutcome(
@@ -312,11 +320,14 @@ class HybridMapsRemoteService(
     }
 
     override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
-        requestCloud("maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
+        val started = visit
+        requestCloud(started, "maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
             ?.let { MapsJsonCodec.parseCloudRouteResponse(it, mode) }?.let { return it }
 
+        requireCurrent(started)
         val osrmJson = if (mode == TravelMode.TRANSIT) null
             else httpGateway.getText(MapsJsonCodec.buildOsrmRouteUrl(from, to, mode))
+        requireCurrent(started)
         if (!osrmJson.isNullOrBlank()) {
             val parsed = MapsJsonCodec.parseOsrmRouteResponse(osrmJson, mode)
             if (parsed != null) return parsed
