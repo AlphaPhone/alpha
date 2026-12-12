@@ -104,7 +104,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) {
    if (shade == null) {
     shade = new AlphaAgentNoticeMount(host(context.getApplicationContext(), store), failure -> Log.w(TAG, "The agent's notices could not be brought to the account signed in; trying again later", failure));
-    AgentService.onReady(AlphaAgentNoticesPlugin::settle);
+    AlphaAgentService.onReady(AlphaAgentNoticesPlugin::settle);
    }
    String next = ownerOf(signedIn(store));
    if (!Objects.equals(owner, next)) tapped = null;
