@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Install, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Startup } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
 import { Machine as Access } from "../gen/app__startup__access.effect.vibe";
@@ -128,7 +129,7 @@ describe("startup", () => {
   });
 
   // spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Show the surface that fits"
-  it("Comes up knowing where Alpha runs, and tells Home its surface and the clock how the phone writes times (spec/app/startup/index.md, \"Story: Come up knowing where Alpha runs\"; spec/app/startup/index.md, \"Story: Show the surface that fits\")", async () => {
+  it("Comes up knowing where Alpha runs, and tells Home its surface and the clock how the phone writes times (spec/app/startup/index.md, \"Story: Be called up as the assistant\"; spec/app/startup/index.md, \"Story: Come up knowing where Alpha runs\"; spec/app/startup/index.md, \"Story: Show the surface that fits\")", async () => {
     underAct();
     const world = { ...scene(), phone: true };
     world.settings.hour24 = true;
@@ -144,12 +145,19 @@ describe("startup", () => {
 
     // spec/app/startup/index.md, "Home is told its surface, and the walkthrough begun, once, when Alpha first knows where it runs, and the walkthrough never on the assistant-only surface"
     world.launcher.assistant = true;
-    const assistant = await open(world, startupMounts());
+    const assistant = await open(world, [...startupMounts(), ...only("assistant")]);
     await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => s.known && s.assistant);
     await until(assistant.alpha, homeArea.runtime(assistant.alpha), Home, (s) => s.host === "AssistantOnly");
     // spec/app/startup/index.md, "The assistant-only surface shows chat and close, and mock mode's banner, and nothing of Home"
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).not.toBeNull());
     expect((await assistant.alpha.runtime.runPromise(Access.use((access) => access.get()))).begun).toBe(false);
+    await until(assistant.alpha, assistant.alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => !s.call.called && s.connection !== "Pending");
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message Alpha"]')).not.toBeNull());
+    await press("Close", "leave");
+    await until(assistant.alpha, assistant.alpha.runtime, Recovery, (s) => s.assistant.closed);
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).toBeNull());
+    expect([world.launcher.finishedTasks, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
   });
 
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/startup/access.md, "Story: Be asked when Alpha is ready for it"

@@ -6,7 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 
-/** The image's text Ask Alpha entry. Android owns the invoking task. */
+/** An ordinary gesture or tile requests text. Only the separately verified power entry requests voice. */
 public class AlphaAssistActivity extends Activity {
  boolean admittedCaller() { return true; }
 
@@ -20,9 +20,7 @@ public class AlphaAssistActivity extends Activity {
    Intent incoming = getIntent();
    if (state == null && incoming != null && Intent.ACTION_ASSIST.equals(incoming.getAction())
      && AlphaImageCapability.verified(this) && AlphaSenseAdmission.available(this) && unlocked(this) && admittedCaller()) {
-    if (!ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.showActiveOverlay(this, "sense", null, true)) {
-     MainActivity.openTextAsk(this);
-    }
+    ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.showOverlay(this, "sense", null, this instanceof AlphaPowerVoiceActivity);
    }
   } finally {
    finish();
