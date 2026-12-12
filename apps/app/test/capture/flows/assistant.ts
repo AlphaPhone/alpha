@@ -484,6 +484,57 @@ const sendingDraft = (world: PhoneWorld) => {
   world.ask.drafts.set(JSON.stringify([world.notes.ownerIdentity, world.notes.owner, null, null]), JSON.stringify({ revision: 1, text: "Book the table at Nopa for eight", sending: true }));
 };
 
+/** A draft card appears in the conversation after Alpha's one, five and thirty second retries. */
+async function draftCard(page: Page, title: string) {
+  await page.getByRole("log").getByText(title, { exact: true }).waitFor({ timeout: 60_000 });
+}
+
+/** Wait for both the phone's own slot and the visible editor. Sending marks must be settled. */
+async function savedDraft(page: Page, text: string, conversation: string | null = null, room: string | null = null) {
+  await page.waitForFunction((expected) => {
+    const { world } = (globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture;
+    const slot = JSON.stringify([world.notes.ownerIdentity, world.notes.owner, expected.conversation, expected.room]);
+    const row = JSON.parse(world.ask.drafts.get(slot) ?? "{}") as { text?: string; sending?: boolean };
+    const fields = document.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+    return row.text === expected.text && row.sending === false && Array.from(fields).some((input) => input.value === expected.text && input.getClientRects().length > 0);
+  }, { text, conversation, room });
+  if (await field(page).inputValue() !== text) throw new Error("The visible editor differs from the saved draft");
+}
+
+/** Restart mid-send with the real slot mark and send key, either side of the agent's durable write. */
+async function interruptedDraft(capture: Capture, text: string, hold: "unheard" | "unanswered") {
+  const { page, world } = capture;
+  const posts = hold === "unheard" ? world.ask.unheard : world.ask.said;
+  world.ask.holdPosts = hold;
+  try {
+    await write(page, text);
+    await savedDraft(page, text, "c1", "r1");
+    await control(page, "Send").click();
+    for (let poll = 0; poll < 200 && !posts.includes(text); poll++) await page.waitForTimeout(100);
+    if (!posts.includes(text)) throw new Error("The agent never reached the interrupted send");
+    await capture.onPhone((phone, words) => {
+      const slot = JSON.stringify([phone.notes.ownerIdentity, phone.notes.owner, "c1", "r1"]);
+      const row = JSON.parse(phone.ask.drafts.get(slot) ?? "{}") as { text?: string; sending?: boolean };
+      if (!row.sending || row.text !== words) throw new Error("The interrupted message was not marked in its conversation");
+    }, text);
+    await capture.shot(hold === "unheard" ? "Interrupted before storage" : "Recorded before the reply reached the phone");
+  } finally {
+    delete world.ask.holdPosts;
+  }
+  if (hold === "unanswered") await restarted(capture);
+  else await page.reload();
+}
+
+/** A competing write into the new chat's own slot, leaving every other conversation untouched. */
+async function competingDraft(capture: Capture, revision: number, text: string) {
+  await capture.onPhone((phone, saved) => {
+    delete phone.ask.beforeDraftExchange;
+    const slot = JSON.stringify([phone.notes.ownerIdentity, phone.notes.owner, null, null]);
+    if (!phone.ask.drafts.has(slot)) throw new Error("No current draft to compete with");
+    phone.ask.drafts.set(slot, JSON.stringify(saved));
+  }, { revision, text, sending: false });
+}
+
 async function openMailAskAlpha(page: Page) {
   const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
   if ((await direct.count()) > 0) await direct.click();
@@ -2298,7 +2349,7 @@ export const assistant: AreaFlows = {
     },
     {
       id: "drafts",
-      title: "Keep what I am writing: a restart, a storage failure, a conflict, a message that may have gone",
+      title: "Retry a failed save and keep both copies when another window has written meanwhile",
       stories: [
         'spec/app/assistant/composer.md, "Story: Keep what I am writing"',
         'spec/app/assistant/composer.md, "Story: Keep both my text and the saved copy"',
@@ -2307,41 +2358,34 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await openChat(page);
-        await write(page, "Remind me to call the landlord about the");
-        await page.waitForTimeout(1500);
+        const first = "Remind me to call the landlord about the";
+        await write(page, first);
+        await savedDraft(page, first);
         await capture.shot("a draft being written");
         await capture.onPhone((world) => {
-          const all = world as unknown as { ask: { beforeDraftExchange?: () => Promise<void> } };
-          all.ask.beforeDraftExchange = () => Promise.reject(new Error("storage full"));
+          world.ask.beforeDraftExchange = () => Promise.reject(new Error("storage full"));
         });
-        await field(page).press("End");
-        await page.keyboard.type(" heating");
-        await page.waitForTimeout(1500);
-        await capture.shot("storage failed: the draft is not saved, with Retry");
-        await capture.onPhone((world) => {
-          const all = world as unknown as { ask: { beforeDraftExchange?: () => Promise<void>; drafts: Map<string, string> } };
-          all.ask.beforeDraftExchange = undefined;
-          for (const key of all.ask.drafts.keys()) all.ask.drafts.set(key, JSON.stringify({ revision: 99, text: "A copy saved on another screen", sending: false }));
-        });
-        await control(page, "Retry").click().catch(() => undefined);
-        await page.waitForTimeout(1500);
-        await capture.shot("the slot holds another copy: choose which to keep");
-        await send(page, "Hello from the new chat").catch(() => undefined);
-        await page.waitForTimeout(2000);
-        await capture.shot("Send waits until I choose which copy to keep");
-        await control(page, "Restore saved").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Restore saved: the waiting message went out with both copies joined");
-        await capture.onPhone((world) => {
-          for (const key of world.ask.drafts.keys()) world.ask.drafts.set(key, JSON.stringify({ revision: 120, text: "Yet another copy", sending: false }));
-        });
-        await field(page).press("End");
-        await page.keyboard.type(" and mine");
-        await control(page, "Keep current").waitFor();
-        await capture.shot("a second copy saved elsewhere while I typed");
-        await control(page, "Keep current").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Keep current: my words stay and are saved");
+        const edited = first + " heating";
+        await write(page, edited);
+        await draftCard(page, "Alpha cannot keep your draft");
+        if (await field(page).inputValue() !== edited) throw new Error("A failed write lost the edit");
+        await capture.shot("The unsaved edit remains in the field while the conversation offers Try again");
+        await competingDraft(capture, 99, "A copy saved on another screen");
+        await control(page, "Try again").click();
+        const both = "A copy saved on another screen\n" + edited;
+        await savedDraft(page, both);
+        await capture.shot("Retry keeps the other copy above my words without asking me to pick one");
+        await competingDraft(capture, 120, "Yet another copy");
+        await write(page, both + " and mine");
+        const joined = "Yet another copy\n" + both + " and mine";
+        await savedDraft(page, joined);
+        if (capture.world.ask.said.length) throw new Error("Conflict resolution sent the draft");
+        await capture.shot("A second conflict keeps all the words in the composer until I send");
+        await control(page, "Send").click();
+        await shows(page, "You said: Yet another copy");
+        const asked = [...capture.world.ask.said];
+        if (asked.length !== 1 || asked[0] !== joined) throw new Error("The joined draft did not go exactly once");
+        await capture.shot("My Send asks once with the joined draft");
       },
     },
     {
@@ -2353,12 +2397,15 @@ export const assistant: AreaFlows = {
       },
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await page.waitForTimeout(1500);
-        await capture.shot("Draft damaged, with Recover");
-        await control(page, "Recover").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("recovered: an empty composer to write in");
+        await draftCard(page, "Your saved draft is damaged");
+        await capture.shot("The damaged slot raises the conversation with a Discard choice");
+        await control(page, "Discard").click();
+        await control(page, "Discard").waitFor({ state: "hidden" });
+        if (await field(page).inputValue() !== "") throw new Error("The recovered composer is not empty");
+        await capture.onPhone((phone) => {
+          if (phone.ask.drafts.has(JSON.stringify([phone.notes.ownerIdentity, phone.notes.owner, null, null]))) throw new Error("The damaged bytes survived Discard");
+        });
+        await capture.shot("Discard leaves an empty composer");
       },
     },
     {
@@ -2368,19 +2415,18 @@ export const assistant: AreaFlows = {
       phone: (world) => {
         const drafts = world.ask.drafts;
         drafts.set(JSON.stringify([world.notes.ownerIdentity, world.notes.owner, null, null]), JSON.stringify({ revision: 3, text: "Ask Priya about the lease", sending: false }));
-        Object.assign(drafts, { get: () => { throw new Error("The slot could not be read"); } });
+        world.ask.draftReadsFail = true;
       },
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await page.waitForTimeout(1500);
-        await capture.shot("Draft cannot be read, with Try again");
+        await draftCard(page, "Alpha cannot open your draft");
+        await capture.shot("After repeated read failures the conversation offers Try again");
         await capture.onPhone((world) => {
-          Reflect.deleteProperty(world.ask.drafts, "get");
+          world.ask.draftReadsFail = false;
         });
         await control(page, "Try again").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("read again: the draft is back");
+        await savedDraft(page, "Ask Priya about the lease");
+        await capture.shot("The original saved text is back in the field");
       },
     },
     {
@@ -2412,14 +2458,18 @@ export const assistant: AreaFlows = {
         const { page, world } = capture;
         const restore = (title: string) => restoreConversation(capture, title);
         await restore("Weekend in Big Sur");
-        await write(page, "Book Glen Oaks for Friday and");
-        await page.waitForTimeout(1500);
+        const bigSur = "Book Glen Oaks for Friday and";
+        const dinner = "Move it to 8";
+        await write(page, bigSur);
+        await savedDraft(page, bigSur, "c1", "r1");
         await capture.shot("a draft in the Big Sur conversation");
         await restore("Dinner with Priya");
         await capture.shot("the Priya conversation: its own empty composer");
-        await write(page, "Move it to 8");
-        await page.waitForTimeout(1500);
+        if (await field(page).inputValue() !== "") throw new Error("Priya inherited the Big Sur draft");
+        await write(page, dinner);
+        await savedDraft(page, dinner, "c2", "r2");
         await restore("Weekend in Big Sur");
+        await savedDraft(page, bigSur, "c1", "r1");
         await capture.shot("back in Big Sur: its draft as I left it");
         world.ask.kept.delete("c1");
         await agentActivity(capture);
@@ -2428,17 +2478,17 @@ export const assistant: AreaFlows = {
         await capture.shot("the list no longer has Big Sur");
         await capture.press("home");
         await openChat(page);
-        await page.waitForTimeout(2000);
-        await capture.shot("the Big Sur conversation gone: its typed draft moved into the new chat");
+        await savedDraft(page, bigSur);
+        await capture.shot("The vanished conversation leaves its text in a new chat");
         await restore("Dinner with Priya");
-        await capture.shot("Priya's conversation chosen: the new chat's draft moved into hers, over her own");
-        await control(page, "Restore saved").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Restore saved joined the two drafts in hers, Send dimmed and nothing says why");
+        const restoredDinner = await field(page).inputValue();
+        await capture.shot("Priya's existing conversation after another chat vanished");
+        if (restoredDinner !== dinner) throw new Error("The draft from the vanished conversation crossed into Priya’s existing conversation");
+        await savedDraft(page, dinner, "c2", "r2");
         await restarted(capture);
         await openChat(page);
-        await page.waitForTimeout(2500);
-        await capture.shot("after a restart: Priya's conversation and its draft");
+        await savedDraft(page, dinner, "c2", "r2");
+        await capture.shot("Priya's conversation keeps its own draft through a restart");
         await agentActivity(capture);
         await control(page, "New conversation").click();
         await page.waitForTimeout(1500);
@@ -2457,15 +2507,13 @@ export const assistant: AreaFlows = {
           await page.waitForTimeout(2500);
         };
         await owner("agent-ana", "cloud-ana");
+        if (await field(page).inputValue() !== "") throw new Error("A draft was visible to a different owner");
         await capture.shot("another owner's session: nothing I wrote is shown");
         await owner("agent-owner", "cloud-owner");
         await capture.shot("my own session again: the new chat's draft in its slot as I left it");
         await restore("Dinner with Priya");
-        await capture.shot("Priya's conversation: her draft kept, the new chat's moved over it again");
-        const offered = control(page, "Restore saved");
-        if (await offered.isVisible()) await offered.click();
-        await page.waitForTimeout(1500);
-        await capture.shot("both drafts joined again, Send dimmed");
+        await savedDraft(page, dinner, "c2", "r2");
+        await capture.shot("Priya's own draft after returning to the original owner");
       },
     },
     {
@@ -2498,15 +2546,15 @@ export const assistant: AreaFlows = {
       phone: sendingDraft,
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await page.waitForTimeout(1500);
+        await draftCard(page, "This may already have been sent");
         await capture.shot("a message that may have been sent, offered for review");
-        await control(page, "Check for reply").click().catch(() => undefined);
-        await page.waitForTimeout(2000);
-        await capture.shot("Check for reply after a restart: Cannot tell yet, the review still waits");
-        await control(page, "Restore saved").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Restore saved without a check: an ordinary draft again, the mark gone");
+        await control(page, "Check again").click();
+        await draftCard(page, "This may already have been sent");
+        await capture.shot("Checking again cannot resolve a send without a receipt");
+        await control(page, "Put back in the field").click({ timeout: 60_000 });
+        await savedDraft(page, "Book the table at Nopa for eight");
+        if (capture.world.ask.said.length) throw new Error("Putting the message back sent it");
+        await capture.shot("The message is back in the field, unsent and unmarked");
       },
     },
     {
@@ -2516,20 +2564,21 @@ export const assistant: AreaFlows = {
       phone: sendingDraft,
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await page.waitForTimeout(1500);
-        await write(page, "Never mind the table, ask about Friday");
-        await page.waitForTimeout(800);
+        await draftCard(page, "This may already have been sent");
+        const current = "Never mind the table, ask about Friday";
+        await write(page, current);
         await capture.shot("my own text beside the message under review");
-        await control(page, "Keep current").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Keep current: the review gone, my text saved over the saved copy");
+        await control(page, "It was sent").click();
+        await savedDraft(page, current);
+        if (capture.world.ask.said.length) throw new Error("Settling the message sent it again");
+        await capture.shot("Confirming it was sent keeps only my new text");
       },
     },
     {
       id: "draft-settled",
-      title: "Check for reply settles a message under review: it arrived, or it was never recorded",
+      title: "A restart settles a recorded message by its send key and keeps an uncertain message for review",
       stories: ['spec/app/assistant/composer.md, "Story: Keep both my text and the saved copy"'],
+      phone: keptDrafts,
       world(world) {
         world.ask.kept.set("c1", { roomId: "r1", title: "Dinner with Priya", messages: [{ id: "d1", role: "assistant", text: "Nopa has a table at 7:30." }] });
         world.ask.kept.set("c2", { roomId: "r2", title: "Weekend in Big Sur", messages: [{ id: "w1", role: "assistant", text: "Two cabins are free." }] });
@@ -2537,39 +2586,21 @@ export const assistant: AreaFlows = {
       },
       async run(capture) {
         const { page, world } = capture;
-        const restore = (title: string) => restoreConversation(capture, title);
-        const marked = async (words: string) => {
-          await restore("Weekend in Big Sur");
-          await capture.onPhone((phone, said) => {
-            phone.ask.drafts.set(JSON.stringify([phone.notes.ownerIdentity, phone.notes.owner, "c1", "r1"]), JSON.stringify({ revision: 400, text: said, sending: true }));
-          }, words);
-          await restore("Dinner with Priya");
-        };
-        await restore("Dinner with Priya");
-        await send(page, "Book the 7:30 at Nopa");
-        await shows(page, "You said: Book the 7:30 at Nopa");
-        await page.waitForTimeout(1500);
-        await marked("Book the 7:30 at Nopa");
-        await capture.shot("its slot still marked as sending: the message is under review");
-        await control(page, "Check for reply").first().click();
-        await page.waitForTimeout(2500);
-        await capture.shot("the read found it arrived: the review is gone and the message is not offered again");
-        await field(page).fill("");
-        await page.waitForTimeout(1200);
-        const restored = await dropped(page, undefined);
-        await send(page, "And a quiet corner");
-        await page.getByRole("img", { name: "May not have arrived" }).waitFor();
-        await restored();
-        await page.waitForTimeout(1500);
-        for (const kept of world.ask.kept.values()) {
-          const at = kept.messages.findIndex((message) => message.text === "And a quiet corner");
-          if (at >= 0) kept.messages.splice(at, 1);
-        }
-        await marked("And a quiet corner");
-        await capture.shot("a message whose answer was lost, under review");
-        await control(page, "Check for reply").first().click();
-        await page.waitForTimeout(2500);
-        await capture.shot("the read found it was never recorded: back in the editor to send");
+        const recorded = "Book the 7:30 at Nopa";
+        const missing = "And a quiet corner";
+        await restoreConversation(capture, "Dinner with Priya");
+        await interruptedDraft(capture, recorded, "unanswered");
+        await openChat(page);
+        await savedDraft(page, "", "c1", "r1");
+        await shows(page, recorded);
+        await capture.shot("History matched the send key and cleared the mark");
+        await interruptedDraft(capture, missing, "unheard");
+        await draftCard(page, "This may already have been sent");
+        await capture.shot("Missing from history, the second message waits for my decision");
+        await control(page, "Put back in the field").click();
+        await savedDraft(page, missing, "c1", "r1");
+        if (world.ask.said.length !== 1 || world.ask.said[0] !== recorded || world.ask.unheard.length !== 1) throw new Error("A restart posted a message again");
+        await capture.shot("I put the second message back without sending it");
       },
     },
     {
