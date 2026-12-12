@@ -123,7 +123,7 @@ describe("Alpha Phone Google Drive app", () => {
     const open = { type: "openPanel", account: 1, grant: { read: true, write: true }, online: true, itemId: 27,
       inTrash: false, isSharedDrive: false, canShareCap: true, canDeleteCap: true, canDeleteChildrenCap: true, trashCount: 5 } as const;
     const panel = SharingModel.step(SharingModel.initial, open, "Owner").state;
-    const loaded = { type: "permissionsLoaded", ticket: panel.permissionsRead.ticket, ok: true, collaborators: [2], proposals: [99], generalAccess: "Restricted", linkRole: "RoleReader" } as const;
+    const loaded: SharingModel.Event = { type: "permissionsLoaded", ticket: panel.permissionsRead.ticket, ok: true, collaborators: [2], proposals: [99], generalAccess: "Restricted", linkRole: "RoleReader" };
     const grants = SharingModel.step(panel, loaded, "Owner").state;
     const review = SharingModel.step(grants, { type: "stageAcceptProposal", proposalId: 99, role: "RoleReader" }, "Owner").state;
     const sent = SharingModel.step(review, { type: "confirmPending" }, "Owner").state;
