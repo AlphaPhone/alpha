@@ -229,13 +229,7 @@ class MapsStore(
             val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
             val area = near?.let { MapsSearchArea(it, trimmed) }
                 ?.takeIf { searchCenter != null || it.categorySearch }
-            if (area == null) {
-                remoteService.searchPlaces(trimmed, near)
-            } else {
-                // Ignore distant namesakes even if a provider treats the requested bounds as a hint.
-                val results = remoteService.searchAround(area)
-                results.copy(places = results.places.filter { area.contains(it.point) })
-            }
+            if (area == null) remoteService.searchPlaces(trimmed, near) else remoteService.searchAround(area)
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isSearching = false) }
             throw e
@@ -1023,11 +1017,17 @@ object MapsAgentOpenHandler {
                     store.onUserLocationUpdated(fix, accuracyMeters = null, isApproximate = true)
                 }
             }
-            val requiresFix = center == null && MapsSearchArea.amenityFor(query) != null
+            val nearby = segment == "search" && target.payloadString("intent") == "place-near"
+            val requiresFix = center == null && (nearby || MapsSearchArea.amenityFor(query) != null)
             val anchor = if (requiresFix) store.currentLocation() else center
             if (requiresFix && anchor == null) {
                 store.showStatusMessage("Current location unavailable. Choose a search area.")
                 verified.reply(false, null, "LocationUnavailable")
+                return null
+            }
+            val pin = MapsProjection.parseCoordinateQuery(query)
+            if (anchor != null && pin != null && !MapsSearchArea(anchor, query).contains(pin)) {
+                refuse()
                 return null
             }
             val places = store.search(query, request, anchor)

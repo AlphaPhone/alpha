@@ -255,19 +255,22 @@ class MapsSearchArea(val center: GeoPoint, val query: String) {
     private val amenity = amenityFor(query)
     val categorySearch: Boolean get() = amenity != null
     val nominatimQuery: String get() = amenity?.let { "[$it]" } ?: query
-    // Nominatim only accepts amenity searches in a small bounded viewbox.
+    /** Nominatim requires a small bounded viewbox for amenity searches. */
     val halfSpan: Double get() = if (categorySearch) 0.01 else DEFAULT_HALF_SPAN
 
     fun contains(point: GeoPoint): Boolean =
         center.valid() && point.valid() &&
-            kotlin.math.abs(point.latitude - center.latitude) <= halfSpan &&
-            kotlin.math.abs(MapsProjection.normalizeLongitude(point.longitude - center.longitude)) <= halfSpan
+            abs(point.latitude - center.latitude) <= halfSpan &&
+            abs(MapsProjection.normalizeLongitude(point.longitude - center.longitude)) <= halfSpan
+
+    fun constrain(result: MapsSearchOutcome) = result.copy(places = result.places.filter { contains(it.point) })
 
     companion object {
         const val DEFAULT_HALF_SPAN = 0.25
 
-        // The six search shortcuts in apps/app/src/maps/Maps.tsx. Match complete queries only.
-        internal fun amenityFor(query: String): String? = when (query.trim().lowercase(Locale.ROOT)) {
+        internal fun amenityFor(query: String): String? = when (
+            query.trim().lowercase(Locale.ROOT).removeSuffix(" near me").removeSuffix(" nearby")
+        ) {
             "coffee", "cafe", "café" -> "cafe"
             "food", "restaurant" -> "restaurant"
             "gas station" -> "fuel"
@@ -285,7 +288,8 @@ interface MapsRemoteService {
     suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome
 
     /** A supplied search area is a constraint. The map or phone position alone is only a hint. */
-    suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome = searchPlaces(area.query, area.center)
+    suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome =
+        area.constrain(searchPlaces(area.query, area.center))
     suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan?
 }
 
@@ -341,8 +345,8 @@ class HybridMapsRemoteService(
         requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
             ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { cloud ->
                 if (area == null || cloud.places.isEmpty()) return cloud
-                val local = cloud.places.filter { area.contains(it.point) }
-                if (local.isNotEmpty()) return cloud.copy(places = local)
+                val local = area.constrain(cloud)
+                if (local.places.isNotEmpty()) return local
             }
 
         val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, area)
@@ -351,11 +355,8 @@ class HybridMapsRemoteService(
         requireCurrent(started)
         if (!nominatimJson.isNullOrBlank()) {
             val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson, near)
-            return MapsSearchOutcome(
-                places = places,
-                source = MapsDataSource.OPENSTREETMAP,
-                attribution = "OpenStreetMap Nominatim",
-            )
+            val result = MapsSearchOutcome(places, MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
+            return area?.constrain(result) ?: result
         }
         return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
     }
@@ -410,15 +411,16 @@ object MapsJsonCodec {
     }
 
     fun buildNominatimSearchUrl(query: String, near: GeoPoint?, area: MapsSearchArea? = null): String {
-        val encoded = URLEncoder.encode(area?.nominatimQuery ?: query.trim(), StandardCharsets.UTF_8.name())
-        val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
-        if (near == null || !near.valid()) return base
         val delta = area?.halfSpan ?: MapsSearchArea.DEFAULT_HALF_SPAN
-        val left = near.longitude - delta
-        val right = near.longitude + delta
-        if (left < -180.0 || right > 180.0) return base
-        val top = (near.latitude + delta).coerceAtMost(90.0)
-        val bottom = (near.latitude - delta).coerceAtLeast(-90.0)
+        val center = near?.takeIf { it.valid() && it.longitude - delta >= -180.0 && it.longitude + delta <= 180.0 }
+        val term = if (center != null && area != null) area.nominatimQuery else query.trim()
+        val encoded = URLEncoder.encode(term, StandardCharsets.UTF_8.name())
+        val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
+        if (center == null) return base
+        val left = center.longitude - delta
+        val right = center.longitude + delta
+        val top = (center.latitude + delta).coerceAtMost(90.0)
+        val bottom = (center.latitude - delta).coerceAtLeast(-90.0)
         val url = String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
         return if (area != null) "$url&bounded=1" else url
     }
@@ -444,7 +446,7 @@ object MapsJsonCodec {
             val coordObj = extractObjectBlock(obj, "coordinate") ?: return@mapNotNull null
             val lat = extractNumberField(coordObj, "latitude") ?: return@mapNotNull null
             val lng = extractNumberField(coordObj, "longitude") ?: return@mapNotNull null
-            if (!GeoPoint(lat, lng).valid()) return@mapNotNull null
+            val point = GeoPoint(lat, lng).takeIf { it.valid() } ?: return@mapNotNull null
             val id = BinderJsonCodec.extractStringField(obj, "id")
                 ?: "cloud-${lat.hashCode()}-${lng.hashCode()}"
             val address = BinderJsonCodec.extractStringField(obj, "address").orEmpty()
@@ -455,7 +457,7 @@ object MapsJsonCodec {
                 name = name,
                 address = address,
                 category = categories.firstOrNull().orEmpty(),
-                point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng)),
+                point = point,
                 providerId = providerId,
                 phone = BinderJsonCodec.extractStringField(obj, "phone"),
                 website = BinderJsonCodec.extractStringField(obj, "website"),
