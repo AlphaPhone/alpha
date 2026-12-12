@@ -280,6 +280,7 @@ describe("pixel-native-suite", () => {
     expect(result.screenshotActionPatch).toBe("skipped");
     expect(result.launcherNoBouncePatch).toBe("skipped");
     expect(result.launcherHotseatPatch).toBe("skipped");
+    expect(result.firstKeyboardPatch).toBe("skipped");
     expect(result.nativeAppOpsPatch).toBe("skipped");
     expect(result.provisionOobePatch).toBe("skipped");
     expect(result.provisionPrivappPatch).toBe("skipped");
@@ -380,6 +381,7 @@ describe("pixel-native-suite", () => {
       readonly launcherNoBouncePatch: string;
       readonly launcherHotseatPatch: string;
       readonly launcherHiddenHandlePatch: string;
+      readonly firstKeyboardPatch: string;
       readonly nativeAppOpsPatch: string;
       readonly provisionOobePatch: string;
       readonly provisionPrivappPatch: string;
@@ -396,6 +398,7 @@ describe("pixel-native-suite", () => {
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
     expect(suiteManifest.launcherHiddenHandlePatch).toBe("skipped");
+    expect(suiteManifest.firstKeyboardPatch).toBe("skipped");
     expect(suiteManifest.nativeAppOpsPatch).toBe("skipped");
     expect(suiteManifest.provisionOobePatch).toBe("skipped");
     expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
@@ -664,6 +667,17 @@ describe("pixel-native-suite", () => {
       expect(createHash("sha256").update(readFileSync(path.join(launcherPatchDir, launcherManifest.patch))).digest("hex"))
         .toBe(launcherManifest.patchSha256);
     }
+
+    const keyboardDir = path.join(repoRoot, "apps/app/aosp/heliboard/patches/first-boot");
+    const keyboard = JSON.parse(readFileSync(path.join(keyboardDir, "manifest.json"), "utf8")) as {
+      project: string; patch: string; patchSha256: string; files: { path: string }[];
+    };
+    expect(keyboard.project).toBe("frameworks/base");
+    expect(keyboard.files.map((file) => file.path)).toEqual([
+      "services/core/java/com/android/server/inputmethod/InputMethodManagerService.java",
+    ]);
+    expect(createHash("sha256").update(readFileSync(path.join(keyboardDir, keyboard.patch))).digest("hex"))
+      .toBe(keyboard.patchSha256);
 
     const nativeAppOpsDir = path.join(repoRoot, "apps/app/aosp/native-suite/patches/native-appops");
     const nativeAppOpsManifest = JSON.parse(readFileSync(path.join(nativeAppOpsDir, "manifest.json"), "utf8")) as {

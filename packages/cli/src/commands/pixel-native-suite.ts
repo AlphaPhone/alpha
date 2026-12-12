@@ -74,6 +74,7 @@ export interface PixelNativeSuiteStageResult {
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
   readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
   readonly launcherHiddenHandlePatch: "applied" | "already-applied" | "skipped";
+  readonly firstKeyboardPatch: "applied" | "already-applied" | "skipped";
   readonly nativeAppOpsPatch: "applied" | "already-applied" | "skipped";
   readonly provisionOobePatch: "applied" | "already-applied" | "skipped";
   readonly provisionPrivappPatch: "applied" | "already-applied" | "skipped";
@@ -96,6 +97,7 @@ const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/man
 const LAUNCHER_NO_BOUNCE_MANIFEST = "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json";
 const LAUNCHER_HOTSEAT_MANIFEST = "apps/app/aosp/launcher3/patches/partner-hotseat-columns/manifest.json";
 const LAUNCHER_HIDDEN_HANDLE_MANIFEST = "apps/app/aosp/branding/hidden-navigation-handle/manifest.json";
+const FIRST_KEYBOARD_MANIFEST = "apps/app/aosp/heliboard/patches/first-boot/manifest.json";
 const NATIVE_APPOPS_MANIFEST = "apps/app/aosp/native-suite/patches/native-appops/manifest.json";
 const PROVISION_OOBE_MANIFEST = "apps/app/aosp/native-suite/patches/provision-oobe/manifest.json";
 const PROVISION_PRIVAPP_MANIFEST = "apps/app/aosp/native-suite/patches/provision-privapp/manifest.json";
@@ -1136,6 +1138,7 @@ export function applyNativeSuitePatches(repoRoot: string, aospRoot: string | und
     launcherNoBouncePatch: patch(LAUNCHER_NO_BOUNCE_MANIFEST),
     launcherHotseatPatch: patch(LAUNCHER_HOTSEAT_MANIFEST),
     launcherHiddenHandlePatch: patch(LAUNCHER_HIDDEN_HANDLE_MANIFEST),
+    firstKeyboardPatch: patch(FIRST_KEYBOARD_MANIFEST),
     nativeAppOpsPatch: patch(NATIVE_APPOPS_MANIFEST),
     provisionOobePatch: patch(PROVISION_OOBE_MANIFEST),
     provisionPrivappPatch: patch(PROVISION_PRIVAPP_MANIFEST),
@@ -1183,7 +1186,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
-  const { screenshotActionPatch, launcherNoBouncePatch, launcherHotseatPatch, launcherHiddenHandlePatch, nativeAppOpsPatch, provisionOobePatch, provisionPrivappPatch } = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
+  const { screenshotActionPatch, launcherNoBouncePatch, launcherHotseatPatch, launcherHiddenHandlePatch, firstKeyboardPatch, nativeAppOpsPatch, provisionOobePatch, provisionPrivappPatch } = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
@@ -1257,6 +1260,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     launcherNoBouncePatch,
     launcherHotseatPatch,
     launcherHiddenHandlePatch,
+    firstKeyboardPatch,
     nativeAppOpsPatch,
     provisionOobePatch,
     provisionPrivappPatch,
@@ -1297,6 +1301,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     launcherNoBouncePatch,
     launcherHotseatPatch,
     launcherHiddenHandlePatch,
+    firstKeyboardPatch,
     nativeAppOpsPatch,
     provisionOobePatch,
     provisionPrivappPatch,

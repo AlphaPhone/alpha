@@ -1,0 +1,25 @@
+diff --git a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+--- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
++++ b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+@@ -5737,4 +5737,21 @@
+     private void reenableImesLocked(
+             boolean reenableMinimumNonAuxSystemImesOnly, @NonNull InputMethodSettings settings) {
++        final int userId = settings.getUserId();
++        if (!reenableMinimumNonAuxSystemImesOnly && userId == UserHandle.USER_SYSTEM
++                && TextUtils.isEmpty(settings.getEnabledInputMethodsStr())
++                && TextUtils.isEmpty(settings.getSelectedInputMethod())
++                && Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                        Settings.Secure.USER_SETUP_COMPLETE, 0, userId) == 0
++                && Settings.Global.getInt(mContext.getContentResolver(),
++                        Settings.Global.DEVICE_PROVISIONED, 0) == 0) {
++            final InputMethodInfo keyboard =
++                    settings.getMethodMap().get("helium314.keyboard/.latin.LatinIME");
++            if (keyboard != null && keyboard.isSystem() && !keyboard.isAuxiliaryIme()
++                    && keyboard.getServiceInfo().enabled
++                    && keyboard.getServiceInfo().applicationInfo.enabled) {
++                setInputMethodEnabledLocked(keyboard.getId(), true, userId);
++                return;
++            }
++        }
+         final ArrayList<InputMethodInfo> defaultEnabledImes =
+                 InputMethodInfoUtils.getDefaultEnabledImes(mContext, settings.getMethodList(),
