@@ -72,6 +72,7 @@ export interface ScreenVisit {
 const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What controls are (?:visible|available))(?: right now)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
 const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the current|my current) (?:view|screen|app) and (?:list|name|show) (?:two|2) (?:controls|things I can interact with)(?: here)?[.!?]?$/iu
+const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
 
@@ -94,7 +95,7 @@ function requestedControl(seen: SeenScreen, words: string): SeenControl | undefi
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
-  readonly sectionsOnly: boolean
+  readonly focus: "screen" | "sections" | "agenda"
   readonly view: string
   readonly revision: number
   readonly place: DomScreenPlace
@@ -108,12 +109,13 @@ function hasScreenWords(description: ScreenDescription): boolean {
 /** A whole request to read the active view from the same observation the turn could send. */
 export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
   const request = words.trim()
-  const sectionsOnly = listSections.test(request) || nameViewAndPair.test(request)
-  if (!sectionsOnly && !explicitScreenRead.test(request)) return undefined
-  if (sectionsOnly && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
+  const focus = readAgenda.test(request) ? "agenda" : listSections.test(request) || nameViewAndPair.test(request) ? "sections" : "screen"
+  if (focus === "screen" && !explicitScreenRead.test(request)) return undefined
+  if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
   if (captured.place?.kind !== "dom") return undefined
-  return { kind: "describe", sectionsOnly, view: captured.description.view, revision: captured.description.revision, place: captured.place,
+  return { kind: "describe", focus, view: captured.description.view, revision: captured.description.revision, place: captured.place,
     subviews: screenSubviews(captured.place.root) }
 }
 
@@ -144,14 +146,18 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
   if (seen === undefined) return unavailable
   const description = describeScreen(seen, read.view, read.revision)
   if (!hasScreenWords(description)) return unavailable
-  const offered = read.sectionsOnly ? description.controls.filter(({ role }) => role === "tab") : description.controls
+  if (read.focus === "agenda") {
+    const [card, another] = seen.controls.filter(({ element, control }) => element.matches('[data-home-card="agenda"]') && description.controls.includes(control))
+    return card && !another ? card.control.label : "I can’t see an agenda card on Home."
+  }
+  const offered = read.focus === "sections" ? description.controls.filter(({ role }) => role === "tab") : description.controls
   const controls = offered.map(({ label, role, value, disabled }) => {
     const state = role === "toggle" && (value === "on" || value === "off") ? value
       : (role === "tab" || role === "option") && value === "selected" ? value : undefined
     const details = [role === "field" ? "field" : undefined, state, disabled ? "unavailable" : undefined].filter(Boolean)
     return details.length === 0 ? label : `${label} (${details.join(", ")})`
   })
-  if (read.sectionsOnly) return controls.length === 0 ? unavailable : `${description.text}. ${controls.join(" and ")}.`
+  if (read.focus === "sections") return controls.length === 0 ? unavailable : `${description.text}. ${controls.join(" and ")}.`
   return [description.layer === undefined || description.text.split("\n").includes(description.layer) ? "" : description.layer,
     description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
     description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
