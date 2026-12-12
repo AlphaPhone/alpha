@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -103,6 +104,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun SlackScreen(
+    mounts: SlackMounts,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>? = null,
     onRetry: () -> Unit,
@@ -225,6 +227,7 @@ internal fun SlackScreen(
         }
         else -> {
             SlackChannelsListScreen(
+                mounts = mounts,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
                 onSelectWorkspace = onSelectWorkspace,
@@ -260,7 +263,7 @@ internal fun SlackScreen(
                         onValueChange = onNewDmQueryChange,
                         label = { Text(SLACK_PERSON_LABEL) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().screenPlacement(mounts.controls, SlackPanel.DM, SLACK_PERSON_LABEL),
                     )
                     if (uiState.newDmUsers.isEmpty()) {
                         Text(
@@ -290,7 +293,7 @@ internal fun SlackScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onNewDmDialogChange(false) }) {
+                TextButton(onClick = { onNewDmDialogChange(false) }, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.DM, "Close")) {
                     Text("Close")
                 }
             },
@@ -500,6 +503,7 @@ private fun SlackOnboardingScreen(
 
 @Composable
 private fun SlackChannelsListScreen(
+    mounts: SlackMounts,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onSelectWorkspace: (String) -> Unit,
@@ -591,7 +595,7 @@ private fun SlackChannelsListScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(onClick = onNewDmClick) {
+                    IconButton(onClick = onNewDmClick, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, SLACK_NEW_DM_LABEL)) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = SLACK_NEW_DM_LABEL,
@@ -599,7 +603,7 @@ private fun SlackChannelsListScreen(
                         )
                     }
                     Box {
-                        IconButton(onClick = { onMenuChange(true) }) {
+                        IconButton(onClick = { onMenuChange(true) }, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, SLACK_MENU_LABEL)) {
                             Icon(
                                 Icons.Rounded.MoreHoriz,
                                 contentDescription = SLACK_MENU_LABEL,
@@ -613,6 +617,7 @@ private fun SlackChannelsListScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text(SLACK_REFRESH_LABEL) },
+                                modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.MENU, SLACK_REFRESH_LABEL),
                                 onClick = {
                                     onMenuChange(false)
                                     onRefresh()
@@ -653,6 +658,7 @@ private fun SlackChannelsListScreen(
                             onRunSearch()
                         },
                         placeholder = SLACK_SEARCH_LABEL,
+                        onPlaced = mounts::placeSearch,
                     )
                 }
 
@@ -661,6 +667,7 @@ private fun SlackChannelsListScreen(
                     selected = uiState.section,
                     labelOf = { it.label },
                     onSelect = onSectionChange,
+                    itemModifier = { Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, it.label) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }

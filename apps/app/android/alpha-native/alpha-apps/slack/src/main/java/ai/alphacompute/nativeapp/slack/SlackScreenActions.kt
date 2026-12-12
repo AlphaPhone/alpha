@@ -1,7 +1,14 @@
 package ai.alphacompute.nativeapp.slack
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 internal const val SLACK_SEARCH_LABEL = "Search Slack"
 internal const val SLACK_NEW_DM_LABEL = "New message"
@@ -12,17 +19,80 @@ internal const val SLACK_MENU_LABEL = "More Slack options"
 internal const val SLACK_PERSON_LABEL = "Find a person"
 internal const val SLACK_REFRESH_LABEL = "Refresh"
 
+internal enum class SlackPanel { CHANNELS, MENU, DM }
+
+internal class SlackMounts(private val changed: () -> Unit) {
+    val controls = ScreenPlacements(SlackPanel.CHANNELS, changed)
+    val frames = SlackScreenFrameCache()
+
+    fun placeSearch(pill: MountedSearchPill, visible: Boolean) {
+        frames.placeSearch(pill, visible)
+        changed()
+    }
+
+    fun frame(state: SlackUiState?): SlackScreenFrame? {
+        val panel = when {
+            state?.newDmDialogOpen == true -> SlackPanel.DM
+            state?.menuOpen == true -> SlackPanel.MENU
+            else -> SlackPanel.CHANNELS
+        }
+        return frames.frame(state, controls.visible(panel))
+    }
+}
+
 class SlackScreenFrame internal constructor(
     internal val state: SlackUiState,
+    internal val visible: Set<String>,
+    internal val foreground: Any,
+    internal val search: MountedSearchPill?,
 )
 
 internal class SlackScreenFrameCache {
-    private var presented: SlackScreenFrame? = null
+    private val presented = MutableStateFlow<SlackScreenFrame?>(null)
+    private val search = SearchPillFrames(SlackUiState::searchQuery)
+    private var mount: MountedSearchPill? = null
+    private var foreground: Any? = null
 
-    fun frame(state: SlackUiState?): SlackScreenFrame? =
-        state?.let { visible ->
-            presented?.takeIf { it.state === visible } ?: SlackScreenFrame(visible)
-        }.also { presented = it }
+    fun foregroundChanged(active: Boolean) {
+        if (active == (foreground != null)) return
+        foreground = if (active) Any() else null
+        search.foregroundChanged(active)
+        presented.value = null
+    }
+
+    fun placeSearch(pill: MountedSearchPill, visible: Boolean) {
+        search.placed(pill, visible)
+        if (visible) mount = pill else if (mount === pill) mount = null
+    }
+
+    fun frame(state: SlackUiState?, controls: Set<String>): SlackScreenFrame? {
+        val visit = foreground
+        val channels = state != null && state.activeChannelId == null && !state.menuOpen && !state.newDmDialogOpen
+        val pill = search.capture(state.takeIf { channels && controls.isNotEmpty() })
+        val visible = if (pill == null) controls else buildSet {
+            addAll(controls)
+            add(SLACK_SEARCH_LABEL)
+            if (pill.clearVisible) add(CLEAR_SEARCH_LABEL)
+        }
+        val mounted = if (pill == null) null else mount
+        val next = if (state == null || visit == null || !state.canOfferScreen()) null else {
+            presented.value?.takeIf {
+                it.state === state && it.visible == visible && it.search === mounted
+            } ?: SlackScreenFrame(state, visible, visit, mounted)
+        }
+        presented.value = next
+        return next
+    }
+
+    suspend fun confirm(store: SlackStore, origin: SlackScreenFrame, expected: SlackUiState, label: String?): Boolean? {
+        fun confirmed(state: SlackUiState, drawn: SlackScreenFrame?): Boolean? {
+            if (state !== expected || foreground !== origin.foreground) return false
+            if (label == SLACK_SEARCH_LABEL && mount !== origin.search) return false
+            return true.takeIf { drawn != null && drawn.state === expected && (label == null || label in drawn.visible) }
+        }
+        val settled = combine(store.uiState, presented, ::confirmed).first { it != null }
+        return true.takeIf { settled == true && confirmed(store.uiState.value, presented.value) == true }
+    }
 }
 
 internal fun SlackUiState.canOfferScreen(): Boolean {
@@ -37,25 +107,38 @@ internal fun SlackUiState.canOfferScreen(): Boolean {
 
 internal fun SlackStore.slackScreenSurface(
     frame: SlackScreenFrame,
-    confirm: suspend ((SlackUiState) -> Boolean) -> Boolean?,
+    frames: SlackScreenFrameCache,
 ): ScreenSurface? {
     val state = frame.state
     val account = state.activeAccount?.accountId ?: return null
     if (!state.canOfferScreen()) return null
 
-    suspend fun drawn(matches: (SlackUiState) -> Boolean) = confirm {
-        it.activeAccount?.accountId == account && it.canOfferScreen() && matches(it)
+    suspend fun drawn(
+        label: String? = null,
+        visit: Any = state.panelVisit,
+        matches: (SlackUiState) -> Boolean,
+    ): Boolean? {
+        val expected = uiState.value
+        if (expected.panelVisit !== visit || expected.activeAccount?.accountId != account ||
+            !expected.canOfferScreen() || !matches(expected)
+        ) return null
+        return frames.confirm(this, frame, expected, label)
+    }
+
+    fun mounted(layer: String, controls: List<ScreenControl>): ScreenSurface? {
+        val visible = controls.filter { it.label in frame.visible }
+        return if (visible.isEmpty()) null else ScreenSurface("slack", layer, visible)
     }
 
     if (state.newDmDialogOpen) {
-        return ScreenSurface("slack", "slack-new-dm", listOf(
+        return mounted("slack-new-dm", listOf(
             ScreenControl.Field(SLACK_PERSON_LABEL) { value ->
                 searchPeopleForDm(value)
-                drawn { it.newDmDialogOpen && it.newDmQuery == value }
+                drawn(SLACK_PERSON_LABEL) { it.newDmDialogOpen && it.newDmQuery == value }
             },
             ScreenControl.Button("Close") {
                 setNewDmDialogOpen(false)
-                drawn { !it.newDmDialogOpen && it.activeChannelId == null }
+                drawn(SLACK_NEW_DM_LABEL, uiState.value.panelVisit) { !it.newDmDialogOpen && it.activeChannelId == null }
             },
         ))
     }
@@ -69,8 +152,9 @@ internal fun SlackStore.slackScreenSurface(
                         closeThread()
                         drawn { it.activeChannelId == conversation.id && it.activeThreadTs == null && it.historyLoaded }
                     } else {
-                        closeConversation()
-                        drawn { it.activeChannelId == null && it.section == state.section && it.searchQuery == state.searchQuery }
+                        val visit = Any()
+                        closeConversation(visit)
+                        drawn(SLACK_MENU_LABEL, visit) { it.activeChannelId == null && it.section == state.section && it.searchQuery == state.searchQuery }
                     }
                 })
             }
@@ -82,37 +166,38 @@ internal fun SlackStore.slackScreenSurface(
         return ScreenSurface("slack", if (thread != null) "slack-thread" else "slack-conversation", controls)
     }
     if (state.menuOpen) {
-        return ScreenSurface("slack", "slack-menu", listOf(ScreenControl.Button(SLACK_REFRESH_LABEL) {
+        return mounted("slack-menu", listOf(ScreenControl.Button(SLACK_REFRESH_LABEL) {
             setMenuOpen(false)
+            val visit = uiState.value.panelVisit
             refreshAll()
-            drawn { !it.menuOpen && !it.loadingAccounts && it.activeChannelId == null && it.errorBanner == null }
+            drawn(SLACK_MENU_LABEL, visit) { !it.menuOpen && !it.loadingAccounts && it.activeChannelId == null && it.errorBanner == null }
         }))
     }
-    return ScreenSurface("slack", "slack-channels", buildList {
-        add(ScreenControl.Field(SLACK_SEARCH_LABEL) { value ->
-            updateSearchQuery(value)
-            runSearch()
-            drawn { it.activeChannelId == null && it.searchQuery == value }
-        })
-        if (state.searchQuery.isNotEmpty()) {
-            add(ScreenControl.Button("Clear search") {
-                updateSearchQuery("")
-                runSearch()
-                drawn { it.activeChannelId == null && it.searchQuery.isEmpty() && !it.loadingConversations }
-            })
+    suspend fun search(value: String): Boolean? {
+        updateSearchQuery(value)
+        val visit = uiState.value.panelVisit
+        runSearch()
+        return drawn(SLACK_SEARCH_LABEL, visit) {
+            it.activeChannelId == null && !it.newDmDialogOpen && !it.menuOpen && it.searchQuery == value &&
+                (value.isNotEmpty() || !it.loadingConversations)
         }
+    }
+    return mounted("slack-channels", buildList {
+        add(ScreenControl.Field(SLACK_SEARCH_LABEL) { search(it) })
+        if (state.searchQuery.isNotEmpty()) add(ScreenControl.Button(CLEAR_SEARCH_LABEL) { search("") })
         add(ScreenControl.Button(SLACK_NEW_DM_LABEL) {
             setNewDmDialogOpen(true)
-            drawn { it.newDmDialogOpen }
+            drawn(SLACK_PERSON_LABEL, uiState.value.panelVisit) { it.newDmDialogOpen }
         })
         add(ScreenControl.Button(SLACK_MENU_LABEL) {
             setMenuOpen(true)
-            drawn { it.menuOpen && it.activeChannelId == null }
+            drawn(SLACK_REFRESH_LABEL, uiState.value.panelVisit) { it.menuOpen && it.activeChannelId == null }
         })
         for (section in SlackSection.entries.filterNot { it == state.section }) {
             add(ScreenControl.Button(section.label) {
-                setSection(section)
-                drawn { it.activeChannelId == null && it.section == section && !it.loadingConversations }
+                val visit = Any()
+                setSection(section, visit)
+                drawn(section.label, visit) { it.activeChannelId == null && it.section == section && !it.loadingConversations }
             })
         }
     })

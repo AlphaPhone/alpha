@@ -61,6 +61,7 @@ data class SlackUiState(
     val loadingMessages: Boolean = false,
     val historyLoaded: Boolean = false,
     val repliesLoaded: Boolean = false,
+    val panelVisit: Any = Any(),
     val menuOpen: Boolean = false,
     val composerText: String = "",
     val messageActionTarget: SlackMessage? = null,
@@ -374,7 +375,7 @@ class SlackStore(
         _uiState.update {
             it.copy(
                 activeAccountId = accountId,
-                directory = emptyMap(),
+                panelVisit = Any(),
                 newDmDialogOpen = false,
                 newDmQuery = "",
                 newDmUsers = emptyList(),
@@ -404,11 +405,11 @@ class SlackStore(
     }
 
     fun setMenuOpen(open: Boolean) {
-        _uiState.update { it.copy(menuOpen = open) }
+        _uiState.update { it.copy(panelVisit = Any(), menuOpen = open) }
     }
 
     fun setWorkspaceSwitcherOpen(open: Boolean) {
-        _uiState.update { it.copy(workspaceSwitcherOpen = open) }
+        _uiState.update { it.copy(panelVisit = Any(), workspaceSwitcherOpen = open) }
     }
 
     fun toggleChannelsCollapsed() {
@@ -419,14 +420,15 @@ class SlackStore(
         _uiState.update { it.copy(directMessagesCollapsed = !it.directMessagesCollapsed) }
     }
 
-    suspend fun setSection(section: SlackSection) {
-        _uiState.update { it.copy(section = section, searchMatches = emptyList()) }
+    suspend fun setSection(section: SlackSection, visit: Any = Any()) {
+        _uiState.update { it.copy(panelVisit = visit, section = section, searchMatches = emptyList()) }
         refreshConversations()
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
             state.copy(
+                panelVisit = if (query == state.searchQuery) state.panelVisit else Any(),
                 searchQuery = query,
                 searchMatches = if (query == state.searchQuery) state.searchMatches else emptyList(),
             )
@@ -507,6 +509,7 @@ class SlackStore(
             )
         _uiState.update {
             it.copy(
+                panelVisit = Any(),
                 activeChannelId = channelId,
                 openedFromConversation = existing.copy(),
                 activeThreadTs = null,
@@ -528,9 +531,10 @@ class SlackStore(
         loadChannelMessages(accountId, channelId, markRead = true)
     }
 
-    suspend fun closeConversation() {
+    suspend fun closeConversation(visit: Any = Any()) {
         _uiState.update {
             it.copy(
+                panelVisit = visit,
                 activeChannelId = null,
                 openedFromConversation = null,
                 activeThreadTs = null,
@@ -555,6 +559,7 @@ class SlackStore(
         val channelId = _uiState.value.activeChannelId ?: return
         _uiState.update {
             it.copy(
+                panelVisit = Any(),
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
                 repliesLoaded = false,
@@ -913,6 +918,7 @@ class SlackStore(
     fun setNewDmDialogOpen(open: Boolean) {
         _uiState.update {
             it.copy(
+                panelVisit = Any(),
                 newDmDialogOpen = open,
                 newDmQuery = if (open) it.newDmQuery else "",
                 newDmUsers = if (open) it.newDmUsers else emptyList(),
@@ -922,10 +928,11 @@ class SlackStore(
 
     suspend fun searchPeopleForDm(query: String) {
         _uiState.update { it.copy(newDmQuery = query, newDmUsers = emptyList()) }
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return
         when (val res = api.findUsers(accountId, query)) {
             is SlackApiResult.Ok -> _uiState.update {
-                if (it.newDmDialogOpen && it.newDmQuery == query && it.activeAccount?.accountId == accountId) {
+                if (it.panelVisit === state.panelVisit && it.newDmDialogOpen && it.newDmQuery == query && it.activeAccount?.accountId == accountId) {
                     it.copy(newDmUsers = res.value)
                 } else it
             }
@@ -1004,7 +1011,7 @@ class SlackStore(
     }
 
     fun setSignOutConfirmOpen(open: Boolean) {
-        _uiState.update { it.copy(signOutConfirmOpen = open) }
+        _uiState.update { it.copy(panelVisit = Any(), signOutConfirmOpen = open) }
     }
 
     suspend fun signOutActiveWorkspace(): Boolean {

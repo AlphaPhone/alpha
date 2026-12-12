@@ -8,8 +8,13 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,28 +259,65 @@ class SlackAppTest {
         store.refreshAll()
 
         val frameCache = SlackScreenFrameCache()
-        val actions = ScreenActions<Any, SlackScreenFrame> { frame ->
-            store.slackScreenSurface(frame) { matches -> matches(store.uiState.value) }
+        frameCache.foregroundChanged(true)
+        var clipped = emptySet<String>()
+        var laidOutQuery: String? = null
+        var clearDrawn = true
+        var autoDraw = true
+        val pill = MountedSearchPill {
+            val query = laidOutQuery ?: store.uiState.value.searchQuery
+            SearchPillDrawing(query, clearVisible = query.isNotEmpty() && clearDrawn, emptyHintVisible = query.isEmpty())
+        }
+        frameCache.placeSearch(pill, true)
+        fun frame(): SlackScreenFrame? {
+            val state = store.uiState.value
+            val controls = when {
+                state.newDmDialogOpen -> setOf(SLACK_PERSON_LABEL, "Close")
+                state.menuOpen -> setOf(SLACK_REFRESH_LABEL)
+                state.activeChannelId != null -> emptySet()
+                else -> SlackSection.entries.map { it.label }.toSet() + setOf(SLACK_NEW_DM_LABEL, SLACK_MENU_LABEL)
+            }
+            return frameCache.frame(state, controls - clipped)
+        }
+        backgroundScope.launch { store.uiState.collect { if (autoDraw) frame() } }
+        val actions = ScreenActions<Any, SlackScreenFrame> { drawn ->
+            store.slackScreenSurface(drawn, frameCache)
         }
         val assistant = Any()
-        fun offer() = actions.offer(assistant, frameCache.frame(store.uiState.value))
+        fun offer() = actions.offer(assistant, frame())
         suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
             val id = requireNotNull(offer()).targets.single { it.label == label }.id
-            return actions.perform(assistant, frameCache.frame(store.uiState.value), id, input)
+            return actions.perform(assistant, frame(), id, input)
         }
         assertNull(offer())
         probe.draftOpen = false
         store.refreshAll()
-        val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
+        val direct = requireNotNull(offer()).targets.single { it.label == "Direct" }
+        clipped = setOf("Direct")
+        assertEquals(false, actions.perform(assistant, frame(), direct.id, ScreenInput.Press))
+        assertEquals(SlackSection.ALL, store.uiState.value.section)
+        frameCache.placeSearch(pill, false)
+        assertTrue(requireNotNull(offer()).targets.none { it.label == SLACK_SEARCH_LABEL || it.label == "Direct" })
+        frameCache.placeSearch(pill, true)
+        val listFrame = requireNotNull(frame())
         val listOffer = requireNotNull(actions.offer(assistant, listFrame))
         assertEquals("slack-channels", listOffer.layer)
         val searchId = listOffer.targets.single { it.label == SLACK_SEARCH_LABEL }.id
-        assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("design")) == true)
+        assertTrue(actions.perform(assistant, frame(), searchId, ScreenInput.Fill("design")) == true)
         assertEquals("design", store.uiState.value.searchQuery)
-        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("stale")))
+        assertEquals(false, actions.perform(assistant, frame(), searchId, ScreenInput.Fill("stale")))
+        assertEquals("design", store.uiState.value.searchMatches.single().channelName)
+        laidOutQuery = "old text"
+        assertTrue(requireNotNull(offer()).targets.none { it.label == SLACK_SEARCH_LABEL || it.label == "Clear search" })
+        laidOutQuery = null
+        val clear = requireNotNull(offer()).targets.single { it.label == "Clear search" }
+        clearDrawn = false
+        assertEquals(false, actions.perform(assistant, frame(), clear.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Clear search" })
+        clearDrawn = true
         val beforeRail = requireNotNull(offer()).targets.single { it.label == SLACK_SEARCH_LABEL }
         store.setWorkspaceSwitcherOpen(true)
-        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), beforeRail.id, ScreenInput.Fill("stale")))
+        assertEquals(false, actions.perform(assistant, frame(), beforeRail.id, ScreenInput.Fill("stale")))
         assertEquals("design", store.uiState.value.searchQuery)
         assertEquals(true, act("Clear search"))
         store.setWorkspaceSwitcherOpen(false)
@@ -287,6 +329,17 @@ class SlackAppTest {
         assertEquals(true, act("New message"))
         assertEquals(true, act("Find a person", ScreenInput.Fill("ana")))
         assertEquals("ana", store.uiState.value.newDmQuery)
+        autoDraw = false
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            act("Find a person", ScreenInput.Fill("bob"))
+        }
+        assertFalse(pending.isCompleted)
+        store.setNewDmDialogOpen(false)
+        store.setNewDmDialogOpen(true)
+        store.searchPeopleForDm("bob")
+        frame()
+        assertNull(pending.await())
+        autoDraw = true
         assertEquals(true, act("Close"))
         assertTrue(store.uiState.value.newDmQuery.isEmpty())
 
@@ -321,7 +374,7 @@ class SlackAppTest {
         assertNull(offer())
         assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
         store.dismissDeleteMessage()
-        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), draft.id, ScreenInput.Fill("stale")))
+        assertEquals(false, actions.perform(assistant, frame(), draft.id, ScreenInput.Fill("stale")))
         assertEquals("Unsent", store.uiState.value.composerText)
         store.beginEditMessage(own)
         assertNull(offer())
@@ -330,7 +383,7 @@ class SlackAppTest {
         store.cancelEditMessage()
         val back = requireNotNull(offer()).targets.single { it.label == "Back to channels" }
         store.openThread("1700000002.000100")
-        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), back.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
         assertEquals("slack-thread", offer()?.layer)
         assertEquals(true, act("Message", ScreenInput.Fill("Thread draft")))
         assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
@@ -351,7 +404,7 @@ class SlackAppTest {
         assertTrue(store.signOutActiveWorkspace())
         assertTrue(withheldWhileSigningOut)
         assertNull(offer())
-        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), beforeSignOut.id, ScreenInput.Fill("stale")))
+        assertEquals(false, actions.perform(assistant, frame(), beforeSignOut.id, ScreenInput.Fill("stale")))
     }
 
     @Test

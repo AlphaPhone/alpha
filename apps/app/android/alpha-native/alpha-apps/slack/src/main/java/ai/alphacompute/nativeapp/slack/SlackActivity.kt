@@ -30,8 +30,6 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,8 +39,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SlackStore
     private lateinit var avatarLoader: SlackAvatarLoader<ImageBitmap>
-    private val frameCache = SlackScreenFrameCache()
-    private val renderedState = MutableStateFlow<SlackUiState?>(null)
+    private val mounts = SlackMounts { currentScreen() }
+    private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
@@ -149,6 +147,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
 
                 SlackScreen(
+                    mounts = mounts,
                     uiState = uiState,
                     avatarLoader = avatarLoader,
                     onRetry = { lifecycleScope.launch { store.refreshAll() } },
@@ -192,7 +191,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 )
 
                 SideEffect {
-                    renderedState.value = uiState
+                    renderedState = uiState
                     currentScreen()
                 }
             }
@@ -226,7 +225,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
-        renderedState.value = null
+        mounts.frames.foregroundChanged(false)
         screenRendered(null)
         contextPublisher.clear()
         super.onPause()
@@ -243,14 +242,16 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SlackScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState.value }).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.frames.foregroundChanged(topResumed)
+        currentScreen()
     }
 
-    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state) { matches ->
-        val drawn = renderedState.first { it == null || !it.canOfferScreen() || (it === store.uiState.value && matches(it)) }
-        true.takeIf { drawn != null && drawn === store.uiState.value && matches(drawn) }
+    override fun currentScreen(): SlackScreenFrame? {
+        return mounts.frame(renderedState?.takeIf { isActivityResumed && it === store.uiState.value }).also(::screenRendered)
     }
+
+    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state, mounts.frames)
 
     private fun launchFilePicker() {
         try {
