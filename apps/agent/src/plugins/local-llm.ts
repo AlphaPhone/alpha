@@ -477,6 +477,7 @@ const MAX_LOCAL_TOOL_DESC_CHARS = 80;
 /** Maximum serialized tool-schema characters sent over the local UDS GGUF socket. */
 export const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
+const LOCAL_PLANNER_CUE = "Start every complete reply with [answer], even one word or after tool results. The tag is hidden. Write no prose beside tool calls. Use [promise] only in the first call's cue field for brief future intent. Leave it empty if already acknowledged or asked for silence. Claim success only from this turn's tool results.";
 const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
 const HOST_CONTACT_KINDS = "\n\nCurrent contact reference kinds: ";
@@ -494,12 +495,24 @@ const LOCAL_CONTROL_OPERATION = "Use current expectedPackage and snapshotId. ui_
 
 /** Compacts an oversized prompt for local CPU GGUF prefill while keeping the persona header and latest turn/format tail. */
 export function compactLocalPromptText(text: string, maxChars = MAX_LOCAL_PROMPT_CHARS): string {
+  if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
   const joinerLen = COMPACT_JOINER.length;
-  if (maxChars <= joinerLen + 2) return text.slice(-Math.max(0, maxChars));
+  if (maxChars <= joinerLen + 2) return text.slice(-maxChars);
   const headChars = Math.min(LOCAL_PROMPT_HEAD_CHARS, Math.floor((maxChars - joinerLen) * 0.25));
   const tailChars = maxChars - headChars - joinerLen;
   return `${text.slice(0, headChars)}${COMPACT_JOINER}${text.slice(-tailChars)}`;
+}
+
+/** Preserve the planner's answer and first-call cue protocol when its closing paragraph would be split. */
+function compactLocalSystem(text: string, budget: number): string {
+  if (text.length <= budget) return text;
+  const split = text.lastIndexOf("\n\n");
+  const rule = split < 0 ? text : text.slice(split + 2);
+  if (budget < LOCAL_PLANNER_CUE.length || !rule.startsWith("Begin all text with one tag the person never sees: [promise]")
+    || !rule.includes("or [answer] for your complete reply")) return compactLocalPromptText(text, budget);
+  const persona = split < 0 ? "" : compactLocalPromptText(text.slice(0, split), budget - LOCAL_PLANNER_CUE.length - 2);
+  return persona === "" ? LOCAL_PLANNER_CUE : `${persona}\n\n${LOCAL_PLANNER_CUE}`;
 }
 
 /** Compacts local UDS chat messages to stay within {@code maxTotalChars}, preserving system persona and latest turn tail. */
@@ -523,7 +536,7 @@ export function compactLocalUdsMessages(
     ? {
         ...messages[0],
         content: typeof messages[0].content === "string"
-          ? compactLocalPromptText(messages[0].content, systemBudget)
+          ? compactLocalSystem(messages[0].content, systemBudget)
           : messages[0].content,
       }
     : undefined;

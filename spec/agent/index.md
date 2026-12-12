@@ -1888,20 +1888,29 @@ pure def packedFor(e: Environment): bool = e != Local
 
 ### In local mode the phone fetches the chosen on-device model over an unmetered network
 
-The phone keeps the chosen model's file itself, so local mode works only once
-that file is on the device. While local mode is chosen and the file is not
-there, the phone starts fetching it, resuming any part already fetched,
-whenever the agent starts, the owner chooses local mode or another model, or
-a local reply cannot open the model, and the network is not metered. On a metered network,
-or without room for the file beside what other fetches still have to write, it waits for
-the owner to start the download in Account. Once the owner cancels the model's download or
-deletes it, the phone leaves that model to the owner until they download it again or choose
-another. Cloud and the owner's own key never fetch it.
+The phone keeps the chosen model's file. In local mode, it checks the
+selection on startup, after a change of mode or model, and when a reply
+cannot open the file. It can resume a missing model automatically on an
+unmetered network. Android checks both the catalog's minimum device
+memory and the storage still needed, counting space reserved for other
+downloads and crediting the part already saved. The owner can approve
+cellular data. That approval never overrides a memory or storage limit.
+
+Cancelling or deleting a model stops automatic downloads for that model
+across process restarts. A refused download leaves the stop in place.
+An explicit download that passes the checks restores automatic recovery.
+A second writer cannot start while a cancelled transfer is still stopping.
+A model that needs more memory stays available for removal. The phone
+does not activate it or open a new inference session with it.
 
 ```quint
 type Network = Unmetered | Metered
-pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, ownerStopped: bool): bool =
-  localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room and fitsRam and not(ownerStopped)
+
+pure def lawLocalFetchHonorsDeviceAndOwner(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =
+  (ownerStopped or not(fitsRam) or not(room) or network == Metered)
+    implies not(fetchesLocalModel(localMode, onDevice, network, room, fitsRam, ownerStopped))
 ```
 
 ### In local mode a text turn is answered on the phone or not at all

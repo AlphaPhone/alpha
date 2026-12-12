@@ -75,6 +75,10 @@ public final class AlphaLocalLlmCatalog {
             return "text/" + fileName;
         }
 
+        public boolean fitsRam(long totalRamMb) {
+            return totalRamMb >= minRamMb;
+        }
+
         /** Minimum free storage (MiB) required to stage and verify this model cleanly. */
         public long requiredDiskMb() {
             long modelMb = (sizeBytes + (1024L * 1024L) - 1L) / (1024L * 1024L);
@@ -273,7 +277,7 @@ public final class AlphaLocalLlmCatalog {
 
     /** Evaluates hardware fit using both static total RAM and live available RAM (MiB, or -1 when unknown). */
     public static DeviceFit deviceFit(ModelEntry entry, long totalRamMb, long availableRamMb, long freeDiskMb) {
-        boolean fitsRam = totalRamMb >= entry.minRamMb();
+        boolean fitsRam = entry.fitsRam(totalRamMb);
         long requiredDiskMb = entry.requiredDiskMb();
         boolean fitsDisk = freeDiskMb >= requiredDiskMb;
         String tier = ramTier(totalRamMb);
