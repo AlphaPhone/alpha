@@ -112,6 +112,14 @@ public final class SignalProtoWire {
     public static final int TYPING_ACTION_STARTED = 0;
     public static final int TYPING_ACTION_STOPPED = 1;
 
+    /** Signal SyncMessage.Request types from SignalService.proto. */
+    public static final int SYNC_REQUEST_UNKNOWN = 0;
+    public static final int SYNC_REQUEST_CONTACTS = 1;
+    public static final int SYNC_REQUEST_GROUPS = 2;
+    public static final int SYNC_REQUEST_BLOCKED = 3;
+    public static final int SYNC_REQUEST_CONFIGURATION = 4;
+    public static final int SYNC_REQUEST_KEYS = 5;
+
     /** Parsed Signal {@code DataMessage.Quote} protobuf. */
     public record Quote(long id, String authorAci, String text) {}
 
@@ -153,6 +161,15 @@ public final class SignalProtoWire {
     /** Parsed Signal {@code SyncMessage.Read} receipt mirrored from another linked device. */
     public record SyncReadReceipt(String senderAci, long timestamp) {}
 
+    /** Parsed Signal {@code SyncMessage.Request} payload requesting sync data from the primary device. */
+    public record SyncRequest(int type) {}
+
+    /** Parsed Signal {@code SyncMessage.Contacts} metadata and encrypted attachment pointer. */
+    public record SyncContacts(AttachmentPointer blob, boolean complete) {}
+
+    /** Parsed Signal {@code ContactDetails} entry from a decrypted {@code SyncMessage.Contacts} stream. */
+    public record ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked) {}
+
     /** Parsed Signal {@code ReceiptMessage} (delivery / read / viewed). */
     public record ReceiptMessage(int type, List<Long> timestamps) {
         public ReceiptMessage {
@@ -175,14 +192,40 @@ public final class SignalProtoWire {
         TypingMessage typingMessage,
         EditMessage editMessage,
         boolean hasContactsSync,
-        boolean hasGroupsSync
+        boolean hasGroupsSync,
+        SyncRequest syncRequest,
+        SyncContacts syncContacts
     ) {
         public DecodedContent {
             syncReadReceipts = syncReadReceipts == null ? List.of() : List.copyOf(syncReadReceipts);
         }
 
+        public DecodedContent(
+            DataMessage dataMessage,
+            SyncSentMessage syncSentMessage,
+            List<SyncReadReceipt> syncReadReceipts,
+            ReceiptMessage receiptMessage,
+            TypingMessage typingMessage,
+            EditMessage editMessage,
+            boolean hasContactsSync,
+            boolean hasGroupsSync
+        ) {
+            this(
+                dataMessage,
+                syncSentMessage,
+                syncReadReceipts,
+                receiptMessage,
+                typingMessage,
+                editMessage,
+                hasContactsSync,
+                hasGroupsSync,
+                null,
+                null
+            );
+        }
+
         public DecodedContent(DataMessage dataMessage, SyncSentMessage syncSentMessage) {
-            this(dataMessage, syncSentMessage, List.of(), null, null, null, false, false);
+            this(dataMessage, syncSentMessage, List.of(), null, null, null, false, false, null, null);
         }
     }
 
@@ -567,9 +610,20 @@ public final class SignalProtoWire {
                     writeStringField(entry, 3, r.senderAci());
                 }
                 writeVarintField(entry, 2, r.timestamp());
-                writeBytesField(sync, 4, entry.toByteArray());
+                writeBytesField(sync, 5, entry.toByteArray());
             }
         }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeBytesField(out, 2, sync.toByteArray());
+        return out.toByteArray();
+    }
+
+    /** Encodes a Signal {@code Content} protobuf containing a {@code SyncMessage.Request} for primary device sync. */
+    public static byte[] encodeSyncRequestContent(int requestType) {
+        ByteArrayOutputStream req = new ByteArrayOutputStream();
+        writeVarintField(req, 1, requestType & 0xffff_ffffL);
+        ByteArrayOutputStream sync = new ByteArrayOutputStream();
+        writeBytesField(sync, 4, req.toByteArray());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeBytesField(out, 2, sync.toByteArray());
         return out.toByteArray();
@@ -630,6 +684,8 @@ public final class SignalProtoWire {
         EditMessage editMessage = null;
         boolean hasContactsSync = false;
         boolean hasGroupsSync = false;
+        SyncRequest syncRequest = null;
+        SyncContacts syncContacts = null;
 
         ProtoReader reader = new ProtoReader(contentBytes);
         while (reader.hasNext()) {
@@ -644,6 +700,8 @@ public final class SignalProtoWire {
                 if (!sync.reads.isEmpty()) syncReadReceipts.addAll(sync.reads);
                 hasContactsSync = hasContactsSync || sync.hasContacts;
                 hasGroupsSync = hasGroupsSync || sync.hasGroups;
+                if (sync.request != null) syncRequest = sync.request;
+                if (sync.contacts != null) syncContacts = sync.contacts;
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 receiptMessage = decodeReceiptMessage(reader.readBytes());
             } else if (field == 6 && wire == WIRE_LENGTH_DELIMITED) {
@@ -662,7 +720,9 @@ public final class SignalProtoWire {
             typingMessage,
             editMessage,
             hasContactsSync,
-            hasGroupsSync
+            hasGroupsSync,
+            syncRequest,
+            syncContacts
         );
     }
 
@@ -680,10 +740,10 @@ public final class SignalProtoWire {
             }
         }
         if (msg.flags() != 0) {
-            writeVarintField(out, 3, msg.flags() & 0xffff_ffffL);
+            writeVarintField(out, 4, msg.flags() & 0xffff_ffffL);
         }
         if (msg.expireTimer() > 0) {
-            writeVarintField(out, 4, msg.expireTimer());
+            writeVarintField(out, 5, msg.expireTimer());
         }
         if (msg.timestamp() > 0L) {
             writeVarintField(out, 7, msg.timestamp());
@@ -691,16 +751,16 @@ public final class SignalProtoWire {
         if (msg.quote() != null) {
             writeBytesField(out, 8, encodeQuote(msg.quote()));
         }
-        if (msg.reaction() != null) {
-            writeBytesField(out, 14, encodeReaction(msg.reaction()));
-        }
         if (msg.groupMasterKey() != null && msg.groupMasterKey().length > 0) {
             writeBytesField(out, 15, encodeGroupV2(msg.groupMasterKey(), msg.groupRevision()));
+        }
+        if (msg.reaction() != null) {
+            writeBytesField(out, 16, encodeReaction(msg.reaction()));
         }
         if (msg.delete() != null && msg.delete().targetSentTimestamp() > 0L) {
             ByteArrayOutputStream del = new ByteArrayOutputStream();
             writeVarintField(del, 1, msg.delete().targetSentTimestamp());
-            writeBytesField(out, 16, del.toByteArray());
+            writeBytesField(out, 17, del.toByteArray());
         }
         return out.toByteArray();
     }
@@ -869,19 +929,12 @@ public final class SignalProtoWire {
                         reader.skip(wire);
                     }
                 }
-                case 3 -> flags = (int) readVarintOrSkip(reader, wire);
-                case 4 -> expireTimer = (int) readVarintOrSkip(reader, wire);
+                case 4 -> flags = (int) readVarintOrSkip(reader, wire);
+                case 5 -> expireTimer = (int) readVarintOrSkip(reader, wire);
                 case 7 -> timestamp = readVarintOrSkip(reader, wire);
                 case 8 -> {
                     if (wire == WIRE_LENGTH_DELIMITED) {
                         quote = decodeQuote(reader.readBytes());
-                    } else {
-                        reader.skip(wire);
-                    }
-                }
-                case 14 -> {
-                    if (wire == WIRE_LENGTH_DELIMITED) {
-                        reaction = decodeReaction(reader.readBytes());
                     } else {
                         reader.skip(wire);
                     }
@@ -898,6 +951,13 @@ public final class SignalProtoWire {
                     }
                 }
                 case 16 -> {
+                    if (wire == WIRE_LENGTH_DELIMITED) {
+                        reaction = decodeReaction(reader.readBytes());
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
+                case 17 -> {
                     if (wire == WIRE_LENGTH_DELIMITED) {
                         delete = decodeDelete(reader.readBytes());
                     } else {
@@ -1002,6 +1062,8 @@ public final class SignalProtoWire {
         final List<SyncReadReceipt> reads = new ArrayList<>();
         boolean hasContacts;
         boolean hasGroups;
+        SyncRequest request;
+        SyncContacts contacts;
     }
 
     private static SyncPayload decodeSyncMessage(byte[] syncBytes) throws IOException {
@@ -1014,12 +1076,14 @@ public final class SignalProtoWire {
             if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
                 payload.sent = decodeSentRecord(reader.readBytes());
             } else if (field == 2 && wire == WIRE_LENGTH_DELIMITED) {
-                reader.readBytes();
+                payload.contacts = decodeSyncContacts(reader.readBytes());
                 payload.hasContacts = true;
             } else if (field == 3 && wire == WIRE_LENGTH_DELIMITED) {
                 reader.readBytes();
                 payload.hasGroups = true;
             } else if (field == 4 && wire == WIRE_LENGTH_DELIMITED) {
+                payload.request = decodeSyncRequest(reader.readBytes());
+            } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 SyncReadReceipt rr = decodeSyncReadReceipt(reader.readBytes());
                 if (rr != null) payload.reads.add(rr);
             } else {
@@ -1027,6 +1091,132 @@ public final class SignalProtoWire {
             }
         }
         return payload;
+    }
+
+    private static SyncRequest decodeSyncRequest(byte[] bytes) throws IOException {
+        int type = SYNC_REQUEST_UNKNOWN;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 1 && wire == WIRE_VARINT) {
+                type = (int) reader.readVarint();
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return new SyncRequest(type);
+    }
+
+    private static SyncContacts decodeSyncContacts(byte[] bytes) throws IOException {
+        AttachmentPointer blob = null;
+        boolean complete = false;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
+                blob = decodeAttachmentPointer(reader.readBytes());
+            } else if (field == 2 && wire == WIRE_VARINT) {
+                complete = reader.readVarint() != 0L;
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return new SyncContacts(blob, complete);
+    }
+
+    /**
+     * Decodes a bounded Signal {@code ContactDetails} chunked stream (varint length + protobuf + optional inline avatar bytes).
+     */
+    public static List<ContactDetails> decodeContactDetailsStream(byte[] streamBytes, int maxContacts) throws IOException {
+        if (streamBytes == null || streamBytes.length == 0 || maxContacts <= 0) {
+            return List.of();
+        }
+        List<ContactDetails> out = new ArrayList<>();
+        ProtoReader reader = new ProtoReader(streamBytes);
+        while (reader.hasNext() && out.size() < maxContacts) {
+            long entryLen = reader.readVarint();
+            if (entryLen <= 0L || entryLen > reader.remaining()) {
+                break;
+            }
+            byte[] entryBytes = reader.readExact((int) entryLen);
+            DecodedContactDetails parsed = decodeSingleContactDetails(entryBytes);
+            if (parsed.avatarLength > 0) {
+                if (parsed.avatarLength > reader.remaining()) {
+                    break;
+                }
+                reader.skipExact(parsed.avatarLength);
+            }
+            if ((parsed.details.aci() != null && !parsed.details.aci().isBlank())
+                || (parsed.details.number() != null && !parsed.details.number().isBlank())) {
+                out.add(parsed.details);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private record DecodedContactDetails(ContactDetails details, int avatarLength) {}
+
+    private static DecodedContactDetails decodeSingleContactDetails(byte[] bytes) throws IOException {
+        String number = null;
+        String name = null;
+        String aci = null;
+        byte[] aciBinary = null;
+        int expireTimer = 0;
+        boolean blocked = false;
+        int avatarLength = 0;
+
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            switch (field) {
+                case 1 -> number = readStringOrSkip(reader, wire);
+                case 2 -> name = readStringOrSkip(reader, wire);
+                case 3 -> {
+                    if (wire == WIRE_LENGTH_DELIMITED) {
+                        avatarLength = decodeContactAvatarLength(reader.readBytes());
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
+                case 7 -> blocked = readVarintOrSkip(reader, wire) != 0L;
+                case 8 -> expireTimer = Math.max(0, (int) readVarintOrSkip(reader, wire));
+                case 9 -> aci = readStringOrSkip(reader, wire);
+                case 13 -> aciBinary = readBytesOrSkip(reader, wire);
+                default -> reader.skip(wire);
+            }
+        }
+        if ((aci == null || aci.isBlank()) && aciBinary != null) {
+            String decodedAci = decodeServiceIdBinary(aciBinary, false);
+            if (decodedAci != null && !decodedAci.startsWith("PNI:")) {
+                aci = decodedAci;
+            }
+        }
+        return new DecodedContactDetails(new ContactDetails(aci, number, name, expireTimer, blocked), avatarLength);
+    }
+
+    private static int decodeContactAvatarLength(byte[] bytes) throws IOException {
+        int length = 0;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 2 && wire == WIRE_VARINT) {
+                long raw = reader.readVarint();
+                if (raw > 0L && raw <= Integer.MAX_VALUE) {
+                    length = (int) raw;
+                }
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return length;
     }
 
     private static SyncReadReceipt decodeSyncReadReceipt(byte[] bytes) throws IOException {
@@ -1243,6 +1433,26 @@ public final class SignalProtoWire {
 
         boolean hasNext() {
             return pos < buf.length;
+        }
+
+        int remaining() {
+            return buf.length - pos;
+        }
+
+        byte[] readExact(int len) throws IOException {
+            if (len < 0 || len > buf.length - pos) {
+                throw new IOException("Truncated protobuf slice");
+            }
+            byte[] slice = Arrays.copyOfRange(buf, pos, pos + len);
+            pos += len;
+            return slice;
+        }
+
+        void skipExact(int len) throws IOException {
+            if (len < 0 || len > buf.length - pos) {
+                throw new IOException("Truncated protobuf skip");
+            }
+            pos += len;
         }
 
         long readVarint() throws IOException {

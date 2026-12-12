@@ -1041,6 +1041,88 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /**
+     * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
+     * atomic encrypted-store write, preserving any existing message history and conversation flags.
+     */
+    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
+        if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
+        synchronized (lock) {
+            int applied = 0;
+            for (SignalProtoWire.ContactDetails contact : contacts) {
+                if (applied >= maxContacts) break;
+                if (contact == null) continue;
+                String cleanAci = contact.aci() == null ? null : contact.aci().trim();
+                if (cleanAci != null && cleanAci.isEmpty()) cleanAci = null;
+                String cleanNumber = contact.number() == null ? null : contact.number().trim();
+                if (cleanNumber != null && cleanNumber.isEmpty()) cleanNumber = null;
+                String cleanName = contact.name() == null ? null : contact.name().trim();
+                if (cleanName != null && cleanName.isEmpty()) cleanName = null;
+
+                String chatId = cleanAci != null ? cleanAci : cleanNumber;
+                if (chatId == null) continue;
+
+                ChatRecord prior = chats.get(chatId);
+                if (prior == null && cleanNumber != null && cleanAci != null) {
+                    ChatRecord byNumber = chats.get(cleanNumber);
+                    if (byNumber != null && !"group".equals(byNumber.type())) {
+                        prior = byNumber;
+                        chatId = byNumber.id();
+                    }
+                }
+                if (prior != null && "group".equals(prior.type())) {
+                    continue;
+                }
+
+                String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
+                String finalAci = cleanAci != null ? cleanAci : (prior != null ? prior.aci() : null);
+                String finalTitle;
+                if (cleanName != null) {
+                    finalTitle = cleanName;
+                } else if (prior != null && prior.title() != null && !prior.title().isBlank()
+                    && !prior.title().equals(prior.id())) {
+                    finalTitle = prior.title();
+                } else if (finalNumber != null) {
+                    finalTitle = finalNumber;
+                } else {
+                    finalTitle = chatId;
+                }
+                int finalExpire = contact.expireTimer() > 0
+                    ? contact.expireTimer()
+                    : (prior != null ? prior.disappearingSeconds() : 0);
+                boolean finalBlocked = contact.blocked() || (prior != null && prior.blocked());
+
+                ChatRecord next = new ChatRecord(
+                    chatId,
+                    "direct",
+                    finalTitle,
+                    finalNumber,
+                    finalAci,
+                    prior != null ? prior.lastMessage() : null,
+                    prior != null ? prior.lastMessageAt() : 0L,
+                    prior != null ? prior.unreadCount() : 0,
+                    prior != null && prior.pinned(),
+                    prior != null && prior.muted(),
+                    prior != null && prior.archived(),
+                    finalBlocked,
+                    Math.max(0, finalExpire),
+                    prior != null ? prior.safetyState() : "unverified",
+                    prior != null ? prior.memberIds() : List.of(),
+                    prior != null ? prior.adminIds() : List.of(),
+                    prior != null && prior.adminOnly(),
+                    prior != null ? prior.description() : null
+                );
+                chats.put(chatId, next);
+                applied += 1;
+            }
+            if (applied > 0) {
+                persistLocked();
+                appendEventLocked("contacts_synced", null, null, System.currentTimeMillis());
+            }
+            return applied;
+        }
+    }
+
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
     public MessageRecord applyReaction(String chatId, long targetTimestamp, String senderId, String emoji, boolean remove) {
         if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;
