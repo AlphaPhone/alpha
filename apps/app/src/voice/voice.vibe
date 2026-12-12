@@ -136,6 +136,8 @@ export interface VoiceMemory {
   readonly showSpoken: (session: number, turn: number, reply: string) => void
   readonly retireSaid: (session: number, turn: number) => void
   chat: SpokenChat | undefined
+  /** The first microphone opening owns the relay, including later unmute and automatic turns. */
+  relayOwner: { readonly session: number; readonly signIn: number } | undefined
   activeController: TurnController | undefined
   heardText: { readonly session: number; readonly turn: number; readonly text: string } | undefined
   lastReply: string
@@ -253,6 +255,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
       if (said?.session === session && said.turn === turn) memory.publishSaid(undefined)
     },
     chat: undefined,
+    relayOwner: undefined,
     activeController: undefined,
     heardText: undefined,
     lastReply: "",
@@ -703,15 +706,27 @@ function spokenTurnFailure(result: TurnResult | undefined): {
   return { kind, fix, waitMs, cutOff, ...(messageId === undefined || messageId === "" ? {} : { messageId }) }
 }
 
-/** Voice ending for spent funds, leaving the conversation showing its one fixed line for it, once, with Ask Alpha raised to show it. */
-effect function stopForFunds(session: number, turn: number, messageId?: string): Extract<Voice.Event, { type: "refusedForFunds" }>!!(Voice.Machine | Shell.Machine) {
+// spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
+/** Retire only this voice turn. Its refusal and funding action belong to the sign-in charged for the request. */
+effect function stopForFunds(session: number, turn: number, chargedTo: number | undefined, messageId?: string): Extract<Voice.Event, { type: "refusedForFunds" }>!!(Voice.Machine | Shell.Machine) {
+  const stopped = { type: "refusedForFunds", session, turn } as const
+  const voice = try Voice.Machine
+  const current = effect {
+    return chargedTo !== undefined && (try allowanceOwner()) === chargedTo && Voice.canRefusedForFunds(try voice.get(), session, turn)
+  }
+  if (chargedTo === undefined || !(try current)) return stopped
+  try allowanceSpent(chargedTo)
   const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
-  if (chat !== undefined && Voice.canRefusedForFunds(try (try Voice.Machine).get(), session, turn)) {
+  if (chat !== undefined && (try current)) {
     chat.change({ failure: { kind: "OutOfFunds", fix: "FundingFix", waitMs: -1, cutOff: "NotCutOff", ...(messageId === undefined ? {} : { messageId }) } })
     const shell = try Shell.Machine
     if (Shell.canRaise(try shell.get(), "Sheet")) try contained(shell.send({ type: "raise", detent: "Sheet" }), "showing the out-of-funds line")
   }
-  return { type: "refusedForFunds", session, turn }
+  return stopped
+}
+
+function relayOwner(memory: VoiceMemory, session: number): number | undefined {
+  return memory.relayOwner?.session === session ? memory.relayOwner.signIn : undefined
 }
 
 type VoiceOutput = Pick<VoicePost, "session" | "turn" | "queue"> & {
@@ -1396,10 +1411,9 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return try refusedAt("ReplyStale")
   }
   if (isCloudFundsRefusal(result)) {
-    try allowanceSpent(chargedTo)
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     memory.lastReply = ""
-    return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
+    return try stopForFunds(session, turn, chargedTo, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
   const { streamed } = transportState
   if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markUnifiedSynced(record.id, recentVoice.ids)
@@ -1622,6 +1636,7 @@ effect function tryUnifiedVoiceTurn(input: {
     },
   }
   memory.activeTurn = active
+  const chargedTo = relayOwner(memory, session)
   const runStream = effect {
     return effect {
       const result = try streamUnifiedTurn({
@@ -1697,7 +1712,7 @@ effect function tryUnifiedVoiceTurn(input: {
     if (refusedForFunds(outcome.failure.cause)) {
       fork.detached Fiber.interrupt(leaseFiber)
       memory.lastReply = ""
-      return { kind: "handled", completion: try stopForFunds(session, turn) }
+      return { kind: "handled", completion: try stopForFunds(session, turn, chargedTo) }
     }
     if (!audioStarted && !streamedLocally) {
       return { kind: "fallback", leaseFiber, transcript: transcriptText || spoken }
@@ -1903,7 +1918,15 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
     when { tag: "OpenSettings" }: run("openSettings", effect { try (try SystemSettings).open("AppPermissions", "") });
     when { tag: "Listen", let session, let network }: answer("mic", effect {
       const bridge = try VoiceBridge
-      const prepare = (try VoiceWords).memory.prepareInterim
+      const { memory } = try VoiceWords
+      if (memory.relayOwner?.session !== session) {
+        const signIn = try allowanceOwner()
+        const live = try (try Voice.Machine).get()
+        if (!Voice.canMicOpened(live, session, false)) return { type: "micFailed", session } as Voice.Event
+        memory.relayOwner = { session, signIn }
+      }
+      const chargedTo = relayOwner(memory, session)
+      const prepare = memory.prepareInterim
       const preview = prepare === undefined ? undefined : try prepare(session)
       return effect {
         const duplex = try bridge.openMic(session, network, preview)
@@ -1913,7 +1936,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         if (interruptedByCall(failure.cause)) {
           return { type: "callInterrupted", session, foreground: try (try Device).showing() } as Voice.Event
         }
-        if (refusedForFunds(failure.cause)) return try stopForFunds(session, (try (try Voice.Machine).get()).turn)
+        if (refusedForFunds(failure.cause)) return try stopForFunds(session, (try (try Voice.Machine).get()).turn, chargedTo)
         if (!network) return { type: "micFailed", session } as Voice.Event
         const { fault, waitMs } = classifyVoiceFault(failure, true)
         if (fault === "NotTheNetwork") return { type: "micFailed", session } as Voice.Event
@@ -2244,7 +2267,7 @@ const bridgeEvents = hearing(
       if (event.kind === "ended") {
         if (event.reason === "ended") return undefined
         if (event.reason === "call-active") return { type: "callInterrupted", session: event.session, foreground: try (try Device).showing() }
-        if (event.reason === "insufficient_credits") return try stopForFunds(event.session, (try voice.get()).turn)
+        if (event.reason === "insufficient_credits") return try stopForFunds(event.session, (try voice.get()).turn, relayOwner(memory, event.session))
         const classified = event.fault !== undefined
           ? { fault: event.fault, waitMs: event.waitMs ?? 0 }
           : classifyVoiceFault(event.cause ?? event.reason, (try voice.get()).network)
