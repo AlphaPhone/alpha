@@ -2787,7 +2787,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!continueScreenTurn(turnCurrent, origin)) return true;
         if (answer.end() == AlphaCoreScreenTurn.End.UNAVAILABLE) return false;
         if (answer.end() == AlphaCoreScreenTurn.End.FAILED) {
-            notifyAssistantError("Alpha could not complete that screen request.");
+            notifyAssistantError(coreScreenFailure(answer, AlphaAgentService.isLocalLlmMode(appContext)));
         } else {
             if (speakReply && !answer.text().isEmpty()) speakTurnReply(answer.text());
             listener.onAssistantDone(answer.text(), speakReply && !answer.text().isEmpty());
@@ -4412,6 +4412,30 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return new TurnError(safe, true, ErrorAction.OPEN_SETTINGS_AI);
         }
         return new TurnError(safe, true, ErrorAction.NONE);
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    private static TurnError coreScreenFailure(AlphaCoreScreenTurn.Result answer, boolean local) throws JSONException {
+        String kind = answer.failureKind();
+        if (local && (isNoProviderKey(kind) || "missing_capability".equals(kind) || "provider_issue".equals(kind))) {
+            return new TurnError("Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.",
+                "provider_issue".equals(kind), ErrorAction.NONE);
+        }
+        return switch (kind) {
+            case "peer_unavailable" -> classifyErrorMessage("Alpha couldn’t confirm that the agent supports screen context.");
+            case "not_accepted" -> classifyErrorMessage("Alpha couldn’t accept that message. Try again in a moment.");
+            case "out_of_funds" -> new TurnError("Alpha Cloud couldn’t authorize this reply.", true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
+            case "applied" -> new TurnError("Done · reply cut off", false, ErrorAction.NONE);
+            case "aborted" -> new TurnError(TURN_ABORTED_ERROR, false, ErrorAction.NONE);
+            case "timeout", "unconfirmed" -> new TurnError(
+                "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, ErrorAction.NONE);
+            default -> {
+                TurnError error = classifyTurnFailure(new JSONObject().put("failureKind", kind)
+                    .put("retryAfterMs", answer.retryAfterMs()));
+                yield TURN_FAILED.equals(error.message()) ? new TurnError(TURN_FAILED, false, ErrorAction.NONE) : error;
+            }
+        };
     }
 
     static TurnError classifyTurnFailure(JSONObject obj) {

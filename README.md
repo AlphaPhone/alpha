@@ -373,7 +373,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
-| `live-phone-keypad` | Empty Recents | Reads the empty keypad, enters 2, clears it with Backspace and returns to Recents without calling |
+| `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
@@ -419,6 +419,21 @@ A missing control, a successful reply without the expected app state, or
 an edit to another visible field fails the journey. If Contacts asks for
 access or a Calendar warning prevents verifying an empty timeline, the
 live check reports `needs-setup` and exits unsuccessfully.
+
+The API 36 emulator ran Core, Settings and Clock from
+[the same Android build](https://github.com/AlphaPhone/alpha/actions/runs/49010122269)
+with a common lab signature, gesture navigation and HeliBoard. The
+resident loaded Gemma 4 E2B while answering the panel question. The
+search field and the first result both displayed London. The weekday
+journey also ran on these APKs. It compared the seven choices in the
+alarm form with three fresh Ask Alpha replies, first with every day off,
+then only Monday on, then every day off again. No alarm was scheduled.
+
+Install matching Core and Clock builds for weekday readback. An earlier
+Clock can offer a button without its checked state. Core leaves that
+state unknown. To check keyboard ownership, focus Label in a new alarm
+before opening Ask Alpha. Ask for the visible controls. The list should
+follow the scrolled form, excluding any time steppers above its viewport.
 
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
