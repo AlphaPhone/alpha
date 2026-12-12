@@ -756,6 +756,25 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(initialBlocker("Contacts", liveUi(contacts, access + liveNode("Allow")))).toContain("access");
 });
 
+test('Phone requires a successful read of empty Recents before testing the keypad (spec/app/phone/index.md, "Story: See my recent calls")', () => {
+  const phone = (...labels: string[]) => liveUi("ai.alphacompute.native.phone", labels.map((label) => liveNode(label)).join(""));
+  const access = "Allow Call Log access to show recent calls";
+  const keypad = liveJourneys.find(({ id }) => id === "live-phone-keypad");
+  for (const action of ["Allow", "Open Settings"]) {
+    const blocked = phone("Keypad", access, action);
+    expect(initialBlocker("Phone", blocked)).toContain("Call Log access");
+    expect(keypad?.initial(blocked)).toBe(false);
+  }
+  const failed = phone("Keypad", "Couldn’t load calls", "Retry call history");
+  expect(initialBlocker("Phone", failed)).toContain("could not read");
+  expect(keypad?.initial(failed)).toBe(false);
+  expect(initialBlocker("Phone", phone("Keypad", access))).toBeUndefined();
+  expect(initialBlocker("Phone", phone("Keypad", "Place call", access, "Allow"))).toBeUndefined();
+  const empty = phone("Keypad", "No recent calls");
+  expect(initialBlocker("Phone", empty)).toBeUndefined();
+  expect(keypad?.initial(empty)).toBe(true);
+});
+
 test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
   const access = liveNode("Choose what Files can open");
