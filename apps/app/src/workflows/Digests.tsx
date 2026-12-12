@@ -72,6 +72,21 @@ function DigestResultView({ runtime, owner, result, notice, results, lease, canA
   </section>;
 }
 
+function useDigestNotifications(runtime: DigestsProps["runtime"], owner: number, lease: string | undefined) {
+  const [notificationRequest, setNotificationRequest] = useState<NotificationRequest>();
+  const request = notificationRequest?.owner === owner && notificationRequest.lease === lease ? notificationRequest : undefined;
+  const enableNotifications = () => {
+    if (lease === undefined) return;
+    const attempt: NotificationRequest = { owner, lease, status: "requesting" };
+    setNotificationRequest(attempt);
+    void runtime.runPromiseExit(enableDigestNotifications(owner, lease)).then((answer) => {
+      const requested = Exit.isSuccess(answer) && answer.value;
+      setNotificationRequest((current) => current !== attempt ? current : requested ? undefined : { ...attempt, status: "refused" });
+    });
+  };
+  return { request, enableNotifications };
+}
+
 /** Scheduled digests and the exact results already kept from the owner's agent. */
 export function Digests({ runtime, owner, result, panelRef, thin, notice, onResult }: DigestsProps) {
   const model = useMachine(runtime);
@@ -80,11 +95,10 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const panel = useSyncExternalStore(native.subscribe, native.snapshot, native.snapshot);
   const digestWords = runtime.runSync(DigestWords);
   const digestSnapshot = useSyncExternalStore(digestWords.subscribe, digestWords.snapshot, digestWords.snapshot);
-  const [notificationRequest, setNotificationRequest] = useState<NotificationRequest>();
   const [revision, setRevision] = useState(0);
   const editorRef = useRef<HTMLDivElement>(null);
   const nativeState = panel.owner === owner ? panel.delivery : undefined;
-  const request = notificationRequest?.owner === owner && notificationRequest.lease === nativeState?.lease ? notificationRequest : undefined;
+  const { request, enableNotifications } = useDigestNotifications(runtime, owner, nativeState?.lease);
   const state = model.state;
   if (!state || state.owner !== owner) return <Spinner aria-label="Reading scheduled digests" />;
   const home = digestSnapshot.view.owner === owner ? digestSnapshot.view : { owner: 0, loops: [], sources: [], results: [], partial: false, capable: false };
@@ -103,14 +117,6 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const changeBackground = (on: boolean) => {
     if (android && nativeState !== undefined) void runtime.runPromiseExit(setNativeDigestChecks(owner, on, nativeState.lease));
     else if (!android) void runtime.runPromiseExit(setBrowserDigestChecks(owner, on));
-  };
-  const enableNotifications = (lease: string) => {
-    const attempt: NotificationRequest = { owner, lease, status: "requesting" };
-    setNotificationRequest(attempt);
-    void runtime.runPromiseExit(enableDigestNotifications(owner, lease)).then((answer) => {
-      const requested = Exit.isSuccess(answer) && answer.value;
-      setNotificationRequest((current) => current !== attempt ? current : requested ? undefined : { ...attempt, status: "refused" });
-    });
   };
   const zone = digestSnapshot.zoneOwner === owner ? digestSnapshot.zone : "";
   const now = digestSnapshot.observedAt;
@@ -201,7 +207,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
     )}
     {nativeState !== undefined && !nativeState.noticesAllowed && <>
       <Button variant="secondary" className="self-start" disabled={request?.status === "requesting"}
-        onClick={() => enableNotifications(nativeState.lease)}>Enable digest notifications</Button>
+        onClick={enableNotifications}>Enable digest notifications</Button>
       {request?.status === "refused" && <Alert role="status" variant="warn">Notifications denied</Alert>}
     </>}
     {state.schedules.status === "Loaded" && !home.capable && <EmptyState title="Digests unavailable" icon={<Sun />} />}

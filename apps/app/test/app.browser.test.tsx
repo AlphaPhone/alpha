@@ -215,6 +215,7 @@ it("reviews only the newest missed morning digest and retires the offer once acc
   world.now = Date.now();
   missedMorning(world);
   const { alpha } = await open(world, only("home", "view:Workflows"));
+  await coverLifted(alpha);
   await until(alpha, alpha.runtime, Workflows, (state) => state.owner > 0 && state.list.status === "Loaded");
   const action = (name: string) => page.getByRole("button", { name, exact: true });
   await action("Workflows").click();

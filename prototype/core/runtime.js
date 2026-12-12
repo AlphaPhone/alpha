@@ -393,8 +393,10 @@ const ui = {
   },
 
   sheet({ title, description = "", body = "", actions = "", closeAct = "", closeAttrs, scrimAct = "", aboveDock = true, id }) {
+    const grip = /(?:^|-)(?:cancel|close|back|dismiss|decline)(?:-|$)/.test(closeAct || scrimAct)
+      ? ` data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease"` : "";
     return `<div class="modal-scrim${aboveDock ? " above-dock" : ""}"${scrimAct ? ` data-act="${esc(scrimAct)}"` : ""}${id ? ` data-proto-id="${esc(id)}-scrim"` : ""}>
-      <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop="1"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      <div class="modal-sheet"${grip} role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop="1"${id ? ` data-proto-id="${esc(id)}"` : ""}>
         <div class="modal-sheet-head">
           <h2 class="modal-sheet-title">${esc(title)}</h2>
           ${closeAct ? ui.iconBtn({ icon: "x", ariaLabel: `Close ${title}`, act: closeAct, attrs: closeAttrs, id: id ? `${id}-close` : undefined }) : ""}
@@ -988,6 +990,7 @@ function bootPrototype(config = {}) {
   }
 
   function render() {
+    grip = null;
     const snap = captureFocusAndScroll();
     const previousAnswers = root.querySelectorAll("[data-screen-reply]").length;
     const pack = THEME_PACKS.find((t) => t.id === S.themePack) || THEME_PACKS[0];
@@ -1114,6 +1117,56 @@ function bootPrototype(config = {}) {
       d.cell.removeAttribute("data-home-dragging");
     }
   }
+
+  let grip = null;
+  function releaseGrip() {
+    const active = grip;
+    grip = null;
+    if (!active) return;
+    const { panel } = active;
+    const translate = panel.style.translate;
+    panel.style.removeProperty("translate");
+    if (translate && panel.isConnected && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      panel.animate([{ translate }, { translate: "none" }], { duration: 180, easing: "ease-out" });
+    }
+  }
+
+  root.addEventListener("touchstart", (event) => {
+    releaseGrip();
+    const panel = event.target.closest('.modal-sheet[data-quint="sheetRelease"]');
+    if (event.touches.length !== 1 || event.defaultPrevented || S.updateHolding || !panel || panel.scrollTop > 0 ||
+        event.target.closest("a, button, input, select, textarea, label, [role=button], [role=switch], [contenteditable]")) return;
+    const close = panel.querySelector(":scope > .modal-sheet-head > button[data-act]") || panel.parentElement;
+    if (!close?.dataset.act || close.disabled) return;
+    const finger = event.touches[0];
+    const box = panel.getBoundingClientRect();
+    const scale = panel.offsetHeight / box.height;
+    const y = Math.round((finger.clientY - box.top) * scale);
+    if (y < 0 || y >= 80) return;
+    grip = { panel, close, scale, id: finger.identifier, startX: finger.clientX, startY: finger.clientY };
+  }, { passive: true });
+
+  function sheetPull(finger) {
+    if (!finger || !grip || grip.id !== finger.identifier || S.updateHolding || !grip.panel.isConnected) return;
+    const down = Math.round((finger.clientY - grip.startY) * grip.scale);
+    if (down >= Math.abs(Math.round((finger.clientX - grip.startX) * grip.scale))) return down;
+  }
+  root.addEventListener("touchmove", (event) => {
+    if (!grip) return;
+    const down = sheetPull(event.touches.length === 1 && event.touches[0]);
+    if (down === undefined || !event.cancelable || event.defaultPrevented) return releaseGrip();
+    event.preventDefault();
+    grip.panel.style.translate = `0 ${down}px`;
+  }, { passive: false });
+  root.addEventListener("touchcancel", releaseGrip);
+  root.addEventListener("touchend", (event) => {
+    if (!grip) return;
+    const { close, panel } = grip;
+    const down = sheetPull(event.touches.length === 0 && event.changedTouches[0]);
+    const dismiss = !event.defaultPrevented && down >= 72 && panel.style.translate && close.isConnected;
+    releaseGrip();
+    if (dismiss) close.click();
+  });
 
   root.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary || e.button !== 0) return;
@@ -1350,7 +1403,7 @@ function bootPrototype(config = {}) {
     for (const d of domains) {
       if (typeof d.tick === "function" && d.tick(S, ctx) === true) dirty = true;
     }
-    if (dirty) render();
+    if (dirty && !grip?.panel.isConnected) render();
   }, 1000);
 
   if (config.initialHash) applyHashOrInitial(config.initialHash);
