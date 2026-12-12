@@ -255,9 +255,7 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     const beforeFill = liveStep("messages-draft", index);
     expect(beforeFill.after(dialog(compose, { recipient: "" }))).toBe(true);
     for (const saved of [dialog(compose), dialog(compose, { recipient: "", number: "12345" }), dialog(compose, { recipient: "", body: "Private draft" })]) {
-      expect(() => beforeFill.after(saved)).toThrow(expect.objectContaining({
-        message: expect.not.stringMatching(/Alex|12345|Private draft/),
-      }));
+      expect(() => beforeFill.after(saved)).toThrow(/^(?!.*(?:Alex|12345|Private draft)).+$/s);
     }
   }
   expect(messages.after(dialog(compose))).toBe(true);
