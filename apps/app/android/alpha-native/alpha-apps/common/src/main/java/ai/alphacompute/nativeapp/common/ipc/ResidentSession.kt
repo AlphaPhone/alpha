@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaEventCallback
 import android.os.IBinder
@@ -21,6 +22,9 @@ class ResidentSession private constructor(
     val epoch: Long,
     val signalLoopback: Boolean,
 ) {
+    private val provider = MutableStateFlow<HostedInference?>(null)
+    val inferenceProvider = provider.asStateFlow()
+
     companion object {
         private val ownerPattern = Regex("[0-9a-f]{64}")
         internal val unavailable: StateFlow<ResidentSession?> = MutableStateFlow(null)
@@ -36,10 +40,13 @@ class ResidentSession private constructor(
             }
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
             val loopback = json.opt("signalBackend") == "android-loopback"
-            if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
-                return previous
+            val session = if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
+                previous
+            } else {
+                ResidentSession(owner, epoch, loopback)
             }
-            return ResidentSession(owner, epoch, loopback)
+            session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
+            return session
         }
     }
 }

@@ -964,7 +964,7 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private static void notifyObservers() {
+  static void notifyObservers() {
     for (Runnable observer : OBSERVERS) {
       NOTICES.execute(observer);
     }

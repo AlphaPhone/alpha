@@ -10,6 +10,7 @@ import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
+import ai.alphacompute.ipc.HostedInference;
 import ai.alphacompute.ipc.ScheduledMessagesWire;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
@@ -225,6 +226,40 @@ public final class AlphaAgentService extends AgentService {
     return new Session(epoch, owner.scope());
   }
 
+  // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+  public static String inferenceDisclosure(Context context) {
+    if (context == null) return null;
+    HostedInference provider = servingProvider(context, servingSession(context));
+    return provider == null ? null : provider.disclosure();
+  }
+
+  private static HostedInference servingProvider(Context context, Session session) {
+    if (session == null) return null;
+    var runner = AlphaLocalAgentRunner.shared(context);
+    HostedInference provider;
+    if (runner.isActive()) {
+      if (!runner.isRunning() || !"own-key".equals(runner.activeLaunchMode())) return null;
+      provider = directProvider(AlphaDirectConfigStore.loadActiveLlm(context), runner.activeDirectLlmVersion());
+    } else {
+      provider = "cloud".equals(resolvedLlmMode(context)) && hasCloudCredentials(context)
+          ? HostedInference.CLOUD : null;
+    }
+    return provider != null && session.equals(servingSession(context)) ? provider : null;
+  }
+
+  static HostedInference directProvider(AlphaDirectConfigStore.LlmConfig config, long activeVersion) {
+    if (config == null || !config.isUsable() || config.version() != activeVersion) return null;
+    String base = AlphaDirectConfigStore.normalizeHttpsBaseUrl(config.baseUrl());
+    if (base == null) return null;
+    return switch (java.net.URI.create(base).getHost().toLowerCase(Locale.ROOT)) {
+      case "api.cerebras.ai" -> HostedInference.CEREBRAS;
+      case "api.openai.com" -> HostedInference.OPENAI;
+      case "openrouter.ai" -> HostedInference.OPENROUTER;
+      case "api.anthropic.com" -> HostedInference.ANTHROPIC;
+      default -> HostedInference.CUSTOM;
+    };
+  }
+
   public static JSONObject suiteStatus(Context context) {
     JSONObject result = status(context);
     result.remove("alertOwnerScope");
@@ -242,7 +277,7 @@ public final class AlphaAgentService extends AgentService {
     SignalLaunch bridge = signalLaunch.get();
     Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
         && bridge.current().getAsBoolean() ? bridge.session() : null;
-    describeSuiteSession(result, serving, loopback);
+    describeSuiteSession(result, serving, loopback, servingProvider(context, serving));
     return result;
   }
 
@@ -262,13 +297,15 @@ public final class AlphaAgentService extends AgentService {
     return () -> signalLaunch.get() == launch && launch.current().getAsBoolean() && wiped.getAsBoolean();
   }
 
-  static void describeSuiteSession(JSONObject result, Session serving, Session loopback) {
+  static void describeSuiteSession(JSONObject result, Session serving, Session loopback, HostedInference provider) {
     result.remove("ownerScope");
     result.remove("signalBackend");
+    result.remove("inferenceProvider");
     if (serving == null || !"running".equals(result.optString("state"))
         || serving.epoch() <= 0 || serving.epoch() != result.optLong("epoch")) return;
     try {
       result.put("ownerScope", serving.ownerScope());
+      if (provider != null) result.put("inferenceProvider", provider.id);
       if (serving.equals(loopback)) result.put("signalBackend", "android-loopback");
     } catch (JSONException impossible) {
       throw new IllegalStateException(impossible);
@@ -785,6 +822,7 @@ public final class AlphaAgentService extends AgentService {
       if ("running".equals(state)) {
         cancelPendingStartModeSyncLocked();
         notifyRunningAgentModeAsync(appContext, cloud.optLong("epoch"));
+        AlphaLocalAgentRunner.notifyObservers();
       } else if ("starting".equals(state)) {
         scheduleStartModeSyncLocked(appContext, cloud.optLong("epoch"));
       } else if (shouldStartCloudAgentOnPreferenceChange(state, hasCloudCredentials(appContext))) {
