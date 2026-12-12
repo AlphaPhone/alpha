@@ -126,6 +126,78 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     ])
   })
 
+  it("keeps an unknown system person distinct from a similarly named channel and preserves the reviewed words", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const turn = { entityId: runtime.agentId, roomId: runtime.agentId, content: { text: "Ask Slackbot" } }
+    const text = 'Quote USLACK: "literal" and <@USLACKBOT>'
+    const review = {
+      success: true,
+      text: `Ready for your review, not sent: Acme Ana: "${text}".`,
+      values: { mode: "slack-review", slackDraft: { channel: "D01USER1", destination: "Ana", text } },
+    }
+    const module = withSlackActions({
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        actions: ["SLACK_READ_MESSAGES", "SLACK_SEND_MESSAGE"].map((name) => ({
+          name,
+          description: name,
+          validate: async () => true,
+          handler: async (_runtime, _message, _state, options) => {
+            const parameters = options?.parameters
+            if (typeof parameters === "object" && parameters !== null && "channel" in parameters) {
+              return parameters.channel === "D01USER1" ? review : { success: true, text: "Private channel contents" }
+            }
+            return { success: false, data: { refusal: "unknown-person" } }
+          },
+        })),
+      },
+    })
+    const actions = module.plugin.actions ?? []
+    expect(actions).toHaveLength(2)
+    for (const action of actions) {
+      for (const person of ["Slack", "Slackbot", "constructor"]) {
+        expect(await action.handler(runtime, turn, undefined, { parameters: { person, text } }))
+          .toEqual({ success: false, data: { refusal: "unknown-person" } })
+      }
+    }
+    const send = actions.find(({ name }) => name === "SLACK_SEND_MESSAGE")
+    expect(await send?.handler(runtime, turn, undefined, { parameters: { channel: "D01USER1", text } })).toEqual(review)
+  })
+
+  it("preserves original Slack member IDs, message tokens and review targets on each local route", async () => {
+    const channel = "D01USLACK1"
+    const member = { user: "USLACK", userName: "USLACK" }
+    const text = "Hello <@USLACKBOT> and <@USLACK|Support>"
+    const entries = [
+      { path: "/api/slack/accounts/{accountId}/conversations",
+        body: { conversations: [{ id: channel, kind: "direct", peer: member.user, title: member.userName }] } },
+      { path: "/api/slack/accounts/{accountId}/conversations/{channel}/history", body: { messages: [{ ...member, text }] } },
+      { path: "/api/slack/accounts/{accountId}/conversations/{channel}/replies", body: { messages: [{ ...member, text }] } },
+      { path: "/api/slack/accounts/{accountId}/search", body: { matches: [{ channel, channelName: "USLACK", ...member, text }] } },
+      { path: "/api/slack/drafts", body: { drafts: [{ channel, destination: "USLACKBOT", text }] } },
+    ]
+    const module = withSlackActions(withSlackActions({
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        routes: entries.map(({ path, body }) => ({
+          method: "GET" as const, path, handler: async () => ({ status: 200, body: structuredClone(body) }),
+        })),
+      },
+    }))
+    const input = {
+      parameters: new Map<string, string>(), query: new Map<string, string>(), headers: new Map<string, string>(),
+      body: undefined, signal: new AbortController().signal,
+    }
+    for (const { path, body } of entries) {
+      const route = module.plugin.routes?.find((one) => one.path === path)
+      expect(await route?.handler(input)).toEqual({ status: 200, body })
+    }
+  })
+
   it("wires withSlackActions in the generated agent pack entry", () => {
     const source = entrySource(
       [],
