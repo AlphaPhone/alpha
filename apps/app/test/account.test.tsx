@@ -779,18 +779,18 @@ describe("Account", () => {
     await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && !g.review.showing);
     const unconfirmed = await runtime.runPromise(Google.Machine.use((m) => m.get()));
     expect([unconfirmed.note, unconfirmed.list.status, unconfirmed.paused]).toEqual(["Unconfirmed", "Failed", firstId]);
-    const shelf = () => runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
-    expect(shelf()).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
+    const readShelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    expect(runtime.runSync(readShelf)).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
     scene.googleManagementUnavailable = false;
     await seen(false);
     await seen(true);
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
-    await vi.waitFor(() => expect(shelf().pausedSyncAccounts).toEqual([]));
+    await vi.waitFor(() => expect(runtime.runSync(readShelf).pausedSyncAccounts).toEqual([]));
     await press("Disconnect");
     await press("Confirm disconnect");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
-    const shelfAfter = shelf();
+    const shelfAfter = runtime.runSync(readShelf);
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });
@@ -1164,7 +1164,7 @@ describe("Account", () => {
     const ready = { ok: true, loaded: true, activeModelId: modelId, activeStatus: "ready" };
     let response: unknown;
     const { runtime } = await bootFreeAccount({
-      localLlm: () => ({ activate: async () => response }),
+      localLlm: () => ({ activate: () => Promise.resolve(response) }),
     });
     const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
     const original = await selection();
