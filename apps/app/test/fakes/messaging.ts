@@ -501,6 +501,10 @@ export function telegramScene(): TelegramScene {
   };
 }
 
+export function signInTelegram(scene: TelegramScene) {
+  scene.status = { ...scene.status, auth: auth("Authenticated", 1), user: scene.me };
+}
+
 /** The agent's Telegram account routes over `scene` (eliza's `plugin-telegram`, `account/routes.vibe`), at the clock `now`. */
 export function telegramRoutes(scene: TelegramScene, now: () => number): Route[] {
   const at = (stage: Status["auth"]["stage"], patch: Partial<Status> = {}): Status => {

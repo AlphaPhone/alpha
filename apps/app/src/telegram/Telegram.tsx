@@ -824,7 +824,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
         clearButtonProps={offersSearch && searching ? { ref: bindClearSearch, "data-alpha-thin-control": "telegram-chat-filters", "data-consequence": "none" } : undefined}
         className="-mx-1 [&_input]:h-10"
         data-alpha-thin-control={offersSearch ? "" : undefined}
-        data-screen-value-withheld={standalone ? "" : undefined}
+        data-screen-value-withheld=""
         onValueChange={changeSearch}
       />
       <ChatFilters runtime={runtime} desk={desk} shown={shown} onClearQuery={() => typeQuery("")} />
@@ -846,11 +846,11 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       ) : list.chats.length === 0 && searching && (shown.found?.messages.length ?? 0) === 0 ? (
         <EmptyState title="No results" icon={<MessageSquare />} data-alpha-telegram-list-read={readTicket} />
       ) : (
-        <ChatList aria-label="Telegram chats" dividers edgeToEdge avatarSize="large" className="-mx-4" entries={entries} onSelect={openChat}
+        <ChatList aria-label="Telegram chats" data-screen-withheld="" dividers edgeToEdge avatarSize="large" className="-mx-4" entries={entries} onSelect={openChat}
           data-alpha-telegram-list-read={readTicket} />
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
-        <ul aria-label="Messages" className="-mx-4 flex flex-col divide-y divide-border/50">
+        <ul aria-label="Messages" data-screen-withheld="" className="-mx-4 flex flex-col divide-y divide-border/50">
           {shown.found?.messages.map((message) => {
             const chat = shown.found?.chats.find((one) => one.chat === message.chat);
             const saved = isSavedMessages(message.chat, selfUserId);
@@ -881,6 +881,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       ) : null}
       <Sheet open={newChat !== undefined} onOpenChange={(open) => { if (open) openNewChat(); else setNewChat(undefined); }}>
         <SheetContent
+          withAskAlpha={!standalone && listOwner !== undefined && newChat?.listOwner === listOwner && shown.proposal === undefined}
           title="New chat"
           closeLabel="Close new chat"
           data-alpha-telegram-new-chat=""
