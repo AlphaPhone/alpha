@@ -265,7 +265,7 @@ class WalletLogicTest {
         val actions = ScreenActions<Any, WalletScreenFrame> { frames.surface(store, it) }
         val tabs = setOf("Crypto", "Passes & Cards")
         val visible = tabs + "Receive"
-        fun current(labels: Set<String> = visible) = frames.capture(store.uiState.value, frames.selected.value, labels)
+        fun current(labels: Set<String> = visible) = frames.capture(store.uiState.value, labels)
         fun offer(labels: Set<String> = visible) = actions.offer(assistant, current(labels))
         fun press(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
             actions.perform(assistant, current(), id, ScreenInput.Press)
@@ -278,12 +278,22 @@ class WalletLogicTest {
         assertEquals(false, press(stale).await())
         val passes = press(requireNotNull(offer()).targets.single { it.label == "Passes & Cards" }.id)
         assertFalse(passes.isCompleted)
-        assertEquals(WalletSectionTab.PASSES, frames.selected.value)
+        assertEquals(WalletSectionTab.PASSES, store.uiState.value.activeTab)
         val back = requireNotNull(offer()).targets.single()
         assertEquals("Crypto", back.label)
         assertEquals(true, passes.await())
-        val crypto = press(back.id)
+        store.openAddPassSheet()
+        assertNull(offer())
+        assertEquals(false, press(back.id).await())
+        assertEquals(WalletSheet.ADD_PASS, store.uiState.value.activeSheet)
+        store.closeSheet()
+        store.setImportingPass(true)
+        assertNull(offer())
+        store.setImportingPass(false)
+        assertEquals(false, press(back.id).await())
+        val crypto = press(requireNotNull(offer()).targets.single { it.label == "Crypto" }.id)
         assertFalse(crypto.isCompleted)
+        assertEquals(WalletSectionTab.CRYPTO, store.uiState.value.activeTab)
         val receiveId = requireNotNull(offer()).targets.single { it.label == "Receive" }.id
         assertEquals(true, crypto.await())
         val receive = press(receiveId)

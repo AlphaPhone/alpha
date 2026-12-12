@@ -14,6 +14,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -47,8 +48,6 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
-    private var pendingSaveBytes: ByteArray? = null
-    private var pendingSaveName: String = "signal-attachment"
 
     private val photoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -70,18 +69,16 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            importAttachmentFromUri(uri, fallbackContentType = "application/octet-stream")
+            importAttachmentFromUri(uri, fallbackContentType = "application/pdf")
         }
     }
 
     private val saveAttachmentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
-        val bytes = pendingSaveBytes
-        val name = pendingSaveName
-        pendingSaveBytes = null
-        if (uri != null && bytes != null) {
-            exportAttachmentToUri(uri, name, bytes)
+        val pending = store.consumePendingExport()
+        if (uri != null && pending != null) {
+            exportAttachmentToUri(uri, pending.attachment.displayName, pending.bytes)
         }
     }
 
@@ -103,6 +100,14 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 val uiState by store.uiState.collectAsState()
                 val connectionState by agentClient.connectionState.collectAsState()
                 val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(contextSnapshot.sensitive) {
+                    if (contextSnapshot.sensitive) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
 
                 var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
 
@@ -159,19 +164,47 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
+                    onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
                     onCancelLink = store::cancelDeviceLinking,
-                    onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLinking() } },
+                    onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLink() } },
                     onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
+                    onRegisterPhoneChange = store::updateRegisterPhone,
+                    onStartRegistration = { transport -> lifecycleScope.launch { store.startRegistration(transport) } },
+                    onRegisterCaptchaChange = store::updateRegisterCaptcha,
+                    onSubmitCaptcha = { lifecycleScope.launch { store.submitRegistrationCaptcha() } },
+                    onRegisterCodeChange = store::updateRegisterCode,
+                    onVerifyCode = { lifecycleScope.launch { store.verifyRegistrationCode() } },
+                    onRegisterDisplayNameChange = store::updateRegisterDisplayName,
+                    onRegisterPinChange = store::updateRegisterPin,
+                    onRegisterRegLockChange = store::updateRegisterRegLock,
+                    onSaveProfilePin = { lifecycleScope.launch { store.saveRegistrationProfilePin() } },
+                    onMigrateMethodChange = store::updateMigrateMethod,
+                    onMigratePhoneChange = store::updateMigratePhone,
+                    onStartMigration = { method -> lifecycleScope.launch { store.startMigration(method) } },
+                    onMigratePinChange = store::updateMigratePin,
+                    onVerifyMigrationPin = { lifecycleScope.launch { store.verifyMigrationPin() } },
+                    onConfirmTransferSas = { matched -> lifecycleScope.launch { store.confirmTransferSas(matched) } },
+                    onMigratePassphraseChange = store::updateMigratePassphrase,
+                    onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
+                    onImportBackup = { lifecycleScope.launch { store.importEncryptedBackup() } },
                     onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
                     onSearchChange = store::updateSearchQuery,
                     onRunSearch = { lifecycleScope.launch { store.runSearch() } },
-                    onOpenChat = { chatId -> lifecycleScope.launch { store.openChat(chatId) } },
+                    onOpenChat = { chatId, title -> lifecycleScope.launch { store.openChat(chatId, fallbackTitle = title) } },
                     onCloseChat = { lifecycleScope.launch { store.closeChat() } },
+                    onCreateChat = { recipient, title -> lifecycleScope.launch { store.createNewChat(recipient, title) } },
+                    onCreateGroup = { title, members -> lifecycleScope.launch { store.createGroup(title, members) } },
+                    onTogglePin = { chat -> lifecycleScope.launch { store.togglePinChat(chat) } },
+                    onToggleMute = { chat -> lifecycleScope.launch { store.toggleMuteChat(chat) } },
+                    onToggleArchive = { chat -> lifecycleScope.launch { store.toggleArchiveChat(chat) } },
+                    onRespondRequest = { chatId, decision -> lifecycleScope.launch { store.respondToRequest(chatId, decision) } },
+                    onSetDisappearing = { chatId, seconds -> lifecycleScope.launch { store.setDisappearingTimer(chatId, seconds) } },
+                    onLeaveGroup = { groupId -> lifecycleScope.launch { store.leaveGroup(groupId) } },
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
-                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                    onOverlayChange = store::setOverlay,
                     onActionTarget = store::setActionTarget,
                     onPhotoViewerChange = store::setPhotoViewerOpen,
                     onStartReply = store::startReply,
@@ -186,6 +219,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onReactToMessage = { messageId, emoji ->
                         lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
                     },
+                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
                     onPickPhoto = ::launchPhotoPicker,
                     onPickFile = ::launchFilePicker,
                     onRemovePendingAttachment = store::removePendingAttachment,
@@ -194,10 +228,16 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onInChatSearchToggle = store::setInChatSearchOpen,
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
                     onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
+                    onOpenSafetyNumber = { chatId -> lifecycleScope.launch { store.openSafetyNumber(chatId) } },
+                    onVerifySafetyNumber = { chatId -> lifecycleScope.launch { store.verifySafetyNumber(chatId) } },
+                    onCloseSafetyNumber = store::closeSafetyNumber,
+                    onOpenSettings = { open -> lifecycleScope.launch { store.setSettingsOpen(open) } },
+                    onUnlinkCompanionDevice = { deviceId -> lifecycleScope.launch { store.unlinkCompanionDevice(deviceId) } },
+                    onUpdatePolicy = { policy -> lifecycleScope.launch { store.updatePolicy(policy) } },
                     onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
                     onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
                     onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
-                    onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice(wipe = true) } },
+                    onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice() } },
                     onDismissBanner = store::dismissBanner,
                 )
 
@@ -274,7 +314,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             } else {
-                fallbackImagePickerLauncher.launch(arrayOf("image/*"))
+                fallbackImagePickerLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif"))
             }
             true
         }.getOrDefault(false)
@@ -285,7 +325,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     private fun launchFilePicker() {
         val launched = runCatching {
-            filePickerLauncher.launch(arrayOf("*/*"))
+            filePickerLauncher.launch(SUPPORTED_PICKER_MIMES)
             true
         }.getOrDefault(false)
         if (!launched) {
@@ -294,14 +334,13 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
-        pendingSaveBytes = bytes
-        pendingSaveName = attachment.displayName
+        store.stagePendingExport(attachment, bytes)
         val launched = runCatching {
             saveAttachmentLauncher.launch(attachment.displayName)
             true
         }.getOrDefault(false)
         if (!launched) {
-            pendingSaveBytes = null
+            store.consumePendingExport()
             store.reportError("Document saver is unavailable on this device.")
         }
     }
@@ -340,12 +379,15 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
         runCatching {
             val rawName = resolveDisplayName(uri)
-            val resolvedMime = contentResolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() }
-            val mime = when {
-                resolvedMime != null && !resolvedMime.equals("application/octet-stream", ignoreCase = true) -> resolvedMime
-                else -> inferMimeFromFileName(rawName) ?: resolvedMime ?: fallbackContentType
+            val resolvedMime = contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            val inferred = inferMimeFromFileName(rawName)
+            val rawMime = when {
+                resolvedMime != null && resolvedMime in SUPPORTED_UPLOAD_MIMES -> resolvedMime
+                inferred != null && inferred in SUPPORTED_UPLOAD_MIMES -> inferred
+                fallbackContentType in SUPPORTED_UPLOAD_MIMES && resolvedMime == null -> fallbackContentType
+                else -> error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
             }
-            val fileName = rawName ?: if (mime.startsWith("image/", ignoreCase = true)) {
+            val fileName = rawName ?: if (rawMime.startsWith("image/", ignoreCase = true)) {
                 "photo.jpg"
             } else {
                 "attachment"
@@ -360,7 +402,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     if (read < 0) break
                     total += read
                     if (total > limit) {
-                        error("Selected file exceeds the 4 MiB Signal message limit.")
+                        error("Selected file exceeds the 4 MiB limit.")
                     }
                     out.write(buf, 0, read)
                 }
@@ -370,7 +412,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
             var width = 0
             var height = 0
-            if (mime.startsWith("image/", ignoreCase = true)) {
+            if (rawMime.startsWith("image/", ignoreCase = true)) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 if (bounds.outWidth > 0 && bounds.outHeight > 0) {
@@ -380,7 +422,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             }
             PendingSignalAttachment(
                 localId = "local-${UUID.randomUUID()}",
-                contentType = mime,
+                contentType = rawMime,
                 fileName = fileName.take(180),
                 bytes = bytes,
                 width = width,
@@ -423,5 +465,20 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         }
         val parsed = SignalIntentParser.parse(intent.action, intent.dataString) ?: return
         store.handleDeepLink(parsed)
+    }
+
+    companion object {
+        private val SUPPORTED_UPLOAD_MIMES = setOf(
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/gif",
+            "audio/aac",
+            "audio/ogg",
+            "video/mp4",
+            "application/pdf",
+            "text/plain",
+        )
+        private val SUPPORTED_PICKER_MIMES = SUPPORTED_UPLOAD_MIMES.toTypedArray()
     }
 }

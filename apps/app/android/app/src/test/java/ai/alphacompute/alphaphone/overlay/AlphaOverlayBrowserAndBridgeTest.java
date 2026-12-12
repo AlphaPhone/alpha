@@ -122,6 +122,26 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             assertEquals(1_765_300_000_123L, bp.getLong("capturedAt"));
             assertEquals("Ingredients: flank steak, limes, cilantro, warm corn tortillas.", bp.getString("text"));
             assertFalse(bp.getBoolean("truncated"));
+
+            String payloadText = payload.getString("text");
+            assertTrue(payloadText.contains("[Screen context]"));
+            assertTrue(payloadText.contains("https://recipes.example.com/tacos"));
+            assertTrue(payloadText.contains("Page text: Ingredients: flank steak"));
+
+            JSONObject crossAppPayload = client.existingTurnPayload("Open Maps and search coffee near me", snapshot, true);
+            assertNotNull(crossAppPayload);
+            String crossAppText = crossAppPayload.getString("text");
+            assertEquals("Open Maps and search coffee near me", crossAppText);
+            assertFalse(crossAppText.contains("[Screen context]"));
+            assertFalse(crossAppText.contains("Page text:"));
+            assertFalse(crossAppText.contains("Ingredients: flank steak"));
+            JSONObject crossAppMeta = crossAppPayload.getJSONObject("metadata");
+            assertEquals(NATIVE_BROWSER_PKG, crossAppMeta.getJSONObject("overlayContext").getString("packageName"));
+            assertEquals("browser", crossAppMeta.getJSONObject("observation").getString("view"));
+            assertEquals(
+                "Ingredients: flank steak, limes, cilantro, warm corn tortillas.",
+                crossAppMeta.getJSONObject("browserPage").getString("text")
+            );
         } finally {
             client.close();
         }

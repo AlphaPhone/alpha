@@ -161,6 +161,17 @@ interface ResidentAgentClient {
         timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
     ): AgentHttpResult
 
+    suspend fun patch(
+        path: String,
+        bodyJson: String? = "{}",
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): AgentHttpResult = AgentHttpResult.Unreachable("PATCH is not supported by this client.")
+
+    suspend fun delete(
+        path: String,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): AgentHttpResult = AgentHttpResult.Unreachable("DELETE is not supported by this client.")
+
     suspend fun requestReplyDraft(
         participant: String?,
         messages: List<ReplyDraftTurn>,
@@ -265,6 +276,12 @@ class BinderResidentAgentClient(
 
     override suspend fun post(path: String, bodyJson: String?, timeoutMs: Long): AgentHttpResult =
         execute(method = "POST", path = path, bodyJson = bodyJson, timeoutMs = timeoutMs)
+
+    override suspend fun patch(path: String, bodyJson: String?, timeoutMs: Long): AgentHttpResult =
+        execute(method = "PATCH", path = path, bodyJson = bodyJson, timeoutMs = timeoutMs)
+
+    override suspend fun delete(path: String, timeoutMs: Long): AgentHttpResult =
+        execute(method = "DELETE", path = path, bodyJson = null, timeoutMs = timeoutMs)
 
     override suspend fun requestReplyDraft(
         participant: String?,

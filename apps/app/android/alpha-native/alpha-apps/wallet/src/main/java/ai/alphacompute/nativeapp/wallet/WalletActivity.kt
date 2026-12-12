@@ -12,12 +12,16 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -26,7 +30,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private lateinit var binderProbe: AndroidBinderBrokerProbe
@@ -37,7 +45,12 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private var displayedState: WalletUiState? = null
     private val screenFrames = WalletScreenFrames()
     private val placements = ScreenPlacements(Unit) { currentScreen() }
-    private var displayedTab = WalletSectionTab.CRYPTO
+    private var topResumed = false
+    private val pkpassPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importPkpassFromUri(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,10 +61,13 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "wallet")
         val apiClient = BinderWalletApiClient(probe = binderProbe, transport = transport)
         val biometric = AndroidWalletBiometricAuthenticator(this)
+        val passRepo = FileWalletPassRepository(File(filesDir, "wallet_passes_v1.json"))
         store = WalletStore(
             apiClient = apiClient,
             biometricAuthenticator = biometric,
+            passRepository = passRepo,
         )
+        lifecycleScope.launch { store.loadPasses() }
 
         handleIncomingIntent(intent)
 
@@ -74,16 +90,18 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     }
                 }
 
+                LaunchedEffect(isActivityResumed, uiState.passBrightnessBoosted) {
+                    applyScreenBrightnessBoost(isActivityResumed && uiState.passBrightnessBoosted)
+                }
+
                 BackHandler(enabled = uiState.activeSheet != WalletSheet.NONE) {
                     store.closeSheet()
                 }
 
-                val activeTab = screenFrames.selected.collectAsState().value
                 WalletScreen(
-                    activeTab = activeTab,
-                    onSelectTab = screenFrames::select,
                     placements = placements,
                     uiState = uiState,
+                    onSelectTab = store::selectTab,
                     onRefresh = { lifecycleScope.launch { store.refresh() } },
                     onCreateWallet = { lifecycleScope.launch { store.createWallet() } },
                     onSwitchWallet = { on -> lifecycleScope.launch { store.switchWallet(on) } },
@@ -102,6 +120,21 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     onResolveAgentApproval = { item, approve ->
                         lifecycleScope.launch { store.resolveAgentApproval(item, approve) }
                     },
+                    onImportPkpassClick = ::launchPkpassPicker,
+                    onOpenAddPass = store::openAddPassSheet,
+                    onSelectAddPassMode = store::selectAddPassMode,
+                    onSaveManualPass = { draft -> lifecycleScope.launch { store.addManualPass(draft) } },
+                    onSaveBankLink = { name, url, accent ->
+                        lifecycleScope.launch { store.addBankLink(name, url, accent) }
+                    },
+                    onSelectPass = store::selectPass,
+                    onTogglePassBrightness = store::togglePassBrightness,
+                    onCopyPassCode = ::copyPassCodeToClipboard,
+                    onOpenBankLink = ::openBankPortalUrl,
+                    onTogglePinPass = { id -> lifecycleScope.launch { store.togglePinPass(id) } },
+                    onToggleArchivePass = { id -> lifecycleScope.launch { store.toggleArchivePass(id) } },
+                    onDeletePass = { id -> lifecycleScope.launch { store.deletePass(id) } },
+                    onDismissPassNotice = store::dismissPassNotice,
                     onCloseSheet = store::closeSheet,
                     onDismissNotice = store::dismissNotice,
                     onCoverChanged = ::coverChanged,
@@ -109,7 +142,6 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 )
 
                 SideEffect {
-                    displayedTab = activeTab
                     displayedState = uiState
                     currentScreen()
                 }
@@ -141,6 +173,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         isActivityResumed = false
         screenFrames.leave()
         screenRendered(null)
+        applyScreenBrightnessBoost(false)
         contextPublisher.clear()
         super.onPause()
     }
@@ -156,9 +189,15 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        if (!topResumed) screenFrames.leave()
+        currentScreen()
+    }
+
     override fun currentScreen(): WalletScreenFrame? {
-        val state = displayedState?.takeIf { isActivityResumed && it === store.uiState.value }
-        return screenFrames.capture(state, displayedTab, placements.visible(Unit)).also(::screenRendered)
+        val state = displayedState?.takeIf { topResumed && isActivityResumed && it === store.uiState.value }
+        return screenFrames.capture(state, placements.visible(Unit)).also(::screenRendered)
     }
 
     override fun describeScreen(state: WalletScreenFrame) = screenFrames.surface(store, state)
@@ -172,6 +211,82 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         val clipboard = getSystemService(ClipboardManager::class.java) ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("Wallet address", address))
         store.markAddressCopied(address)
+    }
+
+    private fun copyPassCodeToClipboard(code: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Pass code", code))
+        store.markPassCodeCopied(code)
+    }
+
+    private fun launchPkpassPicker() {
+        try {
+            pkpassPickerLauncher.launch(
+                arrayOf(
+                    "application/vnd.apple.pkpass",
+                    "application/zip",
+                    "application/octet-stream",
+                    "*/*",
+                ),
+            )
+        } catch (_: ActivityNotFoundException) {
+            store.reportPassImportError("No file picker is available on this device.")
+        }
+    }
+
+    private fun importPkpassFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            store.setImportingPass(true)
+            try {
+                val bytes = try {
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            WalletPkpassParser.readBoundedBytes(stream, WalletPkpassParser.MAX_ARCHIVE_BYTES)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    store.reportPassImportError("Could not read selected .pkpass file.")
+                    return@launch
+                }
+                if (bytes == null) {
+                    store.reportPassImportError("Pass file must be readable and under 2 MB.")
+                    return@launch
+                }
+                store.importPkpass(bytes)
+            } finally {
+                store.setImportingPass(false)
+            }
+        }
+    }
+
+    private fun openBankPortalUrl(rawUrl: String) {
+        if (!store.beginBankLinkOpen()) return
+        val target = WalletBankLinkRouting.resolve(rawUrl)
+        if (target == null) {
+            store.reportBankLinkResult(opened = false)
+            return
+        }
+        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            setPackage(target.preferredBrowserPackage)
+        }
+        try {
+            startActivity(alphaBrowserIntent)
+            store.reportBankLinkResult(opened = true)
+        } catch (_: ActivityNotFoundException) {
+            store.reportBankLinkResult(opened = false)
+        }
+    }
+
+    private fun applyScreenBrightnessBoost(boosted: Boolean) {
+        val attrs = window?.attributes ?: return
+        val target = if (boosted) 1.0f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (attrs.screenBrightness != target) {
+            attrs.screenBrightness = target
+            window.attributes = attrs
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

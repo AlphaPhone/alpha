@@ -1,19 +1,26 @@
 // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
-import type { SignalAttachmentMime, SignalChat, SignalMessage, SignalProposal } from "@elizaos/plugin-signal-client";
+import { blobOf, decodeBase64 } from "@elizaos/plugin-files-client";
+import type {
+  SignalAttachmentMime,
+  SignalChat,
+  SignalMessage,
+  SignalProposal,
+} from "@elizaos/plugin-signal-client";
+import type { Effect, ManagedRuntime } from "effect";
 import {
   AppHeader,
+  AssistantPhotoPreview,
   AttachMediaSheet,
   Avatar,
   Banner,
   Button,
   ChatComposer,
-  ChatTimeline,
-  type ChatTimelineMessage,
-  ConfirmDialog,
   Input,
   ListGroup,
   ListRow,
   Mark,
+  MessageItem,
+  ReactionBar,
   SearchField,
   Spinner,
   cn,
@@ -24,11 +31,15 @@ import {
   pageMark,
 } from "@repo/ui";
 import {
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   FileText,
+  Forward,
   Image,
-  Info,
+  Mic,
   Pencil,
+  Pin,
   Search,
   Shield,
   ShieldAlert,
@@ -36,20 +47,36 @@ import {
   Timer,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { JumpToLatestButton, type TimelineRuntime, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
+import { saveBrowserCopy } from "../platform/index.vibe";
+import { ForwardMessageSheet } from "./AccountSheets.tsx";
 import {
+  SIGNAL_MAX_ATTACHMENT_BYTES,
   asSignalAttachmentMime,
+  formatAttachmentSize,
   formatDisappearingShort,
   signalDeliveryStatus,
 } from "./helpers.ts";
-import type { SignalDesk, SignalShown } from "./desk.vibe";
+import { SignalDesk, type SignalShown } from "./desk.vibe";
 import { SignalProposalCard } from "./Sheets.tsx";
+import {
+  SignalAttachmentCard,
+  SignalDeleteChoiceSheet,
+  SignalMessageActionSheet,
+  SignalMessageInfoSheet,
+  SignalTypingBubble,
+  SignalUndoSendBanner,
+} from "./SignalWidgets.tsx";
+import { type SignalVoiceRecorder, beginSignalVoiceRecording } from "./voiceRecorder.ts";
 
-type RunDesk = (work: (desk: SignalDesk.Shape) => ReturnType<SignalDesk.Shape["look"]>) => void;
+type ThreadRuntime = TimelineRuntime & ManagedRuntime.ManagedRuntime<SignalDesk, unknown>;
+type RunDesk = (work: (desk: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => void;
 
 const GROUP_WINDOW_MS = 300_000;
 const coversDock = pageMark("alpha-covers-dock");
+const MEDIA_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,video/mp4";
+const FILE_ACCEPT = "audio/aac,audio/ogg,application/pdf,text/plain,image/*,video/mp4,*/*";
 
 function sameSender(a: SignalMessage | undefined, b: SignalMessage): boolean {
   if (a === undefined || a.out !== b.out) return false;
@@ -64,8 +91,34 @@ function canGroupSignal(a: SignalMessage | undefined, b: SignalMessage | undefin
 }
 
 function messageBodyText(message: SignalMessage): string {
-  if (message.deletedForEveryone === true) return "You deleted this message.";
+  if (message.deletedForEveryone === true) {
+    return message.out ? "You deleted this message." : "This message was deleted.";
+  }
   return message.text;
+}
+
+function highlightMatches(text: string, query: string): ReactNode {
+  const needle = query.trim();
+  if (needle === "" || text === "") return undefined;
+  const lowerText = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  if (!lowerText.includes(lowerNeedle)) return undefined;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let index = lowerText.indexOf(lowerNeedle, cursor);
+  while (index !== -1) {
+    if (index > cursor) nodes.push(<Fragment key={`t-${cursor}`}>{text.slice(cursor, index)}</Fragment>);
+    const end = index + needle.length;
+    nodes.push(
+      <mark key={`m-${index}`} className="rounded-sm bg-warn/30 px-0.5 text-foreground">
+        {text.slice(index, end)}
+      </mark>,
+    );
+    cursor = end;
+    index = lowerText.indexOf(lowerNeedle, cursor);
+  }
+  if (cursor < text.length) nodes.push(<Fragment key={`t-${cursor}`}>{text.slice(cursor)}</Fragment>);
+  return <>{nodes}</>;
 }
 
 function SignalThreadHeader({
@@ -89,6 +142,7 @@ function SignalThreadHeader({
   readonly onToggleSearch: () => void;
   readonly onOpenAlpha: () => void;
 }) {
+  const showMetaRow = subtitle !== "" || verified || safetyChanged || disappearingSec > 0;
   return (
     <AppHeader
       title={chat.title}
@@ -114,12 +168,14 @@ function SignalThreadHeader({
           )}
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-base font-semibold text-foreground">{chat.title}</span>
-            <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-              {verified ? <ShieldCheck aria-hidden className="size-3.5 shrink-0 text-ok" /> : null}
-              {safetyChanged ? <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warn" /> : null}
-              {disappearingSec > 0 ? <Timer aria-hidden className="size-3.5 shrink-0" /> : null}
-              <span className="truncate">{subtitle}</span>
-            </span>
+            {showMetaRow ? (
+              <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                {verified ? <ShieldCheck role="img" aria-label="Verified" className="size-3.5 shrink-0 text-ok" /> : null}
+                {safetyChanged ? <ShieldAlert role="img" aria-label="Safety number changed" className="size-3.5 shrink-0 text-warn" /> : null}
+                {disappearingSec > 0 ? <Timer aria-hidden className="size-3.5 shrink-0" /> : null}
+                {subtitle !== "" ? <span className="truncate">{subtitle}</span> : null}
+              </span>
+            ) : null}
           </span>
         </button>
       )}
@@ -133,9 +189,6 @@ function SignalThreadHeader({
           <Mark aria-hidden className="size-6" />
         </span>
       </Button>
-      <Button variant="ghost" size="icon" aria-label="Chat info" onClick={onOpenInfo}>
-        <Info aria-hidden />
-      </Button>
     </AppHeader>
   );
 }
@@ -145,17 +198,21 @@ function SignalInChatSearchBar({
   query,
   searching,
   matches,
+  matchIndex,
   now,
   onQueryChange,
+  onStepMatch,
   onClose,
   onJump,
 }: {
   readonly chat: SignalChat;
   readonly query: string;
   readonly searching: boolean;
-  readonly matches: readonly SignalMessage[] | undefined;
+  readonly matches: readonly SignalMessage[];
+  readonly matchIndex: number;
   readonly now: number;
   readonly onQueryChange: (value: string) => void;
+  readonly onStepMatch: (delta: -1 | 1) => void;
   readonly onClose: () => void;
   readonly onJump: (id: number, sender: string) => void;
 }) {
@@ -171,6 +228,19 @@ function SignalInChatSearchBar({
             onValueChange={onQueryChange}
           />
         </div>
+        {matches.length > 0 ? (
+          <div className="flex items-center gap-0.5">
+            <span className="px-1.5 text-xs text-muted-foreground tabular-nums">
+              {`${Math.min(matchIndex + 1, matches.length)}/${matches.length}`}
+            </span>
+            <Button variant="ghost" size="icon" aria-label="Previous match" onClick={() => onStepMatch(-1)}>
+              <ChevronUp aria-hidden className="size-4" />
+            </Button>
+            <Button variant="ghost" size="icon" aria-label="Next match" onClick={() => onStepMatch(1)}>
+              <ChevronDown aria-hidden className="size-4" />
+            </Button>
+          </div>
+        ) : null}
         <Button variant="ghost" size="icon" aria-label="Close chat search" onClick={onClose}>
           <X aria-hidden />
         </Button>
@@ -178,12 +248,12 @@ function SignalInChatSearchBar({
       {query.trim() !== "" ? (
         searching ? (
           <div className="flex justify-center py-2"><Spinner size="sm" label="Searching messages" /></div>
-        ) : (matches?.length ?? 0) === 0 ? (
+        ) : matches.length === 0 ? (
           <p className="px-2 pb-1 text-xs text-muted-foreground">No matching messages</p>
         ) : (
-          <div className="max-h-48 overflow-y-auto">
+          <div className="max-h-44 overflow-y-auto">
             <ListGroup aria-label="Chat search results">
-              {matches?.map((hit) => (
+              {matches.map((hit) => (
                 <ListRow
                   key={hit.id}
                   title={hit.out ? "You" : hit.senderName ?? chat.title}
@@ -239,7 +309,7 @@ function SignalThreadBanners({
         >
           <div className="flex items-start gap-2.5 text-sm text-secondary-foreground">
             <Shield aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
-            <span>{`Message request · ${chat.phone ?? chat.title} wants to message you. Read receipts stay off until accepted.`}</span>
+            <span>{`${chat.title} wants to message you.`}</span>
           </div>
           <div className="flex gap-2">
             <Button variant="primary" size="sm" className="min-h-11 flex-1" onClick={() => runDesk((desk) => desk.respondRequest(chat.chat, "accept"))}>
@@ -262,7 +332,7 @@ function SignalThreadBanners({
         >
           <div className="flex items-start gap-2.5 text-sm text-foreground">
             <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-            <span>{`Safety number changed with ${chat.title}. Sending is paused until you verify.`}</span>
+            <span>{`Safety number changed with ${chat.title}.`}</span>
           </div>
           <Button variant="primary" size="sm" className="min-h-11 w-full" onClick={onOpenSafety}>
             Verify safety number
@@ -284,71 +354,6 @@ function SignalThreadBanners({
   );
 }
 
-function buildTimelineMessages(
-  orderedMessages: readonly SignalMessage[],
-  messageById: ReadonlyMap<number, SignalMessage>,
-  chat: SignalChat,
-  now: number,
-  composerLocked: boolean,
-  highlightedId: number | undefined,
-): readonly ChatTimelineMessage[] {
-  const dates = orderedMessages.map((msg) => formatDateDivider(msg.timestamp, now));
-  return orderedMessages.map((msg, index) => {
-    const prev = orderedMessages[index - 1];
-    const next = orderedMessages[index + 1];
-    const dateLabel = dates[index] ?? "";
-    const grouped = canGroupSignal(prev, msg, dates[index - 1] ?? "", dateLabel);
-    const groupedAfter = canGroupSignal(msg, next, dateLabel, dates[index + 1] ?? "");
-    const quoted = msg.quote ?? (msg.replyTo !== undefined ? (() => {
-      const refMsg = messageById.get(msg.replyTo);
-      return refMsg === undefined
-        ? undefined
-        : { id: refMsg.id, author: refMsg.out ? "You" : (refMsg.senderName ?? chat.title), text: refMsg.text };
-    })() : undefined);
-    const deleted = msg.deletedForEveryone === true;
-    return {
-      id: msg.id,
-      sender: msg.out ? "You" : (msg.senderName ?? chat.title),
-      own: msg.out,
-      grouped,
-      groupedAfter,
-      showAvatar: chat.kind === "GroupV2" && !msg.out,
-      showSender: chat.kind === "GroupV2" && !msg.out,
-      dateLabel,
-      time: formatMessageClock(msg.timestamp),
-      status: msg.out && !deleted ? signalDeliveryStatus(msg.receiptStatus) : undefined,
-      body: messageBodyText(msg),
-      media: msg.attachments && msg.attachments.length > 0 && !deleted ? (
-        <div className="flex flex-col gap-1.5">
-          {msg.attachments.map((att) => (
-            <div
-              key={att.id}
-              className={cn(
-                "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs",
-                msg.out ? "bg-primary-foreground/15 text-primary-foreground" : "bg-background/80 text-foreground",
-              )}
-            >
-              {att.mime.startsWith("image/") ? <Image aria-hidden className="size-4 shrink-0" /> : <FileText aria-hidden className="size-4 shrink-0" />}
-              <span className="truncate font-medium">{att.fileName ?? att.mime}</span>
-            </div>
-          ))}
-        </div>
-      ) : undefined,
-      edited: !deleted && ((msg.editCount ?? 0) > 0 || msg.editedAt !== undefined),
-      quoteSender: !deleted ? quoted?.author : undefined,
-      quoteExcerpt: !deleted ? quoted?.text : undefined,
-      quoteId: !deleted ? quoted?.id : undefined,
-      highlighted: highlightedId === msg.id,
-      reactions: deleted ? [] : msg.reactions.map((r) => ({ emoji: r.emoji, count: r.count, reacted: r.chosen })),
-      canReply: !deleted && !composerLocked,
-      canCopy: !deleted && msg.text !== "",
-      canReact: !deleted && !composerLocked,
-      canEdit: !deleted && msg.out && !composerLocked,
-      canRemove: !deleted,
-    };
-  });
-}
-
 interface StagedAttachment {
   readonly fileName: string;
   readonly mime: SignalAttachmentMime;
@@ -363,6 +368,7 @@ function SignalThreadFooter({
   isRequestPending,
   isBlocked,
   isSafetyChanged,
+  recordingVoice,
   composerTarget,
   composerDraft,
   editTarget,
@@ -371,6 +377,9 @@ function SignalThreadFooter({
   onDraftChange,
   onCancelContext,
   onAttach,
+  onStartVoice,
+  onCancelVoice,
+  onSendVoice,
   onSend,
   onOpenSafety,
   runDesk,
@@ -380,6 +389,7 @@ function SignalThreadFooter({
   readonly isRequestPending: boolean;
   readonly isBlocked: boolean;
   readonly isSafetyChanged: boolean;
+  readonly recordingVoice: boolean;
   readonly composerTarget: "chat" | "alpha";
   readonly composerDraft: string;
   readonly editTarget: SignalMessage | undefined;
@@ -388,6 +398,9 @@ function SignalThreadFooter({
   readonly onDraftChange: (value: string) => void;
   readonly onCancelContext: () => void;
   readonly onAttach: () => void;
+  readonly onStartVoice: () => void;
+  readonly onCancelVoice: () => void;
+  readonly onSendVoice: () => void;
   readonly onSend: () => void;
   readonly onOpenSafety: () => void;
   readonly runDesk: RunDesk;
@@ -395,6 +408,7 @@ function SignalThreadFooter({
   if (composerLocked) {
     return (
       <div
+        ref={coversDock}
         data-signal-composer-locked=""
         className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-secondary px-4 pt-3 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-surface=app]:pb-2"
       >
@@ -403,10 +417,10 @@ function SignalThreadFooter({
             ? "Accept this message request to reply."
             : isBlocked
               ? "Contact blocked"
-              : "Verify changed safety number to send."}
+              : "Verify safety number to send."}
         </span>
         {isBlocked ? (
-          <Button variant="secondary" size="sm" className="min-h-11" onClick={() => runDesk((desk) => desk.respondRequest(chat.chat, "accept"))}>
+          <Button variant="secondary" size="sm" className="min-h-11" onClick={() => runDesk((desk) => desk.blockChat(chat.chat, false))}>
             Unblock
           </Button>
         ) : isSafetyChanged ? (
@@ -414,6 +428,28 @@ function SignalThreadFooter({
             Verify
           </Button>
         ) : null}
+      </div>
+    );
+  }
+  if (recordingVoice) {
+    return (
+      <div
+        ref={coversDock}
+        data-signal-voice-recording=""
+        className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-secondary px-4 pt-3 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-surface=app]:pb-2"
+      >
+        <span className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
+          <Mic aria-hidden className="size-4 text-destructive motion-safe:animate-pulse" />
+          Recording voice message…
+        </span>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" className="min-h-11" onClick={onCancelVoice}>
+            Cancel
+          </Button>
+          <Button variant="primary" size="sm" className="min-h-11" onClick={onSendVoice}>
+            Send voice
+          </Button>
+        </div>
       </div>
     );
   }
@@ -436,6 +472,7 @@ function SignalThreadFooter({
       }
       onCancelContext={onCancelContext}
       onAttach={composerTarget === "chat" ? onAttach : undefined}
+      onTalk={composerTarget === "chat" ? onStartVoice : undefined}
       attachLabel="Attach media"
       sendLabel={composerTarget === "alpha" ? "Ask Alpha" : "Send"}
       onSend={onSend}
@@ -456,17 +493,29 @@ function SignalAttachmentPicker({
 }) {
   const [attachError, setAttachError] = useState<string | undefined>(undefined);
   const [stagedUpload, setStagedUpload] = useState<StagedAttachment | undefined>(undefined);
+  const [fileAccept, setFileAccept] = useState<string>(MEDIA_ACCEPT);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openPicker = (accept: string) => {
+    setFileAccept(accept);
+    if (fileInputRef.current) {
+      fileInputRef.current.accept = accept;
+      fileInputRef.current.click();
+    }
+  };
 
   const handlePickFile = (file: File | undefined) => {
     if (file === undefined) return;
-    const mime = asSignalAttachmentMime(file.type || "text/plain");
-    if (mime === undefined) {
-      setAttachError("Unsupported file type for Signal attachment.");
+    if (file.size > SIGNAL_MAX_ATTACHMENT_BYTES) {
+      setAttachError("File is too large (max 4 MB).");
       return;
     }
+    const mime = asSignalAttachmentMime(file.type || "application/octet-stream") ?? "application/octet-stream";
     setAttachError(undefined);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setAttachError("Couldn't read that file.");
+    };
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
       const comma = result.indexOf(",");
@@ -475,7 +524,7 @@ function SignalAttachmentPicker({
         fileName: file.name,
         mime,
         base64,
-        sizeLabel: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+        sizeLabel: formatAttachmentSize(file.size),
         caption: "",
       });
     };
@@ -497,15 +546,15 @@ function SignalAttachmentPicker({
       tiles={[
         {
           id: "photo",
-          label: "Photo",
+          label: "Photo or video",
           icon: <Image aria-hidden className="size-5" />,
-          onSelect: () => fileInputRef.current?.click(),
+          onSelect: () => openPicker(MEDIA_ACCEPT),
         },
         {
           id: "file",
           label: "File",
           icon: <FileText aria-hidden className="size-5" />,
-          onSelect: () => fileInputRef.current?.click(),
+          onSelect: () => openPicker(FILE_ACCEPT),
         },
       ]}
       staged={stagedUpload === undefined ? undefined : {
@@ -533,8 +582,12 @@ function SignalAttachmentPicker({
         type="file"
         hidden
         className="hidden"
+        accept={fileAccept}
         aria-label="Choose Signal attachment"
-        onChange={(event) => handlePickFile(event.target.files?.[0])}
+        onChange={(event) => {
+          handlePickFile(event.target.files?.[0]);
+          event.target.value = "";
+        }}
       />
     </AttachMediaSheet>
   );
@@ -546,19 +599,559 @@ function threadSubtitle(chat: SignalChat, typing: boolean, disappearingSec: numb
     const count = chat.memberCount ?? chat.members?.length ?? 0;
     if (count > 0) parts.push(`${count} members`);
   } else if (chat.kind === "NoteToSelf") {
-    parts.push("Private notes");
+    parts.push("Message yourself");
   } else if (typing) {
     parts.push("Typing…");
   }
   if (disappearingSec > 0) parts.push(formatDisappearingShort(disappearingSec));
-  return parts.join(" · ") || "Encrypted";
+  return parts.join(" · ");
 }
 
-/** Signal-faithful Conversation Thread view with contextual banners, grouped timeline, quote jump, attachments, and unified Chat/Alpha composer. */
+function SignalMessageTimeline({
+  chat,
+  shown,
+  orderedMessages,
+  messageById,
+  dates,
+  unreadDividerIndex,
+  canLoadOlder,
+  composerLocked,
+  highlightedId,
+  inChatSearchOpen,
+  inChatQuery,
+  typing,
+  isRequestPending,
+  onJumpToQuote,
+  onOpenMessageActions,
+  onOpenLightbox,
+  onDownloadAttachment,
+  runDesk,
+}: {
+  readonly chat: SignalChat;
+  readonly shown: SignalShown;
+  readonly orderedMessages: readonly SignalMessage[];
+  readonly messageById: ReadonlyMap<number, SignalMessage>;
+  readonly dates: readonly string[];
+  readonly unreadDividerIndex: number;
+  readonly canLoadOlder: boolean;
+  readonly composerLocked: boolean;
+  readonly highlightedId: number | undefined;
+  readonly inChatSearchOpen: boolean;
+  readonly inChatQuery: string;
+  readonly typing: boolean;
+  readonly isRequestPending: boolean;
+  readonly onJumpToQuote: (id: number, sender: string) => void;
+  readonly onOpenMessageActions: (id: number) => void;
+  readonly onOpenLightbox: (src: string, name: string) => void;
+  readonly onDownloadAttachment: (id: string, name: string) => void;
+  readonly runDesk: RunDesk;
+}) {
+  return (
+    <div role="log" aria-label={`Messages with ${chat.title}`} data-screen-withheld="" className="flex flex-col gap-1">
+      {canLoadOlder ? (
+        <div className="mb-2 flex justify-center">
+          <Button
+            variant="secondary"
+            size="sm"
+            className="min-h-10 rounded-full px-4 text-xs"
+            onClick={() => runDesk((target) => target.chat({ type: "loadOlder" }))}
+          >
+            Load earlier messages
+          </Button>
+        </div>
+      ) : null}
+
+      {orderedMessages.map((msg, index) => {
+        const prev = orderedMessages[index - 1];
+        const next = orderedMessages[index + 1];
+        const dateLabel = dates[index] ?? "";
+        const prevDate = index > 0 ? dates[index - 1] : undefined;
+        const showDate = Boolean(dateLabel) && dateLabel !== prevDate;
+        const grouped = canGroupSignal(prev, msg, prevDate ?? "", dateLabel);
+        const groupedAfter = canGroupSignal(msg, next, dateLabel, dates[index + 1] ?? "");
+        const deleted = msg.deletedForEveryone === true;
+        const sender = msg.out ? "You" : (msg.senderName ?? chat.title);
+        const quoted = msg.quote ?? (msg.replyTo !== undefined ? (() => {
+          const refMsg = messageById.get(msg.replyTo);
+          return refMsg === undefined
+            ? undefined
+            : { id: refMsg.id, author: refMsg.out ? "You" : (refMsg.senderName ?? chat.title), text: refMsg.text };
+        })() : undefined);
+        const bodyText = messageBodyText(msg);
+        const richBody = !deleted && inChatSearchOpen && inChatQuery.trim() !== ""
+          ? highlightMatches(bodyText, inChatQuery)
+          : undefined;
+        const forwardedNode = msg.forwarded === true && !deleted ? (
+          <span data-signal-forwarded="" className="inline-flex items-center gap-1 text-2xs font-medium opacity-75">
+            <Forward aria-hidden className="size-3" />
+            Forwarded
+          </span>
+        ) : undefined;
+        const attachmentsNode = msg.attachments && msg.attachments.length > 0 && !deleted ? (
+          <div className="flex flex-col gap-1.5">
+            {msg.attachments.map((att) => (
+              <SignalAttachmentCard
+                key={att.id}
+                attachment={att}
+                own={msg.out}
+                loaded={shown.attachments[att.id]}
+                loading={shown.loadingAttachments[att.id] === true}
+                error={shown.attachmentErrors[att.id]}
+                onLoad={() => runDesk((target) => target.getAttachment(att.id))}
+                onOpenImage={onOpenLightbox}
+                onDownload={() => onDownloadAttachment(att.id, att.fileName ?? att.id)}
+              />
+            ))}
+          </div>
+        ) : undefined;
+        const mediaNode = forwardedNode !== undefined || attachmentsNode !== undefined ? (
+          <div className="flex flex-col gap-1">
+            {forwardedNode}
+            {attachmentsNode}
+          </div>
+        ) : undefined;
+
+        return (
+          <Fragment key={msg.id}>
+            {showDate ? (
+              <div role="separator" aria-label={dateLabel} data-alpha-date-divider="" className="my-2.5 flex justify-center">
+                <span className="rounded-full bg-secondary/85 px-3 py-0.5 text-2xs font-medium text-muted-foreground">
+                  {dateLabel}
+                </span>
+              </div>
+            ) : null}
+            {index === unreadDividerIndex ? (
+              <div
+                role="separator"
+                aria-label={`${shown.chatUnreadAnchor} unread messages`}
+                data-signal-unread-divider=""
+                className="my-2 flex justify-center"
+              >
+                <span className="rounded-full bg-primary/15 px-3 py-0.5 text-xs font-semibold text-primary">
+                  {shown.chatUnreadAnchor === 1 ? "1 unread message" : `${shown.chatUnreadAnchor} unread messages`}
+                </span>
+              </div>
+            ) : null}
+            <MessageItem
+              data-message-id={msg.id}
+              data-receipt-status={msg.out && !deleted ? msg.receiptStatus : undefined}
+              tabIndex={-1}
+              layout="bubble"
+              sender={sender}
+              own={msg.out}
+              grouped={grouped}
+              groupedAfter={groupedAfter}
+              showAvatar={chat.kind === "GroupV2" && !msg.out}
+              showSender={chat.kind === "GroupV2" && !msg.out}
+              time={formatMessageClock(msg.timestamp)}
+              status={msg.out && !deleted ? signalDeliveryStatus(msg.receiptStatus) : undefined}
+              body={bodyText}
+              richBody={richBody}
+              media={mediaNode}
+              edited={!deleted && ((msg.editCount ?? 0) > 0 || msg.editedAt !== undefined)}
+              highlighted={highlightedId === msg.id}
+              replyTo={!deleted && quoted !== undefined ? {
+                sender: quoted.author,
+                excerpt: quoted.text,
+                onJump: () => onJumpToQuote(quoted.id, quoted.author),
+              } : undefined}
+              reactions={!deleted && msg.reactions.length > 0 ? (
+                <ReactionBar
+                  reactions={msg.reactions.map((r) => ({ emoji: r.emoji, count: r.count, reacted: r.chosen }))}
+                  onToggle={!composerLocked ? (emoji) => runDesk((target) => target.chat({ type: "react", msg: msg.id, emoji })) : undefined}
+                  onAdd={!composerLocked ? () => onOpenMessageActions(msg.id) : undefined}
+                />
+              ) : undefined}
+              onClick={(event) => {
+                if (deleted) return;
+                const targetEl = event.target instanceof Element ? event.target : null;
+                if (targetEl?.closest("a, button, input, textarea, audio") !== null) return;
+                onOpenMessageActions(msg.id);
+              }}
+              onContextMenu={(event) => {
+                if (deleted) return;
+                const targetEl = event.target instanceof Element ? event.target : null;
+                if (targetEl?.closest("a, button, input, textarea, audio") !== null) return;
+                event.preventDefault();
+                onOpenMessageActions(msg.id);
+              }}
+            />
+          </Fragment>
+        );
+      })}
+
+      {typing && !isRequestPending ? <SignalTypingBubble label={`${chat.title} is typing`} /> : null}
+      <div data-alpha-scroll-sentinel="" className="h-px w-full" />
+    </div>
+  );
+}
+
+function SignalPinnedMessageBanner({
+  chat,
+  pinnedMessage,
+  canUnpin,
+  onJump,
+  onUnpin,
+}: {
+  readonly chat: SignalChat;
+  readonly pinnedMessage: SignalMessage | undefined;
+  readonly canUnpin: boolean;
+  readonly onJump: (id: number, sender: string) => void;
+  readonly onUnpin: () => void;
+}) {
+  const pinnedId = chat.pinnedMessageId;
+  if (pinnedId === undefined) return null;
+  const sender = pinnedMessage?.out ? "You" : (pinnedMessage?.senderName ?? chat.title);
+  const preview = pinnedMessage?.text && pinnedMessage.text !== "" ? pinnedMessage.text : "Pinned message";
+
+  return (
+    <div
+      data-signal-pinned-banner=""
+      className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 items-center gap-2 border-b border-border/60 bg-secondary/75 px-3 py-1.5"
+    >
+      <button
+        type="button"
+        onClick={() => onJump(pinnedId, sender)}
+        className={cn(focusRing, "flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left")}
+      >
+        <Pin aria-hidden className="size-4 shrink-0 text-primary" />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+          {preview}
+        </span>
+      </button>
+      {canUnpin ? (
+        <Button variant="ghost" size="icon" aria-label="Unpin message" onClick={onUnpin}>
+          <X aria-hidden className="size-4" />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function SignalThreadOverlays({
+  runtime,
+  desk,
+  chat,
+  allChats,
+  composerLocked,
+  attachOpen,
+  actionTarget,
+  forwardTarget,
+  infoTarget,
+  deleteTarget,
+  lightbox,
+  onAttachOpenChange,
+  onCloseActions,
+  onOpenForward,
+  onCloseForward,
+  onOpenInfo,
+  onStartEdit,
+  onOpenDelete,
+  onCloseInfo,
+  onCloseDelete,
+  onCloseLightbox,
+  onCopy,
+  onClearEditing,
+  runDesk,
+}: {
+  readonly runtime: ThreadRuntime;
+  readonly desk: SignalDesk.Shape;
+  readonly chat: SignalChat;
+  readonly allChats: readonly SignalChat[];
+  readonly composerLocked: boolean;
+  readonly attachOpen: boolean;
+  readonly actionTarget: SignalMessage | undefined;
+  readonly forwardTarget: SignalMessage | undefined;
+  readonly infoTarget: SignalMessage | undefined;
+  readonly deleteTarget: SignalMessage | undefined;
+  readonly lightbox: { readonly src: string; readonly name: string } | undefined;
+  readonly onAttachOpenChange: (open: boolean) => void;
+  readonly onCloseActions: () => void;
+  readonly onOpenForward: (id: number) => void;
+  readonly onCloseForward: () => void;
+  readonly onOpenInfo: (id: number) => void;
+  readonly onStartEdit: (msg: SignalMessage) => void;
+  readonly onOpenDelete: (id: number) => void;
+  readonly onCloseInfo: () => void;
+  readonly onCloseDelete: () => void;
+  readonly onCloseLightbox: () => void;
+  readonly onCopy: (text: string, label?: string) => void;
+  readonly onClearEditing: () => void;
+  readonly runDesk: RunDesk;
+}) {
+  return (
+    <>
+      <SignalAttachmentPicker
+        open={attachOpen}
+        chatId={chat.chat}
+        onOpenChange={onAttachOpenChange}
+        runDesk={runDesk}
+      />
+
+      <SignalMessageActionSheet
+        message={actionTarget}
+        senderName={actionTarget?.out ? "You" : (actionTarget?.senderName ?? chat.title)}
+        composerLocked={composerLocked}
+        isPinned={actionTarget !== undefined && chat.pinnedMessageId === actionTarget.id}
+        onClose={onCloseActions}
+        onReact={(emoji) => {
+          if (actionTarget !== undefined) {
+            runDesk((target) => target.chat({ type: "react", msg: actionTarget.id, emoji }));
+          }
+        }}
+        onReply={() => {
+          if (actionTarget !== undefined) {
+            onClearEditing();
+            runDesk((target) => target.chat({ type: "setReply", msg: actionTarget.id }));
+          }
+        }}
+        onForward={() => {
+          if (actionTarget !== undefined) onOpenForward(actionTarget.id);
+        }}
+        onPin={() => {
+          if (actionTarget !== undefined) {
+            const nextPin = chat.pinnedMessageId === actionTarget.id ? null : actionTarget.id;
+            runDesk((target) => target.pinMessage(chat.chat, nextPin));
+          }
+        }}
+        onCopy={() => {
+          if (actionTarget !== undefined && actionTarget.text !== "") {
+            onCopy(actionTarget.text, "Copied message");
+          }
+        }}
+        onInfo={() => {
+          if (actionTarget !== undefined) onOpenInfo(actionTarget.id);
+        }}
+        onEdit={() => {
+          if (actionTarget !== undefined) onStartEdit(actionTarget);
+        }}
+        onDelete={() => {
+          if (actionTarget !== undefined) onOpenDelete(actionTarget.id);
+        }}
+      />
+
+      <ForwardMessageSheet
+        open={forwardTarget !== undefined}
+        message={forwardTarget}
+        fromChat={chat.chat}
+        chats={allChats}
+        onOpenChange={(open) => { if (!open) onCloseForward(); }}
+        onForward={(toChat) => {
+          if (forwardTarget !== undefined) {
+            runDesk((target) => target.forwardMessage(chat.chat, toChat, forwardTarget.id));
+          }
+        }}
+      />
+
+      <SignalMessageInfoSheet
+        message={infoTarget}
+        chatTitle={chat.title}
+        onClose={onCloseInfo}
+      />
+
+      <SignalDeleteChoiceSheet
+        open={deleteTarget !== undefined}
+        own={deleteTarget?.out === true}
+        onClose={onCloseDelete}
+        onDeleteForMe={() => {
+          if (deleteTarget !== undefined) {
+            runDesk((target) => target.chat({ type: "deleteForMe", msg: deleteTarget.id }));
+          }
+        }}
+        onDeleteForEveryone={() => {
+          if (deleteTarget !== undefined) {
+            const msgId = deleteTarget.id;
+            void runtime.runPromise(desk.chat({ type: "askDeleteForEveryone", msg: msgId })).then((asked) => {
+              if (asked) {
+                runDesk((target) => target.chat({ type: "confirmDeleteForEveryone" }));
+              }
+            });
+          }
+        }}
+      />
+
+      {lightbox !== undefined ? (
+        <AssistantPhotoPreview
+          open
+          src={lightbox.src}
+          name={lightbox.name}
+          onOpenChange={(next) => { if (!next) onCloseLightbox(); }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function useSignalVoiceControl(chatId: string, runDesk: RunDesk) {
+  const [voiceError, setVoiceError] = useState<string | undefined>(undefined);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const voiceRecorderRef = useRef<SignalVoiceRecorder | undefined>(undefined);
+
+  const handleStartVoice = useCallback(() => {
+    setVoiceError(undefined);
+    void beginSignalVoiceRecording().then((result) => {
+      if (!result.ok) {
+        setVoiceError(result.error);
+        return;
+      }
+      voiceRecorderRef.current = result.value;
+      setRecordingVoice(true);
+    });
+  }, []);
+
+  const handleCancelVoice = useCallback(() => {
+    voiceRecorderRef.current?.cancel();
+    voiceRecorderRef.current = undefined;
+    setRecordingVoice(false);
+  }, []);
+
+  const handleSendVoice = useCallback(() => {
+    const active = voiceRecorderRef.current;
+    voiceRecorderRef.current = undefined;
+    setRecordingVoice(false);
+    if (active === undefined) return;
+    void active.stop().then((result) => {
+      if (!result.ok) {
+        setVoiceError(result.error);
+        return;
+      }
+      runDesk((target) => target.sendAttachment(chatId, result.value, ""));
+    });
+  }, [chatId, runDesk]);
+
+  return {
+    voiceError,
+    clearVoiceError: () => setVoiceError(undefined),
+    recordingVoice,
+    handleStartVoice,
+    handleCancelVoice,
+    handleSendVoice,
+  };
+}
+
+function useSignalInChatSearch(
+  chat: SignalChat,
+  orderedMessages: readonly SignalMessage[],
+  serverHits: readonly SignalMessage[] | undefined,
+  jumpTo: (id: number, sender: string) => void,
+  runDesk: RunDesk,
+) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
+
+  const matches = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!open || trimmed === "") return [];
+    if (serverHits !== undefined && serverHits.length > 0) return serverHits;
+    return orderedMessages.filter((m) => m.deletedForEveryone !== true && m.text.toLowerCase().includes(trimmed));
+  }, [open, orderedMessages, query, serverHits]);
+
+  const toggle = () => {
+    if (open) {
+      setQuery("");
+      setMatchIndex(0);
+      runDesk((target) => target.clearChatSearch());
+    }
+    setOpen((prev) => !prev);
+  };
+
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    setMatchIndex(0);
+    runDesk((target) => target.clearChatSearch());
+  };
+
+  const setSearchQuery = (next: string) => {
+    setQuery(next);
+    setMatchIndex(0);
+    runDesk((target) => target.searchChat(chat.chat, next));
+  };
+
+  const stepMatch = (delta: -1 | 1) => {
+    if (matches.length === 0) return;
+    const nextIdx = (matchIndex + delta + matches.length) % matches.length;
+    setMatchIndex(nextIdx);
+    const hit = matches[nextIdx];
+    if (hit !== undefined) {
+      jumpTo(hit.id, hit.out ? "You" : (hit.senderName ?? chat.title));
+    }
+  };
+
+  return { open, query, matches, matchIndex, toggle, close, setSearchQuery, stepMatch };
+}
+
+function useSignalThreadActions({
+  runtime,
+  desk,
+  composerDraft,
+  composerTarget,
+  composerLocked,
+  editTarget,
+  onComposerDraftChange,
+  onClearEditing,
+  onOpenAlpha,
+  runDesk,
+}: {
+  readonly runtime: ThreadRuntime;
+  readonly desk: SignalDesk.Shape;
+  readonly composerDraft: string;
+  readonly composerTarget: "chat" | "alpha";
+  readonly composerLocked: boolean;
+  readonly editTarget: SignalMessage | undefined;
+  readonly onComposerDraftChange: (value: string) => void;
+  readonly onClearEditing: () => void;
+  readonly onOpenAlpha: () => void;
+  readonly runDesk: RunDesk;
+}) {
+  const handleDownloadAttachment = useCallback((attId: string, fileName: string) => {
+    void runtime.runPromise(desk.getAttachment(attId)).then((data) => {
+      if (data === undefined || data.base64 === "") return;
+      const bytes = decodeBase64(data.base64);
+      if (bytes === undefined) return;
+      const blob = blobOf([bytes], data.mime);
+      void runtime.runPromise(saveBrowserCopy(data.fileName ?? fileName, blob));
+    });
+  }, [desk, runtime]);
+
+  const handleSend = () => {
+    const trimmed = composerDraft.trim();
+    if (trimmed === "") return;
+    if (composerTarget === "alpha") {
+      onComposerDraftChange("");
+      onOpenAlpha();
+      runDesk((target) => target.askAlpha(trimmed));
+      return;
+    }
+    if (composerLocked) return;
+    if (editTarget !== undefined) {
+      const targetId = editTarget.id;
+      const editCount = editTarget.editCount ?? 0;
+      void runtime.runPromise(desk.chat({ type: "edit", msg: targetId, text: trimmed, editCount })).then((ok) => {
+        if (ok) {
+          onClearEditing();
+          onComposerDraftChange("");
+        }
+      });
+      return;
+    }
+    void runtime.runPromise(desk.chat({ type: "send", text: trimmed, attachmentIds: [] })).then((ok) => {
+      if (ok) {
+        onComposerDraftChange("");
+      }
+    });
+  };
+
+  return { handleDownloadAttachment, handleSend };
+}
+
+/** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, delete options, and unified Chat/Alpha composer. */
 export function SignalThreadView({
   runtime,
   shown,
   chat,
+  canLoadOlder,
   composerDraft,
   onComposerDraftChange,
   onCloseChat,
@@ -568,9 +1161,10 @@ export function SignalThreadView({
   onCopy,
   runDesk,
 }: {
-  readonly runtime: TimelineRuntime;
+  readonly runtime: ThreadRuntime;
   readonly shown: SignalShown;
   readonly chat: SignalChat;
+  readonly canLoadOlder: boolean;
   readonly composerDraft: string;
   readonly onComposerDraftChange: (value: string) => void;
   readonly onCloseChat: () => void;
@@ -580,11 +1174,16 @@ export function SignalThreadView({
   readonly onCopy: (text: string, label?: string) => void;
   readonly runDesk: RunDesk;
 }) {
+  const desk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
   const [composerTarget, setComposerTarget] = useState<"chat" | "alpha">("chat");
   const [editingMsgId, setEditingMsgId] = useState<number | undefined>(undefined);
-  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
-  const [inChatQuery, setInChatQuery] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
+  const [actionMsgId, setActionMsgId] = useState<number | undefined>(undefined);
+  const [forwardMsgId, setForwardMsgId] = useState<number | undefined>(undefined);
+  const [infoMsgId, setInfoMsgId] = useState<number | undefined>(undefined);
+  const [deleteTargetId, setDeleteTargetId] = useState<number | undefined>(undefined);
+  const [lightbox, setLightbox] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
+  const voice = useSignalVoiceControl(chat.chat, runDesk);
 
   const convState = shown.conversation.state;
   const conversationKey = `${chat.chat}:${shown.status?.auth.credentialRev ?? 0}`;
@@ -599,78 +1198,45 @@ export function SignalThreadView({
     () => new Map(orderedMessages.map((m) => [m.id, m])),
     [orderedMessages],
   );
+  const search = useSignalInChatSearch(chat, orderedMessages, shown.chatFound?.messages, jumpTo, runDesk);
 
   const replyTarget = convState.replyTo > 0 ? messageById.get(convState.replyTo) : undefined;
   const editTarget = editingMsgId !== undefined ? messageById.get(editingMsgId) : undefined;
+  const actionTarget = actionMsgId !== undefined ? messageById.get(actionMsgId) : undefined;
+  const forwardTarget = forwardMsgId !== undefined ? messageById.get(forwardMsgId) : undefined;
+  const infoTarget = infoMsgId !== undefined ? messageById.get(infoMsgId) : undefined;
+  const deleteTarget = deleteTargetId !== undefined ? messageById.get(deleteTargetId) : undefined;
+  const pinnedMessage = chat.pinnedMessageId !== undefined ? messageById.get(chat.pinnedMessageId) : undefined;
   const pendingProposal = shown.proposal !== undefined && shown.proposal.chat === chat.chat ? shown.proposal : undefined;
   const typing = shown.typingChats[chat.chat] === true || chat.typing === true;
 
   const isRequestPending = convState.requestState === "PendingRequest" || chat.requestState === "PendingRequest";
   const isBlocked = convState.requestState === "Blocked" || chat.blocked;
   const isSafetyChanged = convState.safetyState === "Changed" || chat.safetyState === "Changed";
+  const isVerified = !isSafetyChanged && (convState.safetyState === "Verified" || chat.safetyState === "Verified");
   const composerLocked = isRequestPending || isBlocked || isSafetyChanged;
 
-  const disappearingSec = convState.disappearingSeconds || chat.disappearingSeconds;
+  const disappearingSec = convState.chat === chat.chat ? convState.disappearingSeconds : chat.disappearingSeconds;
   const subtitle = threadSubtitle(chat, typing, disappearingSec);
+  const candidateUnreadIndex = shown.chatUnreadAnchor > 0 && orderedMessages.length >= shown.chatUnreadAnchor
+    ? orderedMessages.length - shown.chatUnreadAnchor
+    : -1;
+  const unreadDividerIndex = candidateUnreadIndex >= 0 && orderedMessages[candidateUnreadIndex]?.out !== true
+    ? candidateUnreadIndex
+    : -1;
 
-  const timelineMessages = useMemo(
-    () => buildTimelineMessages(orderedMessages, messageById, chat, shown.now, composerLocked, highlightedId),
-    [chat, composerLocked, highlightedId, messageById, orderedMessages, shown.now],
-  );
-
-  const handleReply = useCallback((id: number) => {
-    setEditingMsgId(undefined);
-    runDesk((desk) => desk.chat({ type: "setReply", msg: id }));
-  }, [runDesk]);
-
-  const handleCopyMsg = useCallback((id: number) => {
-    const found = messageById.get(id);
-    if (found && found.text !== "") onCopy(found.text, "Copied message");
-  }, [messageById, onCopy]);
-
-  const handleReact = useCallback((id: number, emoji: string) => {
-    runDesk((desk) => desk.chat({ type: "react", msg: id, emoji }));
-  }, [runDesk]);
-
-  const handleEdit = useCallback((id: number) => {
-    const found = messageById.get(id);
-    if (found === undefined) return;
-    runDesk((desk) => desk.chat({ type: "clearReply" }));
-    setEditingMsgId(id);
-    onComposerDraftChange(found.text);
-  }, [messageById, onComposerDraftChange, runDesk]);
-
-  const handleDelete = useCallback((id: number) => {
-    const found = messageById.get(id);
-    if (found === undefined) return;
-    if (found.out) {
-      runDesk((desk) => desk.chat({ type: "askDeleteForEveryone", msg: id }));
-    } else {
-      runDesk((desk) => desk.chat({ type: "deleteForMe", msg: id }));
-    }
-  }, [messageById, runDesk]);
-
-  const handleSend = () => {
-    const trimmed = composerDraft.trim();
-    if (trimmed === "") return;
-    if (composerTarget === "alpha") {
-      onComposerDraftChange("");
-      onOpenAlpha();
-      runDesk((desk) => desk.askAlpha(trimmed));
-      return;
-    }
-    if (composerLocked) return;
-    if (editTarget !== undefined) {
-      const targetId = editTarget.id;
-      const editCount = editTarget.editCount ?? 0;
-      setEditingMsgId(undefined);
-      onComposerDraftChange("");
-      runDesk((desk) => desk.chat({ type: "edit", msg: targetId, text: trimmed, editCount }));
-      return;
-    }
-    onComposerDraftChange("");
-    runDesk((desk) => desk.chat({ type: "send", text: trimmed }));
-  };
+  const { handleDownloadAttachment, handleSend } = useSignalThreadActions({
+    runtime,
+    desk,
+    composerDraft,
+    composerTarget,
+    composerLocked,
+    editTarget,
+    onComposerDraftChange,
+    onClearEditing: () => setEditingMsgId(undefined),
+    onOpenAlpha,
+    runDesk,
+  });
 
   const bindCombinedScroll = useCallback((element: HTMLElement | null) => {
     const cleanScroll = bindScroll(element);
@@ -681,66 +1247,74 @@ export function SignalThreadView({
     };
   }, [bindJumpScroller, bindScroll]);
 
+  const dates = useMemo(
+    () => orderedMessages.map((msg) => formatDateDivider(msg.timestamp, shown.now)),
+    [orderedMessages, shown.now],
+  );
+
   return (
     <div
-      ref={coversDock}
       data-signal-surface="thread"
       data-alpha-signal-conversation={chat.chat}
       className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground"
     >
       <SignalThreadHeader
         chat={chat}
-        verified={convState.safetyState === "Verified"}
+        verified={isVerified}
         safetyChanged={isSafetyChanged}
         disappearingSec={disappearingSec}
         subtitle={subtitle}
         onCloseChat={onCloseChat}
         onOpenInfo={onOpenInfo}
-        onToggleSearch={() => {
-          if (inChatSearchOpen) {
-            setInChatQuery("");
-            runDesk((desk) => desk.clearChatSearch());
-          }
-          setInChatSearchOpen((prev) => !prev);
-        }}
+        onToggleSearch={search.toggle}
         onOpenAlpha={onOpenAlpha}
       />
 
-      {inChatSearchOpen ? (
+      {search.open ? (
         <SignalInChatSearchBar
           chat={chat}
-          query={inChatQuery}
+          query={search.query}
           searching={shown.chatSearching}
-          matches={shown.chatFound?.messages}
+          matches={search.matches}
+          matchIndex={search.matchIndex}
           now={shown.now}
-          onQueryChange={(next) => {
-            setInChatQuery(next);
-            runDesk((desk) => desk.searchChat(chat.chat, next));
-          }}
-          onClose={() => {
-            setInChatSearchOpen(false);
-            setInChatQuery("");
-            runDesk((desk) => desk.clearChatSearch());
-          }}
-          onJump={(id, sender) => {
-            jumpTo(id, sender);
-            setInChatSearchOpen(false);
-          }}
+          onQueryChange={search.setSearchQuery}
+          onStepMatch={search.stepMatch}
+          onClose={search.close}
+          onJump={jumpTo}
         />
       ) : null}
 
+      <SignalPinnedMessageBanner
+        chat={chat}
+        pinnedMessage={pinnedMessage}
+        canUnpin={!composerLocked}
+        onJump={jumpTo}
+        onUnpin={() => runDesk((target) => target.pinMessage(chat.chat, null))}
+      />
+
       <SignalThreadBanners
         chat={chat}
-        actionError={shown.actionError}
+        actionError={voice.voiceError ?? shown.actionError}
         isRequestPending={isRequestPending}
         isSafetyChanged={isSafetyChanged}
         pendingProposal={pendingProposal}
         onOpenSafety={onOpenSafety}
-        onEditProposal={(text) => {
-          onComposerDraftChange(text);
-          runDesk((desk) => desk.decline());
+        onEditProposal={onComposerDraftChange}
+        runDesk={(work) => {
+          voice.clearVoiceError();
+          runDesk(work);
         }}
-        runDesk={runDesk}
+      />
+
+      <SignalUndoSendBanner
+        undoable={shown.undoableSend}
+        now={shown.now}
+        onUndo={() => {
+          const item = shown.undoableSend;
+          if (item !== undefined) runDesk((target) => target.undoAutoSend(item.id));
+        }}
+        onDismiss={() => runDesk((target) => target.dismissUndo())}
       />
 
       {announcement ? <div role="status" className="sr-only">{announcement}</div> : null}
@@ -753,25 +1327,26 @@ export function SignalThreadView({
         data-away-from-bottom={awayFromBottom ? "true" : undefined}
         className="relative mx-auto min-h-0 w-full max-w-(--breakpoint-md) flex-1 overflow-y-auto px-3 py-3"
       >
-        <div role="log" aria-label={`Messages with ${chat.title}`} className="flex flex-col gap-1">
-          <ChatTimeline
-            layout="bubble"
-            actionPresentation="sheet"
-            messages={timelineMessages}
-            onReply={handleReply}
-            onCopy={handleCopyMsg}
-            onReact={handleReact}
-            onEdit={handleEdit}
-            onDelete={handleDelete}
-            onJumpToQuote={jumpTo}
-          />
-          {typing && !isRequestPending ? (
-            <div aria-label={`${chat.title} is typing`} className="mt-1 self-start rounded-tile bg-secondary px-3 py-2 text-xs text-muted-foreground">
-              Typing…
-            </div>
-          ) : null}
-          <div data-alpha-scroll-sentinel="" className="h-px w-full" />
-        </div>
+        <SignalMessageTimeline
+          chat={chat}
+          shown={shown}
+          orderedMessages={orderedMessages}
+          messageById={messageById}
+          dates={dates}
+          unreadDividerIndex={unreadDividerIndex}
+          canLoadOlder={canLoadOlder}
+          composerLocked={composerLocked}
+          highlightedId={highlightedId}
+          inChatSearchOpen={search.open}
+          inChatQuery={search.query}
+          typing={typing}
+          isRequestPending={isRequestPending}
+          onJumpToQuote={jumpTo}
+          onOpenMessageActions={setActionMsgId}
+          onOpenLightbox={(src, name) => setLightbox({ src, name })}
+          onDownloadAttachment={handleDownloadAttachment}
+          runDesk={runDesk}
+        />
         {awayFromBottom ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
 
@@ -781,6 +1356,7 @@ export function SignalThreadView({
         isRequestPending={isRequestPending}
         isBlocked={isBlocked}
         isSafetyChanged={isSafetyChanged}
+        recordingVoice={voice.recordingVoice}
         composerTarget={composerTarget}
         composerDraft={composerDraft}
         editTarget={editTarget}
@@ -789,37 +1365,52 @@ export function SignalThreadView({
         onDraftChange={(next) => {
           onComposerDraftChange(next);
           if (composerTarget === "chat") {
-            runDesk((desk) => desk.sendTyping(chat.chat, next.trim() !== ""));
+            runDesk((target) => target.sendTyping(chat.chat, next.trim() !== ""));
           }
         }}
         onCancelContext={() => {
           setEditingMsgId(undefined);
-          runDesk((desk) => desk.chat({ type: "clearReply" }));
+          runDesk((target) => target.chat({ type: "clearReply" }));
         }}
         onAttach={() => setAttachOpen(true)}
+        onStartVoice={voice.handleStartVoice}
+        onCancelVoice={voice.handleCancelVoice}
+        onSendVoice={voice.handleSendVoice}
         onSend={handleSend}
         onOpenSafety={onOpenSafety}
         runDesk={runDesk}
       />
 
-      <SignalAttachmentPicker
-        open={attachOpen}
-        chatId={chat.chat}
-        onOpenChange={setAttachOpen}
+      <SignalThreadOverlays
+        runtime={runtime}
+        desk={desk}
+        chat={chat}
+        allChats={shown.allChats}
+        composerLocked={composerLocked}
+        attachOpen={attachOpen}
+        actionTarget={actionTarget}
+        forwardTarget={forwardTarget}
+        infoTarget={infoTarget}
+        deleteTarget={deleteTarget}
+        lightbox={lightbox}
+        onAttachOpenChange={setAttachOpen}
+        onCloseActions={() => setActionMsgId(undefined)}
+        onOpenForward={setForwardMsgId}
+        onCloseForward={() => setForwardMsgId(undefined)}
+        onOpenInfo={setInfoMsgId}
+        onStartEdit={(msg) => {
+          runDesk((target) => target.chat({ type: "clearReply" }));
+          setEditingMsgId(msg.id);
+          onComposerDraftChange(msg.text);
+        }}
+        onOpenDelete={setDeleteTargetId}
+        onCloseInfo={() => setInfoMsgId(undefined)}
+        onCloseDelete={() => setDeleteTargetId(undefined)}
+        onCloseLightbox={() => setLightbox(undefined)}
+        onCopy={onCopy}
+        onClearEditing={() => setEditingMsgId(undefined)}
         runDesk={runDesk}
       />
-
-      <ConfirmDialog
-        open={convState.deleteReview.showing && convState.pendingDelete > 0}
-        title="Delete for everyone?"
-        destructive
-        confirmLabel="Delete for everyone"
-        cancelLabel="Cancel"
-        onCancel={() => runDesk((desk) => desk.chat({ type: "dismissDeleteForEveryone" }))}
-        onConfirm={() => runDesk((desk) => desk.chat({ type: "confirmDeleteForEveryone" }))}
-      >
-        Removes this message for all participants in this chat.
-      </ConfirmDialog>
     </div>
   );
 }

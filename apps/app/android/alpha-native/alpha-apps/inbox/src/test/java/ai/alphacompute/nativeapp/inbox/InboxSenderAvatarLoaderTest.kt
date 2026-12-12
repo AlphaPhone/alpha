@@ -1,6 +1,12 @@
 package ai.alphacompute.nativeapp.inbox
 
+import java.net.ConnectException
+import java.net.MalformedURLException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -69,7 +75,7 @@ class InboxSenderAvatarLoaderTest {
                 contactCalls += email
                 if (email == "pat@stripe.com") "contact-photo-pat" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 "remote-logo-$url"
             },
@@ -95,7 +101,7 @@ class InboxSenderAvatarLoaderTest {
             contactFetcher = { email ->
                 if (email == "alice@gmail.com") "alice-contact-photo" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 "brand-logo"
             },
@@ -112,7 +118,7 @@ class InboxSenderAvatarLoaderTest {
             resolver.resolve("Stripe <alerts@stripe.com>", allowRemoteLogos = true),
         )
         assertEquals(SenderAvatarSourceKind.BRAND_LOGO, stripeWhenEnabled.kind)
-        assertEquals(listOf("https://stripe.com/apple-touch-icon.png"), brandCalls)
+        assertEquals(InboxSenderAvatarPalette.brandIconCandidateUrls("alerts@stripe.com"), brandCalls)
 
         assertNotNull(resolver.peek("Stripe <alerts@stripe.com>", allowRemoteLogos = true))
         assertNull(resolver.peek("Stripe <alerts@stripe.com>", allowRemoteLogos = false))
@@ -127,7 +133,7 @@ class InboxSenderAvatarLoaderTest {
             contactFetcher = { email ->
                 if (email == "friend@gmail.com") "friend-photo" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 when (url) {
                     "https://linear.app/favicon.png" -> "linear-favicon"
@@ -148,18 +154,19 @@ class InboxSenderAvatarLoaderTest {
             listOf(
                 "https://linear.app/apple-touch-icon.png",
                 "https://linear.app/favicon.png",
+                "https://linear.app/favicon.ico",
             ),
             brandCalls,
         )
 
         val linearCached = requireNotNull(resolver.resolve("Linear <billing@mail.linear.app>", allowRemoteLogos = true))
         assertEquals("linear-favicon", linearCached.image)
-        assertEquals(2, brandCalls.size)
+        assertEquals(3, brandCalls.size)
 
         assertNull(resolver.resolve("NoIcon <hi@no-icon-corp.example>", allowRemoteLogos = true))
-        assertEquals(5, brandCalls.size)
+        assertEquals(6, brandCalls.size)
         assertNull(resolver.resolve("NoIcon <support@no-icon-corp.example>", allowRemoteLogos = true))
-        assertEquals(5, brandCalls.size)
+        assertEquals(6, brandCalls.size)
 
         val concurrentFirst = async { resolver.resolve("Slack <a@slack.com>", allowRemoteLogos = true) }
         val concurrentSecond = async { resolver.resolve("Slack <b@mail.slack.com>", allowRemoteLogos = true) }
@@ -207,13 +214,14 @@ class InboxSenderAvatarLoaderTest {
         val svgUrl = InboxSenderAvatarPalette.brandIconCandidateUrls("hi@svg-logo.example").first()
         val safeUrl = InboxSenderAvatarPalette.brandIconCandidateUrls("hi@stripe.com").first()
 
-        assertNull(fetcher.fetch(loopbackUrl))
-        assertNull(fetcher.fetch(redirectUrl))
-        assertNull(fetcher.fetch(svgUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(loopbackUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(redirectUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(svgUrl))
         assertFalse(opened.any { it.contains("127.0.0.1") })
 
-        val fetched = requireNotNull(fetcher.fetch(safeUrl))
-        assertTrue(fetched.contentEquals(png))
+        val fetched = fetcher.fetchResult(safeUrl)
+        assertTrue(fetched is InboxRemoteImageFetchResult.Success)
+        assertTrue((fetched as InboxRemoteImageFetchResult.Success).bytes.contentEquals(png))
     }
 
     @Test
@@ -238,7 +246,7 @@ class InboxSenderAvatarLoaderTest {
                     null
                 }
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 if (url == "https://figma.com/apple-touch-icon.png") {
                     val attempt = brandAttempts.incrementAndGet()
                     if (attempt == 1) {
@@ -286,5 +294,370 @@ class InboxSenderAvatarLoaderTest {
             resolver.peek("Figma <team@figma.com>", allowRemoteLogos = true),
         )
         assertEquals("figma-logo", cachedBrand.image)
+    }
+
+    @Test
+    fun brandLogoValidatorRejectsBlankTransparentWhiteUniformAndMalformedBitmaps() {
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(1) { 0xFF112233.toInt() }, 1, 1))
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(15 * 15) { 0xFF112233.toInt() }, 15, 15))
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(16 * 16) { 0x00000000 }, 16, 16))
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(32 * 32) { 0xFFFFFFFF.toInt() }, 32, 32))
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(32 * 32) { 0xFFF5F5F7.toInt() }, 32, 32))
+
+        val whiteOnTransparent = IntArray(32 * 32) { 0x00000000 }
+        for (y in 8 until 24) {
+            for (x in 8 until 24) {
+                whiteOnTransparent[y * 32 + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(whiteOnTransparent, 32, 32))
+
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(32 * 32) { 0xFF4F46E5.toInt() }, 32, 32))
+
+        val noisyFlatGray = IntArray(32 * 32) { index ->
+            val v = 0x80 + (index % 5) - 2
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(noisyFlatGray, 32, 32))
+
+        val singleSpeckOnWhite = IntArray(32 * 32) { 0xFFFFFFFF.toInt() }
+        singleSpeckOnWhite[16 * 32 + 16] = 0xFF000000.toInt()
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(singleSpeckOnWhite, 32, 32))
+
+        val banner = IntArray(96 * 16) { index ->
+            if (index % 2 == 0) 0xFF111111.toInt() else 0xFFFFFFFF.toInt()
+        }
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(banner, 96, 16))
+
+        assertFalse(InboxBrandLogoValidator.hasVisibleLogoContent(IntArray(100), 32, 32))
+    }
+
+    @Test
+    fun brandLogoValidatorAcceptsVisibleColoredDarkAndBadgedLogos() {
+        val slackLikeMark = IntArray(32 * 32) { 0x00000000 }
+        for (y in 8 until 24) {
+            for (x in 8 until 15) {
+                slackLikeMark[y * 32 + x] = 0xFF36C5F0.toInt()
+            }
+            for (x in 17 until 24) {
+                slackLikeMark[y * 32 + x] = 0xFF2EB67D.toInt()
+            }
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(slackLikeMark, 32, 32))
+
+        val darkMarkOnWhite = IntArray(32 * 32) { 0xFFFFFFFF.toInt() }
+        for (y in 10 until 22) {
+            for (x in 10 until 22) {
+                darkMarkOnWhite[y * 32 + x] = 0xFF111111.toInt()
+            }
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(darkMarkOnWhite, 32, 32))
+
+        val whiteGlyphOnIndigoBadge = IntArray(32 * 32) { 0xFF635BFF.toInt() }
+        for (y in 12 until 20) {
+            for (x in 12 until 20) {
+                whiteGlyphOnIndigoBadge[y * 32 + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(whiteGlyphOnIndigoBadge, 32, 32))
+
+        val coloredDiscOnTransparent = IntArray(32 * 32) { index ->
+            val x = index % 32 - 15.5
+            val y = index / 32 - 15.5
+            if (x * x + y * y <= 12.0 * 12.0) 0xFFE01E5A.toInt() else 0x00000000
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(coloredDiscOnTransparent, 32, 32))
+
+        val hiResLineArt = IntArray(64 * 64) { 0x00000000 }
+        for (i in 12 until 52) {
+            for (d in -1..1) {
+                hiResLineArt[i * 64 + (i + d)] = 0xFF111827.toInt()
+                hiResLineArt[i * 64 + (63 - i + d)] = 0xFF111827.toInt()
+            }
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(hiResLineArt, 64, 64))
+
+        val wideValidLogo = IntArray(48 * 16) { index ->
+            val x = index % 48
+            if (x in 16..31) 0xFF1D4ED8.toInt() else 0xFFFFFFFF.toInt()
+        }
+        assertTrue(InboxBrandLogoValidator.hasVisibleLogoContent(wideValidLogo, 48, 16))
+    }
+
+    @Test
+    fun resolverSkipsBlankOrWhiteCandidateUrlsAndFallsBackToNextCandidateOrInitials() = runTest {
+        data class SyntheticLogo(val label: String, val width: Int, val height: Int, val pixels: IntArray)
+
+        val transparentBlank = SyntheticLogo("transparent", 16, 16, IntArray(16 * 16) { 0x00000000 })
+        val solidWhite = SyntheticLogo("white", 32, 32, IntArray(32 * 32) { 0xFFFFFFFF.toInt() })
+        val uniformFlat = SyntheticLogo("flat", 32, 32, IntArray(32 * 32) { 0xFF4F46E5.toInt() })
+        val realLogoPixels = IntArray(32 * 32) { 0x00000000 }
+        for (y in 8 until 24) {
+            for (x in 8 until 24) {
+                realLogoPixels[y * 32 + x] = 0xFFE01E5A.toInt()
+            }
+        }
+        val realLogo = SyntheticLogo("real-favicon", 32, 32, realLogoPixels)
+
+        val requested = mutableListOf<String>()
+        val resolver = InboxSenderAvatarResolver<SyntheticLogo>(
+            contactFetcher = { null },
+            brandFetcher = brandHits { url ->
+                requested += url
+                when (url) {
+                    "https://acme.example/apple-touch-icon.png" -> transparentBlank
+                    "https://acme.example/favicon.png" -> solidWhite
+                    "https://acme.example/favicon.ico" -> realLogo
+                    "https://blank-only.example/apple-touch-icon.png" -> transparentBlank
+                    "https://blank-only.example/favicon.png" -> solidWhite
+                    "https://blank-only.example/favicon.ico" -> uniformFlat
+                    else -> null
+                }
+            },
+            brandImageValidator = { candidate ->
+                InboxBrandLogoValidator.hasVisibleLogoContent(candidate.pixels, candidate.width, candidate.height)
+            },
+        )
+
+        val acme = requireNotNull(resolver.resolve("Acme <news@mail.acme.example>", allowRemoteLogos = true))
+        assertEquals(SenderAvatarSourceKind.BRAND_LOGO, acme.kind)
+        assertEquals("real-favicon", acme.image.label)
+        assertEquals(
+            listOf(
+                "https://acme.example/apple-touch-icon.png",
+                "https://acme.example/favicon.png",
+                "https://acme.example/favicon.ico",
+            ),
+            requested,
+        )
+
+        assertNull(resolver.resolve("Blank <no-reply@email.blank-only.example>", allowRemoteLogos = true))
+        assertEquals(6, requested.size)
+        assertNull(resolver.resolve("Blank <alerts@blank-only.example>", allowRemoteLogos = true))
+        assertEquals(6, requested.size)
+        assertNull(resolver.peek("Blank <no-reply@email.blank-only.example>", allowRemoteLogos = true))
+    }
+
+    @Test
+    fun corporateBrandDomainCanonicalizesSubdomainsAndMarketingDomains() = runTest {
+        for (slackSender in listOf(
+            "Slack <no-reply@slack.com>",
+            "Slack <alerts@e.slack.com>",
+            "Slack <updates@a.b.mail.slack.com>",
+            "Slack <feedback@slackhq.com>",
+            "Slack <no-reply@email.slackhq.com>",
+        )) {
+            assertEquals("slack.com", InboxSenderAvatarPalette.corporateBrandDomain(slackSender))
+            assertEquals(
+                listOf(
+                    "https://slack.com/apple-touch-icon.png",
+                    "https://slack.com/favicon.png",
+                    "https://slack.com/favicon.ico",
+                ),
+                InboxSenderAvatarPalette.brandIconCandidateUrls(slackSender),
+            )
+            val resolvedTone = InboxSenderAvatarPalette.resolve(slackSender, "Slack")
+            assertEquals("slack.com", resolvedTone.seedKey)
+            assertEquals("plum", resolvedTone.tone.id)
+        }
+
+        assertEquals("dropbox.com", InboxSenderAvatarPalette.corporateBrandDomain("Dropbox <no-reply@em.dropboxmail.com>"))
+        assertEquals("facebook.com", InboxSenderAvatarPalette.corporateBrandDomain("Facebook <notify@facebookmail.com>"))
+        assertEquals("notion.so", InboxSenderAvatarPalette.corporateBrandDomain("Notion <team@makenotion.com>"))
+        assertEquals("discord.com", InboxSenderAvatarPalette.corporateBrandDomain("Discord <noreply@discordapp.com>"))
+
+        for (rejected in listOf(
+            "Alice <alice@googlemail.com>",
+            "Bob <bob@sub.gmail.com>",
+            "Bad <bad@.slack.com>",
+            "Bad <bad@slack..com>",
+        )) {
+            assertNull(InboxSenderAvatarPalette.corporateBrandDomain(rejected))
+            assertTrue(InboxSenderAvatarPalette.brandIconCandidateUrls(rejected).isEmpty())
+        }
+
+        val fetchedUrls = mutableListOf<String>()
+        val resolver = InboxSenderAvatarResolver(
+            contactFetcher = { null },
+            brandFetcher = brandHits { url ->
+                fetchedUrls += url
+                if (url == "https://slack.com/favicon.ico") "slack-logo" else null
+            },
+        )
+
+        val direct = requireNotNull(resolver.resolve("Slack <no-reply@slack.com>", allowRemoteLogos = true))
+        val marketing = requireNotNull(resolver.resolve("Slack <feedback@email.slackhq.com>", allowRemoteLogos = true))
+        val subdomain = requireNotNull(resolver.resolve("Slack <alerts@e.slack.com>", allowRemoteLogos = true))
+        assertEquals("slack-logo", direct.image)
+        assertEquals("slack-logo", marketing.image)
+        assertEquals("slack-logo", subdomain.image)
+        assertEquals(3, fetchedUrls.size)
+    }
+
+    @Test
+    fun remoteImageFetcherClassifiesTransientErrorsSeparatelyFromPermanentAndSsrfMisses() {
+        val ico = byteArrayOf(0x00, 0x00, 0x01, 0x00)
+        val fetcher = InboxRemoteImageFetcher { url ->
+            when (url.host) {
+                "timeout.example" -> throw SocketTimeoutException("simulated timeout")
+                "unknown-host.example" -> throw UnknownHostException(url.host)
+                "bad-tls.example" -> throw SSLHandshakeException("simulated handshake failure")
+                "unverified-peer.example" -> throw SSLPeerUnverifiedException("simulated unverified peer")
+                "refused.example" -> throw ConnectException("simulated refusal")
+                "malformed.example" -> throw MalformedURLException("simulated malformed URL")
+                "overloaded.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 503)
+                "ratelimited.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 429)
+                "missing.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 404)
+                "private-peer.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, connectToLoopback = true)
+                "svg.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(
+                    url,
+                    contentType = "image/svg+xml",
+                    body = "<svg/>".toByteArray(),
+                )
+                else -> InboxHtmlAndAvatarTest.FakeImageConnection(
+                    url,
+                    contentType = "image/vnd.microsoft.icon",
+                    body = ico,
+                )
+            }
+        }
+
+        assertEquals(
+            InboxRemoteImageFetchResult.TransientFailure,
+            fetcher.fetchResult("https://timeout.example/favicon.ico"),
+        )
+        assertEquals(
+            InboxRemoteImageFetchResult.TransientFailure,
+            fetcher.fetchResult("https://overloaded.example/favicon.ico"),
+        )
+        assertEquals(
+            InboxRemoteImageFetchResult.TransientFailure,
+            fetcher.fetchResult("https://ratelimited.example/favicon.ico"),
+        )
+        for (host in listOf(
+            "missing.example",
+            "unknown-host.example",
+            "bad-tls.example",
+            "unverified-peer.example",
+            "refused.example",
+            "malformed.example",
+        )) {
+            assertEquals(
+                host,
+                InboxRemoteImageFetchResult.PermanentMiss,
+                fetcher.fetchResult("https://$host/favicon.ico"),
+            )
+        }
+        assertEquals(
+            InboxRemoteImageFetchResult.PermanentMiss,
+            fetcher.fetchResult("https://private-peer.example/favicon.ico"),
+        )
+        assertEquals(
+            InboxRemoteImageFetchResult.PermanentMiss,
+            fetcher.fetchResult("https://svg.example/favicon.ico"),
+        )
+        val success = fetcher.fetchResult("https://slack.com/favicon.ico")
+        assertTrue(success is InboxRemoteImageFetchResult.Success)
+        assertTrue((success as InboxRemoteImageFetchResult.Success).bytes.contentEquals(ico))
+    }
+
+    @Test
+    fun resolverDoesNotPoisonBrandCacheOnTransientFailureAndRecoversForSlackAndSlackHq() = runTest {
+        val slackAttempts = AtomicInteger()
+        val deadAttempts = AtomicInteger()
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { null },
+            brandFetcher = { url ->
+                when (url) {
+                    "https://slack.com/apple-touch-icon.png",
+                    "https://slack.com/favicon.png",
+                    -> BrandFetchOutcome.PermanentMiss
+                    "https://slack.com/favicon.ico" -> {
+                        if (slackAttempts.incrementAndGet() == 1) {
+                            BrandFetchOutcome.TransientFailure
+                        } else {
+                            BrandFetchOutcome.Hit("slack-ico-logo")
+                        }
+                    }
+                    else -> {
+                        deadAttempts.incrementAndGet()
+                        BrandFetchOutcome.PermanentMiss
+                    }
+                }
+            },
+        )
+
+        assertNull(resolver.resolve("Slack <no-reply@slack.com>", allowRemoteLogos = true))
+        assertEquals(1, slackAttempts.get())
+
+        val recovered = requireNotNull(
+            resolver.resolve("Slack <feedback@email.slackhq.com>", allowRemoteLogos = true),
+        )
+        assertEquals(SenderAvatarSourceKind.BRAND_LOGO, recovered.kind)
+        assertEquals("slack-ico-logo", recovered.image)
+        assertEquals(2, slackAttempts.get())
+
+        val cachedSlack = requireNotNull(
+            resolver.resolve("Slack <no-reply@slack.com>", allowRemoteLogos = true),
+        )
+        assertEquals("slack-ico-logo", cachedSlack.image)
+        assertEquals(2, slackAttempts.get())
+
+        assertNull(resolver.resolve("Dead <hi@dead-corp.example>", allowRemoteLogos = true))
+        assertEquals(3, deadAttempts.get())
+        assertNull(resolver.resolve("Dead <alerts@dead-corp.example>", allowRemoteLogos = true))
+        assertEquals(3, deadAttempts.get())
+    }
+
+    @Test
+    fun parallelBrandCandidateFetchPreservesPriorityAndRecoversWhenHigherPriorityTransientlyFails() = runTest {
+        val appleTouchGate = CompletableDeferred<Unit>()
+        val icoGate = CompletableDeferred<Unit>()
+        val canceledLowPriority = AtomicInteger()
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { null },
+            brandFetcher = { url ->
+                when (url) {
+                    "https://slack.com/apple-touch-icon.png" -> BrandFetchOutcome.TransientFailure
+                    "https://slack.com/favicon.png" -> BrandFetchOutcome.PermanentMiss
+                    "https://slack.com/favicon.ico" -> BrandFetchOutcome.Hit("slack-favicon-ico")
+                    "https://priority.example/apple-touch-icon.png" -> {
+                        appleTouchGate.await()
+                        BrandFetchOutcome.Hit("priority-apple-touch")
+                    }
+                    "https://priority.example/favicon.png" -> BrandFetchOutcome.PermanentMiss
+                    "https://priority.example/favicon.ico" -> BrandFetchOutcome.Hit("priority-favicon-ico")
+                    "https://fast.example/apple-touch-icon.png" -> BrandFetchOutcome.Hit("fast-apple-touch")
+                    "https://fast.example/favicon.png",
+                    "https://fast.example/favicon.ico",
+                    -> {
+                        try {
+                            icoGate.await()
+                            BrandFetchOutcome.Hit("slow-lower-priority")
+                        } finally {
+                            canceledLowPriority.incrementAndGet()
+                        }
+                    }
+                    else -> BrandFetchOutcome.PermanentMiss
+                }
+            },
+        )
+
+        val slack = requireNotNull(resolver.resolve("Slack <feedback@email.slackhq.com>", allowRemoteLogos = true))
+        assertEquals("slack-favicon-ico", slack.image)
+
+        val priorityJob = async { resolver.resolve("Priority <team@priority.example>", allowRemoteLogos = true) }
+        testScheduler.runCurrent()
+        appleTouchGate.complete(Unit)
+        val priority = requireNotNull(priorityJob.await())
+        assertEquals("priority-apple-touch", priority.image)
+
+        val fast = requireNotNull(resolver.resolve("Fast <team@fast.example>", allowRemoteLogos = true))
+        assertEquals("fast-apple-touch", fast.image)
+        assertEquals(2, canceledLowPriority.get())
+    }
+
+    private fun <T : Any> brandHits(load: suspend (String) -> T?) = BrandIconOutcomeFetcher<T> { url ->
+        load(url)?.let { BrandFetchOutcome.Hit(it) } ?: BrandFetchOutcome.PermanentMiss
     }
 }

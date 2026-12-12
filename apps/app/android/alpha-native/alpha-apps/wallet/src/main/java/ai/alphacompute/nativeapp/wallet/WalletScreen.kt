@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Refresh
@@ -76,11 +75,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val WalletAlphaBlue = Color(0xFF0000FF)
-private val WalletOkGreen = Color(0xFF22C55E)
-private val WalletWarnAmber = Color(0xFFF59E0B)
-private val WalletErrorRed = Color(0xFFE5484D)
-private val WalletDockClearance = 104.dp
+internal val WalletAlphaBlue = Color(0xFF0000FF)
+internal val WalletOkGreen = Color(0xFF22C55E)
+internal val WalletWarnAmber = Color(0xFFF59E0B)
+internal val WalletErrorRed = Color(0xFFE5484D)
+internal val WalletDockClearance = 104.dp
+
+enum class WalletSectionTab(val label: String) {
+    CRYPTO("Crypto"),
+    PASSES("Passes & Cards"),
+}
 
 internal fun shouldShowWalletBanner(
     activeTab: WalletSectionTab,
@@ -88,7 +92,7 @@ internal fun shouldShowWalletBanner(
 ): Boolean = activeTab == WalletSectionTab.CRYPTO &&
     (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
 
-private data class WalletOgPalette(
+internal data class WalletOgPalette(
     val bg: Color,
     val fg: Color,
     val secondary: Color,
@@ -123,7 +127,7 @@ private fun rememberWalletPalette(): WalletOgPalette {
     }
 }
 
-private val WalletSheetTitleStyle = TextStyle(
+internal val WalletSheetTitleStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.SemiBold,
     fontSize = 19.sp,
@@ -134,10 +138,9 @@ private val WalletSheetTitleStyle = TextStyle(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WalletScreen(
-    activeTab: WalletSectionTab,
-    onSelectTab: (WalletSectionTab) -> Unit,
     placements: ScreenPlacements<Unit>,
     uiState: WalletUiState,
+    onSelectTab: (WalletSectionTab) -> Unit,
     onRefresh: () -> Unit,
     onCreateWallet: () -> Unit,
     onSwitchWallet: (Boolean) -> Unit,
@@ -154,12 +157,26 @@ internal fun WalletScreen(
     onApproveActiveReview: () -> Unit,
     onDeclineTransferRequest: (Long) -> Unit,
     onResolveAgentApproval: (AgentApprovalItem, Boolean) -> Unit,
+    onImportPkpassClick: () -> Unit,
+    onOpenAddPass: (AddPassMode) -> Unit,
+    onSelectAddPassMode: (AddPassMode) -> Unit,
+    onSaveManualPass: (ManualPassDraft) -> Unit,
+    onSaveBankLink: (String, String, String) -> Unit,
+    onSelectPass: (String) -> Unit,
+    onTogglePassBrightness: () -> Unit,
+    onCopyPassCode: (String) -> Unit,
+    onOpenBankLink: (String) -> Unit,
+    onTogglePinPass: (String) -> Unit,
+    onToggleArchivePass: (String) -> Unit,
+    onDeletePass: (String) -> Unit,
+    onDismissPassNotice: () -> Unit,
     onCloseSheet: () -> Unit,
     onDismissNotice: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
     onReceiveRendered: (WalletUiState?) -> Unit,
 ) {
     val palette = rememberWalletPalette()
+    val activeTab = uiState.activeTab
 
     Column(
         modifier = Modifier
@@ -240,14 +257,14 @@ internal fun WalletScreen(
 
         when (activeTab) {
             WalletSectionTab.PASSES -> {
-                WalletOgEmptyState(
-                    icon = Icons.Rounded.ConfirmationNumber,
-                    title = "No passes yet",
-                    subtitle = "Boarding passes, tickets, and loyalty cards saved on this device appear here.",
-                    primaryLabel = null,
-                    isBusy = false,
+                WalletPassesDeck(
+                    uiState = uiState,
                     palette = palette,
-                    onPrimary = null,
+                    onImportPkpassClick = onImportPkpassClick,
+                    onOpenAddPass = onOpenAddPass,
+                    onSelectPass = onSelectPass,
+                    onOpenBankLink = onOpenBankLink,
+                    onDismissPassNotice = onDismissPassNotice,
                 )
             }
             WalletSectionTab.CRYPTO -> {
@@ -368,6 +385,49 @@ internal fun WalletScreen(
                     onApprove = onApproveActiveReview,
                     onDecline = { id -> onDeclineTransferRequest(id) },
                 )
+            }
+        }
+        WalletSheet.ADD_PASS -> {
+            ModalBottomSheet(
+                onDismissRequest = onCloseSheet,
+                containerColor = palette.sheetBg,
+                contentColor = palette.fg,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            ) {
+                AddPassSheetContent(
+                    initialMode = uiState.addPassMode,
+                    isImporting = uiState.isImportingPass,
+                    errorMessage = uiState.passErrorMessage,
+                    palette = palette,
+                    onSelectMode = onSelectAddPassMode,
+                    onChoosePkpassFile = onImportPkpassClick,
+                    onSaveManualPass = onSaveManualPass,
+                    onSaveBankLink = onSaveBankLink,
+                )
+            }
+        }
+        WalletSheet.PASS_DETAIL -> {
+            val selected = uiState.selectedPass
+            if (selected != null) {
+                ModalBottomSheet(
+                    onDismissRequest = onCloseSheet,
+                    containerColor = palette.sheetBg,
+                    contentColor = palette.fg,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                ) {
+                    PassDetailSheetContent(
+                        pass = selected,
+                        brightnessBoosted = uiState.passBrightnessBoosted,
+                        copiedCode = uiState.copiedPassCode,
+                        palette = palette,
+                        onToggleBrightness = onTogglePassBrightness,
+                        onCopyCode = onCopyPassCode,
+                        onOpenBankLink = onOpenBankLink,
+                        onTogglePin = { onTogglePinPass(selected.id) },
+                        onToggleArchive = { onToggleArchivePass(selected.id) },
+                        onDeletePass = { onDeletePass(selected.id) },
+                    )
+                }
             }
         }
     }
@@ -499,7 +559,7 @@ private fun WalletOgEmptyState(
 }
 
 @Composable
-private fun WalletOgListGroup(
+internal fun WalletOgListGroup(
     heading: String?,
     palette: WalletOgPalette,
     content: @Composable ColumnScope.() -> Unit,

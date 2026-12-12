@@ -11,6 +11,7 @@ dist-suite/
 /android/gradle/
 /android/.gradle/
 /android/.kotlin/
+/android/alpha-native/.kotlin/
 /android/local.properties
 /android/eliza-consumer-host/
 /android/app/build.gradle

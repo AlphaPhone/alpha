@@ -40,9 +40,11 @@ internal class SignalScreenFrameCache {
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
     isLinked && !notOffered && !unreachable && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
+        overlay == null && !settingsOpen && !safetyBusy && safetyNumberSheet == null &&
         !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
         editingMessage == null && replyingToMessage == null &&
         (activeChatId == null || (!loadingMessages && loadedHistoryChatId == activeChatId &&
+            activeChat?.let { !it.blocked && !it.isSafetyChanged && !it.isPendingRequest } == true &&
             !SignalStore.isSensitiveThread(activeChatId, messages)))
 
 internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: SignalScreenFrameCache): ScreenSurface? {
@@ -57,7 +59,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
     val active = state.activeChat
     if (active != null) {
         suspend fun inChat(matches: (SignalUiState) -> Boolean) = drawn {
-            it.activeChatId == active.id && it.openedFromChat === state.openedFromChat && matches(it)
+            it.activeChatId == active.id && it.chatVisit === state.chatVisit && matches(it)
         }
         val composerLabel = if (state.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else SIGNAL_CAPTION_FIELD_LABEL
         return ScreenSurface(

@@ -534,6 +534,137 @@ public final class AlphaSignalBridgeTest {
         assertTrue(new JSONObject(restartedStatus.body).getBoolean("ok"));
     }
 
+    @Test
+    public void storeEnforcesFailClosedLockIdentityTrustModelAndGroupTitlePreservation() throws Exception {
+        byte[] key32 = new byte[32];
+        Arrays.fill(key32, (byte) 0x33);
+        Path storePath = tempDir.resolve("trust-and-lock.enc");
+        SignalEncryptedStore s = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+
+        // PreKey IDs persist monotonically across restarts.
+        int pk1 = s.allocatePreKeyId();
+        int pk2 = s.allocatePreKeyId();
+        assertEquals(1, pk1);
+        assertEquals(2, pk2);
+
+        // Group title is never overwritten by sender E.164 on inbound messages.
+        s.upsertGroup("group:abc", "Engineering", List.of("alice-aci", "bob-aci"), List.of("alice-aci"), 0, false, "Core");
+        s.recordMessage("group:abc", "group", null, null, null, "gm-1", "bob-aci", "+14155550199", "inbound", "Hello team", 1000L, false);
+        assertEquals("Engineering", s.findChat("group:abc").title());
+        assertEquals(1, s.findChat("group:abc").unreadCount());
+        assertEquals(1, s.markChatRead("group:abc", 1000L));
+        assertEquals(0, s.findChat("group:abc").unreadCount());
+
+        // Reloading preserves nextPreKeyId and group title.
+        SignalEncryptedStore reloaded = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertEquals(3, reloaded.allocatePreKeyId());
+        assertEquals("Engineering", reloaded.findChat("group:abc").title());
+
+        // Wrong key triggers STORE_LOCKED and refuses to overwrite store.enc.
+        byte[] wrongKey = new byte[32];
+        Arrays.fill(wrongKey, (byte) 0x77);
+        SignalEncryptedStore locked = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(wrongKey));
+        assertTrue(locked.isStoreLocked());
+        try {
+            locked.allocatePreKeyId();
+            fail("Expected IllegalStateException when store is locked");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("STORE_LOCKED"));
+        }
+
+        // Original store is still intact with the right key!
+        SignalEncryptedStore intact = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertFalse(intact.isStoreLocked());
+        assertEquals("Engineering", intact.findChat("group:abc").title());
+    }
+
+    @Test
+    public void expandedBridgeRoutesSupportEventsPatchDeleteGroupsProfileAndPrivacy() throws Exception {
+        AlphaSignalBridge.Session session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        fakeBackend.completeFakeLink("self-aci-1", "+14155550111");
+
+        RawReply eventsReply = sendRaw(session.port(), buildHttp("GET", "/events?after=0&limit=50", host, auth, null, null));
+        assertEquals(200, eventsReply.status);
+        assertTrue(new JSONObject(eventsReply.body).getBoolean("ok"));
+
+        RawReply profileReply = sendRaw(
+            session.port(),
+            buildHttp("PATCH", "/profile", host, auth, null, new JSONObject().put("displayName", "Shaw").toString())
+        );
+        assertEquals(200, profileReply.status);
+        assertEquals("Shaw", new JSONObject(profileReply.body).getJSONObject("profile").getString("displayName"));
+
+        RawReply privacyReply = sendRaw(
+            session.port(),
+            buildHttp("PATCH", "/privacy", host, auth, null, new JSONObject().put("readReceipts", false).toString())
+        );
+        assertEquals(200, privacyReply.status);
+        assertFalse(new JSONObject(privacyReply.body).getJSONObject("privacy").getBoolean("readReceipts"));
+
+        RawReply groupCreated = sendRaw(
+            session.port(),
+            buildHttp("POST", "/groups", host, auth, null, new JSONObject().put("title", "Launch").put("members", new JSONArray().put("alice-aci")).toString())
+        );
+        assertEquals(200, groupCreated.status);
+        String groupId = new JSONObject(groupCreated.body).getJSONObject("chat").getString("id");
+        String encGroupId = URLEncoder.encode(groupId, StandardCharsets.UTF_8);
+
+        RawReply pinReply = sendRaw(
+            session.port(),
+            buildHttp("POST", "/chats/" + encGroupId + "/pin", host, auth, null, new JSONObject().put("pinned", true).toString())
+        );
+        assertEquals(200, pinReply.status);
+        assertTrue(new JSONObject(pinReply.body).getJSONObject("chat").getBoolean("pinned"));
+
+        RawReply groupPatched = sendRaw(
+            session.port(),
+            buildHttp("PATCH", "/groups/" + encGroupId, host, auth, null, new JSONObject().put("title", "Launch Crew").toString())
+        );
+        assertEquals(200, groupPatched.status);
+        assertEquals("Launch Crew", new JSONObject(groupPatched.body).getJSONObject("chat").getString("title"));
+
+        RawReply addMemberReply = sendRaw(
+            session.port(),
+            buildHttp("POST", "/groups/" + encGroupId + "/members", host, auth, null, new JSONObject().put("members", new JSONArray().put("bob-aci")).toString())
+        );
+        assertEquals(200, addMemberReply.status);
+        assertTrue(new JSONObject(addMemberReply.body).getBoolean("ok"));
+
+        RawReply removeMemberReply = sendRaw(
+            session.port(),
+            buildHttp("DELETE", "/groups/" + encGroupId + "/members/" + URLEncoder.encode("bob-aci", StandardCharsets.UTF_8), host, auth, null, null)
+        );
+        assertEquals(200, removeMemberReply.status);
+        assertTrue(new JSONObject(removeMemberReply.body).getBoolean("ok"));
+
+        RawReply leaveUnsupported = sendRaw(
+            session.port(),
+            buildHttp("POST", "/groups/" + encGroupId + "/leave", host, auth, null, "{}")
+        );
+        assertEquals(404, leaveUnsupported.status);
+
+        RawReply inviteUnsupported = sendRaw(
+            session.port(),
+            buildHttp("POST", "/groups/" + encGroupId + "/invite-link", host, auth, null, new JSONObject().put("enabled", true).toString())
+        );
+        assertEquals(404, inviteUnsupported.status);
+
+        RawReply joinUnsupported = sendRaw(
+            session.port(),
+            buildHttp("POST", "/groups/join", host, auth, null, new JSONObject().put("inviteLink", "https://signal.group/#abc").toString())
+        );
+        assertEquals(404, joinUnsupported.status);
+
+        RawReply delReply = sendRaw(
+            session.port(),
+            buildHttp("DELETE", "/chats/" + encGroupId, host, auth, null, null)
+        );
+        assertEquals(200, delReply.status);
+        assertTrue(new JSONObject(delReply.body).getBoolean("deleted"));
+    }
+
     private record RawReply(int status, String body) {}
 
     private static String buildHttp(
@@ -694,6 +825,48 @@ public final class AlphaSignalBridgeTest {
                 true
             );
             return new JSONObject().put("ok", true).put("sent", true).put("message", saved.toJson());
+        }
+
+        @Override public JSONObject pollEvents(long afterSeq, int limit) throws JSONException {
+            return store.pollEvents(afterSeq, limit);
+        }
+
+        @Override public JSONObject updateChatFlags(String chatId, Boolean pinned, Boolean muted, Boolean archived, Boolean blocked)
+            throws JSONException {
+            return new JSONObject().put("ok", true).put("chat", store.updateChatSettings(chatId, pinned, muted, archived, blocked, null).toJson());
+        }
+
+        @Override public JSONObject deleteChat(String chatId) throws JSONException {
+            return new JSONObject().put("ok", true).put("deleted", store.deleteChat(chatId));
+        }
+
+        @Override public JSONObject updateProfile(String displayName, String about, String aboutEmoji, String username) throws JSONException {
+            return new JSONObject().put("ok", true).put("profile", store.saveProfile(displayName, about, aboutEmoji, username).toJson());
+        }
+
+        @Override public JSONObject updatePrivacy(
+            Boolean readReceipts, Boolean typingIndicators, Boolean linkPreviews,
+            Boolean sealedSender, Integer defaultDisappearingSeconds, String phoneNumberSharing
+        ) throws JSONException {
+            return new JSONObject().put("ok", true).put("privacy", store.savePrivacy(
+                readReceipts, typingIndicators, linkPreviews, sealedSender, defaultDisappearingSeconds, phoneNumberSharing
+            ).toJson());
+        }
+
+        @Override public JSONObject createGroup(String title, List<String> members, int disappearingSeconds, boolean adminOnly, String description)
+            throws JSONException {
+            return new JSONObject().put("ok", true).put("chat", store.upsertGroup(
+                "group:test-1", title, members, List.of("self-aci-1"), disappearingSeconds, adminOnly, description
+            ).toJson());
+        }
+
+        @Override public JSONObject updateGroup(
+            String groupId, String title, Boolean adminOnly, List<String> addMembers, List<String> removeMembers,
+            String promoteAdmin, String demoteAdmin, String description
+        ) throws JSONException {
+            return new JSONObject().put("ok", true).put("chat", store.upsertGroup(
+                groupId, title, null, null, null, adminOnly, description
+            ).toJson());
         }
 
         @Override public JSONObject disconnect(boolean wipe) throws JSONException {

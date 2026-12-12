@@ -1,6 +1,6 @@
 // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views"
 import type { SignalChat } from "@elizaos/plugin-signal-client";
-import type { ManagedRuntime } from "effect";
+import type { Effect, ManagedRuntime } from "effect";
 import { Banner, Button, EmptyState, Screen, Spinner } from "@repo/ui";
 import { MessageCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -13,6 +13,7 @@ import {
   isSignalShownSensitive,
   knownSignalChatOf,
 } from "./desk.vibe";
+import { PinLockSheet, ProfileEditSheet } from "./AccountSheets.tsx";
 import { MigrateAccountFlow, SignalOnboardingScreen } from "./Onboarding.tsx";
 import {
   ChatInfoSheet,
@@ -42,7 +43,136 @@ type ActiveSheet =
   | "safety-number"
   | "linked-devices"
   | "settings"
+  | "profile-edit"
+  | "pin-lock"
   | "transfer";
+
+function SignalScreenSheets({
+  sheet,
+  alphaOpen,
+  shown,
+  activeChat,
+  directContacts,
+  onOpenChat,
+  onOpenSheet,
+  onCloseSheet,
+  onAlphaOpenChange,
+  onEditProposal,
+  onCopy,
+  runDesk,
+  runDeskResult,
+}: {
+  readonly sheet: ActiveSheet;
+  readonly alphaOpen: boolean;
+  readonly shown: SignalShown;
+  readonly activeChat: SignalChat | undefined;
+  readonly directContacts: readonly SignalChat[];
+  readonly onOpenChat: (chat: SignalChat) => void;
+  readonly onOpenSheet: (next: ActiveSheet) => void;
+  readonly onCloseSheet: () => void;
+  readonly onAlphaOpenChange: (open: boolean) => void;
+  readonly onEditProposal: () => void;
+  readonly onCopy: (text: string, label?: string) => void;
+  readonly runDesk: (work: (target: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => void;
+  readonly runDeskResult: <A>(work: (target: SignalDesk.Shape) => Effect.Effect<A, never, never>) => Promise<A>;
+}) {
+  return (
+    <>
+      <NewChatSheet
+        open={sheet === "new-chat"}
+        contacts={directContacts}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        onSelectContact={onOpenChat}
+        onOpenGroup={() => onOpenSheet("new-group")}
+        onOpenNoteToSelf={() => {
+          const note = shown.allChats.find((c) => c.kind === "NoteToSelf");
+          if (note !== undefined) onOpenChat(note);
+          else runDesk((target) => target.createChat("note:self", "Note to Self"));
+        }}
+        runDesk={runDesk}
+      />
+
+      <NewGroupSheet
+        open={sheet === "new-group"}
+        contacts={directContacts}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        runDesk={runDesk}
+      />
+
+      <ChatInfoSheet
+        open={sheet === "chat-info"}
+        chat={activeChat}
+        ownerAci={shown.status?.profile?.aci}
+        now={shown.now}
+        actionError={shown.actionError}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        onOpenSafety={() => onOpenSheet("safety-number")}
+        onCopy={onCopy}
+        runDesk={runDesk}
+      />
+
+      <SafetyNumberSheet
+        open={sheet === "safety-number"}
+        chat={activeChat}
+        safetyNumber={shown.safetyNumber}
+        loading={shown.safetyLoading}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        onVerify={() => {
+          if (activeChat !== undefined) {
+            runDesk((target) => target.verifySafetyNumber(activeChat.chat));
+          }
+        }}
+      />
+
+      <LinkedDevicesSheet
+        open={sheet === "linked-devices"}
+        shown={shown}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        onCompanionReviewChange={(reviewing) => {
+          runDesk((target) => target.setSurface({ linkingCompanion: reviewing }));
+        }}
+        runDesk={runDesk}
+      />
+
+      <SignalSettingsSheet
+        open={sheet === "settings"}
+        shown={shown}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        onOpenProfile={() => onOpenSheet("profile-edit")}
+        onOpenPinLock={() => onOpenSheet("pin-lock")}
+        onOpenDevices={() => onOpenSheet("linked-devices")}
+        onOpenTransfer={() => onOpenSheet("transfer")}
+        runDesk={runDesk}
+      />
+
+      <ProfileEditSheet
+        open={sheet === "profile-edit"}
+        profile={shown.status?.profile}
+        actionError={shown.actionError}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        runDeskResult={runDeskResult}
+      />
+
+      <PinLockSheet
+        open={sheet === "pin-lock"}
+        regLock={shown.pinStatus?.regLock ?? shown.status?.profile?.regLock ?? false}
+        pinSet={shown.pinStatus?.pinSet ?? true}
+        actionError={shown.actionError}
+        onOpenChange={(open) => { if (!open) onCloseSheet(); }}
+        runDeskResult={runDeskResult}
+      />
+
+      <SignalAlphaPanel
+        open={alphaOpen}
+        shown={shown}
+        activeChat={activeChat}
+        onOpenChange={onAlphaOpenChange}
+        onEditProposal={shown.proposal === undefined ? undefined : onEditProposal}
+        runDesk={runDesk}
+      />
+    </>
+  );
+}
 
 /** Full Signal application screen coordinating onboarding, chats, threads, sheets, and integrated Ask Alpha. */
 export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
@@ -55,9 +185,15 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
   const [composerDraft, setComposerDraft] = useState("");
 
   const runDesk = useCallback(
-    (work: (target: SignalDesk.Shape) => ReturnType<SignalDesk.Shape["look"]>) => {
+    (work: (target: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => {
       void runtime.runPromiseExit(work(desk));
     },
+    [desk, runtime],
+  );
+
+  const runDeskResult = useCallback(
+    <A,>(work: (target: SignalDesk.Shape) => Effect.Effect<A, never, never>): Promise<A> =>
+      runtime.runPromise(work(desk)),
     [desk, runtime],
   );
 
@@ -65,13 +201,20 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
   const httpStatus = shown.absent ? 404 : 200;
   const showsChats = shown.status !== undefined && signalShowsChats(stage);
   const showsOnboarding = shown.status !== undefined && signalShowsOnboardingHub(httpStatus, stage);
-  const sensitive = isSignalShownSensitive(shown) || sheet === "safety-number" || sheet === "transfer";
+  const sensitive = isSignalShownSensitive(shown)
+    || sheet === "safety-number"
+    || sheet === "pin-lock"
+    || sheet === "transfer";
 
   const activeChatId = shown.conversation.state.chat;
   const activeChat = knownSignalChatOf(shown, activeChatId);
+  const directContacts = useMemo(
+    () => shown.allChats.filter((chat) => chat.kind === "DirectChat" && !chat.blocked && chat.requestState === "Accepted"),
+    [shown.allChats],
+  );
 
-  const openChat = useCallback((chat: SignalChat) => {
-    setComposerDraft("");
+  const openChat = useCallback((chat: SignalChat, initialDraft = "") => {
+    setComposerDraft(initialDraft);
     runDesk((target) => target.chat({
       type: "openChat",
       opening: {
@@ -91,7 +234,7 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
   const openSheet = useCallback((next: ActiveSheet) => {
     setSheet(next);
     runDesk((target) => target.setSurface({
-      viewingSafety: next === "safety-number",
+      viewingSafety: next === "safety-number" || next === "pin-lock",
       linkingCompanion: false,
       migrating: next === "transfer",
     }));
@@ -99,20 +242,42 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
       runDesk((target) => target.loadDevices());
     } else if (next === "settings") {
       runDesk((target) => target.loadPolicy());
+      runDesk((target) => target.loadPrivacy());
       runDesk((target) => target.loadDevices());
+    } else if (next === "profile-edit" || next === "pin-lock") {
+      runDesk((target) => target.clearError());
     } else if (next === "safety-number" && activeChat !== undefined) {
+      runDesk((target) => target.clearSafetyNumber());
       runDesk((target) => target.loadSafetyNumber(activeChat.chat));
     }
   }, [activeChat, runDesk]);
 
   const closeSheet = useCallback(() => {
-    setSheet("none");
+    setSheet((current) => {
+      if (current === "safety-number") {
+        runDesk((target) => target.clearSafetyNumber());
+      }
+      return "none";
+    });
     runDesk((target) => target.setSurface({
       viewingSafety: false,
       linkingCompanion: false,
       migrating: false,
     }));
   }, [runDesk]);
+
+  const editPendingProposal = useCallback(() => {
+    const pending = shown.proposal;
+    if (pending === undefined) return;
+    const targetChat = knownSignalChatOf(shown, pending.chat);
+    if (targetChat === undefined) return;
+    setAlphaOpen(false);
+    if (activeChat?.chat === targetChat.chat) {
+      setComposerDraft(pending.text);
+    } else {
+      openChat(targetChat, pending.text);
+    }
+  }, [activeChat, openChat, shown]);
 
   if (shown.status === undefined && !shown.absent && !shown.unreachable) {
     return (
@@ -136,7 +301,7 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
     return (
       <Screen as="div" title="Signal" leading={backButton(onBack)} data-alpha-sensitive="true">
         <EmptyState title="Signal unreachable" icon={<MessageCircle />}>
-          <p className="text-sm text-muted-foreground">Could not reach the Alpha agent.</p>
+          <p className="text-sm text-muted-foreground">Can&apos;t connect right now.</p>
           <Button variant="secondary" className="mt-2 min-h-11" onClick={() => runDesk((target) => target.look())}>
             Try again
           </Button>
@@ -179,15 +344,17 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
     >
       {shown.unreachable ? (
         <div className="mx-auto w-full max-w-(--breakpoint-md) px-3 pt-2">
-          <Banner variant="warn">Signal connection interrupted. Showing last synced state.</Banner>
+          <Banner variant="warn">Offline · Showing saved messages</Banner>
         </div>
       ) : null}
 
       {activeChat !== undefined ? (
         <SignalThreadView
+          key={activeChat.chat}
           runtime={runtime}
           shown={shown}
           chat={activeChat}
+          canLoadOlder={desk.chatCan({ type: "loadOlder" })}
           composerDraft={composerDraft}
           onComposerDraftChange={setComposerDraft}
           onCloseChat={() => runDesk((target) => target.chat({ type: "closeChat" }))}
@@ -200,101 +367,33 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
       ) : (
         <SignalChatsView
           shown={shown}
+          canLoadMore={desk.listCan({ type: "loadMore" })}
           onBack={onBack}
-          onOpenChat={openChat}
+          onOpenChat={(chat) => openChat(chat)}
           onOpenAlpha={() => setAlphaOpen(true)}
           onOpenNewChat={() => openSheet("new-chat")}
           onOpenNewGroup={() => openSheet("new-group")}
           onOpenLinkedDevices={() => openSheet("linked-devices")}
           onOpenSettings={() => openSheet("settings")}
-          onEditProposal={() => {
-            const pending = shown.proposal;
-            if (pending === undefined) return;
-            const targetChat = shown.list.chats.find((c) => c.chat === pending.chat);
-            if (targetChat !== undefined) {
-              openChat(targetChat);
-              setComposerDraft(pending.text);
-              runDesk((target) => target.decline());
-            }
-          }}
+          onEditProposal={editPendingProposal}
           runDesk={runDesk}
         />
       )}
 
-      <NewChatSheet
-        open={sheet === "new-chat"}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        onOpenGroup={() => openSheet("new-group")}
-        onOpenNoteToSelf={() => {
-          const note = shown.list.chats.find((c) => c.kind === "NoteToSelf");
-          if (note !== undefined) openChat(note);
-          else runDesk((target) => target.createChat("note:self", "Note to Self"));
-        }}
-        runDesk={runDesk}
-      />
-
-      <NewGroupSheet
-        open={sheet === "new-group"}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        runDesk={runDesk}
-      />
-
-      <ChatInfoSheet
-        open={sheet === "chat-info"}
-        chat={activeChat}
-        actionError={shown.actionError}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        onOpenSafety={() => openSheet("safety-number")}
-        runDesk={runDesk}
-      />
-
-      <SafetyNumberSheet
-        open={sheet === "safety-number"}
-        chat={activeChat}
-        safetyNumber={shown.safetyNumber}
-        loading={shown.safetyLoading}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        onVerify={() => {
-          if (activeChat !== undefined) {
-            runDesk((target) => target.verifySafetyNumber(activeChat.chat));
-          }
-        }}
-      />
-
-      <LinkedDevicesSheet
-        open={sheet === "linked-devices"}
-        shown={shown}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        onCompanionReviewChange={(reviewing) => {
-          runDesk((target) => target.setSurface({ linkingCompanion: reviewing }));
-        }}
-        runDesk={runDesk}
-      />
-
-      <SignalSettingsSheet
-        open={sheet === "settings"}
-        shown={shown}
-        onOpenChange={(open) => { if (!open) closeSheet(); }}
-        onOpenDevices={() => openSheet("linked-devices")}
-        onOpenTransfer={() => openSheet("transfer")}
-        runDesk={runDesk}
-      />
-
-      <SignalAlphaPanel
-        open={alphaOpen}
+      <SignalScreenSheets
+        sheet={sheet}
+        alphaOpen={alphaOpen}
         shown={shown}
         activeChat={activeChat}
-        onOpenChange={setAlphaOpen}
-        onEditProposal={shown.proposal === undefined ? undefined : () => {
-          const pending = shown.proposal;
-          if (pending === undefined) return;
-          setAlphaOpen(false);
-          const targetChat = shown.list.chats.find((c) => c.chat === pending.chat);
-          if (targetChat !== undefined) openChat(targetChat);
-          setComposerDraft(pending.text);
-          runDesk((target) => target.decline());
-        }}
+        directContacts={directContacts}
+        onOpenChat={(chat) => openChat(chat)}
+        onOpenSheet={openSheet}
+        onCloseSheet={closeSheet}
+        onAlphaOpenChange={setAlphaOpen}
+        onEditProposal={editPendingProposal}
+        onCopy={copy}
         runDesk={runDesk}
+        runDeskResult={runDeskResult}
       />
 
       <CopyToast message={toast} />

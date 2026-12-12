@@ -37,8 +37,10 @@ class SignalAppTest {
         var includeInboundAttachment = false
         var proposalPending = false
         var proposalApproved = false
-        var wipedOnSignOut = false
         var onSignOut: () -> Unit = {}
+        var signedOut = false
+        val readCalls = mutableListOf<Pair<String, Long>>()
+        val searchCalls = mutableListOf<String>()
         val recordedTimeouts = mutableListOf<Pair<String, Long>>()
 
         override val isConnected: Boolean = true
@@ -108,8 +110,12 @@ class SignalAppTest {
                     onSignOut()
                     state = "disconnected"
                     provisioningUri = null
-                    wipedOnSignOut = body?.boolOrNull("wipe") == true
-                    BrokerResponseFrame(frame.callId, 200, """{"state":"disconnected","wiped":$wipedOnSignOut}""")
+                    signedOut = true
+                    BrokerResponseFrame(frame.callId, 200, """{"state":"disconnected","connected":false,"linking":false}""")
+                }
+                "/api/signal/account/read" -> {
+                    readCalls.add(body?.stringOrNull("chat").orEmpty() to (body?.longOrNull("upTo") ?: 0L))
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 }
                 "/api/signal/account/chats" -> BrokerResponseFrame(
                     frame.callId,
@@ -156,11 +162,14 @@ class SignalAppTest {
                         """{"id":"$attId","mime":"$mime","base64":"${Base64.getEncoder().encodeToString(rawBytes)}","fileName":"${uploadedNames[attId]}"}""",
                     )
                 }
-                "/api/signal/account/search" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"query":"studio","results":[{"chatId":"aci:maya","chatTitle":"Maya Lin","messageId":"m2","senderId":"aci:maya","senderName":"Maya Lin","text":"Meet at the studio at 5?","timestamp":1764750000000}]}""",
-                )
+                "/api/signal/account/search" -> {
+                    searchCalls.add(frame.path)
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"query":"studio","results":[{"chatId":"aci:maya","chatTitle":"Maya Lin","messageId":"m2","senderId":"aci:maya","senderName":"Maya Lin","text":"Meet at the studio at 5?","timestamp":1764750000000}]}""",
+                    )
+                }
                 "/api/signal/account/send" -> {
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
@@ -263,6 +272,7 @@ class SignalAppTest {
 
         assertTrue(store.generateAiDraftReply())
         assertEquals("Confirmed, see you shortly!", store.uiState.value.composerText)
+        assertNull(store.uiState.value.statusMessage)
 
         assertFalse(store.sendMessage(userInitiatedTap = false))
         assertTrue(probe.sentMessages.isEmpty())
@@ -271,13 +281,15 @@ class SignalAppTest {
         assertEquals(listOf("aci:maya:Confirmed, see you shortly!"), probe.sentMessages)
         assertEquals("", store.uiState.value.composerText)
         assertEquals(3, store.uiState.value.messages.size)
+        assertTrue(probe.readCalls.any { it.first == "aci:maya" })
 
         store.updateSearchQuery("studio")
         store.runSearch()
         assertEquals(1, store.uiState.value.searchResults.size)
 
-        assertTrue(store.unlinkDevice(wipe = true))
-        assertTrue(probe.wipedOnSignOut)
+        assertTrue(store.unlinkDevice())
+        assertTrue(probe.signedOut)
+        assertEquals("Device unlinked.", store.uiState.value.statusMessage)
         assertFalse(store.uiState.value.isLinked)
         assertTrue(store.uiState.value.chats.isEmpty())
     }
@@ -323,6 +335,16 @@ class SignalAppTest {
         val searchId = listOffer.targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
         assertTrue(actions.perform(assistant, frame(), searchId, ScreenInput.Fill("Maya")) == true)
         assertEquals("Maya", store.uiState.value.searchQuery)
+        assertTrue(probe.searchCalls.isNotEmpty())
+        store.setOverlay(SignalOverlay.NEW_CHAT)
+        assertNull(actions.offer(assistant, frame()))
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        store.setOverlay(null)
+
+        // Non-digit username deep link must NEVER falsely match a phone-numbered chat.
+        val nonMatchDeepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?u=unknownperson&text=Hello"))
+        store.handleDeepLink(nonMatchDeepLink)
+        assertNull(store.uiState.value.activeChatId)
 
         assertNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://linkdevice?uuid=abc&pub_key=xyz"))
         val deepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?phone=%2B14155550142&text=Hi+Maya"))
@@ -348,6 +370,11 @@ class SignalAppTest {
             assertNull(actions.offer(assistant, frame()))
             assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
         }
+        for (overlay in listOf(SignalOverlay.CHAT_OPTIONS, SignalOverlay.DISAPPEARING)) {
+            store.setOverlay(overlay)
+            assertPrivate()
+        }
+        store.setOverlay(null)
         store.setActionTarget(outgoing)
         assertEquals(false, actions.perform(assistant, frame(), staleDraft.id, ScreenInput.Fill("Stale")))
         assertPrivate()
@@ -691,7 +718,7 @@ class SignalAppTest {
         store.openChat("aci:maya")
         assertTrue(store.loadAttachment("att_photo_1"))
 
-        assertTrue(store.unlinkDevice(wipe = true))
+        assertTrue(store.unlinkDevice())
         assertTrue(store.uiState.value.attachmentPayloads.isEmpty())
     }
 
@@ -699,7 +726,7 @@ class SignalAppTest {
     fun parsesPluginSignalWireSchemaEndToEnd() = runTest {
         var stage = "SignedOut"
         var qrUri: String? = null
-        var proposalJson = """{"pending":{"id":11,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","targetMsg":0,"text":"Running 5 mins late","revision":2,"createdAt":1764750200000}}"""
+        var proposalJson = """{"pending":{"id":11,"opKind":"SendText","chat":"aci:jordan","title":"Jordan","targetMsg":0,"text":"Running 5 mins late","revision":2,"createdAt":1764750200000}}"""
         val sampleBytes = "plugin-photo-bytes".toByteArray()
         val pluginProbe = object : BinderBrokerProbe {
             override val isConnected: Boolean = true
@@ -899,7 +926,8 @@ class SignalAppTest {
         assertEquals("aci:jordan", pendingText.chatId)
         assertEquals("Jordan", pendingText.chatTitle)
         assertEquals("Running 5 mins late", pendingText.text)
-        assertEquals("SendMessage", pendingText.opKind)
+        assertEquals("SendText", pendingText.opKind)
+        assertEquals("Suggested message", pendingText.displayActionHeading)
 
         store.openChat("aci:jordan")
         assertEquals(2, store.uiState.value.messages.size)
@@ -925,18 +953,221 @@ class SignalAppTest {
         assertEquals("501", store.uiState.value.searchResults.first().messageId)
         assertEquals("Jordan", store.uiState.value.searchResults.first().chatTitle)
 
-        proposalJson = """{"pending":{"id":12,"opKind":"DeleteMessage","chat":"aci:jordan","title":"Jordan","targetMsg":501,"text":"","revision":1,"createdAt":1764750210000}}"""
+        proposalJson = """{"pending":{"id":12,"opKind":"DeleteMsg","chat":"aci:jordan","title":"Jordan","targetMsg":501,"text":"","revision":1,"createdAt":1764750210000}}"""
         store.refreshProposal()
         val nonTextProposal = store.uiState.value.pendingProposal
         assertNotNull(nonTextProposal)
-        assertEquals("DeleteMessage", nonTextProposal!!.opKind)
+        assertEquals("DeleteMsg", nonTextProposal!!.opKind)
         assertTrue(nonTextProposal.text.contains("#501"))
-        assertEquals("Agent Signal delete waiting for approval", nonTextProposal.displayActionHeading)
+        assertEquals("Delete message", nonTextProposal.displayActionHeading)
 
         val invalidSend = SignalApiClient.parseProposal(
-            JsonParser.parseObjectOrNull("""{"id":13,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","text":"","revision":1}""")!!,
+            JsonParser.parseObjectOrNull("""{"id":13,"opKind":"SendText","chat":"aci:jordan","title":"Jordan","text":"","revision":1}""")!!,
         )
         assertNull(invalidSend)
+    }
+
+    @Test
+    fun mapsAllStagesTroublesOpKindsConfirmLinkSearchOpenAndFullFeatures() = runTest {
+        // 1. All 14 Trouble values map to clean user copy (zero raw PascalCase leaks).
+        val allTroubles = listOf(
+            "InvalidPhone", "CaptchaRequired", "WrongCode", "ExpiredCode", "FloodWait",
+            "PinMismatch", "PinLocked", "QrExpired", "InvalidLinkUri",
+            "TransferSasMismatch", "BackupCorrupt", "SessionRevoked", "Unreachable",
+        )
+        for (trouble in allTroubles) {
+            val msg = SignalApiClient.formatTroubleMessage(trouble)
+            assertNotNull("Missing message for $trouble", msg)
+            assertFalse("Raw enum leaked in '$msg'", msg!!.contains(trouble))
+        }
+        assertNull(SignalApiClient.formatTroubleMessage("Fine"))
+
+        // 2. All 13 real OpKind values have clean non-slop headings.
+        val allOpKinds = listOf(
+            "SendText", "ReplyText", "ForwardMsg", "React", "EditMsg", "DeleteMsg", "SetTimer",
+            "ManageChat", "ManageGroup", "VerifySafety", "LinkCompanion", "UnlinkDevice", "ChangePolicy",
+        )
+        for (op in allOpKinds) {
+            val heading = SignalSendProposal(1L, 1, "aci:x", "X", "hi", 0L, op).displayActionHeading
+            assertFalse("Clunky slop in heading: $heading", heading.contains("waiting for approval", ignoreCase = true))
+            assertFalse("Raw opKind leaked in heading: $heading", heading.contains(op))
+        }
+
+        // 3. Pinned chats sort above unpinned chats regardless of timestamp.
+        val sorted = SignalStore.sortChats(
+            listOf(
+                SignalChat(id = "a", type = "direct", title = "Recent", lastMessageAt = 9_000L, pinned = false),
+                SignalChat(id = "b", type = "direct", title = "Pinned", lastMessageAt = 1_000L, pinned = true),
+            ),
+        )
+        assertEquals(listOf("b", "a"), sorted.map { it.id })
+
+        // 4. Full confirmLink, registration, migration, reply/react/edit/delete, disappearing, safety number, policy PATCH.
+        var confirmLinkCalled = false
+        var patchPolicyCalled = false
+        var reactCalled = false
+        var editCalled = false
+        var deleteCalled = false
+        var safetyVerified = false
+        var stage = "SignedOut"
+        val fullProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val path = frame.path.substringBefore('?')
+                val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+                return when {
+                    path == "/api/signal/account/status" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"auth":{"stage":"$stage","mode":"LinkedDevice","trouble":"Fine"}}""",
+                    )
+                    path == "/api/signal/account/link/confirm" -> {
+                        confirmLinkCalled = true
+                        stage = "Authenticated"
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"auth":{"stage":"Authenticated","mode":"LinkedDevice","deviceId":2,"trouble":"Fine"},"profile":{"aci":"aci:self","phone":"+14155550199","deviceName":"Alpha Phone"}}""",
+                        )
+                    }
+                    path == "/api/signal/account/register/start" -> {
+                        stage = "RegisterVerify"
+                        BrokerResponseFrame(frame.callId, 200, """{"auth":{"stage":"RegisterVerify","mode":"PrimaryDevice","trouble":"Fine"}}""")
+                    }
+                    path == "/api/signal/account/chats" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"chats":[{"chat":"aci:maya","title":"Maya","kind":"DirectChat","unread":0,"pinned":true,"disappearingSeconds":300,"safetyState":"Unverified"}],"unread":0,"requests":0}""",
+                    )
+                    path == "/api/signal/account/history" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"messages":[{"id":101,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"Original","timestamp":1764750100000,"out":true,"receiptStatus":"delivered"}]}""",
+                    )
+                    path == "/api/signal/account/front" || path == "/api/signal/account/read" ->
+                        BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                    path == "/api/signal/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
+                    path == "/api/signal/account/reply" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"outcome":"delivered","message":{"id":102,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750200000,"out":true,"replyTo":101,"receiptStatus":"sent"}}""",
+                    )
+                    path == "/api/signal/account/react" -> {
+                        reactCalled = true
+                        BrokerResponseFrame(frame.callId, 200, """{"outcome":"delivered"}""")
+                    }
+                    path == "/api/signal/account/edit" -> {
+                        editCalled = true
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"outcome":"delivered","message":{"id":101,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750100000,"out":true,"editCount":1,"editedAt":1764750250000,"receiptStatus":"delivered"}}""",
+                        )
+                    }
+                    path == "/api/signal/account/delete" -> {
+                        deleteCalled = true
+                        BrokerResponseFrame(frame.callId, 200, """{"outcome":"delivered"}""")
+                    }
+                    path == "/api/signal/account/safety-number/aci%3Ahidden" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"chat":"aci:hidden","digits":"${"12345".repeat(12)}","state":"${if (safetyVerified) "Verified" else "Unverified"}"}""",
+                    )
+                    path == "/api/signal/account/safety-number/aci%3Ahidden/verify" -> {
+                        safetyVerified = true
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"chat":"aci:hidden","digits":"${"12345".repeat(12)}","state":"Verified"}""",
+                        )
+                    }
+                    path == "/api/signal/account/policy" && frame.method == "GET" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"mode":"ProposalOnly","autoChats":[],"allowAutoReact":false,"undoWindowMs":5000}""",
+                    )
+                    path == "/api/signal/account/policy" && frame.method == "PATCH" -> {
+                        patchPolicyCalled = true
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"mode":"AutoReplyAllowlist","autoChats":[],"allowAutoReact":true,"undoWindowMs":5000}""",
+                        )
+                    }
+                    path == "/api/signal/account/devices" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"devices":[{"id":1,"name":"Primary phone","isPrimary":true},{"id":2,"name":"Alpha Phone","isCurrent":true}]}""",
+                    )
+                    else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                }
+            }
+        }
+        val client = BinderResidentAgentClient(fullProbe, "signal-full")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        // Registration start transitions stage cleanly.
+        store.updateRegisterPhone("+14155550199")
+        assertTrue(store.startRegistration("Sms"))
+        assertEquals(SignalAuthStage.REGISTER_VERIFY, store.uiState.value.status?.parsedStage)
+
+        // Confirm link completes LinkSecondaryNaming -> Authenticated.
+        assertTrue(store.confirmDeviceLink())
+        assertTrue(confirmLinkCalled)
+        assertTrue(store.uiState.value.isLinked)
+
+        // Opening a chat NOT in uiState.chats (e.g. from search result) still resolves uiState.activeChat!
+        store.openChat("aci:hidden", fallbackTitle = "Hidden Contact")
+        assertNotNull(store.uiState.value.activeChat)
+        assertEquals("Hidden Contact", store.uiState.value.activeChat?.title)
+
+        // Reply, react, edit, delete, safety number, policy PATCH, and pending export persistence.
+        val msg = store.uiState.value.messages.first()
+        assertEquals("✓✓", msg.receiptIndicator)
+        store.startReply(msg)
+        store.updateComposer("Replying now")
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertTrue(store.uiState.value.messages.any { it.id == "102" && it.replyTo == "101" })
+
+        assertTrue(store.reactToMessage(msg.id, "👍"))
+        assertTrue(reactCalled)
+
+        store.startEdit(msg)
+        store.updateComposer("Updated text")
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertTrue(editCalled)
+        assertTrue(store.uiState.value.messages.any { it.id == "101" && it.text == "Updated text" && it.isEdited })
+
+        store.requestDeleteMessage(msg)
+        assertTrue(store.confirmDeleteMessage(forEveryone = true))
+        assertTrue(deleteCalled)
+
+        assertTrue(store.openSafetyNumber("aci:hidden"))
+        assertEquals(12, store.uiState.value.safetyNumberSheet?.digitGroups?.size)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        assertTrue(store.verifySafetyNumber("aci:hidden"))
+        assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
+        store.closeSafetyNumber()
+
+        store.setSettingsOpen(true)
+        assertEquals(2, store.uiState.value.linkedDevices.size)
+        assertTrue(store.updatePolicy(SignalAgentPolicy(mode = "AutoReplyAllowlist", allowAutoReact = true)))
+        assertTrue(patchPolicyCalled)
+        assertEquals("AutoReplyAllowlist", store.uiState.value.agentPolicy.mode)
+
+        // Pending export lives in SignalStore (survives Activity recreation).
+        val sampleAtt = SignalAttachment(id = "att_exp", contentType = "image/png", fileName = "shot.png")
+        store.stagePendingExport(sampleAtt, byteArrayOf(1, 2, 3))
+        val exported = store.consumePendingExport()
+        assertNotNull(exported)
+        assertEquals("shot.png", exported?.attachment?.fileName)
+        assertNull(store.consumePendingExport())
     }
 
     @Test

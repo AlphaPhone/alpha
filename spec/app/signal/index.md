@@ -18,10 +18,10 @@ local bridge decide.
 
 ### The chats show only while the agent says the account is linked, and linking shows otherwise
 
-When the account is not linked, Signal shows the linked-device QR flow and
-marks the screen sensitive so no ambient screen context leaves the phone. Chats,
+When the account is not authenticated, Signal shows its sensitive onboarding
+and linking surfaces so no ambient screen context leaves the phone. Chats,
 timelines, search and composer show only once the agent reports the account
-linked (`Authenticated`).
+authenticated (`Authenticated`).
 
 ```quint
 pure def signalShowsChats(stage: str): bool = stage == "Authenticated"

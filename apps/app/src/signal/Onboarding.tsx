@@ -1,5 +1,6 @@
 // spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated"
 import type { SignalStatus, TransferMethod, Transport } from "@elizaos/plugin-signal-client";
+import type { Effect } from "effect";
 import {
   AppHeader,
   Avatar,
@@ -25,7 +26,6 @@ import {
   ChevronLeft,
   Copy,
   ExternalLink,
-  Lock,
   MessageCircle,
   Phone,
   QrCode,
@@ -33,25 +33,25 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Upload,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import {
   formatCountdownMs,
-  isValidE164Phone,
-  normalizeE164Phone,
+  isValidSignalPhone,
+  normalizeSignalPhone,
   signalTroubleMessage,
 } from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
 
 type EntryMode = "hub" | "register" | "link" | "migrate";
+type RunDesk = (work: (desk: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => void;
 
 export interface SignalOnboardingScreenProps {
   readonly shown: SignalShown;
   readonly onBack?: (() => void) | undefined;
   readonly onCopy: (text: string, label?: string) => void;
-  readonly runDesk: (work: (desk: SignalDesk.Shape) => ReturnType<SignalDesk.Shape["look"]>) => void;
+  readonly runDesk: RunDesk;
 }
 
 function stageEntryMode(stage: SignalStatus["auth"]["stage"] | undefined): EntryMode | undefined {
@@ -76,6 +76,15 @@ function stageEntryMode(stage: SignalStatus["auth"]["stage"] | undefined): Entry
     case undefined:
       return undefined;
   }
+}
+
+function migrateTabForStage(
+  stage: SignalStatus["auth"]["stage"] | undefined,
+): Exclude<TransferMethod, "NoTransfer"> | undefined {
+  if (stage === "MigrateDeviceTransfer") return "DirectDeviceTransfer";
+  if (stage === "MigrateBackupImport") return "EncryptedBackupImport";
+  if (stage === "MigrateSvrPin") return "Svr2PinRecovery";
+  return undefined;
 }
 
 /** Sensitive onboarding hub offering Create new account, Link existing account, and Transfer or restore account. */
@@ -113,20 +122,6 @@ export function SignalOnboardingView({
             <MessageCircle aria-hidden className="size-7" />
           </div>
           <h2 className="font-display text-3xl font-light text-foreground">Signal</h2>
-          <div className="flex flex-wrap gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-chip bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-              <Lock aria-hidden className="size-3.5" />
-              PQXDH
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-chip bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-              <ShieldCheck aria-hidden className="size-3.5" />
-              Safety numbers
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-chip bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-              <Sparkles aria-hidden className="size-3.5" />
-              Ask Alpha
-            </span>
-          </div>
           {trouble ? <Banner variant="destructive">{trouble}</Banner> : null}
         </div>
         <div className="mt-auto flex flex-col gap-2.5 pt-2">
@@ -178,11 +173,11 @@ function RegisterCaptchaAndVerifyStep({
   if (step === 2) {
     return (
       <Card className="flex flex-col gap-4 p-5">
-        <h2 className="font-display text-2xl font-light text-foreground">Verify humanity</h2>
+        <h2 className="font-display text-2xl font-light text-foreground">Complete CAPTCHA</h2>
         <div className="flex items-start gap-3 rounded-tile bg-secondary p-3.5">
           <Shield aria-hidden className="mt-0.5 size-5 shrink-0 text-primary" />
           <div className="min-w-0 flex-1 text-sm text-secondary-foreground">
-            Complete Signal&apos;s CAPTCHA in your browser, then paste the returned <span className="font-mono">signalcaptcha://</span> token below.
+            Complete the CAPTCHA in your browser, then paste the link below.
           </div>
         </div>
         <Button
@@ -193,14 +188,14 @@ function RegisterCaptchaAndVerifyStep({
           }}
         >
           <ExternalLink aria-hidden className="size-4" />
-          Open Signal CAPTCHA
+          Open CAPTCHA
         </Button>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="signal-reg-captcha">Signal CAPTCHA token</Label>
+          <Label htmlFor="signal-reg-captcha">CAPTCHA link</Label>
           <Input
             id="signal-reg-captcha"
-            aria-label="Signal CAPTCHA token"
-            placeholder="signalcaptcha://..."
+            aria-label="CAPTCHA link"
+            placeholder="Paste link"
             className="font-mono"
             value={captchaToken}
             disabled={asking}
@@ -222,20 +217,17 @@ function RegisterCaptchaAndVerifyStep({
   return (
     <Card className="flex flex-col gap-4 p-5">
       <h2 className="font-display text-2xl font-light text-foreground">Verification code</h2>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="signal-reg-code">6-digit verification code</Label>
-        <Input
-          id="signal-reg-code"
-          aria-label="Verification code"
-          inputMode="numeric"
-          maxLength={6}
-          placeholder="000000"
-          className="text-center font-mono text-xl tracking-caps"
-          value={code}
-          disabled={asking}
-          onChange={(event) => onCodeChange(event.target.value)}
-        />
-      </div>
+      <Input
+        id="signal-reg-code"
+        aria-label="Verification code"
+        inputMode="numeric"
+        maxLength={6}
+        placeholder="000000"
+        className="text-center font-mono text-xl tracking-caps"
+        value={code}
+        disabled={asking}
+        onChange={(event) => onCodeChange(event.target.value)}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           variant="ghost"
@@ -278,10 +270,10 @@ export function RegisterAccountFlow({
 }: {
   readonly shown: SignalShown;
   readonly onBackToHub: () => void;
-  readonly runDesk: SignalOnboardingScreenProps["runDesk"];
+  readonly runDesk: RunDesk;
 }) {
-  const [phone, setPhone] = useState("");
-  const [transport, setTransport] = useState<Transport>("Sms");
+  const [phone, setPhone] = useState(shown.lastRegisterPhone);
+  const [transport, setTransport] = useState<Transport>(shown.lastRegisterTransport);
   const [captchaToken, setCaptchaToken] = useState("");
   const [code, setCode] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -298,9 +290,10 @@ export function RegisterAccountFlow({
   const floodRemainingMs = auth && auth.floodUntil > shown.now ? auth.floodUntil - shown.now : 0;
 
   const submitPhone = (chosenTransport: Transport) => {
-    const normalized = normalizeE164Phone(phone);
-    if (!isValidE164Phone(normalized)) {
-      setLocalError("Enter a valid E.164 phone number (e.g. +14155550199).");
+    const candidate = phone.trim() !== "" ? phone : shown.lastRegisterPhone;
+    const normalized = normalizeSignalPhone(candidate);
+    if (!isValidSignalPhone(normalized)) {
+      setLocalError("Enter a phone number with country code (e.g. +1 415 555 0199).");
       return;
     }
     setLocalError(undefined);
@@ -310,7 +303,7 @@ export function RegisterAccountFlow({
   const submitCaptcha = () => {
     const trimmed = captchaToken.trim();
     if (!trimmed.startsWith("signalcaptcha://")) {
-      setLocalError("Paste a token starting with signalcaptcha://");
+      setLocalError("Paste the link from the CAPTCHA page.");
       return;
     }
     setLocalError(undefined);
@@ -378,23 +371,20 @@ export function RegisterAccountFlow({
         {step === 1 ? (
           <Card className="flex flex-col gap-4 p-5">
             <h2 className="font-display text-2xl font-light text-foreground">Phone number</h2>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="signal-reg-phone">Phone number (E.164)</Label>
-              <Input
-                id="signal-reg-phone"
-                aria-label="Phone number"
-                type="tel"
-                inputMode="tel"
-                placeholder="+14155550199"
-                className="font-mono"
-                value={phone}
-                disabled={shown.asking}
-                onChange={(event) => {
-                  setLocalError(undefined);
-                  setPhone(event.target.value);
-                }}
-              />
-            </div>
+            <Input
+              id="signal-reg-phone"
+              aria-label="Phone number"
+              type="tel"
+              inputMode="tel"
+              placeholder="+1 415 555 0199"
+              className="font-mono"
+              value={phone}
+              disabled={shown.asking}
+              onChange={(event) => {
+                setLocalError(undefined);
+                setPhone(event.target.value);
+              }}
+            />
             <Tabs value={transport} onValueChange={(value) => setTransport(value as Transport)}>
               <TabsList aria-label="Verification method">
                 <TabsTrigger value="Sms">SMS code</TabsTrigger>
@@ -428,10 +418,14 @@ export function RegisterAccountFlow({
             resendRemainingMs={resendRemainingMs}
             floodRemainingMs={floodRemainingMs}
             asking={shown.asking}
-            onResend={() => submitPhone(transport)}
+            onResend={() => {
+              setLocalError(undefined);
+              runDesk((desk) => desk.registerResend(transport));
+            }}
             onVoiceFallback={() => {
+              setLocalError(undefined);
               setTransport("Voice");
-              submitPhone("Voice");
+              runDesk((desk) => desk.registerResend("Voice"));
             }}
             onSubmitVerify={submitVerify}
           />
@@ -461,8 +455,7 @@ export function RegisterAccountFlow({
                 id="signal-reg-pin"
                 aria-label="Signal PIN"
                 type="password"
-                inputMode="numeric"
-                placeholder="At least 4 digits"
+                placeholder="At least 4 characters"
                 className="font-mono"
                 value={pin}
                 disabled={shown.asking}
@@ -502,7 +495,7 @@ export function RegisterAccountFlow({
   );
 }
 
-/** Secondary device QR linking flow (`sgnl://linkdevice?...`) + device naming confirmation. */
+/** Secondary device QR linking flow + automatic advance to device naming confirmation. */
 export function LinkSecondaryFlow({
   shown,
   onBackToHub,
@@ -512,16 +505,15 @@ export function LinkSecondaryFlow({
   readonly shown: SignalShown;
   readonly onBackToHub: () => void;
   readonly onCopy: (text: string, label?: string) => void;
-  readonly runDesk: SignalOnboardingScreenProps["runDesk"];
+  readonly runDesk: RunDesk;
 }) {
   const [deviceName, setDeviceName] = useState("Alpha Phone");
-  const [confirmedScan, setConfirmedScan] = useState(false);
   const auth = shown.status?.auth;
   const qrUri = shown.status?.qrUri ?? "";
   const naming = auth?.stage === "LinkSecondaryNaming";
-  const showNamingCard = naming && (confirmedScan || qrUri === "");
-  const remainingMs = auth && auth.qrExpiresAt > 0 ? Math.max(0, auth.qrExpiresAt - shown.now) : 0;
-  const expired = auth?.trouble === "QrExpired" || (auth !== undefined && auth.qrExpiresAt > 0 && remainingMs <= 0);
+  const hasExpiry = auth !== undefined && auth.qrExpiresAt > 0;
+  const remainingMs = hasExpiry ? Math.max(0, auth.qrExpiresAt - shown.now) : 0;
+  const expired = auth?.trouble === "QrExpired" || (hasExpiry && remainingMs <= 0);
   const error = shown.actionError ?? (auth ? signalTroubleMessage(auth.trouble) : undefined);
 
   return (
@@ -543,12 +535,8 @@ export function LinkSecondaryFlow({
       <div className={cn("mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col gap-4 overflow-y-auto px-5 pt-3", dockClearance)}>
         {error ? <Banner variant="destructive">{error}</Banner> : null}
 
-        {showNamingCard ? (
+        {naming ? (
           <Card className="flex flex-col gap-4 p-5">
-            <span className="inline-flex w-fit items-center gap-1.5 rounded-chip bg-secondary px-3 py-1 text-xs font-semibold text-ok">
-              <ShieldCheck aria-hidden className="size-4" />
-              Provisioning received
-            </span>
             <h2 className="font-display text-2xl font-light text-foreground">Name this device</h2>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="signal-link-device-name">Device name</Label>
@@ -574,16 +562,18 @@ export function LinkSecondaryFlow({
           <Card className="flex flex-col items-center gap-4 p-5">
             <div className="flex w-full items-center justify-between gap-2">
               <span className="text-sm font-semibold text-foreground">Scan from primary phone</span>
-              <span
-                data-signal-qr-expiry=""
-                className={expired ? "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-warn tabular-nums" : "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-ok tabular-nums"}
-              >
-                {expired ? "Expired" : auth && auth.qrExpiresAt > 0 ? formatCountdownMs(remainingMs) : "5:00"}
-              </span>
+              {expired || hasExpiry ? (
+                <span
+                  data-signal-qr-expiry=""
+                  className={expired ? "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-warn tabular-nums" : "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-ok tabular-nums"}
+                >
+                  {expired ? "Expired" : formatCountdownMs(remainingMs)}
+                </span>
+              ) : null}
             </div>
 
             {qrUri !== "" ? (
-              <div className={expired ? "opacity-30" : ""}>
+              <div data-signal-link-uri={qrUri} className={expired ? "opacity-30" : ""}>
                 <WalletQr value={qrUri} label="Signal device-link QR code" />
               </div>
             ) : (
@@ -592,25 +582,13 @@ export function LinkSecondaryFlow({
               </div>
             )}
 
-            {qrUri !== "" ? (
-              <p
-                data-signal-link-uri=""
-                className="w-full rounded-md bg-secondary px-3 py-2 font-mono text-xs break-all text-muted-foreground"
-              >
-                {qrUri}
-              </p>
-            ) : null}
-
             <div className="flex w-full gap-2">
               <Button
                 variant="secondary"
                 className="min-h-11 flex-1 gap-1.5"
                 loading={shown.asking}
                 disabled={shown.asking}
-                onClick={() => {
-                  setConfirmedScan(false);
-                  runDesk((desk) => desk.startLinkQr(deviceName));
-                }}
+                onClick={() => runDesk((desk) => desk.startLinkQr(deviceName))}
               >
                 <RefreshCw aria-hidden className="size-4" />
                 Refresh QR
@@ -619,32 +597,21 @@ export function LinkSecondaryFlow({
                 variant="secondary"
                 className="min-h-11 flex-1 gap-1.5"
                 disabled={qrUri === ""}
-                onClick={() => onCopy(qrUri, "Copied linking URI")}
+                onClick={() => onCopy(qrUri, "Link copied")}
               >
                 <Copy aria-hidden className="size-4" />
-                Copy URI
+                Copy link
               </Button>
             </div>
 
-            {naming ? (
-              <Button
-                variant="primary"
-                className="min-h-12 w-full"
-                disabled={shown.asking}
-                onClick={() => setConfirmedScan(true)}
-              >
-                Continue to device name
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                className="min-h-11 w-full"
-                disabled={shown.asking}
-                onClick={() => runDesk((desk) => desk.look())}
-              >
-                Check link status
-              </Button>
-            )}
+            <Button
+              variant="outline"
+              className="min-h-11 w-full"
+              disabled={shown.asking}
+              onClick={() => runDesk((desk) => desk.look())}
+            >
+              Check link status
+            </Button>
           </Card>
         )}
       </div>
@@ -659,7 +626,7 @@ function EncryptedBackupCard({
 }: {
   readonly asking: boolean;
   readonly onError: (message: string | undefined) => void;
-  readonly onImport: (input: { readonly passphrase: string; readonly backupPayload?: string; readonly backupMac?: string }) => void;
+  readonly onImport: (input: { readonly passphrase: string; readonly backupPayload: string; readonly backupMac: string }) => void;
 }) {
   const [passphrase, setPassphrase] = useState("");
   const [backupPayload, setBackupPayload] = useState("");
@@ -671,25 +638,38 @@ function EncryptedBackupCard({
     if (file === undefined) return;
     onError(undefined);
     const reader = new FileReader();
+    reader.onerror = () => {
+      onError("Couldn't read that backup file.");
+    };
     reader.onload = () => {
       const raw = typeof reader.result === "string" ? reader.result : "";
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const payload = typeof parsed.payload === "string" ? parsed.payload : typeof parsed.backupPayload === "string" ? parsed.backupPayload : "";
-        const mac = typeof parsed.mac === "string" ? parsed.mac : typeof parsed.backupMac === "string" ? parsed.backupMac : "";
+        const payload = typeof parsed.payload === "string"
+          ? parsed.payload
+          : typeof parsed.backupPayload === "string"
+            ? parsed.backupPayload
+            : "";
+        const mac = typeof parsed.mac === "string"
+          ? parsed.mac
+          : typeof parsed.backupMac === "string"
+            ? parsed.backupMac
+            : "";
         if (payload === "" || mac === "") {
-          onError("Backup file must contain JSON with payload and mac fields.");
+          onError("That file isn't a valid Signal backup.");
           return;
         }
         setBackupPayload(payload);
         setBackupMac(mac);
         setFileName(file.name);
       } catch {
-        onError("Could not parse backup file as JSON.");
+        onError("That file isn't a valid Signal backup.");
       }
     };
     reader.readAsText(file);
   };
+
+  const hasValidBackup = backupPayload !== "" && backupMac !== "";
 
   return (
     <Card className="flex flex-col gap-4 p-5">
@@ -705,7 +685,7 @@ function EncryptedBackupCard({
           onClick={() => fileRef.current?.click()}
         >
           <Upload aria-hidden className="size-4" />
-          {fileName ? "Replace backup file" : "Choose backup file (.json)"}
+          {fileName ? "Replace backup file" : "Choose backup file"}
         </Button>
         <Input
           ref={fileRef}
@@ -713,42 +693,10 @@ function EncryptedBackupCard({
           hidden
           className="hidden"
           aria-label="Backup file"
-          accept=".json,.backup,application/json"
+          accept=".backup,.json,application/json"
           onChange={(event) => {
             handleFile(event.target.files?.[0]);
             event.target.value = "";
-          }}
-        />
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="signal-mig-payload">Backup payload</Label>
-        <Input
-          id="signal-mig-payload"
-          aria-label="Backup payload"
-          className="font-mono text-xs"
-          placeholder="Base64 encrypted payload"
-          value={backupPayload}
-          disabled={asking}
-          onChange={(event) => {
-            onError(undefined);
-            setBackupPayload(event.target.value);
-          }}
-        />
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="signal-mig-mac">Backup MAC</Label>
-        <Input
-          id="signal-mig-mac"
-          aria-label="Backup MAC"
-          className="font-mono text-xs"
-          placeholder="HMAC verification tag"
-          value={backupMac}
-          disabled={asking}
-          onChange={(event) => {
-            onError(undefined);
-            setBackupMac(event.target.value);
           }}
         />
       </div>
@@ -774,15 +722,13 @@ function EncryptedBackupCard({
         variant="primary"
         className="min-h-12 w-full gap-2"
         loading={asking}
-        disabled={asking || passphrase.replace(/\s+/gu, "").length < 8}
+        disabled={asking || !hasValidBackup || passphrase.replace(/\s+/gu, "").length < 8}
         onClick={() => {
           onError(undefined);
-          const trimmedPayload = backupPayload.trim();
-          const trimmedMac = backupMac.trim();
           onImport({
             passphrase: passphrase.trim(),
-            ...(trimmedPayload !== "" ? { backupPayload: trimmedPayload } : {}),
-            ...(trimmedMac !== "" ? { backupMac: trimmedMac } : {}),
+            backupPayload,
+            backupMac,
           });
         }}
       >
@@ -793,7 +739,7 @@ function EncryptedBackupCard({
   );
 }
 
-/** Account transfer and restoration flow: SVR2 PIN recovery, Direct Device Transfer (QR + SAS), and Encrypted Backup. */
+/** Account transfer and restoration flow: Signal PIN recovery, Direct Device Transfer, and Encrypted Backup. */
 export function MigrateAccountFlow({
   shown,
   onBackToHub,
@@ -801,18 +747,21 @@ export function MigrateAccountFlow({
 }: {
   readonly shown: SignalShown;
   readonly onBackToHub: () => void;
-  readonly runDesk: SignalOnboardingScreenProps["runDesk"];
+  readonly runDesk: RunDesk;
 }) {
   const auth = shown.status?.auth;
-  const stageTab = auth?.stage === "MigrateDeviceTransfer"
-    ? "DirectDeviceTransfer"
-    : auth?.stage === "MigrateBackupImport"
-      ? "EncryptedBackupImport"
-      : "Svr2PinRecovery";
-  const [tab, setTab] = useState<Exclude<TransferMethod, "NoTransfer">>(stageTab);
+  const stage = auth?.stage;
+  const stageTab = migrateTabForStage(stage);
+  const [prevStage, setPrevStage] = useState(stage);
+  const [tab, setTab] = useState<Exclude<TransferMethod, "NoTransfer">>(stageTab ?? "Svr2PinRecovery");
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
   const [localError, setLocalError] = useState<string | undefined>(undefined);
+
+  if (stage !== prevStage) {
+    setPrevStage(stage);
+    if (stageTab !== undefined) setTab(stageTab);
+  }
 
   const pinTriesLeft = auth?.pinTriesLeft ?? 10;
   const pinLocked = auth?.trouble === "PinLocked" || pinTriesLeft <= 0;
@@ -824,6 +773,21 @@ export function MigrateAccountFlow({
   const handleTabChange = (next: string) => {
     setLocalError(undefined);
     setTab(next as Exclude<TransferMethod, "NoTransfer">);
+  };
+
+  const handlePinRestore = () => {
+    const trimmedPhone = phone.trim();
+    const normalizedPhone = trimmedPhone === "" ? "" : normalizeSignalPhone(trimmedPhone);
+    if (trimmedPhone !== "" && !isValidSignalPhone(normalizedPhone)) {
+      setLocalError("Enter a phone number with country code (e.g. +1 415 555 0199).");
+      return;
+    }
+    setLocalError(undefined);
+    runDesk((desk) => desk.migrateVerify({
+      method: "Svr2PinRecovery",
+      pin: pin.trim(),
+      ...(normalizedPhone !== "" ? { phone: normalizedPhone } : {}),
+    }));
   };
 
   return (
@@ -856,12 +820,12 @@ export function MigrateAccountFlow({
         {tab === "Svr2PinRecovery" ? (
           <Card className="flex flex-col gap-4 p-5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-foreground">Signal PIN (SVR2)</span>
+              <span className="text-sm font-semibold text-foreground">Signal PIN</span>
               <span
                 data-signal-pin-tries=""
                 className={pinTriesLeft <= 3 ? "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-warn tabular-nums" : "rounded-chip bg-secondary px-2.5 py-1 text-xs font-semibold text-muted-foreground tabular-nums"}
               >
-                {`${pinTriesLeft} attempts left`}
+                {pinTriesLeft === 1 ? "1 attempt left" : `${pinTriesLeft} attempts left`}
               </span>
             </div>
             <div className="flex flex-col gap-1.5">
@@ -870,7 +834,7 @@ export function MigrateAccountFlow({
                 id="signal-mig-phone"
                 aria-label="Recovery phone number"
                 type="tel"
-                placeholder="+14155550199"
+                placeholder="+1 415 555 0199"
                 className="font-mono"
                 value={phone}
                 disabled={shown.asking || pinLocked}
@@ -886,7 +850,6 @@ export function MigrateAccountFlow({
                 id="signal-mig-pin"
                 aria-label="Recovery Signal PIN"
                 type="password"
-                inputMode="numeric"
                 placeholder="Enter Signal PIN"
                 className="font-mono"
                 value={pin}
@@ -897,43 +860,22 @@ export function MigrateAccountFlow({
                 }}
               />
             </div>
-            <div className="flex gap-2">
-              <Button
-                variant="secondary"
-                className="min-h-11 flex-1"
-                disabled={shown.asking || pinLocked}
-                onClick={() => {
-                  const normalized = normalizeE164Phone(phone);
-                  if (!isValidE164Phone(normalized)) {
-                    setLocalError("Enter a valid E.164 phone number.");
-                    return;
-                  }
-                  setLocalError(undefined);
-                  runDesk((desk) => desk.migrateStart({ method: "Svr2PinRecovery", phone: normalized }));
-                }}
-              >
-                Start recovery
-              </Button>
-              <Button
-                variant="primary"
-                className="min-h-11 flex-1"
-                loading={shown.asking}
-                disabled={shown.asking || pinLocked || pin.trim() === ""}
-                onClick={() => {
-                  setLocalError(undefined);
-                  runDesk((desk) => desk.migrateVerify({ method: "Svr2PinRecovery", pin: pin.trim() }));
-                }}
-              >
-                Restore account
-              </Button>
-            </div>
+            <Button
+              variant="primary"
+              className="min-h-12 w-full"
+              loading={shown.asking}
+              disabled={shown.asking || pinLocked || pin.trim() === ""}
+              onClick={handlePinRestore}
+            >
+              Restore account
+            </Button>
           </Card>
         ) : tab === "DirectDeviceTransfer" ? (
           sasPending ? (
             <Card className="flex flex-col items-center gap-4 p-5 text-center">
               <span className="inline-flex items-center gap-1.5 rounded-chip bg-secondary px-3 py-1 text-xs font-semibold text-foreground">
                 <ShieldCheck aria-hidden className="size-4 text-primary" />
-                Verify 6-digit SAS code
+                Verify code
               </span>
               <div
                 data-signal-sas-code=""
@@ -941,7 +883,7 @@ export function MigrateAccountFlow({
               >
                 {sasCode ?? "000 000"}
               </div>
-              <p className="text-sm text-muted-foreground">Confirm both devices display this exact code.</p>
+              <p className="text-sm text-muted-foreground">Confirm both devices show this code.</p>
               <div className="flex w-full gap-2">
                 <Button
                   variant="secondary"
@@ -1009,14 +951,20 @@ export function SignalOnboardingScreen({ shown, onBack, onCopy, runDesk }: Signa
   const auth = shown.status?.auth;
   const trouble = shown.actionError ?? (auth ? signalTroubleMessage(auth.trouble) : undefined);
 
+  const backToHub = () => {
+    setChosen("hub");
+    if (fromStage !== undefined) {
+      runDesk((desk) => desk.cancelOnboarding());
+    } else {
+      runDesk((desk) => desk.clearError());
+    }
+  };
+
   if (mode === "register") {
     return (
       <RegisterAccountFlow
         shown={shown}
-        onBackToHub={() => {
-          setChosen("hub");
-          runDesk((desk) => desk.clearError());
-        }}
+        onBackToHub={backToHub}
         runDesk={runDesk}
       />
     );
@@ -1025,10 +973,7 @@ export function SignalOnboardingScreen({ shown, onBack, onCopy, runDesk }: Signa
     return (
       <LinkSecondaryFlow
         shown={shown}
-        onBackToHub={() => {
-          setChosen("hub");
-          runDesk((desk) => desk.clearError());
-        }}
+        onBackToHub={backToHub}
         onCopy={onCopy}
         runDesk={runDesk}
       />
@@ -1038,10 +983,7 @@ export function SignalOnboardingScreen({ shown, onBack, onCopy, runDesk }: Signa
     return (
       <MigrateAccountFlow
         shown={shown}
-        onBackToHub={() => {
-          setChosen("hub");
-          runDesk((desk) => desk.clearError());
-        }}
+        onBackToHub={backToHub}
         runDesk={runDesk}
       />
     );
