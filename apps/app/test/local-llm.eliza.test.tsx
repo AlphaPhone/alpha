@@ -606,6 +606,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const firefoxToolOffers: boolean[] = [];
     let expectedFirefox: { readonly opId: number; readonly postSnapshotId: number } | undefined;
 
+    let loadedModelId: string | null = null;
     const mockUdsServer = net.createServer((conn) => {
       let buf = "";
       conn.on("error", () => {});
@@ -631,11 +632,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           observedOps.push(op);
 
           if (op === "status") {
-            conn.write(`${JSON.stringify({ id, ok: true, loadedModelId: "gemma-4-e2b-it-q4" })}\n`);
+            conn.write(`${JSON.stringify({ id, ok: true, engineAvailable: true, loaded: loadedModelId !== null, loadedModelId })}\n`);
             continue;
           }
           if (op === "load" || op === "unload") {
-            conn.write(`${JSON.stringify({ id, ok: true, modelId: req.modelId ?? "gemma-4-e2b-it-q4" })}\n`);
+            loadedModelId = op === "load" ? req.modelId ?? null : null;
+            conn.write(`${JSON.stringify({ id, ok: true, modelId: req.modelId, loaded: loadedModelId !== null })}\n`);
             continue;
           }
           if (op === "generate" || op === "generate_stream") {

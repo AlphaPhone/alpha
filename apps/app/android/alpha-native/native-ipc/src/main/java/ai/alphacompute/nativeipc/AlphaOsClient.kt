@@ -1215,6 +1215,13 @@ class AlphaOsClient(
                 is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
                     is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
                     is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                        val receipt = env.result
+                        if (receipt.opt("ok") != true || receipt.opt("loaded") != true ||
+                            receipt.opt("activeModelId") != trimmed || receipt.opt("activeStatus") != "ready"
+                        ) {
+                            applyLocalAiError("Alpha Core could not confirm that the selected model loaded.")
+                            return@launch
+                        }
                         val modeArgs = JSONObject()
                             .put("mode", LocalAiMode.LOCAL.id)
                             .put("modelId", trimmed)
@@ -1224,8 +1231,15 @@ class AlphaOsClient(
                             is BrokerCallOutcome.Failed -> applyLocalAiError(modeOutcome.message)
                             is BrokerCallOutcome.Ok -> when (val modeEnv = LocalAiJsonParser.parseEnvelope(modeOutcome.rawJson)) {
                                 is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(modeEnv.message)
-                                is LocalAiJsonParser.PluginEnvelope.Ok ->
-                                    refreshLocalAiStatusSync(statusMessage = "Verified and activated $trimmed.")
+                                is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                                    if (modeEnv.result.opt("ok") != true || modeEnv.result.opt("mode") != LocalAiMode.LOCAL.id ||
+                                        modeEnv.result.opt("activeModelId") != trimmed
+                                    ) {
+                                        applyLocalAiError("Alpha Core could not confirm the selected local model.")
+                                        return@launch
+                                    }
+                                    refreshLocalAiStatusSync("Verified and activated $trimmed.", trimmed)
+                                }
                             }
                         }
                     }
@@ -1342,7 +1356,7 @@ class AlphaOsClient(
         }
     }
 
-    private fun refreshLocalAiStatusSync(statusMessage: String?): LocalAiState? {
+    private fun refreshLocalAiStatusSync(statusMessage: String?, activated: String? = null): LocalAiState? {
         when (val outcome = invokeLocalLlmPlugin("status", JSONObject())) {
             is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
             is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
@@ -1356,6 +1370,8 @@ class AlphaOsClient(
                     )
                     if (parsed == null) {
                         applyLocalAiError("Received invalid Local AI status from Alpha Core.")
+                    } else if (activated != null && (env.result.opt("loaded") != true || !parsed.confirmsActivation(activated))) {
+                        applyParsedLocalAiState(parsed.copy(statusMessage = null, errorMessage = "The selected model is not active."))
                     } else {
                         applyParsedLocalAiState(parsed)
                         return parsed
@@ -1365,6 +1381,10 @@ class AlphaOsClient(
         }
         return null
     }
+
+    private fun LocalAiState.confirmsActivation(modelId: String): Boolean =
+        mode == LocalAiMode.LOCAL && activeModelId == modelId && engineAvailable && activeStatus == "ready" &&
+            activeModel?.let { it.id == modelId && it.active && it.installed && it.isChatModel } == true
 
     private fun applyParsedLocalAiState(next: LocalAiState) {
         _state.update { current ->
@@ -1399,6 +1419,7 @@ class AlphaOsClient(
                 localAi = current.localAi.copy(
                     busy = false,
                     busyModelId = null,
+                    statusMessage = null,
                     errorMessage = message,
                 ),
             )
