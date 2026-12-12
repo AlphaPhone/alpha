@@ -214,7 +214,7 @@ data class NotesUiState(
     val transcribingClipId: String? = null,
     val voiceStatusMessage: String? = null,
     val hasRecordAudioPermission: Boolean = false,
-    val isSyncing: Boolean = false,
+    val displayedRevision: Int? = null,
     val agentLive: Boolean = false,
     val folders: List<NoteFolder> = emptyList(),
     val selectedFolderId: String? = null,
@@ -1218,7 +1218,7 @@ class NotesStore(
     suspend fun syncWithAgent(): Boolean {
         val client = agentClient ?: return false
         if (!client.isLive) {
-            _uiState.update { it.copy(agentLive = false, isSyncing = false) }
+            setAgentLive(false)
             return false
         }
         val (deferred, isLeader) = synchronized(syncCoalesceLock) {
@@ -1240,6 +1240,7 @@ class NotesStore(
             ok = runSyncPass(client)
             return ok
         } finally {
+            if (!ok) _uiState.update { it.copy(displayedRevision = null) }
             synchronized(syncCoalesceLock) {
                 if (inFlightSync === deferred) {
                     inFlightSync = null
@@ -1309,7 +1310,7 @@ class NotesStore(
 
     private suspend fun runSyncPass(client: NotesAgentClient): Boolean {
         return syncMutex.withLock {
-            _uiState.update { it.copy(isSyncing = true, agentLive = true) }
+            setAgentLive(true)
             try {
                 var snapshot = fetchCurrent(client) ?: return@withLock false
                 var complete = true
@@ -1358,7 +1359,7 @@ class NotesStore(
                 applyRemoteSnapshotLocked(snapshot)
                 complete
             } finally {
-                _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
+                setAgentLive(client.isLive)
             }
         }
     }
@@ -1757,6 +1758,7 @@ class NotesStore(
             val nextSelectedFolder = state.selectedFolderId?.takeIf { id -> updatedFolders.any { it.id == id } }
             state.copy(
                 notes = sortedNotes,
+                displayedRevision = snapshot.revision,
                 trashedNotes = snapshot.trash,
                 editor = nextEditor,
                 folders = updatedFolders,
