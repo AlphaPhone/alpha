@@ -110,7 +110,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "askFirst", "leaveReview", "pendingReview"] as const;
 
 /** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
 const walletShown = /^Wallet showing a balance and an address$/i;
