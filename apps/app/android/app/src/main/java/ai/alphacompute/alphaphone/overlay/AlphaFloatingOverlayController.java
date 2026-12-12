@@ -3911,7 +3911,7 @@ public final class AlphaFloatingOverlayController implements
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setMinimumHeight(dp(58));
         pill.setPadding(dp(8), dp(6), dp(8), dp(6));
-        pill.setElevation(dp(10));
+        pill.setElevation(dp(3));
         pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(31)));
         pill.setClickable(true);
         pill.setOnClickListener(view -> {
@@ -8521,7 +8521,6 @@ public final class AlphaFloatingOverlayController implements
         int targetHeightPx = activePlacement.cameraBubble()
             ? dp(48)
             : (activePlacement.wideBar() ? dp(58) : dp(54));
-        pillContainer.setElevation(dp(10));
         pillContainer.setContentDescription(null);
         pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         boolean cameraBubble = activePlacement.cameraBubble();
@@ -8801,7 +8800,6 @@ public final class AlphaFloatingOverlayController implements
         pendingMorphTargetBorderStrokePx = dp(1);
         pendingMorphFinalBackground = stowedBg;
         pillContainer.setBackground(stowedBg);
-        pillContainer.setElevation(dp(3));
         pillContainer.setMinimumWidth(0);
         pillContainer.setMinimumHeight(dp(STOWED_PILL_TOUCH_HEIGHT_DP));
         pillContainer.setPadding(0, 0, 0, 0);
@@ -8938,8 +8936,6 @@ public final class AlphaFloatingOverlayController implements
             final int startStroke = stowingToPill ? activePalette.border() : STOWED_PILL_BORDER;
             final int endStroke = stowingToPill ? STOWED_PILL_BORDER : pendingMorphTargetBorderColor;
             final int strokeWidthPx = pendingMorphTargetBorderStrokePx > 0 ? pendingMorphTargetBorderStrokePx : dp(1);
-            final float startElev = stowingToPill ? dp(10) : dp(3);
-            final float endElev = stowingToPill ? dp(3) : dp(10);
             final Drawable finalBg = pendingMorphFinalBackground;
             final GradientDrawable morphCapsule;
             final LayerDrawable morphLayer;
@@ -8950,7 +8946,6 @@ public final class AlphaFloatingOverlayController implements
                 morphLayer.setLayerGravity(0, Gravity.CENTER);
                 pillContainer.setBackground(morphLayer);
                 pillContainer.setMinimumHeight(startContainerH);
-                pillContainer.setElevation(startElev);
             } else {
                 morphCapsule = null;
                 morphLayer = null;
@@ -8981,7 +8976,6 @@ public final class AlphaFloatingOverlayController implements
                         if (pillContainer.getMinimumHeight() != touchH) {
                             pillContainer.setMinimumHeight(touchH);
                         }
-                        pillContainer.setElevation(startElev + (endElev - startElev) * f);
                     }
                     if (pillRingFrame != null && Math.abs(startTransY) > 0.1f) {
                         pillRingFrame.setTranslationY(startTransY * (1f - f));
@@ -9001,7 +8995,6 @@ public final class AlphaFloatingOverlayController implements
                             pillContainer.setBackground(finalBg);
                         }
                         pillContainer.setMinimumHeight(endContainerH);
-                        pillContainer.setElevation(endElev);
                     }
                     if (pillRingFrame != null && Math.abs(startTransY) > 0.1f) {
                         pillRingFrame.setTranslationY(0f);
