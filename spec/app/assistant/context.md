@@ -1259,6 +1259,13 @@ If the turn cannot carry visible text or labeled controls, the current
 conversation shows the phone's unavailable answer and Talk can read it aloud.
 An attachment, quote, or readable document open in Files still travels with an
 ordinary chat request.
+
+Once the native overlay hands a request to the agent with screen context,
+it does not post the request a second time as ordinary chat if the reply
+fails. A failed reply follows the [same recovery rules](./reply.md) as
+other assistant replies. A missing answer alone does not mean the screen
+was hidden.
+
 If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is

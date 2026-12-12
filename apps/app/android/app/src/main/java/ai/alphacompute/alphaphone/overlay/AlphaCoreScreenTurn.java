@@ -15,7 +15,7 @@ import org.json.JSONObject;
 final class AlphaCoreScreenTurn {
     enum End { FINISHED, UNAVAILABLE, FAILED }
 
-    record Result(End end, String text) {}
+    record Result(End end, String text, String failureKind, long retryAfterMs) {}
 
     @FunctionalInterface
     interface Review {
@@ -126,10 +126,11 @@ final class AlphaCoreScreenTurn {
             case "preview" -> { if (current()) preview.accept(text); }
             case "finished" -> end(End.FINISHED, text);
             case "unavailable" -> end(End.UNAVAILABLE, "");
-            case "failed" -> end(End.FAILED, "");
+            case "failed" -> result.complete(new Result(End.FAILED, "", reply.optString("failureKind", ""),
+                reply.optLong("retryAfterMs", -1L)));
             default -> { }
         }
     }
 
-    void end(End end, String text) { result.complete(new Result(end, text)); }
+    void end(End end, String text) { result.complete(new Result(end, text, "", -1L)); }
 }
