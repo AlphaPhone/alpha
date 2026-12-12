@@ -1585,11 +1585,11 @@ public final class AlphaFloatingOverlayControllerTest {
         var close = nativeAction("clock", "clock-snooze", "button", "Close snooze duration");
         var selected = nativeAction("clock", "clock-snooze", "selected", "10m");
         var fifteen = nativeAction("clock", "clock-snooze", "button", "15m");
-        var picker = AlphaNativeScreen.Offer.parse(clock, List.of(close, selected, fifteen), 5);
-        assertNotNull(picker);
-        assertEquals("Snooze duration", picker.text());
-        assertTrue(picker.summary().contains("10m (selected)"));
-        assertTrue(picker.summary().contains("15m"));
+        var snoozePicker = AlphaNativeScreen.Offer.parse(clock, List.of(close, selected, fifteen), 5);
+        assertNotNull(snoozePicker);
+        assertEquals("Snooze duration", snoozePicker.text());
+        assertTrue(snoozePicker.summary().contains("10m (selected)"));
+        assertTrue(snoozePicker.summary().contains("15m"));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(fifteen), 5));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(close, selected,
             nativeAction("clock", "clock-snooze", "selected", "15m")), 5));
