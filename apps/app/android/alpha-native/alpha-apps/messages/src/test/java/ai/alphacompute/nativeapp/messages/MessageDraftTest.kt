@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -12,6 +15,85 @@ import org.junit.Test
 
 class MessageDraftTest {
     private val phone = "+14155550199"
+
+    private fun session(owner: String, epoch: Int) = requireNotNull(
+        ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""),
+    )
+
+    @Test
+    fun changedResidentRefusesExistingAndNewOffersBeforeTheMainCollectorRuns() = runTest {
+        val a = session("a", 1)
+        val store = MessagesStore()
+        store.draftOwnerChanged(a.ownerScope)
+        store.startOrOpenChat("", phone, "private draft")
+        val state = store.uiState.value
+        val caller = Any()
+        val mounts = MessagesScreenMounts()
+        val access = MessagesScreenAccess(mounts)
+        val visit = MessagesScreenAccess.Visit(a).also { it.rendered = state }
+        access.replace(visit)
+        val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
+        for (live in listOf(session("b", 1), null, session("a", 2), session("a", 1))) {
+            val offered = requireNotNull(actions.offer(caller, access.frame(state, a, false)))
+            val back = offered.targets.single { it.label == MESSAGES_BACK_LABEL }.id
+            assertFalse(access.accepts(visit, state.draftOwner, live))
+            val stale = access.frame(state, live, false)
+            assertNull(stale)
+            assertEquals(false, actions.perform(caller, stale, back, ScreenInput.Press))
+            assertNull(actions.offer(caller, stale))
+            assertEquals("private draft", store.uiState.value.composerText)
+        }
+    }
+
+    @Test
+    fun newEpochKeepsTheDraftButRequiresARedrawAndNewControlIds() = runTest {
+        val store = MessagesStore()
+        val mounts = MessagesScreenMounts()
+        val access = MessagesScreenAccess(mounts)
+        val caller = Any()
+        val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
+        val a = session("a", 1)
+        val next = session("a", 2)
+        store.draftOwnerChanged(a.ownerScope)
+        store.startOrOpenChat("", phone, "retained")
+        val state = store.uiState.value
+        val first = MessagesScreenAccess.Visit(a).also { it.rendered = state }
+        access.replace(first)
+        val original = requireNotNull(actions.offer(caller, access.frame(state, a, false)))
+        val back = original.targets.single { it.label == MESSAGES_BACK_LABEL }.id
+        val replacement = MessagesScreenAccess.Visit(next)
+        store.draftOwnerChanged(replacement.owner)
+        assertTrue(store.uiState.value === state)
+        access.replace(replacement)
+        assertFalse(access.accepts(first, state.draftOwner, next))
+        assertNull(access.frame(state, next, false))
+        replacement.rendered = state
+        val frame = requireNotNull(access.frame(state, next, false))
+        assertEquals(false, actions.perform(caller, frame, back, ScreenInput.Press))
+        assertEquals("retained", store.uiState.value.composerText)
+        val fresh = requireNotNull(actions.offer(caller, frame))
+        val newBack = fresh.targets.single { it.label == MESSAGES_BACK_LABEL }.id
+        assertNotEquals(back, newBack)
+        assertEquals(true, actions.perform(caller, frame, newBack, ScreenInput.Press))
+    }
+
+    @Test
+    fun deviceDraftsRequireAnExplicitDeviceVisitAndNoResidentOrHandoff() {
+        val store = MessagesStore()
+        store.draftOwnerChanged(DEVICE_DRAFTS)
+        store.openNewChatWithDraft(message = "device edit")
+        val state = store.uiState.value
+        val access = MessagesScreenAccess(MessagesScreenMounts())
+        assertNull(access.frame(state, null, false))
+        val device = MessagesScreenAccess.Visit(null).also { it.rendered = state }
+        access.replace(device)
+        assertTrue(access.frame(state, null, false)?.state === state)
+        assertNull(access.frame(state, null, true))
+        assertNull(access.frame(state, session("a", 1), false))
+        access.replace(null)
+        assertNull(access.frame(state, null, false))
+        assertEquals("device edit", store.uiState.value.newChatDraft?.message)
+    }
 
     @Test
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
