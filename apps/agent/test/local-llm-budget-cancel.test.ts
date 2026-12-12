@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { AlphaLocalLlmController, localLlmRoutes, LOCAL_LLM_DEFAULT_MODEL_ID, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
+import { AlphaLocalLlmController, localLlmRoutes, LOCAL_LLM_DEFAULT_MODEL_ID, MAX_LOCAL_PROMPT_CHARS, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
 
 async function withUdsHost(
   prefix: string,
@@ -106,6 +106,53 @@ function buildOversizedProposalTool(includeScreenBranches: boolean): {
 }
 
 describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', () => {
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+  it("preserves the planner's short answer and tool cue boundary across local prompt compaction", async () => {
+    const rule = "Begin all text with one tag the person never sees: [promise] when saying you heard a request or will act (only in the cue field of the first tool call), or [answer] for your complete reply";
+    const system = `Alpha\n\n${"Planner context. ".repeat(120)}\n\n${rule}. ${"Tool guidance. ".repeat(85)}Use only [promise] and [answer], spelled exactly.`;
+    const owner = "Reply with the word peach only";
+    const host = "\n\nNote from the agent host, not the person:\n";
+    const prompts: string[][] = [];
+    const replies = ["[answer] peach", "[promise] I'll look.", "peach", "understood", "[answer] okay"];
+    await withUdsHost(
+      "alpha-local-cue-",
+      (frame, socket) => {
+        const text = replies[prompts.length];
+        const messages = Array.isArray(frame.messages) ? frame.messages : [];
+        prompts.push(messages.map((message: unknown) => typeof message === "object" && message !== null && "content" in message
+          && typeof message.content === "string" ? message.content : ""));
+        socket.end(`${JSON.stringify({ id: frame.id, event: "done", ok: true, text, finishReason: "stop" })}\n`);
+      },
+      async (controller) => {
+        const turn = { system, stream: true, toolChoice: "auto", tools: [{ name: "VIEWS" }] };
+        const first = await controller.generate({ ...turn, messages: [{ role: "user", content: owner }] });
+        expect(first).toMatchObject({ text: "[answer] peach", toolCalls: [] });
+        const screen = await controller.generate({
+          ...turn, tools: [buildOversizedProposalTool(true)],
+          messages: [{ role: "user", content: owner + host + "screen context ".repeat(210) + "screen tail" }],
+        });
+        expect(screen).toMatchObject({ text: "[promise] I'll look.", toolCalls: [] });
+        const afterTool = await controller.generate({ ...turn, messages: [{ role: "tool", content: "tool result", toolCallId: "call_1" }] });
+        expect(afterTool).toMatchObject({ text: "peach", toolCalls: [] });
+        await controller.generate({ ...turn, system: "Alpha", messages: [{ role: "user", content: system }] });
+        await controller.generate({ ...turn, system: rule, messages: [{ role: "user", content: owner }] });
+      },
+    );
+    for (const [instructions, latest] of prompts.slice(0, 3)) {
+      expect(instructions).toMatch(/^Alpha[\s\S]*\[answer\].*one word.*\[promise\].*first call's cue.*tool results/u);
+      expect(instructions).not.toContain(owner);
+      expect(instructions).not.toContain("screen context");
+      expect(instructions.length + latest.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    }
+    expect(prompts[0][1]).toBe(owner);
+    expect(prompts[1][1]).toContain(owner + host);
+    expect(prompts[1][1]).toContain("screen tail");
+    expect(prompts[1][1].endsWith(`Current owner request:\n${owner}`)).toBe(true);
+    expect(prompts[2][1]).toBe("tool result");
+    expect(prompts[3][0]).toBe("Alpha");
+    expect(prompts[4]).toEqual([rule, owner]);
+  });
+
   it('bounds a 100 KB PROPOSE_DEVICE_ACTION anyOf union and oversized first tools inside MAX_LOCAL_TOOLS_CHARS (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
     const requests: Record<string, unknown>[] = [];
     await withUdsHost(
