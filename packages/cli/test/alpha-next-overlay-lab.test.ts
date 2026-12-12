@@ -700,6 +700,8 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(messages.after(compact("Alex", ""))).toBe(false);
   expect(messages.after(compact("", "Alex", "Recipient"))).toBe(false);
   expect(messages.after(compact("", "Alex", ""))).toBe(false);
+  expect(messages.after(liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + liveField("", "Alex") + liveField("") + liveField("")))).toBe(false);
   expect(messages.after(dialog(container(true, caption)))).toBe(false);
   expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
   expect(messages.after(dialog(container(false, container(true, caption))))).toBe(false);

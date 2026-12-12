@@ -248,8 +248,9 @@ class MessagesLogicTest {
         var titleDrawn = false
         var cancelDrawn = true
         var visibleFields = setOf(NewChatField.RECIPIENT)
-        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { field in visibleFields } }
-        val cancel = MountedMessageControl { cancelDrawn }
+        var ready = true
+        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { ready && field in visibleFields } }
+        val cancel = MountedMessageControl { ready && cancelDrawn }
         val dialog = MountedNewChat(opened.visit, MountedMessageControl { titleDrawn })
         fun drawChat(mount: MountedNewChat = dialog) {
             mounts.newChat(DrawnNewChat(mount, currentDraft(), fields, cancel))
@@ -259,6 +260,14 @@ class MessagesLogicTest {
         titleDrawn = true
         drawChat()
         assertTrue(entering.await())
+        val beforeDiscard = requireNotNull(offer())
+        ready = false
+        assertFalse(perform(beforeDiscard.id("Cancel"), ScreenInput.Press))
+        assertFalse(perform(beforeDiscard.id("Recipient"), ScreenInput.Fill("Stale")))
+        assertTrue(currentDraft() === opened)
+        drawChat()
+        ready = true
+        drawChat()
         val draft = requireNotNull(offer())
         assertEquals("messages-new-conversation", draft.layer)
         assertEquals(

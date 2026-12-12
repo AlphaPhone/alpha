@@ -49,6 +49,8 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     var discarding by mutableStateOf(false)
         private set
 
+    val canSave get() = ready && !discarding && conflict == null && failure == null
+
     fun mayLeave(draft: NewChatDraft): Boolean = canLeaveNewChat(
         draft, latest, savedEdit, ready && !discarding, failure != null, conflict != null,
     )
@@ -89,7 +91,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     }.await().also { savedEdit = it }
 
     fun edit(text: String, pictures: List<MmsPicture>) {
-        if (!ready || discarding || conflict != null || failure != null) return
+        if (!canSave) return
         val last = latest
         if (last?.pending != null || last?.text == text && last.pictures == pictures) return
         val next = MessageDraft(text, pictures)
@@ -184,7 +186,8 @@ internal const val DEVICE_DRAFTS = "device"
 internal fun rememberNewChatEditor(
     owner: String,
     draft: NewChatDraft,
-    change: (NewChatField, String) -> Unit,
+    visible: Boolean,
+    change: (NewChatField, String) -> NewChatDraft?,
 ): MessageDraftEditor = key(owner, draft.visit) {
     val context = LocalContext.current
     val editor = remember { MessageDraftEditor(context, DraftIdentity(owner, "")) }
@@ -207,11 +210,12 @@ internal fun rememberNewChatEditor(
             }
         }.onFailure { editor.failure = "Could not read the saved conversation." }
     }
+    val canSave = editor.canSave
     SideEffect {
         if (restoring == encoded) restoring = null
-        if (restoring == null) editor.edit(encoded, emptyList())
+        if (canSave && restoring == null) editor.edit(encoded, emptyList())
     }
-    editor.conflict?.let { saved ->
+    if (visible) editor.conflict?.let { saved ->
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Choose a new conversation draft") },

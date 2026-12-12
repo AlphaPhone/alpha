@@ -713,6 +713,10 @@ class MessagesStore(
         changeNewChatDialog(open) { true }
     }
 
+    internal fun dismissNewChat(owner: String, draft: NewChatDraft) {
+        changeNewChatDialog(false) { it.draftOwner == owner && it.newChatDraft === draft }
+    }
+
     internal fun changeNewChatDialog(open: Boolean, accepts: (MessagesUiState) -> Boolean): MessagesUiState? {
         while (true) {
             val state = _uiState.value

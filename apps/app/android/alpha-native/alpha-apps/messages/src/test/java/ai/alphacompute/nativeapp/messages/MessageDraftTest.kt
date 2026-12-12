@@ -82,6 +82,13 @@ class MessageDraftTest {
         val store = MessagesStore()
         store.draftOwnerChanged(DEVICE_DRAFTS)
         store.openNewChatWithDraft(message = "device edit")
+        val original = requireNotNull(store.uiState.value.newChatDraft)
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Edited")
+        val edited = requireNotNull(store.uiState.value.newChatDraft)
+        store.dismissNewChat(DEVICE_DRAFTS, original)
+        assertTrue(store.uiState.value.newChatDraft === edited)
+        store.openNewChatWithDraft(message = "device edit")
+        store.dismissNewChat(DEVICE_DRAFTS, edited)
         val state = store.uiState.value
         val access = MessagesScreenAccess(MessagesScreenMounts())
         assertNull(access.frame(state, null, false))
@@ -93,6 +100,11 @@ class MessageDraftTest {
         access.replace(null)
         assertNull(access.frame(state, null, false))
         assertEquals("device edit", store.uiState.value.newChatDraft?.message)
+        val shown = requireNotNull(state.newChatDraft)
+        store.dismissNewChat("other", shown)
+        assertTrue(store.uiState.value.newChatDraft === shown)
+        store.dismissNewChat(DEVICE_DRAFTS, shown)
+        assertNull(store.uiState.value.newChatDraft)
     }
 
     @Test

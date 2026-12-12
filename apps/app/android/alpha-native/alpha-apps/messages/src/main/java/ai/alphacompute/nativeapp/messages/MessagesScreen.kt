@@ -138,9 +138,9 @@ internal fun MessagesScreen(
     onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
-    onNewChatDraftChange: (NewChatField, String) -> Unit,
+    onNewChatDraftChange: (NewChatField, String) -> NewChatDraft?,
     onAttachSheetChange: (Boolean) -> Unit,
-    onStartChat: (name: String, phone: String, initialMessage: String) -> Unit,
+    onStartChat: (name: String, phone: String, initialMessage: String) -> Boolean,
     onRequestPermissions: () -> Unit = {},
 ) {
     val activeThread = uiState.activeThread
@@ -194,6 +194,7 @@ internal fun MessagesScreen(
         NewChatDialog(
             owner = requireNotNull(uiState.draftOwner),
             draft = draft,
+            visible = visible,
             recipientError = uiState.lastSendError,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,
@@ -1203,13 +1204,15 @@ private fun MessageComposerBar(
 private fun NewChatDialog(
     owner: String,
     draft: NewChatDraft,
+    visible: Boolean,
     recipientError: String?,
     mounts: MessagesScreenMounts,
-    onDraftChange: (NewChatField, String) -> Unit,
+    onDraftChange: (NewChatField, String) -> NewChatDraft?,
     onDismiss: () -> Unit,
-    onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
+    onCreate: (name: String, phone: String, initialMessage: String) -> Boolean,
 ) {
-    val editor = rememberNewChatEditor(owner, draft, onDraftChange)
+    val editor = rememberNewChatEditor(owner, draft, visible, onDraftChange)
+    if (!visible) return
     val latestDraft by rememberUpdatedState(draft)
     val scope = key(editor) { rememberCoroutineScope() }
     fun discard() {
@@ -1226,7 +1229,9 @@ private fun NewChatDialog(
         allowDismiss = { editor.mayLeave(latestDraft) },
     ) {
         val view = LocalView.current
-        val layout = remember(draft.visit, view) { NewChatLayout(draft.visit, view) }
+        val layout = remember(editor, view) {
+            NewChatLayout(draft.visit, view, { editor.canSave }, { editor.mayLeave(latestDraft) })
+        }
         fun report() {
             if (layout.attached) mounts.newChat(layout.drawn(draft))
         }
@@ -1244,13 +1249,13 @@ private fun NewChatDialog(
             canContinue = editor.mayLeave(draft),
             error = editor.failure ?: recipientError,
             onEdit = { field, value ->
-                editor.edit(draft.edit(field, value).encodeFields(), emptyList())
-                onDraftChange(field, value)
+                if (!editor.discarding) onDraftChange(field, value)?.let { editor.edit(it.encodeFields(), emptyList()) }
             },
             onCancel = ::discard,
             onContinue = {
-                if (latestDraft === draft && editor.mayLeave(draft)) {
+                if (latestDraft === draft && editor.mayLeave(draft) &&
                     onCreate(draft.recipient, draft.phoneNumber, draft.message)
+                ) {
                     editor.edit("", emptyList())
                 }
             },
@@ -1388,14 +1393,20 @@ private class MessageReplyLayout(
     }
 }
 
-private class NewChatLayout(visit: NewChatVisit, private val view: View) {
+private class NewChatLayout(
+    visit: NewChatVisit,
+    private val view: View,
+    canEdit: () -> Boolean,
+    canDismiss: () -> Boolean,
+) {
     var attached = false
-    val title = control()
-    val fields = NewChatField.entries.associateWith { control() }
-    val cancel = control()
+    val title = control { true }
+    val fields = NewChatField.entries.associateWith { control(canEdit) }
+    val cancel = control(canDismiss)
     val mount = MountedNewChat(visit, title.mount)
 
-    private fun control() = MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached }
+    private fun control(available: () -> Boolean) =
+        MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached && available() }
 
     fun drawn(draft: NewChatDraft) = DrawnNewChat(mount, draft, fields.mapValues { it.value.mount }, cancel.mount)
 }
