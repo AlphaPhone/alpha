@@ -637,7 +637,7 @@ final class AlphaNativeScreen {
             return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
-            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control);
+            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control) || "field".equals(control.role());
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
                     || "Date".equals(control.label()) || "Time".equals(control.label()));

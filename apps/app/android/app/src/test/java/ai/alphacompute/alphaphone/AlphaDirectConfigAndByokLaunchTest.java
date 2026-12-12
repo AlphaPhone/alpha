@@ -83,6 +83,23 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
+    public void modeAcknowledgementMustStillMatchTheSelectionCoreReads() throws Exception {
+        JSONObject request = new JSONObject().put("mode", "own-key");
+        JSONObject reply = new JSONObject().put("ok", true).put("mode", "own-key");
+        assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key");
+        assertTrue(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
+        assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply.put("mode", "cloud")));
+        String active = AlphaAgentService.resolvedLocalModel(app);
+        reply.put("mode", "own-key").put("activeModelId", active);
+        request.put("modelId", active);
+        assertTrue(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
+        request.put("modelId", "stale");
+        assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
+        assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply.put("activeModelId", "stale")));
+    }
+
+    @Test
     public void unreadableExistingCredentialsAreNeverReplacedOrErasedByAnotherProvider() throws Exception {
         AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
             .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "first"));

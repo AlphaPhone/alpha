@@ -21,19 +21,26 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
-  let notesPanel: "list" | "editor" | "folder" = "list";
+  let notesPanel: "list" | "editor" = "list";
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
-  const draftThrough = {
-    notes: { label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
-    slack: { label: "Message", layer: "slack-composer", noun: "message" },
-    telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
-    maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
-    messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
-  } as const;
-  const currentDraft = () => view === "files" || view === "workflows" || (view === "notes" && notesPanel !== "folder")
-    ? undefined : draftThrough[view];
+  const draftThrough = [
+    { view: "notes", label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
+    { view: "slack", label: "Message", layer: "slack-composer", noun: "message" },
+    { view: "telegram", label: "Message", layer: "telegram-composer", noun: "message" },
+    { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
+    { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
+    { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
+    { view: "calendar", label: "Title", layer: "calendar-new-event", noun: "event" },
+    { view: "contacts", label: "Name", layer: "contacts-new", noun: "contact" },
+    { view: "reminders", label: "Title", layer: "reminders-editor", noun: "reminder" },
+    { view: "reminders", label: "List name", layer: "reminders-new-list", noun: "list" },
+    { view: "clock", label: "Alarm label", layer: "clock-new-alarm", noun: "alarm" },
+    { view: "clock", label: "Timer label", layer: "clock-new-timer", noun: "timer" },
+    { view: "wallet", label: "Pass title", layer: "wallet-add-pass", noun: "pass" },
+  ] as const;
+  let view: (typeof draftThrough)[number]["view"] | "workflows" = "notes";
+  let activeDraft: (typeof draftThrough)[number] | undefined;
   let draft: string;
   let prompts = false;
   const draftName = "Reviewed Core folder";
@@ -73,8 +80,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     },
     AlphaOverlayHost: () => ({
       getNativeScreen: () => {
-        const activeDraft = currentDraft();
-        return Promise.resolve({ screen: view === "files" ? {
+        return Promise.resolve({ screen: view === "files" && !activeDraft ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
         } : view === "workflows" ? {
@@ -103,7 +109,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
+        else if (asked.role === "field" && asked.label === activeDraft?.label && asked.value !== undefined) draft = asked.value;
         else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "List view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
@@ -222,24 +228,25 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    notesPanel = "folder";
-    for (const app of ["notes", "slack", "telegram", "maps", "messages"] as const) {
+    notesPanel = "list";
+    for (const target of draftThrough) {
+      activeDraft = target;
+      const { view: app, label, layer, noun } = target;
       view = app;
       card = undefined;
-      const previous = `Private ${app} draft`;
+      const previous = `Private ${noun} draft`;
       draft = previous;
-      const { label, layer, noun } = draftThrough[app];
-      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} draft`;
+      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
-      await prompt(app, request, { type: "screen_fill", label, value });
+      await prompt(layer, request, { type: "screen_fill", label, value });
       const exact = { lease, role: "field", label, value };
-      await expectCoreReview(reviewing, app);
-      expect(card).toMatchObject({ id: app, title: `Fill “${label}”`, action: exact });
+      await expectCoreReview(reviewing, layer);
+      expect(card).toMatchObject({ id: layer, title: `Fill “${label}”`, action: exact });
       expect(draft).toBe(previous);
       expect(actions).toHaveLength(count);
       approve?.({ approved: true });
-      await onScreen(() => expect(replies.find(({ id, kind }) => id === app && kind === "finished")?.text)
+      await onScreen(() => expect(replies.find(({ id, kind }) => id === layer && kind === "finished")?.text)
         .toBe(`Filled the ${noun} draft.`), 60_000);
       expect(actions.at(-1)).toEqual(exact);
       expect(draft).toBe(value);

@@ -3,6 +3,7 @@ package ai.alphacompute.os.settings.byok
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import ai.alphacompute.os.settings.vault.AesGcmVaultCipher
 import java.io.File
@@ -30,6 +31,9 @@ class ProviderKeysControllerTest {
     private class RecordingBridge(
         private val unsupportedPlugins: Set<String> = emptySet(),
     ) : SettingsPlatformBridge {
+        var malformedMethod: String? = null
+        var failedMethod: String? = null
+        var beforeReply: (String) -> Unit = {}
         val coreCalls = mutableListOf<Triple<String, String, String>>()
 
         override val isPlatformConnected: Boolean = true
@@ -63,14 +67,34 @@ class ProviderKeysControllerTest {
             argsJson: String,
         ): CorePluginReply {
             coreCalls += Triple(pluginName, method, argsJson)
-            if (pluginName in unsupportedPlugins) {
+            if (pluginName in unsupportedPlugins || method == failedMethod) {
                 return CorePluginReply(
                     ok = false,
                     errorCode = "UNSUPPORTED_PLUGIN",
                     errorMessage = "Unsupported plugin: $pluginName",
                 )
             }
-            return CorePluginReply(ok = true)
+            val args = requireNotNull(SettingsJson.parseObject(argsJson))
+            val body = when {
+                malformedMethod == method -> """{"ok":true,"mode":"local","config":{}}"""
+                method == "saveConfig" -> {
+                    val config = SettingsJson.obj(
+                        "configured" to "true",
+                        "hasApiKey" to "true",
+                        "enabled" to "true",
+                        "maskedKey" to SettingsJson.quote(AlphaByokKeyStore.maskApiKey(requireNotNull(args.str("apiKey")))),
+                        "provider" to SettingsJson.quote(requireNotNull(args.str("provider"))),
+                        "baseUrl" to SettingsJson.quote(requireNotNull(args.str("baseUrl"))),
+                        "model" to SettingsJson.quote(requireNotNull(args.str("model"))),
+                    )
+                    """{"ok":true,"config":$config}"""
+                }
+                method == "clearConfig" -> """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
+                method == "setMode" -> """{"ok":true,"mode":"${args.str("mode")}"}"""
+                else -> """{"ok":true}"""
+            }
+            beforeReply(method)
+            return CorePluginReply(ok = true, result = SettingsJson.parseObject(body))
         }
 
         override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean = true
@@ -172,7 +196,9 @@ class ProviderKeysControllerTest {
         store.saveVoice(voiceCreds)
         assertEquals(voiceCreds, store.load().voice)
 
-        store.clearLlm()
+        assertTrue(runCatching { store.clearLlm(llmCreds.copy(apiKey = "csk-another-value-9876")) }.isFailure)
+        assertEquals(llmCreds, store.load().llm)
+        store.clearLlm(llmCreds)
         assertNull(store.load().llm)
         assertNotNull(store.load().voice)
         store.clearVoice()
@@ -220,8 +246,10 @@ class ProviderKeysControllerTest {
 
         controller.selectAiEngine(LocalAiMode.OWN_KEY)
         advanceUntilIdle()
-        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertEquals(LocalAiMode.CLOUD, controller.state.value.activeMode)
+        assertNotNull(controller.state.value.errorMessage)
         assertTrue(modeCallbacks.isEmpty())
+        assertTrue(bridge.coreCalls.isEmpty())
 
         controller.selectLlmProvider("anthropic")
         assertEquals("https://api.anthropic.com/v1", controller.state.value.llmBaseUrl)
@@ -313,10 +341,19 @@ class ProviderKeysControllerTest {
         controller.removeLlmKey()
         advanceUntilIdle()
         assertNull(controller.state.value.savedLlm)
-        assertEquals(LocalAiMode.CLOUD, controller.state.value.activeMode)
-        assertEquals(LocalAiMode.CLOUD, modeCallbacks.last())
+        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertEquals("Setup", controller.state.value.hubStatusPill)
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("paused"))
+        assertEquals(listOf(LocalAiMode.OWN_KEY), modeCallbacks)
+        assertEquals(1, bridge.coreCalls.count { it.second == "setMode" })
+        assertFalse(bridge.coreCalls.any { it.second == "setMode" && it.third.contains("cloud") })
         assertEquals(false, configuredCallbacks.last())
         assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectLlm" && it.second == "clearConfig" })
+        controller.selectAiEngine(LocalAiMode.CLOUD)
+        advanceUntilIdle()
+        assertEquals(listOf(LocalAiMode.OWN_KEY, LocalAiMode.CLOUD), modeCallbacks)
+        assertEquals(LocalAiMode.CLOUD, controller.state.value.activeMode)
 
         controller.close()
     }
@@ -346,10 +383,10 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
 
         assertNotNull(controller.state.value.savedLlm)
-        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertEquals(LocalAiMode.CLOUD, controller.state.value.activeMode)
         assertFalse(controller.state.value.coreBridgeSynced)
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Android Keystore"))
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("not yet registered"))
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("did not confirm"))
+        assertFalse(bridge.coreCalls.any { it.second == "setMode" })
 
         controller.updateVoiceApiKeyInput("sk_car_fallback_9999")
         controller.saveVoiceKey(verifyBeforeSave = true)
@@ -359,6 +396,154 @@ class ProviderKeysControllerTest {
         assertTrue(controller.state.value.statusMessage.orEmpty().contains("Android Keystore"))
         assertTrue(controller.state.value.statusMessage.orEmpty().contains("not yet registered"))
 
+        controller.close()
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    fun saveAndSelectionRequireBothTheMatchingKeyAndTheExactModeReceipt() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "provider.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val selected = mutableListOf<LocalAiMode>()
+        val controller = ProviderKeysController(
+            store, bridge, FakeVerifier(), onSelectLocalAiMode = { selected += it },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        controller.start(LocalAiMode.LOCAL)
+        assertEquals("Local", controller.state.value.hubStatusPill)
+        bridge.malformedMethod = "saveConfig"
+        controller.updateLlmApiKeyInput("csk-fixture-secret")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        assertEquals(listOf("saveConfig"), bridge.coreCalls.map { it.second })
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        bridge.malformedMethod = "setMode"
+        controller.selectAiEngine(LocalAiMode.OWN_KEY)
+        advanceUntilIdle()
+        assertEquals(listOf("saveConfig", "saveConfig", "setMode"), bridge.coreCalls.map { it.second })
+        assertTrue(selected.isEmpty())
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertNotNull(controller.state.value.errorMessage)
+        bridge.malformedMethod = null
+        controller.selectAiEngine(LocalAiMode.OWN_KEY)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.coreBridgeSynced)
+        assertEquals(listOf(LocalAiMode.OWN_KEY), selected)
+        bridge.failedMethod = "setMode"
+        controller.selectAiEngine(LocalAiMode.CLOUD)
+        advanceUntilIdle()
+        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertNull(controller.state.value.statusMessage)
+        assertNotNull(controller.state.value.errorMessage)
+        assertEquals(listOf(LocalAiMode.OWN_KEY), selected)
+        controller.close()
+    }
+
+    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    @Test
+    fun removalKeepsTheLocalCopyUntilCoreConfirmsAndNeverReassignsTheProvider() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "provider.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val controller = ProviderKeysController(
+            store, bridge, FakeVerifier(), dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        controller.start(LocalAiMode.CLOUD)
+        controller.updateLlmApiKeyInput("csk-fixture-secret")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        val expected = requireNotNull(store.load().llm)
+        bridge.coreCalls.clear()
+        bridge.failedMethod = "clearConfig"
+        controller.removeLlmKey()
+        advanceUntilIdle()
+        assertEquals(expected, store.load().llm)
+        assertNotNull(controller.state.value.savedLlm)
+        assertNotNull(controller.state.value.errorMessage)
+        assertFalse(controller.state.value.coreBridgeSynced)
+        bridge.failedMethod = null
+        bridge.malformedMethod = "clearConfig"
+        controller.removeLlmKey()
+        advanceUntilIdle()
+        assertEquals(expected, store.load().llm)
+        assertNotNull(controller.state.value.errorMessage)
+        bridge.malformedMethod = null
+        controller.syncExternalMode(LocalAiMode.LOCAL)
+        controller.removeLlmKey()
+        advanceUntilIdle()
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        assertNull(store.load().llm)
+        assertNull(controller.state.value.savedLlm)
+        assertEquals(List(3) { "clearConfig" }, bridge.coreCalls.map { it.second })
+        controller.close()
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    fun unreadableSavedKeyCannotSelectCloudOrActivateAnOlderCoreKey() = runTest {
+        val file = File(tempFolder.root, "provider.enc")
+        val store = AlphaByokKeyStore(file, AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()))
+        val bridge = RecordingBridge()
+        val controller = ProviderKeysController(
+            store, bridge, FakeVerifier(), dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        controller.start(LocalAiMode.CLOUD)
+        controller.updateLlmApiKeyInput("csk-fixture-secret")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        bridge.coreCalls.clear()
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        controller.selectAiEngine(LocalAiMode.OWN_KEY)
+        advanceUntilIdle()
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertTrue(bridge.coreCalls.isEmpty())
+        controller.start(LocalAiMode.OWN_KEY)
+        assertEquals("Setup", controller.state.value.hubStatusPill)
+        assertNotNull(controller.state.value.errorMessage)
+        assertTrue(file.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+        controller.close()
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    fun delayedProviderReceiptsCannotSelectOrRemoveAReplacementWithTheSameMask() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "replacement.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val controller = ProviderKeysController(
+            store, bridge, FakeVerifier(), dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = {
+            val saved = requireNotNull(store.load().llm)
+            store.saveLlm(saved.copy(apiKey = "csk-second-9876"))
+        }
+        controller.updateLlmApiKeyInput("csk-first-9876")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        assertEquals(listOf("saveConfig"), bridge.coreCalls.map { it.second })
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = {
+            val saved = requireNotNull(store.load().llm)
+            store.saveLlm(saved.copy(apiKey = "csk-third-9876"))
+        }
+        controller.removeLlmKey()
+        advanceUntilIdle()
+        assertEquals(listOf("saveConfig", "clearConfig"), bridge.coreCalls.map { it.second })
+        assertEquals("csk-third-9876", store.load().llm?.apiKey)
+        assertNotNull(controller.state.value.errorMessage)
+        assertFalse(controller.state.value.coreBridgeSynced)
         controller.close()
     }
 

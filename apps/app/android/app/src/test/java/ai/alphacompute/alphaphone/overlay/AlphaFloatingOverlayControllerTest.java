@@ -1449,7 +1449,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(newList);
         JSONObject listMetadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, newList));
         var listControls = listMetadata.getJSONObject("screen").getJSONArray("controls");
-        assertFalse(listControls.getJSONObject(0).has("consequence"));
+        assertEquals("destructive", listControls.getJSONObject(0).getString("consequence"));
         assertEquals("destructive", listControls.getJSONObject(1).getString("consequence"));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listName, overview), 3));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listName,
