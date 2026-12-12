@@ -10,7 +10,7 @@ import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
-import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -1305,7 +1305,7 @@ sys.exit(2)
     }
   }, 180_000);
 
-  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
     const aapt2 = resolveAapt2Path();
     if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
@@ -1348,6 +1348,32 @@ sys.exit(2)
       const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
       expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
       expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
+      const entry = "SYSTEM/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk";
+      const output = path.join(directory, "verified-updater.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, entry)), { recursive: true });
+      fs.copyFileSync(apk, path.join(directory, entry));
+      const image = (dates: readonly number[], expectedIncremental = "alpha.901.1") => {
+        const archive = path.join(directory, "target-files.zip");
+        const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=alpha.901.1"];
+        fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
+        fs.rmSync(archive, { force: true });
+        execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
+        return verifyImageUpdater({ archive, work: directory, expectedIncremental, output,
+          profile: { manifestUrl: stable, hosts: github, certificateSha256, product, device } });
+      };
+      const buildDate = 1796985458;
+      const eliza = await import("@elizaos/os");
+      if ("systemUpdaterVersionCode" in eliza) {
+        await expect(image([buildDate, buildDate])).rejects.toThrow("strictly ordered");
+        await expect(image([buildDate + 1])).rejects.toThrow("package version differs");
+        await expect(image([buildDate], "alpha.901.2")).rejects.toThrow("qualification build number");
+        expect(fs.existsSync(output)).toBe(false);
+        await expect(image([buildDate])).resolves.toBe(entry);
+        expect(fs.readFileSync(output)).toEqual(fs.readFileSync(apk));
+      } else {
+        await expect(image([buildDate])).rejects.toThrow("pinned @elizaos/os cannot verify");
+        expect(fs.existsSync(output)).toBe(false);
+      }
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
@@ -1356,7 +1382,7 @@ sys.exit(2)
       expect(build(stable, github, { product: "other" })).toThrow("different channel");
       expect(build(stable, github, { device: "other" })).toThrow("different channel");
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
-  });
+  }, 180_000);
 
   test('Pixel admits the inspected keyboard and gesture overlay for signing (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-input-packages-"));
