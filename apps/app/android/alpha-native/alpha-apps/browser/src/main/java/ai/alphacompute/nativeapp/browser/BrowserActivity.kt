@@ -125,6 +125,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             },
         )
 
+        lifecycleScope.launch {
+            transport.ownerSession.collect { store.revokeStaleSearches() }
+        }
         excerptReview = BrowserExcerptReview(webViewPool::readForReview)
         handleIncomingIntent(intent)
 
@@ -560,7 +563,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (!verified.parseTarget()?.firstSegment().equals("search", ignoreCase = true)) {
+            if (verified.parseTarget()?.isBrowserSearch() != true) {
                 BrowserAgentOpenHandler.apply(store, verified)
                 return
             }
