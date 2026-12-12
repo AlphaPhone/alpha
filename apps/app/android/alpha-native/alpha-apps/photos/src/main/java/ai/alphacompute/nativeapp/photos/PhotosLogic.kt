@@ -28,11 +28,25 @@ enum class MediaKind(val wireId: String) {
 
 internal enum class PhotosAccess { ASK, RESELECT, SETTINGS }
 
-enum class PhotosPermissionState {
-    FULL,
-    PARTIAL,
-    DENIED,
+enum class PhotosPermissionState(val readable: Boolean) {
+    FULL(true),
+    PARTIAL(true),
+    DENIED(false),
+    LOCKED(false),
 }
+
+internal data class PhotosScope(val images: Boolean, val videos: Boolean, val selected: Boolean = false) {
+    val permission: PhotosPermissionState
+        get() = when {
+            images && videos -> PhotosPermissionState.FULL
+            images || videos || selected -> PhotosPermissionState.PARTIAL
+            else -> PhotosPermissionState.DENIED
+        }
+}
+
+enum class PhotosLibraryLoad { PENDING, READY, FAILED }
+
+internal enum class PhotosEmptyReason { SEARCH, LIMITED, ALBUMS, VIDEOS, LIBRARY }
 
 data class PhotoItem(
     val id: Long,
@@ -106,7 +120,7 @@ data class PhotosUiState(
     val activeExif: PhotoExifMetadata? = null,
     val isLoadingExif: Boolean = false,
     val infoRequest: Long = 0,
-    val isLoadingLibrary: Boolean = false,
+    val libraryLoad: PhotosLibraryLoad = PhotosLibraryLoad.PENDING,
     val permissionState: PhotosPermissionState = PhotosPermissionState.DENIED,
     val askedLibrary: Boolean = false,
     val supportsReselection: Boolean = false,
@@ -115,9 +129,20 @@ data class PhotosUiState(
     // spec/app/photos/index.md, "Story: Give Photos access"
     internal val access: PhotosAccess?
         get() = when (permissionState) {
-            PhotosPermissionState.FULL -> null
+            PhotosPermissionState.FULL, PhotosPermissionState.LOCKED -> null
             PhotosPermissionState.PARTIAL -> if (supportsReselection) PhotosAccess.RESELECT else PhotosAccess.SETTINGS
             PhotosPermissionState.DENIED -> if (askedLibrary) PhotosAccess.SETTINGS else PhotosAccess.ASK
+        }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
+    internal val emptyReason: PhotosEmptyReason?
+        get() = when {
+            !permissionState.readable || libraryLoad != PhotosLibraryLoad.READY -> null
+            searchQuery.isNotBlank() -> PhotosEmptyReason.SEARCH
+            permissionState == PhotosPermissionState.PARTIAL -> PhotosEmptyReason.LIMITED
+            selectedTab == PhotosTab.ALBUMS && selectedAlbumId == null -> PhotosEmptyReason.ALBUMS
+            selectedTab == PhotosTab.VIDEOS -> PhotosEmptyReason.VIDEOS
+            else -> PhotosEmptyReason.LIBRARY
         }
 
     val showSearchField: Boolean get() = searchExpanded || searchQuery.isNotEmpty()
@@ -324,10 +349,13 @@ class PhotosStore(
         askedLibrary: Boolean = false,
         externalReadGranted: Boolean = false,
         supportsReselection: Boolean = false,
+        readFailed: Boolean = false,
     ) {
         _uiState.update { current ->
-            val reduced = state != PhotosPermissionState.FULL
-            val external = current.externalViewItem?.takeIf { externalReadGranted && it.uriString == current.activeViewerUri }
+            val reduced = state != PhotosPermissionState.FULL || readFailed
+            val external = current.externalViewItem?.takeIf {
+                state != PhotosPermissionState.LOCKED && externalReadGranted && it.uriString == current.activeViewerUri
+            }
             val clean = if (reduced) PhotosUiState(
                 selectedTab = current.selectedTab,
                 isPickMode = current.isPickMode,
@@ -339,19 +367,20 @@ class PhotosStore(
             } else current
             clean.copy(
                 permissionState = state,
+                libraryLoad = if (state.readable && readFailed) PhotosLibraryLoad.FAILED else clean.libraryLoad,
                 askedLibrary = askedLibrary,
                 supportsReselection = supportsReselection,
             )
         }
     }
 
-    fun setLoadingLibrary(loading: Boolean) {
-        _uiState.update { it.copy(isLoadingLibrary = loading) }
+    fun beginLibraryRead() {
+        _uiState.update { it.copy(libraryLoad = PhotosLibraryLoad.PENDING) }
     }
 
     fun replaceItems(items: List<PhotoItem>) {
         _uiState.update { state ->
-            if (state.permissionState == PhotosPermissionState.DENIED) return@update state
+            if (!state.permissionState.readable || state.libraryLoad == PhotosLibraryLoad.FAILED) return@update state
             val previous = state.items.associateBy { it.uriString }
             val current = items.mapTo(ArrayList(items.size)) { item ->
                 previous[item.uriString]?.takeIf { it == item } ?: item
@@ -363,7 +392,7 @@ class PhotosStore(
                 state.activeViewerItem?.let { it in items } == true
             state.copy(
                 items = current,
-                isLoadingLibrary = false,
+                libraryLoad = PhotosLibraryLoad.READY,
                 activeViewerUri = if (stillValid) currentViewer else null,
                 activeExif = if (stillValid) state.activeExif else null,
                 isInfoSheetOpen = stillValid && state.isInfoSheetOpen,
@@ -433,6 +462,7 @@ class PhotosStore(
     fun openExternalViewItem(item: PhotoItem) {
         navigationRevision++
         _uiState.update {
+            if (it.permissionState == PhotosPermissionState.LOCKED) return@update it
             it.copy(
                 externalViewItem = item,
                 activeViewerUri = item.uriString,
@@ -545,7 +575,8 @@ class PhotosStore(
 object PhotosContextBuilder {
     fun fromState(state: PhotosUiState): ForegroundContextSnapshot {
         val screen = when {
-            state.isPickMode || state.externalViewItem != null -> "private"
+            state.isPickMode || state.externalViewItem != null ||
+                state.permissionState == PhotosPermissionState.LOCKED -> "private"
             state.permissionState == PhotosPermissionState.DENIED -> "permission"
             state.isInfoSheetOpen -> "info"
             state.activeViewerUri != null -> "viewer"
