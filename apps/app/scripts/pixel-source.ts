@@ -24,7 +24,7 @@ const reviewed = {
   releaseConfig: product.releaseConfig, codename: release.device.codename,
 };
 
-export function sdkSourcePatch(name: "soong-app-native" | "recovery-postinstall-snapshots") {
+export function sdkSourcePatch(name: "soong-app-native") {
   const manifestFile = asset(`patches/${name}/manifest.json`);
   return { name, manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
     patchFile: asset(`patches/${name}/${name}.patch`) };
@@ -32,7 +32,7 @@ export function sdkSourcePatch(name: "soong-app-native" | "recovery-postinstall-
 
 /** Source changes required in both Pixel image build and signing guests. */
 export function pixelImagePatches() {
-  return [sdkSourcePatch("soong-app-native"), sdkSourcePatch("recovery-postinstall-snapshots"), ...imagePatches.map((file) => {
+  return [sdkSourcePatch("soong-app-native"), ...imagePatches.map((file) => {
     const patch = new URL(`../aosp/branding/${file}`, import.meta.url);
     const manifestFile = fileURLToPath(new URL("manifest.json", patch));
     return { name: basename(file, ".patch"), manifestFile, manifestSha256: digest(readFileSync(manifestFile)), patchFile: fileURLToPath(patch) };

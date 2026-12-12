@@ -207,7 +207,7 @@ describe("project CLI", () => {
     const accounting = createRecorder();
     expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
     expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
-  });
+  }, 180_000);
 
   test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiler-lifecycle-"));

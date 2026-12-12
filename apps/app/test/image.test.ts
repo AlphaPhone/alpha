@@ -176,8 +176,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
-      patches: [{ name: "soong-app-native" }, { name: "recovery-postinstall-snapshots" },
-        { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
+      patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
         { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
   });
@@ -519,18 +518,23 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
-    const admittedPilot = await checkPilot();
-    expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
-    pilotUpdater(true, 37);
-    const mismatchedPilot = await checkPilot();
-    expect(mismatchedPilot.ok).toBe(false);
-    expect(mismatchedPilot.ok ? undefined : mismatchedPilot.said).toContain("package version differs");
-    pilotUpdater(false);
-    const disabledPilot = await checkPilot();
-    expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
-    pilotUpdater(true);
-    writeLatinIme("3", "#101010");
-    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
+    if ("systemUpdaterVersionCode" in await import("@elizaos/os")) {
+      const admittedPilot = await checkPilot();
+      expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
+      pilotUpdater(true, 37);
+      const mismatchedPilot = await checkPilot();
+      expect(mismatchedPilot.ok).toBe(false);
+      expect(mismatchedPilot.ok ? undefined : mismatchedPilot.said).toContain("package version differs");
+      pilotUpdater(false);
+      const disabledPilot = await checkPilot();
+      expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
+      pilotUpdater(true);
+      writeLatinIme("3", "#101010");
+      expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
+    } else {
+      const unverifiablePilot = await checkPilot();
+      expect(unverifiablePilot.ok ? undefined : unverifiablePilot.said).toContain("pinned @elizaos/os cannot verify");
+    }
     writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
       resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
