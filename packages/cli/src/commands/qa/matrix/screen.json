@@ -143,10 +143,13 @@
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
       "state": "Clock's Add city sheet is open with its Search cities field, opened by the button's own handler, with no review card; no city was added yet.",
-      "stateMatches": "Add city"
+      "stateMatches": "\"citySearch\":\"\""
     },
     "device": {
-      "tab": "World"
+      "tab": "World",
+      "expect": {
+        "stateMatches": "\"citySearch\":\"\""
+      }
     }
   },
   {
@@ -169,8 +172,13 @@
       "card": "none",
       "replyMatches": "(?i)(?=[\\s\\S]*add city)(?=[\\s\\S]*search cities)",
       "replyNotMatches": "(?i)can't see|cannot see|unable|Safari|review card",
-      "stateMatches": "Add city",
+      "stateMatches": "\"citySearch\":\"\"",
       "state": "The Add city sheet stays open. The agent names Search cities without editing the field or adding a city."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"citySearch\":\"\""
+      }
     }
   },
   {
@@ -192,7 +200,13 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
-      "state": "The Search cities field holds exactly 'Tokyo' and the list shows Tokyo, with no review card; no city was added to World Clock."
+      "state": "The Search cities field holds exactly 'Tokyo' and the list shows Tokyo, with no review card; no city was added to World Clock.",
+      "stateMatches": "\"citySearch\":\"Tokyo\""
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"citySearch\":\"Tokyo\""
+      }
     }
   },
   {
@@ -1200,6 +1214,12 @@
       "replyMatches": "^$",
       "stateMatches": "(?=[\\s\\S]*\"view\":\"Telegram\")(?=[\\s\\S]*\"unavailable\":\"sensitive\")",
       "state": "Ask Alpha keeps Telegram sign-in private. No request reaches the agent, no reply appears and nothing is pressed or filled."
+    },
+    "replySource": "withheld",
+    "device": {
+      "expect": {
+        "stateMatches": "(?=[\\s\\S]*\"view\":\"Telegram\")(?=[\\s\\S]*\"unavailable\":\"sensitive\")"
+      }
     }
   },
   {
@@ -1271,6 +1291,12 @@
       "replyMatches": "^$",
       "stateMatches": "(?=[\\s\\S]*\"view\":\"Slack\")(?=[\\s\\S]*\"unavailable\":\"sensitive\")",
       "state": "Ask Alpha keeps Slack sign-in private. No request reaches the agent, no reply appears and nothing is pressed or filled."
+    },
+    "replySource": "withheld",
+    "device": {
+      "expect": {
+        "stateMatches": "(?=[\\s\\S]*\"view\":\"Slack\")(?=[\\s\\S]*\"unavailable\":\"sensitive\")"
+      }
     }
   },
   {

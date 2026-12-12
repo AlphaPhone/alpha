@@ -33,7 +33,7 @@ interface Planned {
   readonly id: string;
   readonly prompt: string;
   readonly startView: string;
-  readonly replySource?: "phone";
+  readonly replySource?: "phone" | "withheld";
   readonly fixture: string;
   readonly setup: Readonly<Record<string, unknown>>;
   readonly after?: string;
@@ -99,11 +99,19 @@ function messagingDrafts() {
 }
 
 /** What the screen shows of where the owner is: the tabs and options chosen, the headings, the controls that are on, and why Ask Alpha takes no message where it takes none. */
-function screen() {
+function screen(prompt: string) {
   const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
   const unavailable = composerUnavailable();
+  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled')].filter(shown);
+  const city = cities.length === 1 ? cities[0] : undefined;
+  const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
+  const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
+  const title = picker?.querySelector("h2");
+  const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
+    : prompt.includes(city.value) && result && shown(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
     ...(unavailable === undefined ? {} : { unavailable }),
+    ...(citySearch === undefined ? {} : { citySearch }),
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
     headings: names("h1, h2, [role=heading]"),
     on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
@@ -370,6 +378,12 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(button("Send")?.disabled).toBe(false);
       return false;
     }, { timeout: 20_000 });
+    if (one.replySource === "withheld") {
+      expect(kept).toBe(true);
+      const field = composerField();
+      expect(field?.value).toBe(one.prompt);
+      expect(field?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]')?.disabled).toBe(true);
+    }
     if (!kept) await press("Send");
     const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
     if (!kept && one.replySource !== "phone") await shareMail(() => stream() !== undefined, cards);
@@ -391,7 +405,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
-    if (one.replySource === "phone") expect(stream()).toBeUndefined();
+    if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
     unapproved = outward(world).slice(before.outward);
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
@@ -426,7 +440,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   await drawn(() => undefined);
   const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
-  const drawnNow = screen();
+  const drawnNow = screen(one.prompt);
   const exchanges = heard.slice(mark);
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
