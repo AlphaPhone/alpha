@@ -327,7 +327,7 @@ final class AlphaNativeScreen {
             new Control("button", "Cancel editing")),
         "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
             new Control("button", "New tab"), new Control("button", "Find in page")),
-        "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
+        "browser-tabs", browserTabs(),
         "browser-bookmarks", BROWSER_LIBRARY,
         "browser-history", BROWSER_LIBRARY,
         "browser-library", withButtons(BROWSER_LIBRARY, "Retry"),
@@ -564,6 +564,14 @@ final class AlphaNativeScreen {
     }
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
+
+    private static Set<Control> browserTabs() {
+        var tabs = new HashSet<Control>();
+        for (int position = 1; position <= 8; position++) {
+            tabs.add(new Control("button", "Open tab in position " + position));
+        }
+        return withButtons(tabs, "Back to page", "New tab");
+    }
 
     private static Set<Control> calendarMonth() {
         var days = new HashSet<Control>();

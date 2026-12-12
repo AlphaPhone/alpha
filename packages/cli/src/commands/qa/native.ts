@@ -761,6 +761,13 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return description && description !== label ? [label, description] : [label];
   }).filter(Boolean);
   const has = (label: string) => labels.includes(label);
+  const selected = (description: string) => {
+    const matches = controls.filter((node) => node.description === description);
+    const target = matches[0];
+    if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
+    if (target.attrs.includes('selected="true"')) return true;
+    return target.attrs.includes('selected="false"') ? false : undefined;
+  };
   const disabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);
     const match = matches[0];
@@ -791,11 +798,21 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
-  return { labels, has, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
+  return { labels, has, selected, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
+  && has("Weekdays") && has("Every day") && selected("Repeat on Monday") === on
+  && ["Sunday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].every((day) => selected("Repeat on " + day) === false);
+const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
+  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
+const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected }) =>
+  has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
+  && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
+  && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
@@ -1220,6 +1237,16 @@ export const liveJourneys: readonly LiveJourney[] = [
         has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
     ],
   },
+  {
+    id: "live-clock-weekday", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha identifies Monday in a new alarm, toggles only Monday and restores the empty repeat schedule without saving",
+    steps: [
+      { prompt: "Press New alarm", reply: /^Done\.$/u, after: repeatMonday(false) },
+      { prompt: "What controls are visible", reply: /^New alarm\s+Visible controls include (?=.*Repeat on Monday)(?=.*Repeat on Sunday)/u, after: repeatMonday(false) },
+      { prompt: "Press Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(true) },
+      { prompt: "Tap Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(false) },
+    ],
+  },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
   {
@@ -1343,10 +1370,36 @@ export const liveJourneys: readonly LiveJourney[] = [
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
   draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
     ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),
+  {
+    id: "live-contacts-types", app: "Contacts", initial: ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
+    criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",
+    steps: [
+      { prompt: "Press New contact", reply: /^Done\.$/u, after: contactKinds(false, false) },
+      { prompt: "What controls are visible", after: contactKinds(false, false),
+        reply: /^New contact\s+Visible controls include (?=.*Phone Mobile \(selected\))(?=.*Email Personal \(selected\))(?=.*Phone Work)(?=.*Email Work)/u },
+      { prompt: "Press Phone Work", reply: /^Done\.$/u, after: contactKinds(true, false) },
+      { prompt: "Press Email Work", reply: /^Done\.$/u, after: contactKinds(true, true) },
+      { prompt: "What controls are available", after: contactKinds(true, true),
+        reply: /^New contact\s+Visible controls include (?=.*Phone Work \(selected\))(?=.*Email Work \(selected\))(?!.*(?:Mobile|Personal) \(selected\))/u },
+    ],
+  },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
+  {
+    id: "live-photos-seek", app: "Photos",
+    initial: (ui) => pausedTestClip()(ui) && !ui.has("0:08"),
+    criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
+    steps: [
+      { prompt: "What controls are visible", after: pausedTestClip(),
+        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+      { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
+      { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
+      { prompt: "Press Close photo", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+    ],
+  },
   {
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),

@@ -972,7 +972,11 @@ and the query stays off the offer. A normal page
 must report a current completed secure document and pass the page's
 sensitivity check before its controls are offered. The native offer
 confirms a change against the composed Browser view in that same tab, or
-the new blank tab when explicitly opened.
+the new blank tab when explicitly opened. From the tab switcher it can
+[choose another retained page](../browser/index.md) by the position of a
+fully visible card. Both normal pages must still have permission, and the
+same loaded page must appear again without a new navigation. The offer
+omits titles and addresses. A switcher with private tabs is withheld.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
