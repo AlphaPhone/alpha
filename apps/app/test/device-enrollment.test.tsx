@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { CALENDAR_AVAILABILITY_CAPABILITY, CALENDAR_CAPABILITY } from "@elizaos/plugin-calendar-client";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { MediaReview } from "../src/assistant/media-review.vibe";
-import { closeAll, only, openOver, underAct } from "./alpha.tsx";
+import { closeAll, drawn, later, only, openOver, seen, underAct, until } from "./alpha.tsx";
 import { type Answering, readJsonBody } from "./fakes/routes.ts";
 import { alphaImage, type Scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -278,5 +279,60 @@ describe('Device capability re-enrollment on upgrade (spec/app/assistant/context
     expect(syncedCapabilityKeys()).toHaveLength(1);
 
     await expectSteadyRestartSkipsRevoke(world, deviceAgent, first);
+  });
+});
+
+describe('Agent warm-up (spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it")', () => {
+  it("skips a failed phone enrollment and uses the enrolled headers on the next trigger", async () => {
+    const world = phoneScene();
+    const device = createStatefulDeviceAgent(world, { enrolled: false, bridgeCapabilities: [] });
+    device.registerStatus = 503;
+    const { alpha } = await openOver(fakeWorld(world, { agent: device.agent }), only("home", "assistant"), world);
+    await drawn(() => vi.waitFor(() => expect(device.calls).toContain("POST register")));
+    await later(alpha, 10);
+    expect(world.ask.warmUps).toEqual([]);
+
+    device.registerStatus = undefined;
+    await seen(false);
+    await seen(true);
+    await drawn(() => vi.waitFor(() => expect(world.ask.warmUps).toHaveLength(1)));
+    expect(world.ask.warmUps[0]).toMatchObject({
+      "x-eliza-device-id": world.notes.owner,
+      "x-eliza-device-key": ENROLLMENT_KEY,
+    });
+  });
+
+  it("abandons the old screen while enrollment waits, even if the owner has already left the sensitive screen", async () => {
+    const world = phoneScene();
+    const device = createStatefulDeviceAgent(world, { enrolled: false, bridgeCapabilities: [] });
+    const registering = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const agent: Answering = async (request) => {
+      if (new URL(request.url).pathname === "/api/client-devices/register") {
+        registering.resolve();
+        await resume.promise;
+      }
+      return device.agent(request);
+    };
+    const { alpha } = await openOver(fakeWorld(world, { agent }), only("home", "assistant"), world);
+    const runtime = assistant.runtime(alpha);
+    try {
+      await registering.promise;
+      await until(alpha, runtime, Conversation, (state) => state.ready);
+      const machine = await runtime.runPromise(Conversation);
+      const { context } = await runtime.runPromise(machine.get());
+      await drawn(() => runtime.runPromise(machine.send({ ...context, type: "look", sensitive: true })));
+      await drawn(() => runtime.runPromise(machine.send({ ...context, type: "look", sensitive: false })));
+    } finally {
+      resume.resolve();
+    }
+    const session = await runtime.runPromise(Effect.flatMap(MediaReview, (media) => media.session()));
+    expect(session).toBeDefined();
+    await later(alpha, 10);
+    expect(world.ask.warmUps).toEqual([]);
+    await seen(false);
+    await seen(true);
+    await drawn(() => vi.waitFor(() => expect(world.ask.warmUps).toHaveLength(1)));
+    expect(device.calls.filter((call) => call === "POST register")).toHaveLength(1);
   });
 });

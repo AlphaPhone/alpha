@@ -681,6 +681,7 @@ describe("Settings", () => {
     expect(button(/^Microphone may be on/)).toBeUndefined();
     await drawn(() => pause.resolve({ ...listener.status, state: "PAUSED_USER", listening: false, microphoneOpen: false, saved: false }));
     await vi.waitFor(() => expect(button(/^Microphone may be on/)).toBeDefined());
+    expect(button(/^Microphone may be on/)?.hasAttribute("place")).toBe(false);
     await press(/^Microphone may be on/);
     await vi.waitFor(() => expect(world.settings.opened).toEqual(["home"]));
     await press("Privacy");

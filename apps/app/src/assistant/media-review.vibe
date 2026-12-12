@@ -858,6 +858,8 @@ export interface SpokenReadOutcome {
 /** Enrollment and the proposal protocol share the same live resident identity. */
 export service MediaReview {
   session(): (Session | undefined)!!
+  /** Only a host without device enrollment may warm without headers. An unavailable or stale phone session skips this trigger. */
+  warmHeaders(): (RuntimeRequestHeaders | undefined)!!
   /** The headers of one turn from `session`, read from the owner's preferences as it is sent; only its Files capabilities while `filesOnly`. */
   turnHeaders(session: Session, filesOnly: boolean): RuntimeRequestHeaders!!
   workflowDevice(): (WorkflowPhone | undefined)!!
@@ -1910,10 +1912,19 @@ export const mediaReview = Layer.effect(MediaReview, effect {
     proposals, messageTarget, voicemailTarget, reviewContext, enrollmentIsCurrent, isLatest, sameSms,
     executors, telephony, pinnedFiles, actOnFiles, continueInFiles, preferences, recipientName,
   })
+  effect function activeHeaders(opened: Session, filesOnly: boolean): RuntimeRequestHeaders!! {
+    return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()), (try messageTarget()) !== undefined)
+  }
   return {
     session,
-    effect turnHeaders(opened, filesOnly) {
-      return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()), (try messageTarget()) !== undefined)
+    turnHeaders: activeHeaders,
+    effect warmHeaders() {
+      if (!(try device.showing())) return undefined
+      if (!registered("AlphaMediaEnrollment")) return {}
+      const opened = try session()
+      if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
+      const headers = try activeHeaders(opened, false)
+      return isLatest(opened) ? headers : undefined
     },
     openAsked: askedOpens({ preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals }),
     spokenReads: spokenReadRunner({ preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals, readAttempt, postReadCompletion }),
