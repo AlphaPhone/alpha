@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.ipc.AlphaPlatformBrokerService;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
@@ -473,6 +474,12 @@ public final class AlphaCorePluginDispatch {
         String resolvedCaller = (callingPackage == null || callingPackage.isBlank())
             ? AlphaIpcContract.CORE_PACKAGE
             : callingPackage;
+        if (("ElizaDirectLlm".equals(pluginName)
+            || ("AlphaLocalLlm".equals(pluginName) && "setMode".equals(method) && args.has("directConfig")))
+            && !AlphaPlatformBrokerService.isDirectConfigControlAllowed(resolvedCaller)) {
+            reject.accept("UNAUTHORIZED", "Direct provider key controls require Alpha Settings.");
+            return true;
+        }
         switch (pluginName) {
             case "ElizaSignIn" -> {
                 AlphaCoreSignInHost.shared(appContext).dispatch(
@@ -602,6 +609,11 @@ public final class AlphaCorePluginDispatch {
             && model.equals(AlphaAgentService.resolvedLocalModel(context)));
     }
 
+    private static boolean matchesPositiveLong(Object value, long expected) {
+        return expected > 0 && ((value instanceof Long number && number == expected)
+            || (value instanceof Integer integer && integer == expected));
+    }
+
     private static void handleLocalLlm(
         Context context,
         String method,
@@ -625,12 +637,29 @@ public final class AlphaCorePluginDispatch {
                     .put("status", started.toJson()));
                 return;
             }
+            AlphaDirectConfigStore.LlmConfig expected = null;
+            if ("setMode".equals(method) && options.has("directConfig")) {
+                var revision = options.optJSONObject("directConfig");
+                expected = AlphaDirectConfigStore.loadActiveLlm(context);
+                if (!"own-key".equals(options.opt("mode")) || revision == null || expected == null
+                    || !matchesPositiveLong(revision.opt("version"), expected.version())
+                    || !matchesPositiveLong(revision.opt("updatedAtMs"), expected.updatedAtMs())
+                    || !AlphaDirectConfigStore.verifyLlm(context, expected)) {
+                    reject.accept("SELECTION_CHANGED", "The saved provider configuration changed.");
+                    return;
+                }
+            }
             JSONObject result = AlphaLocalLlmPlugin.invoke(context, method, options);
             if ("setMode".equals(method)) {
                 AlphaAgentService.onAiPreferenceChanged(context);
-                if (!confirmedLlmSelection(context, options, result)) {
+                if (!confirmedLlmSelection(context, options, result)
+                    || (expected != null && !AlphaDirectConfigStore.verifyLlm(context, expected))) {
                     reject.accept("SELECTION_CHANGED", "The current AI selection could not be confirmed.");
                     return;
+                }
+                if (expected != null) {
+                    result.put("directConfig", new JSONObject()
+                        .put("version", expected.version()).put("updatedAtMs", expected.updatedAtMs()));
                 }
             }
             resolve.accept(result);
@@ -659,8 +688,8 @@ public final class AlphaCorePluginDispatch {
                     AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
-                case "clearConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.clearLlm(context);
+                case "clearConfig", "clearConfigIfCurrent" -> {
+                    JSONObject config = AlphaDirectConfigStore.clearLlm(context, "clearConfig".equals(method) ? null : options);
                     AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
@@ -669,12 +698,14 @@ public final class AlphaCorePluginDispatch {
         } catch (IllegalArgumentException invalid) {
             reject.accept(
                 "INVALID",
-                invalid.getMessage() == null ? "Invalid direct LLM configuration" : invalid.getMessage()
+                "clearConfigIfCurrent".equals(method) || invalid.getMessage() == null
+                    ? "Invalid or changed direct LLM configuration" : invalid.getMessage()
             );
         } catch (Exception failed) {
             reject.accept(
                 "DIRECT_LLM_FAILED",
-                failed.getMessage() == null ? "Could not persist direct LLM configuration" : failed.getMessage()
+                "clearConfigIfCurrent".equals(method) || failed.getMessage() == null
+                    ? "Could not persist direct LLM configuration" : failed.getMessage()
             );
         }
     }

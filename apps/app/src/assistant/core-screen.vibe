@@ -58,6 +58,13 @@ const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that action because the screen changed or expired." } as const
 const screenControlUnavailable = { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const
 const screenReviewUnavailable = { kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." } as const
+const draftKinds: ReadonlyMap<string, string> = new Map([
+  ["files-folder-draft", "folder name"], ["notes-folder-draft", "folder name"], ["notes", "note"],
+  ["reminders-new-list", "list"], ["reminders", "reminder"], ["calendar", "event"], ["contacts", "contact"],
+  ["clock-new-timer", "timer"], ["clock", "alarm"], ["wallet", "pass"], ["maps", "place name"],
+  ["workflows", "workflow"], ["inbox", "email"], ["messages", "message"], ["signal", "message"],
+  ["slack", "message"], ["telegram", "message"],
+])
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
   const { runtime } = try Agent
@@ -158,10 +165,10 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
     live: true, nonsensitive: true, exact: true, forceReview: !direct, requestEligible: direct, reviewed: !direct,
   }))
-  const draftKind = offer.layer === "notes-folder-draft" ? "folder name"
-    : offer.view === "maps" ? "place name" : offer.view === "notes" ? "note"
-    : offer.view === "workflows" ? "workflow" : offer.view === "inbox" ? "email" : "message"
-  const appliedText = reviewedDraft && operation.type === "screen_fill" ? `Filled the ${draftKind} draft.` : "Done."
+  const draftKind = draftKinds.get(offer.layer) ?? draftKinds.get(offer.view)
+  const appliedText = reviewedDraft && operation.type === "screen_fill"
+    ? draftKind === undefined ? "Filled the draft." : `Filled the ${draftKind} draft.`
+    : "Done."
   const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? appliedText
     : outcome.kind === "settled" && outcome.result.tag === "Unknown" ? "Alpha could not confirm the screen action."
     : "Alpha couldn’t start that action."

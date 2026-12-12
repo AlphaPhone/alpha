@@ -354,17 +354,22 @@ public final class AlphaLocalModelManager {
 
     /** Verifies {@code entry}'s installed GGUF against its pinned byte length and SHA-256 digest. */
     public boolean verifyInstalledDigest(AlphaLocalLlmCatalog.ModelEntry entry) throws IOException {
+        return verifyAndStamp(entry) != null;
+    }
+
+    private String verifyAndStamp(AlphaLocalLlmCatalog.ModelEntry entry) throws IOException {
         String stamp = fileStamp(entry);
         if (stamp == null || !entry.sha256().equalsIgnoreCase(sha256Hex(modelFile(entry)))
             || !stamp.equals(fileStamp(entry))) {
             verifiedFiles.remove(entry.id());
-            return false;
+            return null;
         }
         verifiedFiles.put(entry.id(), stamp);
-        return true;
+        return stamp;
     }
 
-    private String fileStamp(AlphaLocalLlmCatalog.ModelEntry entry) {
+    String fileStamp(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (entry == null) return null;
         try {
             var file = Files.readAttributes(modelFile(entry).toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!file.isRegularFile() || file.size() != entry.sizeBytes()) return null;
@@ -388,10 +393,11 @@ public final class AlphaLocalModelManager {
         }
     }
 
-    void noteLoaded(AlphaLocalLlmCatalog.ModelEntry entry) {
+    void noteLoaded(AlphaLocalLlmCatalog.ModelEntry entry, BooleanSupplier stillLoaded) {
         if (entry == null || !verifiedOnDisk(entry)) return;
         synchronized (stateLock) {
-            if (!"local".equals(mode) || !entry.id().equals(activeModelId) || !"chat".equals(entry.role())) return;
+            if (!"local".equals(mode) || !entry.id().equals(activeModelId) || !"chat".equals(entry.role())
+                || !stillLoaded.getAsBoolean()) return;
             String stamp = verifiedFiles.get(entry.id());
             if (stamp == null || (stamp.equals(activatedStamp) && "ready".equals(activeStatus))) return;
             activatedStamp = stamp;
@@ -658,32 +664,41 @@ public final class AlphaLocalModelManager {
         return true;
     }
 
-    @FunctionalInterface
-    interface ModelLoader {
-        JSONObject load(String modelId) throws JSONException;
-    }
+    record Activation(AlphaLocalLlmCatalog.ModelEntry entry, long revision, String stamp) {}
 
-    JSONObject activate(String modelId, ModelLoader loader) throws ModelRefusedException, IOException, JSONException {
-        return activate(requireEntry(modelId), loader);
-    }
-
-    JSONObject activate(AlphaLocalLlmCatalog.ModelEntry entry, ModelLoader loader)
-        throws ModelRefusedException, IOException, JSONException {
-        if (!"chat".equals(entry.role())) throw new ModelRefusedException("INVALID_MODEL", "Select a chat model");
-        long attempt;
+    long advanceSelection() {
         synchronized (stateLock) {
-            attempt = ++selectionRevision;
+            return ++selectionRevision;
         }
-        if (!verifyInstalledDigest(entry)) {
+    }
+
+    Activation prepareActivation(String modelId) throws ModelRefusedException, IOException {
+        return prepareActivation(requireEntry(modelId));
+    }
+
+    Activation prepareActivation(AlphaLocalLlmCatalog.ModelEntry entry) throws ModelRefusedException, IOException {
+        if (!"chat".equals(entry.role())) throw new ModelRefusedException("INVALID_MODEL", "Select a chat model");
+        long revision = advanceSelection();
+        String stamp = verifyAndStamp(entry);
+        if (stamp == null) {
             throw new ModelRefusedException("MODEL_NOT_INSTALLED", "Model is missing or failed SHA-256 verification: " + entry.id());
         }
-        String stamp = verifiedFiles.get(entry.id());
-        JSONObject loaded;
-        try {
-            loaded = loader.load(entry.id());
-        } catch (RuntimeException | LinkageError unavailable) {
-            throw new ModelRefusedException("LOAD_FAILED", "Could not load the selected model");
+        var attempt = new Activation(entry, revision, stamp);
+        requireCurrent(attempt);
+        return attempt;
+    }
+
+    void requireCurrent(Activation attempt) throws ModelRefusedException {
+        synchronized (stateLock) {
+            if (selectionRevision != attempt.revision() || Thread.currentThread().isInterrupted()
+                || !attempt.stamp().equals(fileStamp(attempt.entry()))) {
+                throw new ModelRefusedException("MODEL_CHANGED", "The selected model changed. Try again.");
+            }
         }
+    }
+
+    JSONObject commitActivation(Activation attempt, JSONObject loaded, Runnable publish) throws ModelRefusedException, JSONException {
+        var entry = attempt.entry();
         if (loaded == null || !Boolean.TRUE.equals(loaded.opt("ok")) || !Boolean.TRUE.equals(loaded.opt("loaded"))
             || !entry.id().equals(loaded.opt("modelId"))) {
             if (loaded != null && !loaded.optBoolean("ok") && loaded.has("code")) {
@@ -692,21 +707,20 @@ public final class AlphaLocalModelManager {
             throw new ModelRefusedException("LOAD_FAILED", "Could not confirm the selected model loaded");
         }
         synchronized (stateLock) {
-            if (selectionRevision != attempt || stamp == null || !stamp.equals(fileStamp(entry))) {
-                throw new ModelRefusedException("MODEL_CHANGED", "The selected model changed. Try again.");
-            }
+            requireCurrent(attempt);
             String previousId = activeModelId;
             String previousStatus = activeStatus;
             String previousStamp = activatedStamp;
             activeModelId = entry.id();
             activeStatus = "ready";
-            activatedStamp = stamp;
+            activatedStamp = attempt.stamp();
             if (!persistStateLocked()) {
                 activeModelId = previousId;
                 activeStatus = previousStatus;
                 activatedStamp = previousStamp;
                 throw new ModelRefusedException("STORAGE", "Could not save the selected model");
             }
+            publish.run();
         }
         return new JSONObject()
             .put("ok", true)
@@ -718,13 +732,20 @@ public final class AlphaLocalModelManager {
 
     /** Unloads the active model from native memory without removing files from disk. */
     public JSONObject unload() throws JSONException {
-        triggerMemoryRelease();
-        synchronized (stateLock) {
-            selectionRevision++;
-            activeStatus = "idle";
-            persistStateLocked();
-        }
+        releaseWeights(true);
         return new JSONObject().put("ok", true).put("activeStatus", "idle");
+    }
+
+    private boolean releaseWeights(boolean persist) {
+        long revision = advanceSelection();
+        boolean released = triggerMemoryRelease();
+        synchronized (stateLock) {
+            if (selectionRevision == revision) {
+                activeStatus = "idle";
+                if (persist) persistStateLocked();
+            }
+        }
+        return released;
     }
 
     /** Unloads and deletes all stored files for {@code modelId}. */
@@ -838,16 +859,9 @@ public final class AlphaLocalModelManager {
     }
 
     private boolean evictWeights(String reason) {
-        boolean released = triggerMemoryRelease();
         lastEvictionReason = reason;
         lastEvictionAtMs = System.currentTimeMillis();
-        synchronized (stateLock) {
-            selectionRevision++;
-            if ("ready".equals(activeStatus)) {
-                activeStatus = "idle";
-            }
-        }
-        return released;
+        return releaseWeights(false);
     }
 
     /** Builds a full status JSON payload for Settings and the resident agent. */
