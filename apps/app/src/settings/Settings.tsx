@@ -41,7 +41,7 @@ import {
   SettingsTopPage,
   type SettingsTextSizePickerProps,
 } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
 import { type ReactNode, type RefCallback, use, useCallback, useMemo, useState } from "react";
@@ -308,7 +308,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
     onAskFirstChange: offer((askFirst) => ({ type: "setAskFirst", askFirst, at: untimed })),
     onImagesChange: offer((images) => ({ type: "setImages", images, at: untimed })),
     onShareChange: (share: SettingsShare, on: boolean) => offer((value) => ({ type: "setShare", share: sharesNamed[share], on: value, at: untimed }))(on),
-    onRecover: can(recover, "Owner") ? openDialog : undefined,
+    onRecover: can(recover, "Owner") ? () => void openDialog() : undefined,
     recovery: (
       <ConfirmDialog screen="asks"
         open={asking && can(recover, "Owner")}
@@ -455,11 +455,11 @@ function useAskFirstReview(alpha: Alpha, runtime: SettingsRuntime, prefs: PrefsG
     let attached = true;
     const unbind = bindPreferenceReview(root, async (requested) => {
       if (!attached || requested !== enabled || !root.isConnected || root.closest("[inert]:not([data-screen-lowers]), [hidden]")) return false;
-      const layers = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
+      const layers = alpha.runtime.runSyncExit(Effect.flatMap(LayersMachine, (machine) => machine.get()));
       if (layers._tag === "Failure" || pageInert(layers.value)) return false;
       const opened = await openDialog();
-      const now = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
-      const latest = runtime.runSyncExit(PrefsMachine.use((machine) => machine.get()));
+      const now = alpha.runtime.runSyncExit(Effect.flatMap(LayersMachine, (machine) => machine.get()));
+      const latest = runtime.runSyncExit(Effect.flatMap(PrefsMachine, (machine) => machine.get()));
       if (attached && opened._tag === "Success" && now._tag === "Success" && top(now.value).id === layerId
         && latest._tag === "Success" && current(latest.value)) return true;
       closeDialog();
@@ -472,10 +472,10 @@ function useAskFirstReview(alpha: Alpha, runtime: SettingsRuntime, prefs: PrefsG
     };
   }, [alpha, runtime, allowed, enabled, current, layerId, openDialog, closeDialog]);
   const confirm = () => {
-    const layers = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
+    const layers = alpha.runtime.runSyncExit(Effect.flatMap(LayersMachine, (machine) => machine.get()));
     if (!allowed || layers._tag === "Failure" || top(layers.value).id !== layerId) return;
     closeDialog();
-    void runtime.runPromiseExit(PrefsMachine.use((machine) => machine.send({ type: "setAskFirst", askFirst: enabled, at: untimed }, From.owner, current)));
+    void runtime.runPromiseExit(Effect.flatMap(PrefsMachine, (machine) => machine.send({ type: "setAskFirst", askFirst: enabled, at: untimed }, From.owner, current)));
   };
   return {
     bind,
