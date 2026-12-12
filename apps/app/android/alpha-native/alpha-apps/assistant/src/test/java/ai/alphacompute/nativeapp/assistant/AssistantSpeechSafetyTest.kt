@@ -24,6 +24,26 @@ import org.robolectric.shadows.ShadowTextToSpeech
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AssistantSpeechSafetyTest {
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun theEngineStillReceivesStopAfterTheCompletionCallbackReleasedItsTicket() {
+        val main = shadowOf(Looper.getMainLooper())
+        val output = AndroidTextToSpeechOutput(RuntimeEnvironment.getApplication()) { true }
+        val engine = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        try {
+            var finished = 0
+            output.speak("one", "A reply", { finished++ }, { error("Unexpected speech failure") })
+            engine.onInitListener.onInit(TextToSpeech.SUCCESS)
+            main.idle()
+            assertEquals(1, finished)
+            assertFalse(engine.isStopped)
+            assertTrue(output.stop())
+            assertTrue(engine.isStopped)
+        } finally {
+            output.release()
+        }
+    }
+
     @Test
     fun deferredSpeechRechecksTheOwnerLockForegroundUserAndCallBeforeSpeaking() {
         val app = RuntimeEnvironment.getApplication()

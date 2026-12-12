@@ -223,6 +223,7 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
     private var isReleased = false
     private var pendingRequest: PendingSpeech? = null
     private var activeRequest: PendingSpeech? = null
+    private var needsStop = false
 
     private data class PendingSpeech(
         val utteranceId: String,
@@ -246,7 +247,7 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
         onDone: () -> Unit,
         onError: () -> Unit,
     ) {
-        if (isReleased) {
+        if (isReleased || needsStop) {
             onError()
             return
         }
@@ -289,40 +290,25 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
                             object : UtteranceProgressListener() {
                                 override fun onStart(id: String?) = Unit
 
-                                override fun onDone(id: String?) {
-                                    mainHandler.post {
-                                        if (isReleased) return@post
-                                        val active = activeRequest
-                                        if (active != null && active.utteranceId == id) {
-                                            activeRequest = null
-                                            active.onDone()
-                                        }
+                                private fun ended(id: String?, played: Boolean) {
+                                    mainHandler.post report@{
+                                        if (isReleased || engine !== tts) return@report
+                                        val active = activeRequest ?: return@report
+                                        if (active.utteranceId != id) return@report
+                                        activeRequest = null
+                                        if (played) active.onDone() else active.onError()
                                     }
                                 }
+
+                                override fun onDone(id: String?) = ended(id, true)
+
+                                override fun onStop(id: String?, interrupted: Boolean) = ended(id, false)
 
                                 @Suppress("OVERRIDE_DEPRECATION")
                                 @Deprecated("Deprecated in Java")
-                                override fun onError(id: String?) {
-                                    mainHandler.post {
-                                        if (isReleased) return@post
-                                        val active = activeRequest
-                                        if (active != null && active.utteranceId == id) {
-                                            activeRequest = null
-                                            active.onError()
-                                        }
-                                    }
-                                }
+                                override fun onError(id: String?) = ended(id, false)
 
-                                override fun onError(id: String?, errorCode: Int) {
-                                    mainHandler.post {
-                                        if (isReleased) return@post
-                                        val active = activeRequest
-                                        if (active != null && active.utteranceId == id) {
-                                            activeRequest = null
-                                            active.onError()
-                                        }
-                                    }
-                                }
+                                override fun onError(id: String?, errorCode: Int) = ended(id, false)
                             },
                         )
                         isReady = true
@@ -357,22 +343,23 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
             return
         }
         activeRequest = request
+        needsStop = true
         val status = runCatching {
             tts.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.utteranceId)
         }.getOrDefault(TextToSpeech.ERROR)
-        if (status != TextToSpeech.SUCCESS) {
-            if (activeRequest?.utteranceId == request.utteranceId) {
-                activeRequest = null
-            }
+        if (status != TextToSpeech.SUCCESS && activeRequest === request) {
+            activeRequest = null
             request.onError()
         }
     }
 
     override fun stop(): Boolean {
-        val playing = activeRequest != null
         pendingRequest = null
         activeRequest = null
-        return !playing || engine?.stop() == TextToSpeech.SUCCESS
+        if (!needsStop) return true
+        if (!runCatching { engine?.stop() == TextToSpeech.SUCCESS }.getOrDefault(false)) return false
+        needsStop = false
+        return true
     }
 
     override fun release() {
@@ -382,10 +369,8 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
         val current = engine
         engine = null
         isReady = false
-        runCatching {
-            current?.stop()
-            current?.shutdown()
-        }
+        runCatching { current?.stop() }
+        runCatching { current?.shutdown() }
     }
 }
 
