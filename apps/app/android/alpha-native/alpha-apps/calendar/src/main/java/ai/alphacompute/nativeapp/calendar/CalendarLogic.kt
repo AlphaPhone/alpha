@@ -1706,26 +1706,13 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = if (draft.isEditing) "alpha://calendar/edit" else "alpha://calendar/new",
                 screen = if (draft.isEditing) "edit_event" else "new_event",
-                focusedEntityId = draft.editingEvent?.id,
-                summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event on ${draft.startDate}",
-                sensitive = false,
-                metadata = mapOf(
-                    "date" to draft.startDate.toString(),
-                    "allDay" to draft.isAllDay.toString(),
-                ),
+                summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event",
             )
             selected != null -> ForegroundContextSnapshot(
                 view = "calendar",
-                route = "alpha://calendar/event/${selected.id}",
+                route = "alpha://calendar/event",
                 screen = "event_detail",
-                focusedEntityId = selected.id,
-                summary = "${selected.title} (${CalendarDateMath.formatEventTimeRange(selected, zone)})",
-                sensitive = false,
-                metadata = mapOf(
-                    "source" to selected.source.name.lowercase(Locale.ROOT),
-                    "allDay" to selected.isAllDay.toString(),
-                    "date" to state.selectedDate.toString(),
-                ),
+                summary = "Calendar event details",
             )
             state.panel == CalendarPanel.Month -> ForegroundContextSnapshot(
                 view = "calendar",
