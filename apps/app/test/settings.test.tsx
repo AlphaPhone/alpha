@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Activity from "../gen/app__settings__activity.effect.vibe";
 import * as Android from "../gen/app__settings__android.effect.vibe";
@@ -380,7 +381,7 @@ describe("Settings", () => {
     const runtime = accountRuntime(alpha);
     await until(alpha, runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
     await until(alpha, runtime, Plan.Machine, (s) => s.standing === "Unfunded");
-    const visit = () => alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    const visit = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()));
     await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent })));
     const { route } = await visit();
     expect(await alpha.runtime.runPromise(openPlanFromReply(route - 1))).toBe(false);
@@ -553,6 +554,63 @@ describe("Settings", () => {
       await until(alpha, machines, Android.Machine, (s) => s.target === "AlertChannel" && s.start.read.status === "Loaded");
       expect(world.settings.opened).toEqual(["wifi", "mobile", "notifications", "channel opaque-reminders"]);
     });
+  });
+
+  it('Put a sheet away with a finger (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+    const { world } = await settingsOpen();
+    await press("General");
+    await tap("Notifications");
+    await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
+    await tap("Other apps");
+    const panel = await vi.waitFor(() => {
+      const sheet = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!sheet?.textContent?.includes("Read notifications from other apps?")) throw new Error("missing review sheet");
+      return sheet;
+    });
+    const confirm = button("Turn on");
+    if (!confirm) throw new Error("missing confirmation");
+    Object.defineProperties(panel, {
+      offsetWidth: { value: 390 },
+      offsetHeight: { value: 240 },
+      getBoundingClientRect: { value: () => new DOMRect(0, 200, 195, 120) },
+    });
+    const contact = (target: Element, type: string, x: number, y: number) => drawn(() => {
+      const touch = new Touch({ target, identifier: 3, clientX: x / 2, clientY: 200 + y / 2 });
+      const touches = type === "touchend" || type === "touchcancel" ? [] : [touch];
+      target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [touch] }));
+    });
+    const pull = async (distance: number, from = 12, target: Element = panel) => {
+      await contact(target, "touchstart", 190, from);
+      await contact(target, "touchmove", 190, from + distance);
+    };
+    const stays = () => {
+      expect(panel.isConnected).toBe(true);
+      expect(panel.style.getPropertyValue("translate")).toBe("");
+      expect(world.settings.mirror.enabled).toBe(false);
+    };
+    await pull(100, 80);
+    await contact(panel, "touchend", 190, 180);
+    stays();
+    await pull(100, 12, confirm);
+    await contact(confirm, "touchend", 190, 112);
+    stays();
+    await contact(panel, "touchstart", 190, 12);
+    await contact(panel, "touchmove", 280, 25);
+    await contact(panel, "touchend", 190, 112);
+    stays();
+    await pull(100);
+    await contact(panel, "touchcancel", 190, 112);
+    stays();
+    await pull(71);
+    expect(panel.style.getPropertyValue("translate")).toContain("71px");
+    await contact(panel, "touchend", 190, 83);
+    stays();
+    await pull(72);
+    expect(panel.style.getPropertyValue("translate")).toContain("72px");
+    await contact(panel, "touchend", 190, 84);
+    await vi.waitFor(() => expect(panel.isConnected).toBe(false));
+    expect(world.settings.mirror.enabled).toBe(false);
+    await vi.waitFor(() => expect(titled("Other apps")?.hasAttribute("disabled")).toBe(false));
   });
 
   // spec/kit/review.md, "Story: Confirm what was shown"

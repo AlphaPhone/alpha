@@ -18,7 +18,7 @@ effect function currentCard(card: FundingVisit) {
     && Session.currentSignIn(try (try Session.Machine).get()) === card.signIn
 }
 
-/** Open the account on `section`, reading the plans where it is Billing as the owner's own tap does; whether the account shows. */
+/** Open the account on `section`, leaving the catalog read to the visible Billing sheet. */
 // spec/app/account/outside.md, "Story: Keep the agent out of my account"
 export effect function showSection(section: AccountSection, card?: FundingVisit) {
   if (card && (section !== "billing" || !(try currentCard(card)))) return false
@@ -38,7 +38,6 @@ export effect function showSection(section: AccountSection, card?: FundingVisit)
     if (!(try currentCard(card)) || Layers.top(try layers.get()).id !== accountLayer) return false
   }
   shownSection.set(section)
-  // The compact sheet reads its own catalog when this section and the sheet are both visible.
   if (section === "billing" && Option.isNone(try Effect.serviceOption(AccountWrites))) try openBillingOffers()
   return Layers.top(try layers.get()).id === accountLayer
 }

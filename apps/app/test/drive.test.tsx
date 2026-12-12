@@ -138,7 +138,7 @@ describe("Alpha Phone Google Drive app", () => {
     const email = "owner@alpha.test";
     const filters = { ...update.filters, person: store.personNumber(email) };
     await rt.runPromise(store.update((snap) => ({ ...snap, personFilterEmail: email })));
-    const send = (event: BrowserModel.Event) => rt.runPromise(Drive.use((m) => m.send(event, From.owner)));
+    const send = (event: BrowserModel.Event) => rt.runPromise(Effect.flatMap(Drive, (m) => m.send(event, From.owner)));
     await send({ type: "openSearch" });
     await send({ ...update, filters, now: untimed });
     await send({ ...current, online: false });
@@ -149,8 +149,9 @@ describe("Alpha Phone Google Drive app", () => {
     await send(current);
     await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
     expect(queries().map((query) => Object.fromEntries(query))).toMatchObject([{
-      mimeType: "application/vnd.google-apps.document", ownerEmail: email, modifiedAfter: expect.any(String),
+      mimeType: "application/vnd.google-apps.document", ownerEmail: email,
     }]);
+    expect(queries()[0]?.get("modifiedAfter")).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     await send({ ...current, grant: { read: false, write: false } });
     expect(await rt.runPromise(Drive.use((m) => m.get()))).toMatchObject({
       failure: "GrantRevoked", searching: false, query: "", filters: { person: 0 }, listing: { status: "Idle" },
@@ -754,7 +755,7 @@ describe("Alpha Phone Google Drive app", () => {
     const { rt, alpha } = await openDriveWorld();
     const store = rt.runSync(DriveStore);
     const doc = store.fileNumber("doc-q4");
-    const read = () => rt.runPromise(Drive.use((m) => m.get()));
+    const read = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
     const before = await read();
     await rt.runPromise(Drive.use((m) => m.send({ ...request, itemId: doc }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.offlinePinned.includes(doc));
@@ -774,9 +775,9 @@ describe("Alpha Phone Google Drive app", () => {
     const store = rt.runSync(DriveStore);
     const doc = store.fileNumber("doc-q4");
     const sheet = store.fileNumber("sheet-budget");
-    const read = () => rt.runPromise(Drive.use((m) => m.get()));
+    const read = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
     const pin = (itemId: number, targetKind: "GoogleDoc" | "GoogleSheet") =>
-      rt.runPromise(Drive.use((m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
+      rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
     await Promise.all([pin(doc, "GoogleDoc"), pin(sheet, "GoogleSheet")]);
     await afterDraw(() => expect(new Set(store.snapshot().offlineFileIds)).toEqual(new Set(["doc-q4", "sheet-budget"])));
     const pinned = await read();

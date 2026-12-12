@@ -628,9 +628,13 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   it("a cancelled HTTP stream cannot publish a transcript over the replacement draft", async () => {
     let cancelled = false;
     const pending = new ReadableStream<Uint8Array>({ cancel: () => { cancelled = true; } });
-    fetchOverride = (_url, options) => Promise.resolve(new Response(
-      String(options?.body).includes("retired") ? pending : '{"t":"transcript","text":"New draft"}\n',
-    ));
+    fetchOverride = (_url, options) => {
+      if (typeof options?.body !== "string") throw new Error("Expected a JSON voice request");
+      const body: unknown = JSON.parse(options.body);
+      if (!body || typeof body !== "object" || !("turnId" in body)) throw new Error("Missing voice turn");
+      expect(["retired", "fresh"]).toContain(body.turnId);
+      return Promise.resolve(new Response(body.turnId === "retired" ? pending : '{"t":"transcript","text":"New draft"}\n'));
+    };
     const client = createBrowserUnifiedVoice("https://voice.test");
     const transcripts: string[] = [];
     const send = (turnId: string) => client.streamTurn({
