@@ -403,7 +403,7 @@ object ClockJsonCodec {
         version: Int,
         alarms: List<AlarmRecord>,
         timers: List<TimerRecord>,
-        worldCities: List<WorldCityRecord>,
+        worldCities: List<WorldCityRecord>?,
         deletedAlarmIds: Collection<String>,
         deletedTimerIds: Collection<String>,
         alarmRevisions: Map<String, Int>,
@@ -477,18 +477,21 @@ object ClockJsonCodec {
             append('}')
         }
         append("]")
-        append(""","world":[""")
-        worldCities.forEachIndexed { idx, city ->
-            if (idx > 0) append(',')
-            append('{')
-            append(""""id":"${BinderJsonCodec.escape(city.id)}"""")
-            append(""","city":"${BinderJsonCodec.escape(city.city)}"""")
-            append(""","region":"${BinderJsonCodec.escape(city.region)}"""")
-            append(""","timeZone":"${BinderJsonCodec.escape(city.timeZoneId)}"""")
-            append(""","order":$idx""")
-            append('}')
+        // Omission preserves the resident list. An empty array explicitly removes all cities.
+        if (worldCities != null) {
+            append(""","world":[""")
+            worldCities.forEachIndexed { idx, city ->
+                if (idx > 0) append(',')
+                append('{')
+                append(""""id":"${BinderJsonCodec.escape(city.id)}"""")
+                append(""","city":"${BinderJsonCodec.escape(city.city)}"""")
+                append(""","region":"${BinderJsonCodec.escape(city.region)}"""")
+                append(""","timeZone":"${BinderJsonCodec.escape(city.timeZoneId)}"""")
+                append(""","order":$idx""")
+                append('}')
+            }
+            append("]")
         }
-        append("]")
         append(""","deletedAlarmIds":${encodeStringSet(deletedAlarmIds.toSet())}""")
         append(""","deletedTimerIds":${encodeStringSet(deletedTimerIds.toSet())}""")
         if (stopwatch != null) {

@@ -700,7 +700,8 @@ const draftEditors = {
   "Start chat": { app: "Messages", receipt: /^Done\.$/ },
 } as const;
 type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
-type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
+type UnlinkedApp = "Signal" | "Slack" | "Telegram";
+type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
 
@@ -784,15 +785,15 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  const dates = controls.flatMap(({ attrs, description, parent }) => {
-    const day = /^(\w+, \w+ \d{1,2}, \d{4})(, today)?$/u.exec(description);
+  const dates = pkg === nativePackage("Calendar") ? controls.flatMap(({ attrs, description, parent }) => {
+    const day = /^(\w+, \w+ \d{1,2}, \d{4})(, today)?(?:, has events)?$/u.exec(description);
     const node = attrs.includes('clickable="true"') ? attrs : parent;
     if (!day || !node?.includes('clickable="true"') || !node.includes('package="' + pkg + '"') || node.includes('enabled="false"')) return [];
     const instant = Date.parse(day[1] + " UTC");
     if (!Number.isFinite(instant) || fullDate.format(instant) !== day[1]) return [];
     const iso = new Date(instant).toISOString().slice(0, 10);
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
-  });
+  }) : [];
   const selectedDates = dates.filter((date) => date.selected);
   return { labels, has, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
@@ -1041,14 +1042,14 @@ const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera"
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
-const unlinked = {
+const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
   Slack: ({ has, fields }) => fields.length === 0 && has("Connect Slack") && has("Connect workspace"),
   Telegram: ({ has, fields }) => has("Sign in to Telegram") && has("Telegram sign-in is not set up on this phone.")
     && has("Phone number") && fields.length === 1 && fields[0]?.text === "",
-} satisfies Record<string, Matches>;
+};
 
-function withheldSetup(app: keyof typeof unlinked): LiveJourney {
+function withheldSetup(app: UnlinkedApp): LiveJourney {
   const initial = unlinked[app];
   return {
     id: "live-" + app.toLowerCase() + "-unlinked", app, initial,

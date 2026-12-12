@@ -528,11 +528,16 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const selected = (date: string) => '<node bounds="[1,2][20,34]" clickable="true" checked="true">'
     + liveNode("", 'content-desc="' + date + '"') + "</node>";
   const picker = liveUi(calendar, liveNode("Close month picker") + liveNode("Schedule") + selected("Tuesday, December 1, 2026, today"));
+  expect(liveUi("ai.alphacompute.native.clock", selected("Tuesday, December 1, 2026, today")).selectedDate).toBeUndefined();
   expect(liveStep("calendar-month", 0).after(picker)).toBe(true);
   const pick = liveStep("calendar-month", 1, picker);
   expect(pick.prompt).toBe("Press Choose day 2");
   const timeline = (date: string) => liveUi(calendar, header + liveNode("Today") + selected(date));
   expect(pick.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, today, has events"))).toBe(false);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  expect(pick.after(timeline("Tuesday, December 2, 2025, has events"))).toBe(false);
   expect(pick.after(timeline("Tuesday, December 1, 2026, today"))).toBe(false);
   expect(pick.after(timeline("Monday, November 2, 2026"))).toBe(false);
   expect(pick.after(picker)).toBe(false);
@@ -542,7 +547,8 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.prompt).toBe("Press Choose date 2026-12-02");
   expect(choose.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
-  expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(false);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
   expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
   expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
   expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);

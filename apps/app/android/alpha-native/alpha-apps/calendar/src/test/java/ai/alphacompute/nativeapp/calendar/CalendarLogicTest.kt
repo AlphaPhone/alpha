@@ -473,6 +473,12 @@ class CalendarLogicTest {
         assertEquals(true, press(NEXT_PERIOD_LABEL))
         assertEquals(false, actions.perform(caller, mounted, oldMonth, ScreenInput.Press))
         assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
+        val beforeManualChange = offer().targets.single { it.label == "Choose day 9" }.id
+        store.shiftMonthPicker(-1)
+        assertEquals(false, actions.perform(caller, mounted, beforeManualChange, ScreenInput.Press))
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        store.shiftMonthPicker(1)
+        mounted = rendered()
         val priorVisit = offer().targets.single { it.label == "Choose day 9" }.id
         store.closeCalendarPanel()
         store.openMonthPicker()
