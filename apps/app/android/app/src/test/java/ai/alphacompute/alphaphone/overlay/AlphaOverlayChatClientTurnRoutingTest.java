@@ -482,6 +482,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     public void non404HttpErrorsDoNotResetConversationOrRetry() throws Exception {
         AtomicInteger createCount = new AtomicInteger();
         List<String> streamPaths = new CopyOnWriteArrayList<>();
+        var sent = new CopyOnWriteArrayList<JSONObject>();
         List<Integer> statuses = List.of(200, 401, 402, 429, 500, 200);
         AtomicInteger turnIndex = new AtomicInteger();
         AgentChannel channel = newMultiConversationChannel(
@@ -497,7 +498,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     );
                 }
                 return new StreamResponse(status, null, null);
-            }
+            }, sent
         );
         assertTrue(channel.open(1L, "non-404-token", Path.of("/tmp/non404.sock")));
         RecordingListener listener = new RecordingListener();
@@ -513,6 +514,8 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
 
             assertEquals(1, createCount.get());
             assertEquals(6, streamPaths.size());
+            assertEquals(prompts.size(), sent.stream().map(body -> body.optString("clientMessageId"))
+                .filter(key -> !key.isBlank()).distinct().count());
             for (String streamPath : streamPaths) {
                 assertEquals("/api/conversations/conv-1/messages/stream", streamPath);
             }
@@ -529,9 +532,11 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
     @Test
-    public void transientProviderAndTransportFailuresRetryOnceSilentlyAndSucceed() throws Exception {
-        List<StreamResponse> transientFirstResponses = List.of(
+    public void admittedFailuresNeverResubmitEvenBeforeAnyTextOrVisibleActivity() throws Exception {
+        List<StreamResponse> admitted = List.of(
             new StreamResponse(
                 200,
                 "data: " + new JSONObject()
@@ -568,11 +573,16 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     .put("failureKind", "timeout")
                     + "\n\n",
                 null
-            )
+            ),
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject().put("type", "done").put("fullText", "")
+                    .put("failureKind", "provider_issue").put("planAction", "retry")
+                    .put("cutOffEffect", "applied") + "\n\n", null)
         );
 
-        for (int i = 0; i < transientFirstResponses.size(); i++) {
-            StreamResponse firstFailure = transientFirstResponses.get(i);
+        for (int i = 0; i < admitted.size(); i++) {
+            StreamResponse firstFailure = admitted.get(i);
             AtomicInteger createCount = new AtomicInteger();
             List<String> streamPaths = new CopyOnWriteArrayList<>();
             AtomicInteger attempts = new AtomicInteger();
@@ -599,12 +609,16 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 CountDownLatch latch = listener.resetLatch();
                 client.sendPrompt("Check weather " + i, null, false, false, null, null);
                 assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
-                assertEquals("case " + i, 2, attempts.get());
-                assertEquals("case " + i, List.of("Recovered-" + i), listener.replies);
-                assertTrue("case " + i, listener.errors.isEmpty());
-                for (String delta : listener.deltas) {
-                    assertFalse("case " + i, delta.contains("Bad Gateway"));
-                }
+                assertEquals("case " + i, 1, attempts.get());
+                assertTrue("case " + i, listener.replies.isEmpty());
+                assertEquals("case " + i, 1, listener.structuredErrors.size());
+                var error = listener.structuredErrors.get(0);
+                assertEquals("Only the provider refusal names manual draft recovery", i == 0, error.retryable());
+                assertEquals(switch (i) {
+                    case 0 -> AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR;
+                    case 4 -> "Done · reply cut off";
+                    default -> "Alpha couldn’t confirm the result. Check the conversation before sending again.";
+                }, error.message());
             }
         }
     }
@@ -618,7 +632,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             var created = new AtomicInteger();
             var channel = newMultiConversationChannel(created, new CopyOnWriteArrayList<>(), (path, text) -> missing
                 ? new StreamResponse(404, null, "{\"error\":\"not_found\"}")
-                : new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"\",\"failureKind\":\"timeout\"}\n\n", null), sent);
+                : inferenceUnavailable(), sent);
             assertTrue(channel.open(1L, "first", Path.of("/tmp/before-retry.sock")));
             try (var client = new AlphaOverlayChatClient(app, listener)) {
                 client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
@@ -750,6 +764,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     attached ? List.of(chosen) : List.of(), "", () -> listener.seeScreen, null);
                 assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
                 assertEquals(2, sent.size());
+                String key = sent.get(0).getString("clientMessageId");
+                assertFalse(key.isBlank());
+                assertEquals(key, sent.get(1).getString("clientMessageId"));
                 assertEquals(List.of("Recovered"), listener.replies);
                 assertTrue(listener.errors.isEmpty());
                 for (JSONObject payload : sent) {
@@ -771,11 +788,15 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             false, false, "Private summary", 1, 42);
     }
 
+    private static StreamResponse inferenceUnavailable() {
+        return new StreamResponse(503, "{\"error\":\"INFERENCE_UNAVAILABLE\"}", null);
+    }
+
     private static AgentChannel retryChannel(List<JSONObject> sent, Runnable afterFirst) throws Exception {
         var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
             if (sent.size() == 1) {
                 afterFirst.run();
-                return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"\",\"failureKind\":\"timeout\"}\n\n", null);
+                return inferenceUnavailable();
             }
             return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Recovered\"}\n\n", null);
         }, sent);
@@ -861,7 +882,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     }
 
     @Test
-    public void consecutiveTransientFailuresStopAfterSingleRetryWithCleanMessage() throws Exception {
+    public void unavailableInferenceBeforeAdmissionStopsAfterOneRetry() throws Exception {
         AtomicInteger createCount = new AtomicInteger();
         List<String> streamPaths = new CopyOnWriteArrayList<>();
         AtomicInteger attempts = new AtomicInteger();
@@ -870,15 +891,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             streamPaths,
             (reqPath, promptText) -> {
                 attempts.incrementAndGet();
-                return new StreamResponse(
-                    200,
-                    "data: " + new JSONObject()
-                        .put("type", "error")
-                        .put("code", "ECONNRESET")
-                        .put("message", "read ECONNRESET")
-                        + "\n\n",
-                    null
-                );
+                return inferenceUnavailable();
             }
         );
         assertTrue(channel.open(1L, "double-transient", Path.of("/tmp/double-transient.sock")));
@@ -901,6 +914,8 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         List<StreamResponse> gatewayResponses = List.of(
             new StreamResponse(502, "<html>502 Bad Gateway</html>", null),
             new StreamResponse(503, null, null),
+            new StreamResponse(503, "{\"error\":\"INFERENCE_UNAVAILABLE\",\"actionResults\":[{}]}", null),
+            new StreamResponse(502, "{\"code\":\"ECONNRESET\"}", null),
             new StreamResponse(504, null, null)
         );
         List<String> unsafeStreams = List.of(
@@ -1041,11 +1056,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             (reqPath, promptText) -> {
                 attempts.incrementAndGet();
                 firstAttemptFinished.countDown();
-                return new StreamResponse(
-                    200,
-                    "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
-                    null
-                );
+                return inferenceUnavailable();
             }
         );
         assertTrue(channel.open(1L, "cancel-backoff", Path.of("/tmp/cancel-backoff.sock")));
@@ -1145,7 +1156,10 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                         StandardCharsets.UTF_8
                     );
                     JSONObject body = new JSONObject(reqBodyJson);
-                    if (sent != null) sent.add(body);
+                    if (sent != null) {
+                        assertEquals("applied", payload.getJSONObject("headers").getString("x-eliza-device-cut-off-effect"));
+                        sent.add(body);
+                    }
                     StreamResponse resp = handler.handle(reqPath, body.optString("text", ""));
                     StringBuilder frames = new StringBuilder();
                     frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
