@@ -552,14 +552,21 @@ Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. The signed
-standalone Inbox describes **Sign in to Alpha** while its empty signed-out
-landing is in front. This offer carries no action handles and retires when
-search, Account or another view covers or replaces the landing. The owner
-opens sign-in directly.
+standalone and native Inbox describe **Sign in to Alpha** while the empty
+signed-out landing is in front. Search, Account, authentication, reconnect
+or another view covering that landing withdraws the description. Ordinary
+native Contacts and Camera can name **Contacts off** and **Allow camera
+access** respectively while the app's own notice is fully visible. These
+notices carry only the heading. No control or action handle goes with it.
+The owner signs in and grants permissions directly.
 
 On the native Notes list and editor, the elected Alpha assistant and Notes verify each
-other's app identity and signer. The list offers its search, layout and
-New note controls. Native Notes, Phone Recents and Contacts, and the
+other's app identity and signer. The list offers New note and Search notes
+when drawn. Search notes opens the search field. Close search clears it
+and brings the toolbar back. With notes to show, Notes options opens the
+menu with its Grid view or List view choice. Choosing it closes the menu and confirms
+the changed layout when the list returns. A covered list offers none of
+its underlying controls. Native Notes, Phone Recents and Contacts, and the
 native Messages list offer their search field while it is fully visible.
 A fill uses the owner's query handler and confirms when the same field
 draws the exact query on the current list. They offer **Clear search**

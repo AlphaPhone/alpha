@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 
+internal const val INBOX_SIGNED_OUT_TITLE = "Sign in to Alpha"
 internal const val INBOX_SEARCH_LABEL = "Search mail"
 internal const val INBOX_CLOSE_SEARCH = "Close search"
 internal const val INBOX_OPTIONS = "More mail options"
@@ -121,7 +122,13 @@ internal fun InboxStore.inboxScreenSurface(
             }
             "inbox-message"
         }
-        state.disconnected -> return null
+        state.disconnected -> {
+            if (state.connectionStatus != InboxConnectionStatus.UNLINKED || state.showsSearch || state.menuOpen ||
+                state.isLoadingList || state.isLoadingThread || state.pendingConnects != 0 ||
+                !frame.visit.active || INBOX_SIGNED_OUT_TITLE !in frame.visible
+            ) return null
+            return ScreenSurface("inbox", "inbox-signed-out", listOf(ScreenControl.Heading(INBOX_SIGNED_OUT_TITLE)))
+        }
         state.menuOpen -> {
             if (!state.isLoadingList) {
                 button("Refresh mail") {

@@ -70,12 +70,28 @@ class ContactsLogicTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
-    fun startsEmptyWithoutFakeSeedContactsOnFreshDevice() {
+    fun startsEmptyWithoutFakeSeedContactsOnFreshDevice() = runTest {
         val ungranted = ContactsStore(NoOpContactsSystemProvider())
         ungranted.refreshFromSystemProvider()
         assertTrue(ungranted.uiState.value.contacts.isEmpty())
         assertEquals(ContactsDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+        val caller = Any()
+        val actions = ScreenActions<Any, ContactsScreenFrame> { ungranted.contactsScreenSurface(it) { _, _ -> null } }
+        fun frame(vararg targets: ContactsPlacement.Target) = ContactsScreenFrame(ungranted.uiState.value, null, targets.toSet())
+        assertNull(actions.offer(caller, frame(ContactsPlacement.Button.NEW)))
+        val denied = frame(ContactsPlacement.Button.NEW, ContactsPlacement.PermissionHeading)
+        val notice = requireNotNull(actions.offer(caller, denied))
+        val title = notice.targets.single()
+        assertEquals("contacts-permission", notice.layer)
+        assertEquals("heading", title.role)
+        assertEquals(false, actions.perform(caller, denied, title.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, denied, title.id, ScreenInput.Fill("Ada")))
+        assertNull(ungranted.uiState.value.draft)
+        ungranted.setPickerMode(true)
+        assertNull(actions.offer(caller, frame(ContactsPlacement.PermissionHeading)))
+        assertNull(actions.offer(caller, denied))
 
         val grantedEmpty = ContactsStore(FakeContactsProvider())
         grantedEmpty.refreshFromSystemProvider()

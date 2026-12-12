@@ -1178,8 +1178,11 @@ private fun CameraPermissionScreen(
                 tint = CameraMuted,
                 modifier = Modifier.size(38.dp),
             )
+            var titleFits by remember { mutableStateOf(false) }
             Text(
-                text = "Allow camera access",
+                text = CAMERA_PERMISSION_HEADING,
+                onTextLayout = { titleFits = !it.hasVisualOverflow },
+                modifier = if (titleFits) Modifier.cameraControl(CAMERA_PERMISSION_HEADING) else Modifier,
                 color = CameraMuted,
                 fontSize = 16.sp,
                 textAlign = TextAlign.Center,

@@ -642,8 +642,11 @@ private fun ConnectAccountEmptyState(
             modifier = Modifier.size(30.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
+        var titleFits by remember(reauth) { mutableStateOf(false) }
         Text(
-            text = if (reauth) "Reconnect mail" else "Sign in to Alpha",
+            text = if (reauth) "Reconnect mail" else INBOX_SIGNED_OUT_TITLE,
+            onTextLayout = { titleFits = !it.hasVisualOverflow },
+            modifier = if (!reauth && titleFits) Modifier.mailTarget(INBOX_SIGNED_OUT_TITLE) else Modifier,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Normal,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

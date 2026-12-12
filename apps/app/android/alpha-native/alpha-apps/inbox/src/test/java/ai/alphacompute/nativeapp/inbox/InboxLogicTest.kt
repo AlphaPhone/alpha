@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -64,16 +65,22 @@ class InboxLogicTest {
         assertEquals("Hello & welcome\n\nLine 2", stripped)
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     fun unlinkedAccountShowsConnectPromptWithoutFakeMail() = runTest {
+        val connect = CompletableDeferred<Unit>()
+        var expired = false
         val probe = FakeCloudProbe { frame ->
             when (frame.path) {
-                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, 200, "[]")
-                AlphaCloudBrokerContract.PATH_GOOGLE_CONNECT -> CloudResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=abc"}""",
-                )
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, if (expired) 401 else 200, "[]")
+                AlphaCloudBrokerContract.PATH_GOOGLE_CONNECT -> {
+                    connect.await()
+                    CloudResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=abc"}""",
+                    )
+                }
                 else -> CloudResponseFrame(frame.callId, 404, "{}")
             }
         }
@@ -82,9 +89,45 @@ class InboxLogicTest {
         assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
         assertTrue(store.uiState.value.messages.isEmpty())
 
+        val assistant = Any()
+        val actions = ScreenActions<Any, InboxScreenFrame> { frame ->
+            store.inboxScreenSurface(frame, this) { _, _ -> null }
+        }
+        val toolbar = setOf(INBOX_SEARCH_LABEL, INBOX_NEW)
+        fun landing() = InboxScreenFrame(store.uiState.value, toolbar + INBOX_SIGNED_OUT_TITLE)
+        assertNull(actions.offer(assistant, InboxScreenFrame(store.uiState.value, toolbar)))
+        val frame = landing()
+        val offer = requireNotNull(actions.offer(assistant, frame))
+        assertEquals("inbox-signed-out", offer.layer)
+        val target = offer.targets.single()
+        assertEquals("heading", target.role)
+        assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Fill("hidden")))
+        store.setSearchOpen(true)
+        assertNull(actions.offer(assistant, landing()))
+        store.setSearchOpen(false)
+        store.setMenuOpen(true)
+        assertNull(actions.offer(assistant, landing()))
+        store.setMenuOpen(false)
+        store.openCompose()
+        assertNull(actions.offer(assistant, landing()))
+        store.closeCompose()
+
+        val cancelled = async { store.startGoogleConnect() }
+        store.uiState.first { it.pendingConnects > 0 }
+        assertNull(actions.offer(assistant, landing()))
+        cancelled.cancelAndJoin()
+        assertNotNull(actions.offer(assistant, landing()))
+        connect.complete(Unit)
         val authUrl = store.startGoogleConnect()
         assertEquals("https://accounts.google.com/o/oauth2/v2/auth?state=abc", authUrl)
         assertEquals(authUrl, store.uiState.value.pendingAuthUrl)
+        assertNull(actions.offer(assistant, landing()))
+        store.consumePendingAuthUrl()
+        expired = true
+        assertFalse(store.refreshAll())
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+        assertNull(actions.offer(assistant, landing()))
     }
 
     @Test

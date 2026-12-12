@@ -168,12 +168,30 @@ class CameraLogicTest {
     @Test
     fun screenActionsAwaitTheLivePreviewAndLeaveCaptureWithTheOwner() = runTest {
         val store = CameraStore()
-        store.updatePermissions(hasCamera = true, hasAudio = false)
-        store.updateHardwareCapabilities(true, true, true, 1f, 2f, 1f)
         val frames = CameraPreviewFrames()
         val visit = CameraPreviewVisit()
         val caller = Any()
-        val actions = ScreenActions<Any, CameraPreviewFrame> { store.cameraScreenSurface(it, frames) }
+        val actions = ScreenActions<Any, CameraScreenFrame> { store.cameraScreenSurface(it, frames) }
+        val denied = store.uiState.value
+        val heading = setOf(CAMERA_PERMISSION_HEADING)
+        assertNull(frames.permissionNotice(null, denied, heading))
+        assertNull(frames.permissionNotice(visit, denied, emptySet()))
+        for (mode in CameraLaunchMode.entries.filterNot { it == CameraLaunchMode.STANDARD }) {
+            assertNull(frames.permissionNotice(visit, denied.copy(launchMode = mode), heading))
+        }
+        assertNull(frames.permissionNotice(visit, denied.copy(mode = CameraMode.SCAN), heading))
+        val mounted = requireNotNull(frames.permissionNotice(visit, denied, heading))
+        val notice = requireNotNull(actions.offer(caller, mounted))
+        val title = notice.targets.single()
+        assertEquals("camera-permission", notice.layer)
+        assertEquals("heading", title.role)
+        assertEquals(false, actions.perform(caller, mounted, title.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, mounted, title.id, ScreenInput.Fill("Photo")))
+        assertFalse(store.uiState.value.hasCameraPermission)
+        store.updatePermissions(hasCamera = true, hasAudio = false)
+        assertNull(actions.offer(caller, frames.permissionNotice(visit, store.uiState.value, heading)))
+        assertNull(actions.offer(caller, mounted))
+        store.updateHardwareCapabilities(true, true, true, 1f, 2f, 1f)
         fun render(preview: Any?, vararg labels: String, applied: Boolean = true) {
             frames.rendered(visit, store.uiState.value, preview, applied, labels.toSet(), applied)
         }

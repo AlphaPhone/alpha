@@ -88,9 +88,12 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         } : notesEditor ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
+        } : layout === "Grid view" ? {
+          view: "notes", layer: "notes-list-options", revision: actions.length + 1, lease,
+          controls: [{ role: "button", label: layout }],
         } : {
           view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
-          controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
+          controls: [{ role: "field", label: "Search your notes" }, { role: "button", label: "Close search" }],
         } });
       },
       performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
@@ -100,7 +103,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
-        else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
+        else if (asked.role === "button" && asked.label === layout) layout = "List view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return Promise.resolve({ applied: false });
         return Promise.resolve({ applied: true });
@@ -125,7 +128,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     };
     await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
     await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
-    expect(layout).toBe("Single column view");
+    expect(layout).toBe("List view");
     await prompt("second", "Fill Search your notes with Tokyo", { type: "screen_fill", label: "Search your notes", value: "Tokyo" }, "I couldn't fill the Notes field.");
     await onScreen(() => expect(approve).toBeDefined(), 60_000);
     expect(search).toBe("");

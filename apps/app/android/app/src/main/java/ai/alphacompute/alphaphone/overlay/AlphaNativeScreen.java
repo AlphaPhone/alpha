@@ -72,6 +72,7 @@ final class AlphaNativeScreen {
     private static final String HUD_PHONE = "phone-use-hud-phone";
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final String NATIVE_NOTES_OPTIONS = "notes-list-options";
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
@@ -283,8 +284,9 @@ final class AlphaNativeScreen {
             HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
-                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"), CLEAR_SEARCH,
-                    new Control("button", "Single column view"), new Control("button", "Grid view")),
+                "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
+                    "New note", "Search notes", "Close search", "Notes options"),
+                NATIVE_NOTES_OPTIONS, withButtons(Set.of(), "List view", "Grid view"),
                 NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
@@ -350,6 +352,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
             "clock-add-city", Set.of(new Control("field", "Search cities"), CLEAR_SEARCH, new Control("button", "Close add city")))),
         new App(NATIVE_CONTACTS, "Contacts", Map.of(
+            "contacts-permission", Set.of(new Control("heading", "Contacts off")),
             CONTACTS_LIST, CONTACTS_DIRECTORY,
             CONTACTS_FAVORITES, CONTACTS_DIRECTORY,
             "contacts-detail", Set.of(new Control("button", "Back to contacts"), new Control("button", "Edit contact")),
@@ -385,6 +388,7 @@ final class AlphaNativeScreen {
             "maps-directions", withButtons(MAPS_SEARCH, "Close directions"),
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
+            "camera-permission", Set.of(new Control("heading", "Allow camera access")),
             "camera-photo", withButtons(CAMERA_LENS, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
             "camera-video", withButtons(CAMERA_LENS, "Photo", "Light on", "Light off"))),
         new App(NATIVE_FILES, "Files", Map.of(
@@ -413,6 +417,7 @@ final class AlphaNativeScreen {
             "slack-conversation", Set.of(SLACK_MESSAGE, new Control("button", "Back to channels")),
             "slack-thread", Set.of(SLACK_MESSAGE, new Control("button", "Back to channel")))),
         new App(NATIVE_INBOX, "Inbox", Map.of(
+            "inbox-signed-out", Set.of(new Control("heading", "Sign in to Alpha")),
             "inbox-list", withButtons(INBOX_LIST, "Search mail"),
             "inbox-search", withButtons(withField(INBOX_LIST, "Search mail"), "Clear search", "Close search", "Search"),
             "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
@@ -625,6 +630,12 @@ final class AlphaNativeScreen {
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
+                if ("heading".equals(extras.get("role"))) {
+                    if (actions.size() != 1 || extras.size() != 6 || !(extras.get("label") instanceof String heading)
+                        || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
+                    return new Offer(app.view(), place, version, Map.of(), heading);
+                }
+                if (NATIVE_NOTES_OPTIONS.equals(place) && actions.size() != 1) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
@@ -674,8 +685,13 @@ final class AlphaNativeScreen {
                 case NativeSettingsScreen.LOCAL_AI_LAYER -> NativeSettingsScreen.LOCAL_AI_TITLE;
                 case NativeSettingsScreen.LOCAL_AI_METERED_LAYER -> NativeSettingsScreen.LOCAL_AI_METERED_TITLE;
                 case NativeSettingsScreen.LINUX_TERMINAL_LAYER -> NativeSettingsScreen.LINUX_TERMINAL_TITLE;
+                case "notes-list" -> "Notes";
+                case "notes-editor" -> "Note editor";
+                case NATIVE_NOTES_OPTIONS -> "Notes options";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
+                case NATIVE_MESSAGES_LIST -> "Messages";
+                case NATIVE_MESSAGES_THREAD -> "Conversation";
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case SIGNAL_CHATS -> "Signal chats";

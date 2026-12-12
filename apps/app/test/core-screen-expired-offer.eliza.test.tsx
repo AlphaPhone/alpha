@@ -62,7 +62,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
     },
     AlphaOverlayHost: () => ({
       getNativeScreen: () => Promise.resolve({ screen: blocked === undefined ? {
-        view: "notes", layer: "notes-list", revision: 1, lease, actionable: [0], controls: [{ role: "button", label: layout }],
+        view: "notes", layer: "notes-list-options", revision: 1, lease, actionable: [0], controls: [{ role: "button", label: layout }],
       } : blocked === "presentation" ? {
         view: "calendar", layer: "calendar-new-event", revision: 3, lease, actionable: [0], requiresOwnerReview: [0],
         controls: [{ role: "button", label: "Cancel", consequence: "destructive" }],
@@ -72,7 +72,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
       } }),
       performNativeScreenAction: (action: unknown) => {
         actions.push(action);
-        layout = "Single column view";
+        layout = "List view";
         return Promise.resolve({ applied: true });
       },
     }),

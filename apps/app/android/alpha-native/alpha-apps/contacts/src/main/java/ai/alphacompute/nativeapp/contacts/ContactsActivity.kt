@@ -153,6 +153,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         setIntent(intent)
         store.refreshFromSystemProvider()
         handleIntent(intent)
+        currentScreen()
     }
 
     override fun onStart() {
@@ -191,8 +192,11 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     }
 
     override fun currentScreen(): ContactsScreenFrame? {
-        val state = displayedState?.takeIf { topResumed && it === store.uiState.value && it.canOfferControls() }
-        val search = searchPills.capture(state?.takeIf { it.draft == null && it.selectedContactId == null })
+        val plainLaunch = intent?.data == null && (intent?.action == null || intent?.action == Intent.ACTION_MAIN)
+        val state = displayedState?.takeIf {
+            topResumed && it === store.uiState.value && (it.canOfferControls() || (plainLaunch && it.showsPermissionNotice()))
+        }
+        val search = searchPills.capture(state?.takeIf { it.canOfferControls() && it.draft == null && it.selectedContactId == null })
         val frame = state?.let {
             val targets = placements.visibleTargets()
             mounted.value?.takeIf { prior -> prior.state === state && prior.search === search && prior.targets == targets }

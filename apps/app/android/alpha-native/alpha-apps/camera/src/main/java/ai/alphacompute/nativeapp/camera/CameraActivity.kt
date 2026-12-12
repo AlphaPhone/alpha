@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
+class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cameraController: CameraXController
     private val store = CameraStore()
@@ -280,6 +280,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
         visit = CameraPreviewVisit()
         isActivityResumed = true
         syncPermissions(afterRequest = false)
+        publishPreview()
         if (store.uiState.value.hasCameraPermission && !store.uiState.value.launchMode.isSecure) {
             refreshLatestMedia()
         }
@@ -347,15 +348,20 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
         screenRendered(currentScreen())
     }
 
-    override fun currentScreen(): CameraPreviewFrame? {
+    override fun currentScreen(): CameraScreenFrame? {
         val state = store.uiState.value
-        return frames.current(state)?.takeIf {
-            it.visit === visit && it.preview === livePreview(state) && it.mountedControls == mounts.visible(Unit) &&
-                pendingAgentCapture == null && inFlightAgentCapture == null
+        val active = visit.takeIf { pendingAgentCapture == null && inFlightAgentCapture == null }
+        val controls = mounts.visible(Unit)
+        val plain = active?.takeIf {
+            displayedState === state && intent?.data == null && (intent?.action == null || intent?.action == Intent.ACTION_MAIN)
+        }
+        val notice = frames.permissionNotice(plain, state, controls)
+        return notice ?: frames.current(state)?.takeIf {
+            it.visit === active && it.preview === livePreview(state) && it.mountedControls == controls
         }
     }
 
-    override fun describeScreen(state: CameraPreviewFrame) = store.cameraScreenSurface(state, frames)
+    override fun describeScreen(state: CameraScreenFrame) = store.cameraScreenSurface(state, frames)
 
     @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {

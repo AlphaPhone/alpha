@@ -950,15 +950,20 @@ class InboxStore(
     }
 
     suspend fun startGoogleConnect(): String? {
-        return when (val res = cloudClient.initiateGoogleConnect()) {
-            is CloudCallResult.Ok -> {
-                _uiState.update { it.copy(pendingAuthUrl = res.value) }
-                res.value
+        _uiState.update { it.copy(pendingConnects = it.pendingConnects + 1) }
+        try {
+            return when (val res = cloudClient.initiateGoogleConnect()) {
+                is CloudCallResult.Ok -> {
+                    _uiState.update { it.copy(pendingAuthUrl = res.value) }
+                    res.value
+                }
+                else -> {
+                    handleOperationFailure(res)
+                    null
+                }
             }
-            else -> {
-                handleOperationFailure(res)
-                null
-            }
+        } finally {
+            _uiState.update { it.copy(pendingConnects = it.pendingConnects - 1) }
         }
     }
 

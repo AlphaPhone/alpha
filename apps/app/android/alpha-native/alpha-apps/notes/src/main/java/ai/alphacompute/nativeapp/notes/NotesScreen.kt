@@ -262,6 +262,8 @@ internal fun NotesScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
+    onListModeChange: (NotesListMode) -> Unit,
+    onListCoverChanged: (NotesListCover, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: () -> Unit,
@@ -317,6 +319,8 @@ internal fun NotesScreen(
             folderCounts = folderCounts,
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
+            onListModeChange = onListModeChange,
+            onListCoverChanged = onListCoverChanged,
             onToggleLayoutMode = onToggleLayoutMode,
             onOpenNote = onOpenNote,
             onToggleChecklistItem = onToggleChecklistItem,
@@ -333,7 +337,7 @@ internal fun NotesScreen(
             onRenameFolder = onRenameFolder,
             onDeleteFolder = onDeleteFolder,
             onMoveNoteToFolder = onMoveNoteToFolder,
-            onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
+            onListControlPlaced = { control, coordinates -> onControlPlaced(control, null, coordinates) },
             onListPlaced = onListPlaced,
             onSnackbarPlaced = onSnackbarPlaced,
             onSavedCardPlaced = onSavedCardPlaced,
@@ -405,6 +409,8 @@ private fun NotesHomeScreen(
     folderCounts: Map<String, Int>,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
+    onListModeChange: (NotesListMode) -> Unit,
+    onListCoverChanged: (NotesListCover, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
@@ -421,14 +427,12 @@ private fun NotesHomeScreen(
     onRenameFolder: (String, String) -> NoteFolder?,
     onDeleteFolder: (String) -> Boolean,
     onMoveNoteToFolder: (String, String?) -> Boolean,
-    onNewNotePlaced: (LayoutCoordinates) -> Unit,
+    onListControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
     onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    var overflowOpen by remember { mutableStateOf(false) }
-    var searchExpanded by remember { mutableStateOf(false) }
     var isSelecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showTrashSheet by remember { mutableStateOf(false) }
@@ -437,7 +441,12 @@ private fun NotesHomeScreen(
     var deletingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
 
-    val showSearchBar = searchExpanded || uiState.searchQuery.isNotEmpty()
+    val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
+    if (isSelecting || showTrashSheet || showCreateFolderDialog || renamingFolder != null ||
+        deletingFolder != null || moveTargetNote != null
+    ) {
+        NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
+    }
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {
         if (recentlyDeleted != null) {
@@ -461,7 +470,7 @@ private fun NotesHomeScreen(
     val partitions = remember(uiState.notes, uiState.searchQuery, uiState.selectedFolderId) {
         NotesOrganizer.filterAndPartition(uiState.notes, uiState.searchQuery, uiState.selectedFolderId)
     }
-    val hasVisibleNotes = partitions.pinned.isNotEmpty() || partitions.others.isNotEmpty()
+    val hasVisibleNotes = partitions.hasVisibleNotes
 
     LaunchedEffect(hasVisibleNotes) {
         if (!hasVisibleNotes && isSelecting) {
@@ -552,7 +561,7 @@ private fun NotesHomeScreen(
                         }
                     }
 
-                    showSearchBar -> {
+                    uiState.showsSearch -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -564,19 +573,14 @@ private fun NotesHomeScreen(
                                 placeholder = NOTES_SEARCH_LABEL,
                                 onPlaced = onSearchPillPlaced,
                                 leadingContent = {
-                                    IconButton(
-                                        onClick = {
-                                            if (uiState.searchQuery.isNotEmpty()) {
-                                                onSearchChange("")
-                                            }
-                                            searchExpanded = false
-                                        },
-                                    ) {
+                                    IconButton(onClick = { onListModeChange(NotesListMode.LIST) }) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                            contentDescription = "Close search",
+                                            contentDescription = NotesScreenControl.CLOSE_SEARCH.label,
                                             tint = palette.foreground,
-                                            modifier = Modifier.size(21.dp),
+                                            modifier = Modifier.onGloballyPositioned {
+                                                onListControlPlaced(NotesScreenControl.CLOSE_SEARCH, it)
+                                            }.size(21.dp),
                                         )
                                     }
                                 },
@@ -597,9 +601,11 @@ private fun NotesHomeScreen(
                                     placeholder = NOTES_SEARCH_LABEL,
                                     containerColor = palette.pillFill,
                                     contentColor = palette.muted,
-                                    onClick = { searchExpanded = true },
-                                    accessibilityLabel = "Search notes",
-                                    modifier = Modifier.weight(1f),
+                                    onClick = { onListModeChange(NotesListMode.SEARCH) },
+                                    accessibilityLabel = NotesScreenControl.SEARCH.label,
+                                    modifier = Modifier.weight(1f).onGloballyPositioned {
+                                        onListControlPlaced(NotesScreenControl.SEARCH, it)
+                                    },
                                 )
                             } else {
                                 Spacer(modifier = Modifier.weight(1f))
@@ -629,7 +635,7 @@ private fun NotesHomeScreen(
                                     .background(palette.accent)
                                     .clickable(onClick = onCreateNote)
                                     .semantics { contentDescription = NotesScreenControl.NEW_NOTE.label }
-                                    .onGloballyPositioned(onNewNotePlaced),
+                                    .onGloballyPositioned { onListControlPlaced(NotesScreenControl.NEW_NOTE, it) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -645,8 +651,9 @@ private fun NotesHomeScreen(
                                         modifier = Modifier
                                             .size(38.dp)
                                             .clip(CircleShape)
-                                            .clickable { overflowOpen = true }
-                                            .semantics { contentDescription = "Notes options" },
+                                            .clickable { onListModeChange(NotesListMode.OPTIONS) }
+                                            .semantics { contentDescription = NotesScreenControl.LIST_OPTIONS.label }
+                                            .onGloballyPositioned { onListControlPlaced(NotesScreenControl.LIST_OPTIONS, it) },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
@@ -658,20 +665,21 @@ private fun NotesHomeScreen(
                                     }
 
                                     DropdownMenu(
-                                        expanded = overflowOpen,
-                                        onDismissRequest = { overflowOpen = false },
+                                        expanded = uiState.listMode == NotesListMode.OPTIONS,
+                                        onDismissRequest = { onListModeChange(NotesListMode.LIST) },
                                         containerColor = palette.elevated,
                                         shape = RoundedCornerShape(16.dp),
                                         border = BorderStroke(1.dp, palette.border),
                                         shadowElevation = 6.dp,
                                     ) {
+                                        NotesListCoverEffect(NotesListCover.OPTIONS, onListCoverChanged)
                                         if (hasVisibleNotes) {
                                             NotesOverflowMenuItem(
                                                 label = "Select",
                                                 icon = Icons.Outlined.CheckBox,
                                                 palette = palette,
                                                 onClick = {
-                                                    overflowOpen = false
+                                                    onListModeChange(NotesListMode.LIST)
                                                     isSelecting = true
                                                     selectedIds = emptySet()
                                                 },
@@ -683,7 +691,7 @@ private fun NotesHomeScreen(
                                                 icon = Icons.Outlined.CreateNewFolder,
                                                 palette = palette,
                                                 onClick = {
-                                                    overflowOpen = false
+                                                    onListModeChange(NotesListMode.LIST)
                                                     showCreateFolderDialog = true
                                                 },
                                             )
@@ -698,7 +706,7 @@ private fun NotesHomeScreen(
                                             icon = Icons.Outlined.DeleteOutline,
                                             palette = palette,
                                             onClick = {
-                                                overflowOpen = false
+                                                onListModeChange(NotesListMode.LIST)
                                                 showTrashSheet = true
                                             },
                                         )
@@ -714,7 +722,7 @@ private fun NotesHomeScreen(
                                                 icon = Icons.Outlined.Edit,
                                                 palette = palette,
                                                 onClick = {
-                                                    overflowOpen = false
+                                                    onListModeChange(NotesListMode.LIST)
                                                     renamingFolder = activeFolder
                                                 },
                                             )
@@ -724,7 +732,7 @@ private fun NotesHomeScreen(
                                                 palette = palette,
                                                 destructive = true,
                                                 onClick = {
-                                                    overflowOpen = false
+                                                    onListModeChange(NotesListMode.LIST)
                                                     deletingFolder = activeFolder
                                                 },
                                             )
@@ -735,14 +743,13 @@ private fun NotesHomeScreen(
                                                 color = palette.divider,
                                                 modifier = Modifier.padding(vertical = 4.dp),
                                             )
+                                            val layout = NotesScreenControl.Layout(uiState.isGridMode)
                                             NotesOverflowMenuItem(
-                                                label = if (uiState.isGridMode) "List view" else "Grid view",
+                                                label = layout.label,
+                                                modifier = Modifier.onGloballyPositioned { onListControlPlaced(layout, it) },
                                                 icon = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
                                                 palette = palette,
-                                                onClick = {
-                                                    overflowOpen = false
-                                                    onToggleLayoutMode()
-                                                },
+                                                onClick = onToggleLayoutMode,
                                             )
                                         }
                                     }
@@ -879,10 +886,7 @@ private fun NotesHomeScreen(
                             modifier = Modifier
                                 .height(44.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    onSearchChange("")
-                                    searchExpanded = false
-                                },
+                                .clickable { onListModeChange(NotesListMode.LIST) },
                         ) {
                             Box(
                                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -1172,7 +1176,6 @@ private fun NotesHomeScreen(
         }
     }
 
-    val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
     if (moveTargetNote != null) {
         MoveToFolderBottomSheet(
             note = moveTargetNote,
@@ -1346,6 +1349,14 @@ private fun NotesHomeScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun NotesListCoverEffect(cover: NotesListCover, onChanged: (NotesListCover, Boolean) -> Unit) {
+    DisposableEffect(cover) {
+        onChanged(cover, true)
+        onDispose { onChanged(cover, false) }
     }
 }
 

@@ -168,6 +168,7 @@ data class InboxUiState(
     val statusNotice: String? = null,
     val pendingUndo: PendingUndoAction? = null,
     val downloadingAttachmentKey: String? = null,
+    val pendingConnects: Int = 0,
     val pendingAuthUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,

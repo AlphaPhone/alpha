@@ -12,6 +12,7 @@ internal const val CAMERA_STOP_VIDEO_LABEL = "Stop recording"
 internal const val CAMERA_CANCEL_TIMER_LABEL = "Cancel timer"
 internal const val CAMERA_SWITCH_LENS_LABEL = "Switch camera"
 internal const val CAMERA_OPEN_GALLERY_LABEL = "Open gallery"
+internal const val CAMERA_PERMISSION_HEADING = "Allow camera access"
 internal const val CAMERA_GRANT_ACCESS_LABEL = "Grant camera access"
 internal const val CAMERA_DISMISS_CODE_LABEL = "Dismiss detected code"
 
@@ -47,6 +48,10 @@ internal fun CameraUiState.previewSettings(): CameraPreviewSettings? =
 
 internal class CameraPreviewVisit
 
+sealed interface CameraScreenFrame
+
+internal class CameraPermissionFrame(val visit: CameraPreviewVisit, val state: CameraUiState) : CameraScreenFrame
+
 @ConsistentCopyVisibility
 data class CameraPreviewFrame internal constructor(
     internal val visit: CameraPreviewVisit,
@@ -55,9 +60,21 @@ data class CameraPreviewFrame internal constructor(
     internal val flashApplied: Boolean,
     internal val mountedControls: Set<String>,
     internal val zoomApplied: Boolean,
-)
+) : CameraScreenFrame
 
 internal class CameraPreviewFrames {
+    var notice: CameraPermissionFrame? = null
+        private set
+
+    fun permissionNotice(visit: CameraPreviewVisit?, state: CameraUiState, controls: Set<String>): CameraPermissionFrame? {
+        notice = if (visit == null || state.hasCameraPermission || state.launchMode != CameraLaunchMode.STANDARD ||
+            state.mode == CameraMode.SCAN || state.externalOutputUri != null || state.detectedCode != null ||
+            state.isCapturingPhoto || state.isModeLocked || state.scannedPages.isNotEmpty() ||
+            controls.singleOrNull() != CAMERA_PERMISSION_HEADING
+        ) null else notice?.takeIf { it.visit === visit && it.state === state } ?: CameraPermissionFrame(visit, state)
+        return notice
+    }
+
     private data class Observation(
         val visit: CameraPreviewVisit,
         val settings: CameraPreviewSettings,
@@ -120,7 +137,15 @@ internal class CameraPreviewFrames {
 }
 
 // spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"
-internal fun CameraStore.cameraScreenSurface(frame: CameraPreviewFrame, frames: CameraPreviewFrames): ScreenSurface? {
+internal fun CameraStore.cameraScreenSurface(frame: CameraScreenFrame, frames: CameraPreviewFrames): ScreenSurface? =
+    when (frame) {
+        is CameraPermissionFrame -> if (frame === frames.notice && uiState.value === frame.state) {
+            ScreenSurface("camera", "camera-permission", listOf(ScreenControl.Heading(CAMERA_PERMISSION_HEADING)))
+        } else null
+        is CameraPreviewFrame -> previewSurface(frame, frames)
+    }
+
+private fun CameraStore.previewSurface(frame: CameraPreviewFrame, frames: CameraPreviewFrames): ScreenSurface? {
     val state = frame.settings
     suspend fun change(
         mode: CameraMode = state.mode,

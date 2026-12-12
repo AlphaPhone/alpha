@@ -107,6 +107,22 @@ public final class AlphaFloatingOverlayControllerTest {
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
         var list = "notes-list";
+        var options = "notes-list-options";
+        var showOptions = nativeAction("notes", list, "button", "Notes options");
+        var search = nativeAction("notes", list, "button", "Search notes");
+        assertNotNull(AlphaNativeScreen.Offer.parse(notes, List.of(showOptions, search), 1));
+        assertNotNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", list, "button", "Close search"),
+            nativeAction("notes", list, "field", "Search your notes")), 1));
+        for (String label : List.of("Grid view", "List view")) {
+            var change = nativeAction("notes", options, "button", label);
+            var popup = AlphaNativeScreen.Offer.parse(notes, List.of(change), 1);
+            assertEquals("Notes options", popup.text());
+            assertEquals(1, popup.actions().size());
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(change, search), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", list, "button", label)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", options, "button", "Grid view"),
+            nativeAction("notes", options, "button", "List view")), 1));
         var openFirst = nativeAction("notes", list, "button", "Open note in position 1");
         var openSecond = nativeAction("notes", list, "button", "Open note in position 2");
         openSecond.getExtras().putString("text", "Private note title");
@@ -562,6 +578,32 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
             assertNull(AlphaNativeScreen.Offer.parse(slack, List.of(draft, person), 2));
             assertNull(AlphaNativeScreen.Offer.parse(slack, List.of(draft, nativeAction("slack", layer, "button", "Send")), 2));
+        }
+    }
+
+    @Test public void publicAccessNoticesDescribeOnlyTheMountedHeadingAndExposeNoAction() throws Exception {
+        record Notice(String view, String activity, String layer, String title) {}
+        for (var notice : List.of(
+            new Notice("inbox", "InboxActivity", "inbox-signed-out", "Sign in to Alpha"),
+            new Notice("contacts", "ContactsActivity", "contacts-permission", "Contacts off"),
+            new Notice("camera", "CameraActivity", "camera-permission", "Allow camera access"))) {
+            var view = notice.view();
+            var component = new ComponentName("ai.alphacompute.native." + view,
+                "ai.alphacompute.nativeapp." + view + "." + notice.activity());
+            var heading = nativeAction(view, notice.layer(), "heading", notice.title());
+            var offer = AlphaNativeScreen.Offer.parse(component, List.of(heading), 1);
+            assertEquals(notice.title(), offer.summary());
+            assertTrue(offer.actions().isEmpty());
+            JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
+            assertEquals(0, metadata.getJSONObject("screen").getJSONArray("controls").length());
+            assertEquals(notice.title(), metadata.getJSONObject("screen").getString("text"));
+            var button = nativeAction(view, notice.layer(), "button", notice.title());
+            assertNull(AlphaNativeScreen.Offer.parse(component, List.of(button), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(component, List.of(heading, nativeAction(view, notice.layer(), "button", "Allow")), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(component, List.of(nativeAction(view, notice.layer(), "heading", "Private")), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(component, List.of(nativeAction(view, "other", "heading", notice.title())), 1));
+            heading.getExtras().putString("value", "Private");
+            assertNull(AlphaNativeScreen.Offer.parse(component, List.of(heading), 1));
         }
     }
 

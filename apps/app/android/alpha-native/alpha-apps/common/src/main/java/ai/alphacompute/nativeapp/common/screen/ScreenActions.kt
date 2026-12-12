@@ -11,6 +11,7 @@ import java.util.UUID
 
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 sealed class ScreenControl(val label: String, val role: String) {
+    class Heading(label: String) : ScreenControl(label, "heading")
     class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
     class Field(label: String, val multiline: Boolean = false, val fill: suspend (String) -> Boolean?) : ScreenControl(label, "field")
 }
@@ -50,6 +51,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         invalidate()
         if (state == null) return null
         val surface = describe(state) ?: return null
+        if (surface.controls.size != 1 && surface.controls.any { it is ScreenControl.Heading }) return null
         val controls = surface.controls.associateBy { UUID.randomUUID().toString() }
         val offer = Offer(surface.view, surface.layer, ++revision, controls.map { (id, control) ->
             Target(id, control.label, control.role)
@@ -72,7 +74,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
                 val fill: suspend () -> Boolean? = { control.fill(value) }
                 fill
             }
-            null -> null
+            is ScreenControl.Heading, null -> null
         } ?: return false
         invalidate()
         return run()

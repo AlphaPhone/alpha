@@ -616,6 +616,7 @@ private fun ContactsDirectoryScreen(
             when {
                 uiState.dataSource == ContactsDataSource.PERMISSION_REQUIRED && uiState.contacts.isEmpty() -> {
                     ContactsPermissionEmptyState(
+                        placements = placements,
                         onGrantClick = onRequestPermissions,
                     )
                 }
@@ -888,6 +889,7 @@ private fun AlphabetIndexRail(
 
 @Composable
 private fun ContactsPermissionEmptyState(
+    placements: ContactsPlacements,
     onGrantClick: () -> Unit,
 ) {
     Column(
@@ -905,8 +907,11 @@ private fun ContactsPermissionEmptyState(
             modifier = Modifier.size(32.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
+        var titleFits by remember { mutableStateOf(false) }
         Text(
-            text = "Contacts off",
+            text = CONTACTS_PERMISSION_HEADING,
+            onTextLayout = { titleFits = !it.hasVisualOverflow },
+            modifier = if (titleFits) Modifier.trackContactPlacement(placements, ContactsPlacement.PermissionHeading) else Modifier,
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )

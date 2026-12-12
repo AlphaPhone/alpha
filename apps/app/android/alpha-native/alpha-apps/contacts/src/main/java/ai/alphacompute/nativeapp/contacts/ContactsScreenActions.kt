@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 
+internal const val CONTACTS_PERMISSION_HEADING = "Contacts off"
 internal const val CONTACTS_SEARCH_LABEL = "Search contacts"
 internal const val NEW_CONTACT_LABEL = "New contact"
 internal const val CLOSE_CONTACT_LABEL = "Back to contacts"
@@ -20,6 +21,10 @@ internal sealed interface ContactsPlacement {
 
     sealed interface Target : ContactsPlacement {
         val region: ContactsRegion
+    }
+
+    data object PermissionHeading : Target {
+        override val region = ContactsRegion.DIRECTORY
     }
 
     enum class Button(override val region: ContactsRegion) : Target {
@@ -75,11 +80,20 @@ class ContactsScreenFrame internal constructor(
 internal fun ContactsUiState.canOfferControls(): Boolean =
     permissions.readContacts && !isPickerMode && pendingDeleteContactId == null && pendingDisambiguation == null
 
+internal fun ContactsUiState.showsPermissionNotice(): Boolean =
+    !permissions.readContacts && dataSource == ContactsDataSource.PERMISSION_REQUIRED && contacts.isEmpty() &&
+        !isPickerMode && draft == null && selectedContactId == null && pendingDeleteContactId == null &&
+        pendingDisambiguation == null && statusBanner == null
+
 internal fun ContactsStore.contactsScreenSurface(
     frame: ContactsScreenFrame,
     confirm: suspend (ContactsUiState, (ContactsScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
+    if (state.showsPermissionNotice()) {
+        if (state !== uiState.value || ContactsPlacement.PermissionHeading !in frame.targets) return null
+        return ScreenSurface("contacts", "contacts-permission", listOf(ScreenControl.Heading(CONTACTS_PERMISSION_HEADING)))
+    }
     if (!state.canOfferControls()) return null
 
     suspend fun confirmChange(matches: (ContactsScreenFrame) -> Boolean): Boolean? = confirm(uiState.value, matches)
