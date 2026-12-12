@@ -524,6 +524,10 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
     clip.dispatchEvent(new Event("ended"));
   });
   await until(alpha, runtime, Viewer, (state) => !state.playing && state.position === 50);
+  await press("Replay video");
+  await until(alpha, runtime, Viewer, (state) => state.playing && state.position === 0);
+  await drawn(() => runtime.runPromise(Viewer.use((viewer) => viewer.send({ type: "seek", position: 50 }, From.owner))));
+  await until(alpha, runtime, Viewer, (state) => !state.playing && state.position === 50);
 });
 
 it('Check a saved copy the earlier Alpha left pending instead of forgetting it (spec/app/photos/index.md, "A saved copy the earlier Alpha left pending is checked once instead of forgotten")', async () => {
@@ -732,8 +736,17 @@ it('Cancels a new album dialog on Back and adds a selected photo to an existing 
   await until(alpha, runtime, Library, (state) => state.tab === "Library" && state.library.status === "Loaded" && state.rows.length > 0);
   await photoAction("Select", "Photos tools");
   await press("Park.jpg");
+  world.photos.albumList = () => Promise.reject(new Error("Album list unavailable"));
   await press("Add to album");
-  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum" && state.cameraAlbumStatus === "Failed");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Couldn’t load albums");
+  expect(button("Trips")).toBeUndefined();
+  expect(button("New album")).toBeUndefined();
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.selected.length === 1);
+  delete world.photos.albumList;
+  await press("Add to album");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum" && state.cameraAlbumStatus === "Loaded");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Trips");
 
   await press("Trips");

@@ -685,7 +685,9 @@ function PhotosDialogs({ state, bin, agent, content, album, dialog, albumOutcome
                 {owner({ type: "newAlbum" }) && <Button variant="secondary" data-screen-withheld={standalone ? "" : undefined}
                   onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}</>}>
               {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
-              {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
+              {state.cameraAlbumStatus === "Loading" ? <p role="status">Loading albums…</p>
+                : state.cameraAlbumStatus === "Failed" ? <Alert variant="destructive">Couldn’t load albums. Close and try again.</Alert>
+                : customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
             </SheetContent>}
       </Sheet>
       <ConfirmDialog screen="asks" open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
