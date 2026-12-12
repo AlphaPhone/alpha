@@ -75,6 +75,8 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NOTES_OPTIONS = "notes-list-options";
     private static final String NATIVE_NOTES_SELECTION = "notes-selection";
     private static final String NATIVE_NOTES_FOLDER = "notes-folder-draft";
+    private static final String FILES_FOLDER_DRAFT = "files-folder-draft";
+    private static final Set<Control> FOLDER_DRAFT = Set.of(new Control("field", "Folder name"), new Control("button", "Cancel"));
     private static final String NATIVE_NOTES_TRASH = "notes-trash";
     private static final int NOTES_FOLDER_INPUT_LIMIT = 48;
     private static final Control NOTES_GRID = new Control("button", "Grid view");
@@ -106,6 +108,9 @@ final class AlphaNativeScreen {
         new Control("button", "Menu"), new Control("button", "Tabs"));
     private static final Set<Control> BROWSER_LIBRARY = Set.of(new Control("button", "Back to page"),
         new Control("button", "Bookmarks"), new Control("button", "History"));
+    private static final String BROWSER_FIND = "browser-find";
+    private static final Set<Control> FIND_CONTROLS = Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"));
+    private static final Set<Control> FIND_WITH_STEPS = withButtons(FIND_CONTROLS, "Previous match", "Next match");
     private static final ComponentName NATIVE_CALENDAR = new ComponentName("ai.alphacompute.native.calendar",
         "ai.alphacompute.nativeapp.calendar.CalendarActivity");
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
@@ -171,6 +176,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
+    private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open folder in position (?:[1-9]|[1-5][0-9]|60)");
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
     private static final String WALLET_SECTIONS = "wallet-sections";
@@ -300,7 +306,7 @@ final class AlphaNativeScreen {
                 NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
                 NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
                 NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted")),
-                NATIVE_NOTES_FOLDER, Set.of(new Control("field", "Folder name"), new Control("button", "Cancel")),
+                NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
                 NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
@@ -342,7 +348,7 @@ final class AlphaNativeScreen {
             "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
             "browser-bookmarks", BROWSER_LIBRARY,
             "browser-history", BROWSER_LIBRARY,
-            "browser-find", Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page")))),
+            BROWSER_FIND, FIND_WITH_STEPS)),
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
             "calendar-day", CALENDAR_OVERVIEW,
             "calendar-agenda", CALENDAR_OVERVIEW,
@@ -410,6 +416,7 @@ final class AlphaNativeScreen {
             "files-home", withButtons(FILES_CATEGORIES, "Search files"),
             "files-library", FILES_LIBRARY,
             "files-filter", filterControls(),
+            FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
                 "Scan document", "New folder"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
@@ -517,6 +524,10 @@ final class AlphaNativeScreen {
 
     private static boolean opensNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_FILES.equals(app.activity())) {
+            return ("files-library".equals(layer) || "files-filter".equals(layer))
+                && FILES_FOLDER_POSITION.matcher(control.label()).matches();
+        }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return switch (layer) {
                 case "photos-albums" -> PHOTOS_ALBUM_POSITION.matcher(control.label()).matches();
@@ -538,7 +549,7 @@ final class AlphaNativeScreen {
                 || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
         }
         if (NATIVE_FILES.equals(app.activity())) {
-            return Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
+            return FILES_FOLDER_DRAFT.equals(layer) || Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
@@ -616,8 +627,12 @@ final class AlphaNativeScreen {
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
-            if (NATIVE_NOTES_FOLDER.equals(layer) && value != null
-                && (value.length() > NOTES_FOLDER_INPUT_LIMIT || value.codePoints().anyMatch(Character::isISOControl))) return null;
+            if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_FOLDER_DRAFT.equals(layer))) {
+                if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
+                    || value.codePoints().anyMatch(Character::isISOControl)) return null;
+                if (FILES_FOLDER_DRAFT.equals(layer) && ((!value.isEmpty() && value.isBlank()) || value.contains("/") || value.contains("\\")
+                    || ".".equals(value.strip()) || "..".equals(value.strip()))) return null;
+            }
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             return matching.size() == 1 ? matching.getFirst() : null;
         }
@@ -659,7 +674,8 @@ final class AlphaNativeScreen {
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
                     return new Offer(app.view(), place, version, Map.of(), heading);
                 }
-                if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place))
+                if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
+                    || FILES_FOLDER_DRAFT.equals(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
                 if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && extras.get("label") instanceof String label
@@ -696,6 +712,7 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
+            if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity())) {
@@ -732,7 +749,7 @@ final class AlphaNativeScreen {
                 case "notes-editor" -> "Note editor";
                 case NATIVE_NOTES_OPTIONS -> "Notes options";
                 case NATIVE_NOTES_SELECTION -> "Select notes";
-                case NATIVE_NOTES_FOLDER -> "New folder";
+                case NATIVE_NOTES_FOLDER, FILES_FOLDER_DRAFT -> "New folder";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
                 case NATIVE_MESSAGES_LIST -> "Messages";
@@ -767,7 +784,7 @@ final class AlphaNativeScreen {
                 case "browser-tabs" -> "Browser tabs";
                 case "browser-bookmarks" -> "Bookmarks";
                 case "browser-history" -> "History";
-                case "browser-find" -> "Find in page";
+                case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
@@ -988,10 +1005,11 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
-            if ("notes".equals(app) && NATIVE_NOTES_FOLDER.equals(layer)) {
-                if (value == null) return "Notes\n\nCancel closes New folder and discards the unsaved name.";
+            if (("notes".equals(app) && NATIVE_NOTES_FOLDER.equals(layer)) || ("files".equals(app) && FILES_FOLDER_DRAFT.equals(layer))) {
+                String owner = NATIVE_NOTES_FOLDER.equals(layer) ? "Notes" : "Files";
+                if (value == null) return owner + "\n\nCancel closes New folder and discards the unsaved name.";
                 String change = value.isEmpty() ? "Clear the folder name." : "Set the folder name to “" + value + "”.";
-                return change + "\n\nNotes\n\nThis edits the draft only. It won’t create a folder.";
+                return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
                 if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {

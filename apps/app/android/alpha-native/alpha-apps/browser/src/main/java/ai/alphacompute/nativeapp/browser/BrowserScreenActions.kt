@@ -22,6 +22,8 @@ internal const val BROWSER_HISTORY = "History"
 internal const val BROWSER_BACK_TO_PAGE = "Back to page"
 internal const val BROWSER_NEW_TAB = "New tab"
 internal const val BROWSER_FIND = "Find in page"
+internal const val BROWSER_PREVIOUS_MATCH = "Previous match"
+internal const val BROWSER_NEXT_MATCH = "Next match"
 internal const val BROWSER_CLOSE_FIND = "Close find in page"
 
 internal enum class BrowserScreenLayer(val key: String) {
@@ -52,6 +54,7 @@ internal class BrowserScreenFrames {
     private val home = SearchPillFrames<BrowserUiState> { it.activeTab?.homeQuery.orEmpty() }
     private var homeTabId: String? = null
     private var foreground = false
+    private var findSession = Any()
 
     fun foregroundChanged(visible: Boolean) {
         foreground = visible
@@ -92,10 +95,26 @@ internal class BrowserScreenFrames {
         return if (observed != null && observed.visit == destination && matches(observed)) true else null
     }
 
+    suspend fun confirmFindStep(origin: BrowserScreenFrame, seq: Long, ordinal: Int): Boolean? {
+        val session = findSession
+        val expected = origin.state.findState.copy(activeMatchOrdinal = ordinal, settledCommand = seq)
+        val result = mounted.first { frame ->
+            frame !== origin && (frame == null || session !== findSession || frame.visit != origin.visit ||
+                frame.state.activeTab?.lastCommand?.seq != seq || frame.state.findState != origin.state.findState)
+        }
+        return if (result != null && result.layer == BrowserScreenLayer.FIND && session === findSession &&
+            result.visit == origin.visit &&
+            result.state.canStepFind && result.state.findState == expected
+        ) true else null
+    }
+
     private fun updateFrame() {
         val rendered = renderedState
         home.foregroundChanged(foreground && covers.isEmpty())
-        val next = if (rendered != null && covers.isEmpty()) screenFrame(rendered) else null
+        val next = if (foreground && rendered != null && covers.isEmpty()) screenFrame(rendered) else null
+        if (mounted.value?.layer == BrowserScreenLayer.FIND &&
+            (next == null || next.layer != BrowserScreenLayer.FIND || next.state.statusBanner != null)
+        ) findSession = Any()
         if (next == null) home.capture(null)
         mounted.value = next
     }
@@ -147,6 +166,21 @@ internal fun BrowserStore.browserScreenSurface(
         frames.confirm(frame.visit, BrowserVisit(newTabId, null)) { it.layer == BrowserScreenLayer.ADDRESS }
     }
 
+    fun findStep(label: String, forward: Boolean) = ScreenControl.Button(label) {
+        val find = frame.state.findState
+        val ordinal = when {
+            forward && find.activeMatchOrdinal == find.numberOfMatches -> 1
+            forward -> find.activeMatchOrdinal + 1
+            find.activeMatchOrdinal == 1 -> find.numberOfMatches
+            else -> find.activeMatchOrdinal - 1
+        }
+        findNext(forward)
+        val command = uiState.value.activeTab?.lastCommand
+        if (command != null && command.action == BrowserNavAction.FindNext(forward) && command.seq != find.settledCommand) {
+            frames.confirmFindStep(frame, command.seq, ordinal)
+        } else null
+    }
+
     val page = if (frame.visit.committed == null) BrowserScreenLayer.HOME else BrowserScreenLayer.PAGE
     val uncovered = when {
         frame.state.isEditingOmnibox -> BrowserScreenLayer.ADDRESS
@@ -196,13 +230,17 @@ internal fun BrowserStore.browserScreenSurface(
             sheetButton(BROWSER_BOOKMARKS, BrowserScreenLayer.BOOKMARKS, BrowserSheet.BOOKMARKS),
             sheetButton(BROWSER_HISTORY, BrowserScreenLayer.HISTORY, BrowserSheet.HISTORY),
         )
-        BrowserScreenLayer.FIND -> listOf(
-            ScreenControl.Field(BROWSER_FIND) { value ->
+        BrowserScreenLayer.FIND -> buildList {
+            add(ScreenControl.Field(BROWSER_FIND) { value ->
                 updateFindQuery(value)
                 confirm { it.layer == BrowserScreenLayer.FIND && it.state.findState.query == value }
-            },
-            layerButton(BROWSER_CLOSE_FIND, page, ::closeFindInPage),
-        )
+            })
+            if (frame.state.canStepFind && frame.visit.committed != null && frame.state.statusBanner == null) {
+                add(findStep(BROWSER_PREVIOUS_MATCH, false))
+                add(findStep(BROWSER_NEXT_MATCH, true))
+            }
+            add(layerButton(BROWSER_CLOSE_FIND, page, ::closeFindInPage))
+        }
     }
     return ScreenSurface(view = "browser", layer = frame.layer.key, controls = controls)
 }
