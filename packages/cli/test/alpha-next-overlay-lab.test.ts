@@ -880,6 +880,21 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
     .selected("Repeat on Monday")).toBeUndefined();
   expect(liveStep("clock-weekday").after(repeat([]))).toBe(true);
+  const weekly = (mondayOn: boolean) => "New alarm\nVisible controls include "
+    + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => "Repeat on " + day + (day === "Monday" && mondayOn ? " (on)" : " (off)")).join(", ") + ".";
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(true))).toBe(true);
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(false))).toBe(false);
+  expect(liveStep("clock-weekday").reply.test(weekly(false))).toBe(true);
+  const dial = (extra: string[]) => liveUi("ai.alphacompute.native.phone",
+    ["Place call", "*", "#", "2", ...extra].map((label) => liveNode(label)).join(""));
+  expect(liveStep("phone-keypad", 2).after(dial(["Backspace"]))).toBe(false);
+  expect(liveStep("phone-keypad", 2).after(dial(["2", "Backspace"]))).toBe(true);
+  expect(liveStep("phone-keypad", 3).after(dial([]))).toBe(true);
+  const pass = (title: string) => liveUi("ai.alphacompute.native.wallet", liveNode("Add to Passes") + liveNode("Close add pass")
+    + liveNode("Pass title") + liveField("", title));
+  expect(liveStep("wallet-sections", 3).after(pass("Existing title"))).toBe(false);
+  expect(liveStep("wallet-sections", 3).after(pass(""))).toBe(true);
   const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
