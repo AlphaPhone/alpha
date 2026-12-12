@@ -1616,6 +1616,7 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
     fun billingReturnConfirmsCheckoutSessionExactlyOnceAndFallsBackOnResume() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1679,6 +1680,11 @@ class AccountBillingControllerTest {
 
         controller.startPlanCheckout("plus_monthly")
         advanceUntilIdle()
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_other_visit"}""")
+        bridge.emitPlatformEvent("billingReturned", """{"session":null}""")
+        advanceUntilIdle()
+        assertTrue(confirmBodies.isEmpty())
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
         advanceUntilIdle()
         controller.onActivityResumed()
@@ -1696,7 +1702,29 @@ class AccountBillingControllerTest {
         assertEquals(2, confirmBodies.size)
         assertTrue(confirmBodies[1].contains("cs_test_resume_456"))
         assertEquals("pro_monthly", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_resume_456"}""")
+        advanceUntilIdle()
+        assertEquals(2, confirmBodies.size)
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertNull(controller.state.value.statusMessage)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
         controller.close()
+        val restarted = AccountBillingController(bridge, dispatcher, retryDelayMs = 0L)
+        restarted.start()
+        advanceUntilIdle()
+        assertEquals("pro_monthly", restarted.state.value.plan?.planKey)
+        activePlan = "plus_monthly"
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_resume_456"}""")
+        advanceUntilIdle()
+        assertEquals(2, confirmBodies.size)
+        assertEquals("plus_monthly", restarted.state.value.plan?.planKey)
+        restarted.close()
     }
 
     @Test

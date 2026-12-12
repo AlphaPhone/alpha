@@ -350,7 +350,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
-    fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
+    fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.startPlanCheckout(planKey, reviewed)
 
     fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
 

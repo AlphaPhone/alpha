@@ -221,7 +221,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                             OobeAiOption.LOCAL_AI -> viewModel.refreshLocalAiStatus()
                         }
                     },
-                    onChoosePlan = viewModel::chooseBillingPlan,
+                    onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onApplyReferralCode = viewModel::applyReferralCode,
