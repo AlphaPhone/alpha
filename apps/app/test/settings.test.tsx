@@ -22,6 +22,7 @@ import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
 import * as Plan from "../gen/app__account__plan.effect.vibe";
 import { openPlanFromReply } from "../src/account/allowance.vibe";
 import { showSection } from "../src/account/agent.vibe";
+import { accountShelfSnapshot, googleAccessKey } from "../src/account/bridge.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -558,12 +559,17 @@ describe("Settings", () => {
     });
   });
 
-  it('Put a sheet away with a finger (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+  async function reviewOtherApps() {
     const { world } = await settingsOpen();
     await press("General");
     await tap("Notifications");
     await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
     await tap("Other apps");
+    return world;
+  }
+
+  it('Put a sheet away with a finger (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+    const world = await reviewOtherApps();
     const panel = await vi.waitFor(() => {
       const sheet = document.querySelector<HTMLElement>('[role="alertdialog"]');
       if (!sheet?.textContent?.includes("Read notifications from other apps?")) throw new Error("missing review sheet");
@@ -619,11 +625,7 @@ describe("Settings", () => {
 
   // spec/kit/review.md, "Story: Confirm what was shown"
   it('Review notification collection and choose apps (spec/app/notices/collection.md, "Story: Manage collection in Settings")', async () => {
-    const { world } = await settingsOpen();
-    await press("General");
-    await tap("Notifications");
-    await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
-    await tap("Other apps");
+    const world = await reviewOtherApps();
     expect(world.settings.mirror.enabled).toBe(false);
     world.settings.mirror = { ...world.settings.mirror, revision: "changed-while-reviewing" };
     await press("Turn on");
@@ -1410,6 +1412,29 @@ describe("Settings", () => {
     await seen(true);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.accountReviewed);
     await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
+
+    const owner = accountShelfSnapshot().identity;
+    if (!owner) throw new Error("missing signed-in owner");
+    const told = world.settings.told;
+    const beforeReview = world.settings.consents.length;
+    world.settings.consentGate = new Promise((resolve) => { release = resolve; });
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(world.settings.told).toBe(told + 1));
+    world.settings.consentGate = Promise.resolve();
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "DriveChanges", on: false }, From.owner)));
+    await later(alpha, 0);
+    release();
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !a.saving && !Access.shown(a).drive);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "DriveChanges"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: false }));
+    expect(world.settings.consents.slice(beforeReview)).toEqual([{ gmailChanges: false, calendarEdits: true, driveChanges: false }]);
+
+    localStorage.setItem(googleAccessKey(owner), "{");
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "CalendarEdits") && !Prefs.allows(s, "DriveChanges"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
   });
 
   it('Unwinds Settings sub-views cleanly via Back and Escape without exposing root Back underneath, and displays build number in About when reported (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {

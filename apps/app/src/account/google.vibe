@@ -9,6 +9,7 @@ import { Cloud, Device, Refused, ask, choicesDocument, googleConnectReturn, mail
 import { From, type Job, type SentBy, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type ConnectedGoogleAccount, authorityOf, googleAccessKey, googleAccessOf, readSignInStatus } from "./bridge.vibe"
 import { canWriteSharedAccountPreferences } from "../surface.ts"
+import { inPreferencesTurn } from "../settings/preferences.vibe"
 import { accountIdNumber } from "./clock.vibe"
 
 const GoogleAccountEntry = Schema.Struct({
@@ -126,7 +127,6 @@ export effect function refreshGoogleAccounts(signIn: number): void!!(Google.Mach
 }
 
 effect function readGoogleAccounts(check: number): Google.Event!!GooglePorts {
-  const cloud = try Cloud
   const shelf = try AccountShelf
   const machine = try Google.Machine
   const consent = try GoogleConsent
@@ -134,14 +134,9 @@ effect function readGoogleAccounts(check: number): Google.Event!!GooglePorts {
   const refused: Google.Event = { type: "listed", ticket: check, ok: false, links: [] }
   if (owner === undefined || !Google.canListed(try machine.get(), check)) return refused
   let heldForLease = false
-  const listed = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch (cause) => {
+  const entries = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch (cause) => {
     if (cause instanceof Refused && cause.reason === leaseRefusalReason) heldForLease = true
     return undefined
-  }
-  let entries = listed
-  if (entries === undefined && !heldForLease) {
-    const single = timeout(tryPromise(() => cloud.client.googleStatus()), "10 seconds") catch () => undefined
-    if (single !== undefined) entries = [single]
   }
   const current = shelf.snapshot().identity
   if (current === undefined || authorityOf(current) !== authorityOf(owner) || !Google.canListed(try machine.get(), check)) return refused
@@ -314,7 +309,7 @@ effect function syncPreferencesGoogleConsent(mail: boolean, calendar: boolean, d
 }
 
 /** Keeps native Google write consent and Settings privacy aligned across sign-out and account switches. */
-export effect function syncAgentConsentForSignIn(signIn: number, account: number): void!!AccessPorts {
+export const syncAgentConsentForSignIn = (signIn: number, account: number): void!!AccessPorts => inPreferencesTurn(effect {
   if (!canWriteSharedAccountPreferences()) return
   const device = try Device
   const machine = try Session.Machine
@@ -333,7 +328,7 @@ export effect function syncAgentConsentForSignIn(signIn: number, account: number
   const applied = try device.agentConsent({ gmailChanges: stored.mail, calendarEdits: stored.calendar, driveChanges: stored.drive, expectedCredentialId })
   if ((try googleWriteOwner(try machine.get()))?.credentialId !== expectedCredentialId) return
   try syncPreferencesGoogleConsent(applied && stored.mail, applied && stored.calendar, applied && stored.drive, true)
-}
+})
 
 effect function readAgentAccess(check: number): Access.Event!!AccessPorts {
   const machine = try Session.Machine
@@ -347,29 +342,34 @@ effect function readAgentAccess(check: number): Access.Event!!AccessPorts {
 }
 
 effect function saveAgentAccess(ticket: number, mail: boolean, calendar: boolean, drive: boolean): Access.Event!!AccessPorts {
-  if (!canWriteSharedAccountPreferences()) return { type: "accessSaved", ticket, ok: false }
+  const rejected = { type: "accessSaved", ticket, ok: false } satisfies Access.Event
+  if (!canWriteSharedAccountPreferences()) return rejected
   const device = try Device
   const store = try KeyValueStore.KeyValueStore
   const machine = try Session.Machine
-  const session = try machine.get()
-  const owner = try googleWriteOwner(session)
-  if (owner === undefined) return { type: "accessSaved", ticket, ok: false }
+  const owner = try googleWriteOwner(try machine.get())
+  if (owner === undefined) return rejected
   const expectedCredentialId = owner.credentialId
-  const enforced = try device.agentConsent({ gmailChanges: mail, calendarEdits: calendar, driveChanges: drive, expectedCredentialId })
-  if (!enforced || (try googleWriteOwner(try machine.get()))?.credentialId !== expectedCredentialId) {
-    return { type: "accessSaved", ticket, ok: false }
+  const sameOwner = effect {
+    const current = try googleWriteOwner(try machine.get())
+    return current !== undefined && authorityOf(current) === authorityOf(owner)
   }
-  const written = effect {
-    try store.set(googleAccessKey(owner), JSON.stringify({ mail, calendar, drive }))
-    return true
-  } catch () => false
-  if ((try googleWriteOwner(try machine.get()))?.credentialId !== expectedCredentialId) return { type: "accessSaved", ticket, ok: false }
-  if (!written) {
-    try ignore(device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId }))
-    return { type: "accessSaved", ticket, ok: false }
-  }
-  try syncPreferencesGoogleConsent(mail, calendar, drive, true)
-  return { type: "accessSaved", ticket, ok: true }
+  return try inPreferencesTurn(effect {
+    if (!(try sameOwner)) return rejected
+    const enforced = try device.agentConsent({ gmailChanges: mail, calendarEdits: calendar, driveChanges: drive, expectedCredentialId })
+    if (!enforced || !(try sameOwner)) return rejected
+    const written = effect {
+      try store.set(googleAccessKey(owner), JSON.stringify({ mail, calendar, drive }))
+      return true
+    } catch () => false
+    if (!(try sameOwner)) return rejected
+    if (!written) {
+      try ignore(device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId }))
+      return rejected
+    }
+    try syncPreferencesGoogleConsent(mail, calendar, drive, true)
+    return { type: "accessSaved", ticket, ok: true } satisfies Access.Event
+  })
 }
 
 function carryAccess(fx: Access.Effect): Job<Access.Event, AccessPorts, SentBy<Access.Sender>> {
