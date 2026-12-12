@@ -145,6 +145,34 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/shell/index.md, "Story: Move between Home and the apps"
+    @Test public void onlyTheProtectedOwnerPresentBroadcastAcceptsSystemUiFromAnotherUid() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var context = new android.content.ContextWrapper(app) {
+            final Map<String, Integer> flagsByAction = new java.util.HashMap<>();
+            @Override public Context getApplicationContext() { return this; }
+            @Override public Intent registerReceiver(android.content.BroadcastReceiver receiver,
+                    android.content.IntentFilter filter, int flags) {
+                if (filter.hasAction(Intent.ACTION_USER_PRESENT) || filter.hasAction(Intent.ACTION_SCREEN_ON)) {
+                    for (int i = 0; i < filter.countActions(); i++) flagsByAction.put(filter.getAction(i), flags);
+                }
+                return super.registerReceiver(receiver, filter, flags);
+            }
+        };
+        var overlay = new AlphaFloatingOverlayController(context, () -> null);
+        try {
+            assertEquals(Map.of(
+                Intent.ACTION_SCREEN_ON, Context.RECEIVER_NOT_EXPORTED,
+                Intent.ACTION_SCREEN_OFF, Context.RECEIVER_NOT_EXPORTED,
+                Intent.ACTION_USER_UNLOCKED, Context.RECEIVER_NOT_EXPORTED,
+                Intent.ACTION_USER_PRESENT, Context.RECEIVER_EXPORTED
+            ), context.flagsByAction);
+        } finally {
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

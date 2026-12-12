@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaApplication;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -10418,10 +10419,9 @@ public final class AlphaFloatingOverlayController implements
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
-        filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_USER_UNLOCKED);
         try {
-            appContext.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            AlphaApplication.registerWithUserPresent(appContext, screenReceiver, filter);
             screenReceiverRegistered = true;
         } catch (RuntimeException ignored) {
         }
