@@ -87,7 +87,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
+  it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 27 provider names, and macOS core parity", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(16);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);

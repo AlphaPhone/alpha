@@ -1211,8 +1211,8 @@ voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
 operation; a code the owner types for an account is marked secret.
 
-When the owner types “Press Send” or “Tap Send email” in Ask Alpha over
-the open Inbox draft, the phone can open [Inbox's send review](../inbox/sending.md)
+In the launcher, when the owner types “Press Send” or “Tap Send email”
+in Ask Alpha over the open Inbox draft, the phone can open [Inbox's send review](../inbox/sending.md)
 locally. The whole request must name just that button, without a quote,
 attachment or other pending review. The same composer, account, saved
 draft revision and permission to send must still be current. The draft
@@ -1263,7 +1263,7 @@ draws, its controls disabled, since nothing a press does lowers Talk. A
 sensitive screen sends no description. Passwords and Approvals withhold the
 view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
-names nothing on it. Asked what the agenda card on Home says, the phone
+names nothing on it. Asked what the agenda card on Home says, the launcher
 reads only the current card's shared label. It opens nothing and reports
 when the card is missing. On the unobstructed Wallet page, the description is
 **Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and
