@@ -1,21 +1,44 @@
 // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { contained } from "../runtime/index.vibe"
 import { openBillingOffers } from "./machines.vibe"
-import { accountLayer, openAccount } from "./profile.vibe"
-import { type AccountSection, shownSection } from "./sections.vibe"
+import { accountLayer, AccountWrites, openAccount } from "./profile.vibe"
+import { type AccountSection, type FundingVisit, shownSection } from "./sections.vibe"
+
+// spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
+effect function currentCard(card: FundingVisit) {
+  const shell = try (try Shell.Machine).get()
+  return shell.route === card.route && Shell.showing(shell, "Settings") && shell.assistant === "Bar"
+    && shell.textAsk.tag === "NoTextAsk" && card.signIn > 0
+    && Session.currentSignIn(try (try Session.Machine).get()) === card.signIn
+}
 
 /** Open the account on `section`, reading the plans where it is Billing as the owner's own tap does; whether the account shows. */
 // spec/app/account/outside.md, "Story: Keep the agent out of my account"
-export effect function showSection(section: AccountSection) {
+export effect function showSection(section: AccountSection, card?: FundingVisit) {
+  if (card && (section !== "billing" || !(try currentCard(card)))) return false
   if ((try (try SignIn.Machine).get()).step !== "Closed") return false
   const pages = try Pages.Machine
   if ((try pages.get()).page !== "Top"
     && !(try contained(pages.send({ type: "openSection", page: "Top" }), "showing the Account entry"))) return false
+  if (card && !(try currentCard(card))) return false
+  const layers = try Layers.Machine
+  if (Layers.top(try layers.get()).id !== accountLayer) try openAccount("Settings")
+  if (Layers.top(try layers.get()).id !== accountLayer || (card && !(try currentCard(card)))) return false
+  if (card) {
+    const plan = try Plan.Machine
+    if (Plan.canOpenFunding(try plan.get(), card.signIn, "ByCard")) {
+      try contained(plan.send({ type: "openFunding", signIn: card.signIn, origin: "ByCard" }), "opening funding from a reply")
+    }
+    if (!(try currentCard(card)) || Layers.top(try layers.get()).id !== accountLayer) return false
+  }
   shownSection.set(section)
-  try openAccount("Settings")
-  if (section === "billing") try openBillingOffers()
-  return Layers.top(try (try Layers.Machine).get()).id === accountLayer
+  // The compact sheet reads its own catalog when this section and the sheet are both visible.
+  if (section === "billing" && Option.isNone(try Effect.serviceOption(AccountWrites))) try openBillingOffers()
+  return Layers.top(try layers.get()).id === accountLayer
 }

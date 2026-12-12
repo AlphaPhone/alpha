@@ -11,7 +11,9 @@ export const accountSections: ReadonlyMap<string, AccountSection> = new Map([["a
 export const shownSection = externalStore<AccountSection | undefined>(undefined)
 
 /** Shows a section of the account once Settings is in front, and says whether the account shows. Where no account area is given, nothing shows. */
+export type FundingVisit = { readonly route: number; readonly signIn: number }
+
 export service AccountSections {
-  show(section: AccountSection): boolean!!
+  show(section: AccountSection, card?: FundingVisit): boolean!!
   static readonly defaultValue = () => ({ show: () => succeed(false) })
 }

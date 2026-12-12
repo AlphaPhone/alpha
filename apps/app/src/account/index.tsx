@@ -22,6 +22,7 @@ import { checkCodePlan, type codes, readReferral, referralCode, submitCode } fro
 import type { managePlan } from "./change.vibe";
 import { planUsageDescription } from "./phone.ts";
 import { ManagePlan } from "./ManagePlan.tsx";
+import { shownSection } from "./sections.vibe";
 import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 import type { AccountRuntime } from "./useAccount.ts";
 
@@ -91,6 +92,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
 }) {
   const { state, can, send } = useBilling(runtime);
   const catalog = useSyncExternalStore(shelf.subscribe, shelf.catalog, shelf.catalog);
+  const fromBilling = useStore(shownSection) === "billing";
   const offers = catalog && state?.offers.status === "Loaded" && state.offers.ticket === catalog.ticket ? catalog.offers : undefined;
   const failed = state?.offers.status === "Failed";
   const selected = state?.review;
@@ -98,7 +100,9 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
     ? offers?.find((offer) => tierOf(offer) === selected.tier) : undefined;
   const closeReview = { type: "closePurchaseReview" } as const;
   return (
-    <details aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
+    <details open={fromBilling || undefined} aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
+      if (event.currentTarget.open && fromBilling) return;
+      if (!event.currentTarget.open && fromBilling) shownSection.set(undefined);
       runtime.runFork(event.currentTarget.open ? openCatalog() : closeCatalog(shelf.publishCatalog));
     }}>
       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-md text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">

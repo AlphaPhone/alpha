@@ -11,6 +11,7 @@ import { CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
 import { contained, started } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
+import { shownSection } from "./sections.vibe"
 import { accountIdNumber } from "./clock.vibe"
 
 /** The account sheet's entry in the shell's stack. */
@@ -340,8 +341,9 @@ export effect function readCatalog(ticket: number, publish: (catalog: Catalog | 
 }
 
 /** Reads the account on Settings or in the open Inbox account sheet. Leaving interrupts the read and drops its answer. */
-export function profileLive<R = never>(shelf: ProfileShelf, catalog?: {
+export function profileLive<R = never, C = never>(shelf: ProfileShelf, catalog?: {
   readonly checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R
+  readonly open: void!!C
   readonly retire: void!!R
 }) {
   return started(effect {
@@ -360,8 +362,23 @@ export function profileLive<R = never>(shelf: ProfileShelf, catalog?: {
     const visible = Stream.switchMap(active, (place) => place === "Away"
       ? Stream.succeed("Away" as const)
       : Stream.map(Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible)), (showing) => showing ? place : "Away" as const))
-    const watched = Stream.switchMap(visible, (place) => Stream.unwrap(effect {
-      if (place !== "Account" && catalog !== undefined) try catalog.retire
+    // Chat can pass through Settings while lowering from full screen. Finish retiring
+    // earlier receipts before reading the plans for the visible account.
+    const billing = Stream.callback<boolean>((queue) => acquireRelease(sync(() => {
+      const publish = () => { Queue.offerUnsafe(queue, shownSection.snapshot() === "billing") }
+      const unsubscribe = shownSection.subscribe(publish)
+      publish()
+      return unsubscribe
+    }), (unsubscribe) => sync(unsubscribe)))
+    const visits = catalog === undefined ? visible : Stream.changes(Stream.mapEffect(
+      Stream.zipLatest(visible, Stream.changes(billing)),
+      effect ([place, requested]) => {
+        if (place !== "Account") try catalog.retire
+        else if (requested) try catalog.open
+        return place
+      },
+    ))
+    const watched = Stream.switchMap(visits, (place) => Stream.unwrap(effect {
       if (place === "Away") {
         cached.last = undefined
         return Stream.succeed<Profile>(reading)

@@ -18,6 +18,8 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
+import { openPlanFromReply } from "../src/account/allowance.vibe";
 import { showSection } from "../src/account/agent.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
@@ -370,6 +372,31 @@ describe("Settings", () => {
       else expect(document.body.textContent).toContain("Restart your phone");
     });
     expect(recovery.starts).toBe(archived === recovery.retained ? 1 : 0);
+  });
+
+  it.each(["Sheet", "Full"] as const)('Manage plan lowers %s over Settings, checks the visit and opens only the current plan (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async (detent) => {
+    const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+    const { alpha } = await settingsOpen({ ...scene(), phone: true, checkout });
+    const runtime = accountRuntime(alpha);
+    await until(alpha, runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    await until(alpha, runtime, Plan.Machine, (s) => s.standing === "Unfunded");
+    const visit = () => alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent })));
+    const { route } = await visit();
+    expect(await alpha.runtime.runPromise(openPlanFromReply(route - 1))).toBe(false);
+    expect((await visit()).assistant).toBe(detent);
+    expect(await alpha.runtime.runPromise(openPlanFromReply(route))).toBe(true);
+    expect((await visit()).assistant).toBe("Bar");
+    await until(alpha, runtime, Plan.Machine, (s) => s.funding);
+    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
+    expect(document.querySelector<HTMLDetailsElement>('[role="dialog"] details')?.open).toBe(true);
+    expect(checkout.starts).toEqual([]);
+    expect(checkout.opened).toEqual([]);
+    await backFromAccount(alpha);
+    await until(alpha, runtime, Plan.Machine, (s) => !s.funding);
+    const shown = await visit();
+    expect(await runtime.runPromise(showSection("billing", { route: shown.route, signIn: -1 }))).toBe(false);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('Reviews the price and confirms only the exact Stripe checkout (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {

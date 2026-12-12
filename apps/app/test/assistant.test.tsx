@@ -54,6 +54,25 @@ const mounts: Mount[] = [
   { at: "settings/activity", load: () => import("../src/assistant/settingsActivity.tsx") },
 ];
 
+it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
+  const world = { ...scene(), phone };
+  const checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+  world.checkout = checkout;
+  world.ask.refusal = { failureKind: "insufficient_credits", cloudCode: "allowance_exhausted", planAction: "funding" };
+  const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "overlay")]);
+  write("Can you check that again?");
+  await press("Send");
+  await until(alpha, runtime, Reply, (s) => s.status === "Interrupted");
+  await press("Manage plan");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Settings") && s.assistant === "Bar");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"] details[open] [aria-label="Plans"]')?.textContent).toContain("$19.50");
+    expect(Boolean(button("Review Plus subscription"))).toBe(phone);
+  });
+  expect(checkout.starts).toEqual([]);
+  expect(checkout.opened).toEqual([]);
+});
+
 const lines = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] article")].map((line) => line.querySelector("span:not([aria-hidden])")?.textContent);
 /** Whether the foot of the conversation shows the dots of a reply being written. */
 const replying = () => document.querySelector("section[aria-label='Ask Alpha'] [role=status][aria-label='Replying']") !== null;
