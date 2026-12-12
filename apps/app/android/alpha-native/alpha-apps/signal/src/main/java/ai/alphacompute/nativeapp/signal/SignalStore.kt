@@ -41,6 +41,7 @@ data class SignalUiState(
     val chatsById: Map<String, SignalChat> = emptyMap(),
     val requestCount: Int = 0,
     val loadingChats: Boolean = false,
+    val syncingFromPhone: Boolean = false,
     val searchResults: List<SignalSearchResult> = emptyList(),
     val activeChatId: String? = null,
     val activeChatSnapshot: SignalChat? = null,
@@ -620,6 +621,37 @@ class SignalStore(
                 }
             }
             SignalApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
+        }
+    }
+
+    suspend fun syncFromPhone(): Boolean {
+        if (!_uiState.value.isLinked) return false
+        _uiState.update { it.copy(syncingFromPhone = true, errorBanner = null) }
+        return try {
+            when (val res = api.requestSync()) {
+                is SignalApiResult.Ok -> {
+                    _uiState.update { it.copy(statusMessage = "Sync requested from your phone.") }
+                    refreshStatusAndData()
+                    true
+                }
+                SignalApiResult.NotOffered -> {
+                    refreshStatusAndData()
+                    true
+                }
+                is SignalApiResult.Error -> {
+                    refreshStatusAndData()
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                    false
+                }
+                is SignalApiResult.Unreachable -> {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                    false
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            _uiState.update { it.copy(syncingFromPhone = false) }
         }
     }
 

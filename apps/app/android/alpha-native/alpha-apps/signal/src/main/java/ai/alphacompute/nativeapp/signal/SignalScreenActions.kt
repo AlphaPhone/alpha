@@ -7,7 +7,7 @@ internal const val SIGNAL_SEARCH_LABEL = "Search Signal"
 internal const val SIGNAL_BACK_LABEL = "Back to chats"
 internal const val SIGNAL_MESSAGE_FIELD_LABEL = "Signal message"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
-internal const val SIGNAL_REFRESH_LABEL = "Refresh"
+internal const val SIGNAL_SYNC_LABEL = "Sync from phone"
 
 class SignalScreenFrame internal constructor(
     internal val state: SignalUiState,
@@ -56,9 +56,8 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame): ScreenSu
                 runSearch()
                 uiState.value.searchQuery == value
             },
-            ScreenControl.Button(SIGNAL_REFRESH_LABEL) {
-                refreshChats()
-                true
+            ScreenControl.Button(SIGNAL_SYNC_LABEL) {
+                syncFromPhone()
             },
         ),
     )
