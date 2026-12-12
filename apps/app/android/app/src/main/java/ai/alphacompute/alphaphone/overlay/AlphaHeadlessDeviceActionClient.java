@@ -1436,6 +1436,8 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         List<CompletableFuture<ExecutionOutcome>> outcomes = new ArrayList<>();
         for (PendingDeviceProposal proposal : proposals) {
+            // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+            if (proposal.operation() instanceof ScreenPressOperation || proposal.operation() instanceof ScreenFillOperation) continue;
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (!handledProposalIds.add(proposal.id())) {
                 continue;

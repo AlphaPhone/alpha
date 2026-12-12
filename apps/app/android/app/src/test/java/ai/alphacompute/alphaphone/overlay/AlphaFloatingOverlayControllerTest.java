@@ -173,6 +173,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -192,6 +193,7 @@ public final class AlphaFloatingOverlayControllerTest {
             handler.idleFor(java.time.Duration.ofMillis(32));
             assertTrue(overlay.isSheetExpanded());
             EditText original = getField(overlay, "inputField");
+            View previousSend = getField(overlay, "sendButton");
             String text = "  review this exact draft  ";
             original.setText(text);
             original.setSelection(2, 8);
@@ -206,6 +208,9 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertEquals(2, replacement.getSelectionStart());
             assertEquals(8, replacement.getSelectionEnd());
+            original.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            previousSend.performClick();
+            assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
             assertNull(getField(overlay, "capturedScreen"));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
@@ -1585,11 +1590,11 @@ public final class AlphaFloatingOverlayControllerTest {
         var close = nativeAction("clock", "clock-snooze", "button", "Close snooze duration");
         var selected = nativeAction("clock", "clock-snooze", "selected", "10m");
         var fifteen = nativeAction("clock", "clock-snooze", "button", "15m");
-        var picker = AlphaNativeScreen.Offer.parse(clock, List.of(close, selected, fifteen), 5);
-        assertNotNull(picker);
-        assertEquals("Snooze duration", picker.text());
-        assertTrue(picker.summary().contains("10m (selected)"));
-        assertTrue(picker.summary().contains("15m"));
+        var snoozePicker = AlphaNativeScreen.Offer.parse(clock, List.of(close, selected, fifteen), 5);
+        assertNotNull(snoozePicker);
+        assertEquals("Snooze duration", snoozePicker.text());
+        assertTrue(snoozePicker.summary().contains("10m (selected)"));
+        assertTrue(snoozePicker.summary().contains("15m"));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(fifteen), 5));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(close, selected,
             nativeAction("clock", "clock-snooze", "selected", "15m")), 5));

@@ -279,7 +279,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         }
         val search = searchPills.capture(state?.takeIf { it.canOfferControls() && it.draft == null && it.selectedContactId == null })
         val frame = state?.let {
-            val targets = placements.visibleTargets()
+            val targets = placements.visibleTargets(rowViewportBottom())
             mounted.value?.takeIf { prior -> prior.state === state && prior.search === search && prior.targets == targets }
                 ?: ContactsScreenFrame(state, search, targets)
         }
