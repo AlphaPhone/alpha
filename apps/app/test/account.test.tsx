@@ -23,6 +23,7 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
+import { accountIdNumber } from "../src/account/clock.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
@@ -670,6 +671,30 @@ describe("Account", () => {
 
     await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
+  });
+
+  it.each([
+    { organizationId: "org:division", userId: "user", retained: true },
+    { organizationId: "org", userId: "division:user", retained: false },
+    { organizationId: "other", userId: "user", retained: false },
+  ])("restores earlier mail and calendar switches only for their verified owner ($organizationId, $userId), leaving Drive off (spec/app/account/access.md)", async ({ organizationId, userId, retained }) => {
+    const exactKey = `alpha/account/google-access/${encodeURIComponent(JSON.stringify(["org:division", "user"]))}@2`;
+    const unverifiedKey = `alpha/account/google-access/${accountIdNumber(`${organizationId}:${userId}`)}@1`;
+    const earlier = JSON.stringify({ mail: true, calendar: true });
+    const unverified = JSON.stringify({ mail: true, calendar: true, drive: true });
+    localStorage.setItem(exactKey, earlier);
+    localStorage.setItem(unverifiedKey, unverified);
+
+    const { runtime, scene } = await bootAccount({ signedIn: true, organizationId, userId });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.ticket > 1 && a.read.status === "Loaded");
+    const access = await runtime.runPromise(Access.Machine.use((m) => m.get()));
+    expect(Access.shown(access)).toEqual({ mail: retained, calendar: retained, drive: false });
+    expect(scene.agentConsentCalls).toContainEqual({
+      gmailChanges: retained, calendarEdits: retained, driveChanges: false, expectedCredentialId: scene.credentialId,
+    });
+    expect(localStorage.getItem(exactKey)).toBe(earlier);
+    expect(localStorage.getItem(unverifiedKey)).toBe(unverified);
   });
 
   it("refuses a Drive change when the phone credential has changed since the account was reviewed", async () => {

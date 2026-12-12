@@ -6,6 +6,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
+import { canWriteSharedAccountPreferences } from "../surface.ts"
 import { accountShelfSnapshot, authorityOf, googleAccessKey, googleAccessOf } from "../account/bridge.vibe"
 
 module web {
@@ -119,6 +120,7 @@ effect function saved(save: number, choices: Chosen, consent: AgentGoogle): Even
   return try Effect.uninterruptible(lock.withPermits(1)(effect {
     const store = try KeyValueStore.KeyValueStore
     const rejected = { type: "documentSaved", save, ok: false } satisfies Event
+    if (!canWriteSharedAccountPreferences()) return rejected
     if (consent.tag === "Consents" && (authority !== currentAuthority() || authority !== (try Ref.get(reviewed)))) return rejected
     const before = store.get(keys.choices) catch () => undefined
     const ok = effect { try store.set(keys.choices, JSON.stringify(choices)); return true } catch () => false
@@ -268,7 +270,7 @@ const large = applying(Prefs.Machine, Prefs.largeText, effect (on) => {
  * read lands is then never left behind the older consent the read gave.
  */
 const consented = applying(Prefs.Machine, (state) => ({ read: state.document.read, consent: state.agentGoogle }), effect (fact) => {
-  if (fact.read.status !== "Loaded" && fact.read.status !== "Failed") return
+  if (!canWriteSharedAccountPreferences() || (fact.read.status !== "Loaded" && fact.read.status !== "Failed")) return
   const { lock } = try PrefsTurn
   try lock.withPermits(1)(effect {
     const said = (try (try Prefs.Machine).get()).agentGoogle

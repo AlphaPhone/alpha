@@ -8,6 +8,7 @@ import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.eff
 import { Cloud, Device, Refused, ask, choicesDocument, googleConnectReturn, mailSignIn, native, parseGoogleAuthUrl, preferenceKeys } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type ConnectedGoogleAccount, authorityOf, googleAccessKey, googleAccessOf, readSignInStatus } from "./bridge.vibe"
+import { canWriteSharedAccountPreferences } from "../surface.ts"
 import { accountIdNumber } from "./clock.vibe"
 
 const GoogleAccountEntry = Schema.Struct({
@@ -314,6 +315,7 @@ effect function syncPreferencesGoogleConsent(mail: boolean, calendar: boolean, d
 
 /** Keeps native Google write consent and Settings privacy aligned across sign-out and account switches. */
 export effect function syncAgentConsentForSignIn(signIn: number, account: number): void!!AccessPorts {
+  if (!canWriteSharedAccountPreferences()) return
   const device = try Device
   const machine = try Session.Machine
   const session = try machine.get()
@@ -345,6 +347,7 @@ effect function readAgentAccess(check: number): Access.Event!!AccessPorts {
 }
 
 effect function saveAgentAccess(ticket: number, mail: boolean, calendar: boolean, drive: boolean): Access.Event!!AccessPorts {
+  if (!canWriteSharedAccountPreferences()) return { type: "accessSaved", ticket, ok: false }
   const device = try Device
   const store = try KeyValueStore.KeyValueStore
   const machine = try Session.Machine
