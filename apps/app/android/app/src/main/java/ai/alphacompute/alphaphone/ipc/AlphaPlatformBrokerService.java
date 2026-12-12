@@ -39,7 +39,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
@@ -61,7 +63,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -78,7 +79,8 @@ public final class AlphaPlatformBrokerService extends Service {
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(4, 64, "AlphaPlatformBroker");
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
     private final Map<AlphaBrokerSpeech.Client, AlphaBrokerSpeech> speechClients = new LinkedHashMap<>();
-    private final AtomicLong signInEventSeq = new AtomicLong();
+    private final Handler platformEvents = new Handler(Looper.getMainLooper());
+    private long signInEventSeq;
     private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
     private LargeBodyGrant grants;
@@ -412,7 +414,7 @@ public final class AlphaPlatformBrokerService extends Service {
         signInSubscription = AlphaCorePluginDispatch.observeSignIn(this, this::broadcastSignInSettled);
         signInHostSubscription = AlphaCoreSignInHost.shared(this).subscribe(this::broadcastSignInEvent);
         billingReturnSubscription = BillingReturn.subscribe(this::broadcastBillingReturn);
-        localLlmProgressSubscription = AlphaCorePluginDispatch.subscribeLocalLlmProgress(
+        localLlmProgressSubscription = AlphaCorePluginDispatch.subscribeLocalLlmProgress(this,
             progress -> broadcastSignInEvent("downloadProgress", progress)
         );
     }
@@ -423,6 +425,7 @@ public final class AlphaPlatformBrokerService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        platformEvents.removeCallbacksAndMessages(null);
         closeAutoQuietly(signInSubscription);
         signInSubscription = null;
         closeAutoQuietly(signInHostSubscription);
@@ -755,15 +758,21 @@ public final class AlphaPlatformBrokerService extends Service {
     }
 
     private void broadcastSignInEvent(String eventName, JSONObject data) {
-        long seq = signInEventSeq.incrementAndGet();
+        if (destroyed) return;
         String name = eventName == null || eventName.isBlank() ? "signInSettled" : eventName;
         String payload = data == null ? "{}" : data.toString();
+        platformEvents.post(() -> deliverPlatformEvent(name, payload));
+    }
+
+    private void deliverPlatformEvent(String name, String payload) {
+        if (destroyed) return;
+        long seq = ++signInEventSeq;
         int count = signInObservers.beginBroadcast();
         try {
-            for (int index = 0; index < count; index++) {
+            for (int index = 0; index < count && !destroyed; index++) {
                 try {
                     signInObservers.getBroadcastItem(index).onEvent(name, seq, payload);
-                } catch (RemoteException ignored) {
+                } catch (RemoteException | RuntimeException ignored) {
                 }
             }
         } finally {

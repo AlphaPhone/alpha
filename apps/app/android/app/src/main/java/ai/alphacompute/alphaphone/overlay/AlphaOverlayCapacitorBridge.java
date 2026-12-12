@@ -139,7 +139,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 scriptSink.accept("window.dispatchEvent(new Event('alpha-billing-return'))");
             }
         });
-        this.localLlmProgressObserver = AlphaCorePluginDispatch.subscribeLocalLlmProgress(progress ->
+        this.localLlmProgressObserver = AlphaCorePluginDispatch.subscribeLocalLlmProgress(appContext, progress ->
             emitPluginEvent("AlphaLocalLlm", "downloadProgress", progress)
         );
         this.callStateWatch = AlphaCorePluginDispatch.watchCallState(appContext, state ->
