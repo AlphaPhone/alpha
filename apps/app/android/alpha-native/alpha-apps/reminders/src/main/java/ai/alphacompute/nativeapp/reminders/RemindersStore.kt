@@ -585,8 +585,29 @@ class RemindersStore(
         val remaining = currentItems.filterNot { it.completed }
         persistence.replaceAllItems(remaining)
         refreshFromPersistence(notice = null)
-        val remote = agentClient.clearCompleted()
-        if (remote != null) applyRemoteSnapshot(remote, emptyList())
+        var latestRemote: RemindersSnapshot? = null
+        val failedRemoteIds = LinkedHashSet<String>()
+        for (item in completed) {
+            val remote = try {
+                agentClient.deleteItem(item.id)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (remote != null) {
+                latestRemote = remote
+            } else if (agentClient.isLive) {
+                failedRemoteIds += item.id
+            }
+        }
+        if (latestRemote != null) {
+            val clearedSet = completed.mapTo(HashSet()) { it.id } - failedRemoteIds
+            val pruned = latestRemote.copy(
+                items = latestRemote.items.filterNot { it.id in clearedSet },
+            )
+            applyRemoteSnapshot(pruned, emptyList())
+        }
         return completed.size
     }
 
