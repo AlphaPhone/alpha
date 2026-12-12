@@ -687,15 +687,24 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 ReflectionHelpers.ClassParameter.from(Context.class, app),
                 ReflectionHelpers.ClassParameter.from(long.class, 17L));
             Runnable stale = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            String path = "/api/conversations/thread/messages/stream";
+            assertFalse(AlphaAgentService.admitsInference(17L, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(17L, "GET", path));
+            assertTrue(AlphaAgentService.admitsInference(17L, "POST", "/api/alpha/local-llm/mode"));
             ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "scheduleStartModeSyncLocked",
                 ReflectionHelpers.ClassParameter.from(Context.class, app),
                 ReflectionHelpers.ClassParameter.from(long.class, 18L));
             assertFalse(callbacks.contains(stale));
             Runnable current = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            assertTrue(AlphaAgentService.admitsInference(17L, "POST", path));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
             stale.run();
             assertTrue(callbacks.contains(current));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
             current.run();
             assertFalse(callbacks.contains(current));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(19L, "POST", path));
         } finally {
             ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "cancelPendingStartModeSyncLocked");
         }

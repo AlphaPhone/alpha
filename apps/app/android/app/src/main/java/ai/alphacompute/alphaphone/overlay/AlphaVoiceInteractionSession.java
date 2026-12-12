@@ -97,7 +97,8 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
     }
 
-    record ScreenRefresh(String nonce, String owner, long requestedAt, BooleanSupplier current, boolean shown) {
+    record ScreenRefresh(String nonce, String owner, long requestedAt, BooleanSupplier current, boolean shown,
+                         ComponentName appControls) {
         boolean live(long now) {
             return now >= requestedAt && now - requestedAt < 2000 && current.getAsBoolean();
         }
@@ -105,7 +106,8 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         boolean accepts(long start, long end, long now, ComponentName component) {
             return shown && live(now) && start > 0 && start >= requestedAt && end >= start && now >= end
                 && component != null && owner.equals(component.getPackageName())
-                && !AlphaControlPolicy.isBlockedTarget(owner, component.getClassName());
+                && (appControls == null ? !AlphaControlPolicy.isBlockedTarget(owner, component.getClassName())
+                    : appControls.equals(component) && AlphaNativeScreen.requiresAppControls(component));
         }
     }
 
@@ -421,13 +423,15 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return true;
         }
 
-        void refreshOwnedScreen(String owner, BooleanSupplier current) {
+        void refreshOwnedScreen(String owner, ComponentName appControls, BooleanSupplier current) {
             if (!open() || !current.getAsBoolean() || !AlphaNativeScreen.isOwnedScreenPackage(owner)
                 || cameraRetarget != null || AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(owner)) return;
             try {
                 if (!retargetAllowed()) return;
+                if (appControls != null && (!owner.equals(appControls.getPackageName())
+                    || !AlphaNativeScreen.requiresAppControls(appControls) || !nativeScreen.isSignedOwnedActivity(appControls))) return;
                 ScreenRefresh pending = new ScreenRefresh(UUID.randomUUID().toString(), owner,
-                    SystemClock.uptimeMillis(), current, false);
+                    SystemClock.uptimeMillis(), current, false, appControls);
                 screenRefresh = pending;
                 Bundle args = new Bundle();
                 args.putString(SCREEN_REFRESH, pending.nonce());
@@ -441,7 +445,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             ScreenRefresh pending = screenRefresh;
             if (pending == null || pending.shown() || !pending.nonce().equals(args.getString(SCREEN_REFRESH))) return;
             screenRefresh = (flags & SHOW_WITH_ASSIST) != 0 && pending.live(SystemClock.uptimeMillis()) && retargetAllowed()
-                ? new ScreenRefresh(pending.nonce(), pending.owner(), pending.requestedAt(), pending.current(), true) : null;
+                ? new ScreenRefresh(pending.nonce(), pending.owner(), pending.requestedAt(), pending.current(), true, pending.appControls()) : null;
         }
 
         private void acceptRefresh(AssistState state) {
