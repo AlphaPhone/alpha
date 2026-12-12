@@ -475,6 +475,55 @@ function bindViewerInfo(
   });
 }
 
+function clipSoundControl({ runtime, standalone, soundReady, soundVisit, mountedClip }: {
+  readonly runtime: Props["runtime"];
+  readonly standalone: boolean;
+  readonly soundReady: boolean;
+  readonly soundVisit: { readonly clipEditVisit: string; readonly muted: boolean };
+  readonly mountedClip: (control: HTMLElement) => ClipEditSource | undefined;
+}): VideoSoundControl {
+  const sendMute = (current?: (live: ViewerState) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
+  const prepareSound = (button: HTMLButtonElement) => {
+    const source = soundReady ? mountedClip(button) : undefined;
+    if (!source) return undefined;
+    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner"
+      && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
+      && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
+      && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
+    const current = (live: ViewerState) => drawn(live, soundVisit.muted);
+    const before = source.read();
+    if (!before || !current(before)) return undefined;
+    return {
+      run: async () => Exit.isSuccess(await sendMute(current)),
+      confirmed: () => {
+        const live = source.read();
+        return live !== undefined && drawn(live, !soundVisit.muted);
+      },
+    };
+  };
+  return {
+    ready: soundReady,
+    thin: standalone && soundReady,
+    bind: (button) => {
+      if (!button || !soundReady) return undefined;
+      if (!standalone) return bindScreenControlVisit(button, soundVisit);
+      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
+        const plan = prepareSound(button);
+        const attempt: { done?: Promise<boolean> } = {};
+        if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
+        return await attempt.done === true ? plan.confirmed : false;
+      });
+    },
+    press: (button) => {
+      if (!claimScreenPress(button, async () => {
+        const plan = prepareSound(button);
+        return plan !== undefined && await plan.run() ? plan.confirmed : false;
+      })) void sendMute();
+    },
+  };
+}
+
 function useClipThinBindings({
   runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera, borrowed,
   canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle, scrub, seek,
@@ -607,46 +656,7 @@ function useClipThinBindings({
   } satisfies SliderProps["thumbProps"];
   const soundReady = (ownerLibraryClip || borrowedClip) && originalClip && chrome && !state.info && decodingLoaded && allows(toggleMute);
   const soundVisit = useMemo(() => ({ clipEditVisit, muted: state.muted }), [clipEditVisit, state.muted]);
-  const sendMute = (current?: (live: ViewerState) => boolean) =>
-    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
-  const prepareSound = (button: HTMLButtonElement) => {
-    const source = soundReady ? mountedClip(button) : undefined;
-    if (!source) return undefined;
-    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner"
-      && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
-      && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
-      && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
-    const current = (live: ViewerState) => drawn(live, soundVisit.muted);
-    const before = source.read();
-    if (!before || !current(before)) return undefined;
-    return {
-      run: async () => Exit.isSuccess(await sendMute(current)),
-      confirmed: () => {
-        const live = source.read();
-        return live !== undefined && drawn(live, !soundVisit.muted);
-      },
-    };
-  };
-  const videoSound: VideoSoundControl = {
-    ready: soundReady,
-    thin: standalone && soundReady,
-    bind: (button) => {
-      if (!button || !soundReady) return undefined;
-      if (!standalone) return bindScreenControlVisit(button, soundVisit);
-      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
-        const plan = prepareSound(button);
-        const attempt: { done?: Promise<boolean> } = {};
-        if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
-        return await attempt.done === true ? plan.confirmed : false;
-      });
-    },
-    press: (button) => {
-      if (!claimScreenPress(button, async () => {
-        const plan = prepareSound(button);
-        return plan !== undefined && await plan.run() ? plan.confirmed : false;
-      })) void sendMute();
-    },
-  };
+  const videoSound = clipSoundControl({ runtime, standalone, soundReady, soundVisit, mountedClip });
   const runEdit = (event: ClipEditEvent, currentDraft?: (live: ViewerState) => boolean) =>
     runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, currentDraft)));
   const screenEdits = stillScreenAllowed && !state.secure && (!standalone || ordinaryOwnerClip && thinEditReady);
