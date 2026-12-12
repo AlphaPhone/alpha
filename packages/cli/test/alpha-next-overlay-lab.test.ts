@@ -116,11 +116,12 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command.startsWith("shell dumpsys activity service")) {
       if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
-        "pid=314 interactionGeneration=0 servingEpoch=7 composerRevision=" + String(revision),
+        "SERVICE " + core + "/.overlay.AlphaFloatingOverlayService a1 pid=314\n  interactionGeneration=0 servingEpoch=7 composerRevision=" + String(revision),
+        "voicePaused=false controlActive=false voiceGeneration=" + (actions.includes("50") ? "1" : "0"),
         "mode=" + (expanded ? "SHEET" : "PILL"), "sheet=" + (expanded ? bounds(12) : "none"),
         "composerBusy=" + String(attachment || listening), "voiceListening=" + String(listening), "voiceSpeaking=false",
         "recorderStarted=" + String(listening && recorder !== "missing"),
-        "recorderReleased=" + String(!listening && recorder !== "stuck"),
+        "recorderReleased=" + String(!listening && (recorder !== "stuck" || !actions.includes("50"))),
         "handoffConfirmed=" + String(listening && recorder !== "unverified"),
         "seeScreen=" + String(consent), "screenReady=" + String(consent || brokenConsent), "screenCurrent=" + String(consent),
         "screenOwned=" + String(host === notes), "accessibility=true", "residentServing=" + String(resident),
@@ -340,6 +341,68 @@ test.each([
   expect(fixture.restored()).toBe(true);
 });
 
+test("a blocked screen stage precludes Talk even when cleanup succeeds", async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("accessibility=true", "accessibility=false");
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["busy composer", "composerBusy=false", "composerBusy=true"],
+  ["paused voice", "voicePaused=false", "voicePaused=true"],
+  ["missing capture generation", "voiceGeneration=0", ""],
+])("a %s after Assistant opens blocks Talk", async (_, before, after) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let opened = false;
+  fixture.adb = (...args) => {
+    const dump = read(...args);
+    if (dump.includes('content-desc="Talk"')) opened = true;
+    return opened ? dump.replace(before, after) : dump;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
+  expect(fixture.actions).not.toContain("50");
+});
+
+test("a lost Talk acknowledgement still releases the lab recorder", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    if (args.join(" ") === "shell input tap 50 15") throw new Error("Lost reply");
+    return reply;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "failed" }));
+  expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
+  expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["a replacement recorder", "voiceGeneration=1", "voiceGeneration=2"],
+  ["an unavailable process", "pid=314", ""],
+  ["an unidentified session", "voiceGeneration=1", ""],
+])("no Stop is sent after seeing %s even if the old reading returns", async (_, before, after) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let changed = false;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    if (changed || !reply.includes("voiceGeneration=1")) return reply;
+    changed = true;
+    return reply.replace(before, after);
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "failed" }));
+  expect(fixture.actions.at(-1)).toBe("50");
+});
+
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
   const fixture = lab(false, false);
   const stages = await rejectedRun(fixture);
@@ -417,6 +480,126 @@ test('screen replies exclude old messages and unreadable prompts (spec/app/assis
 
 const visible = "isOnScreen=true isVisible=true mViewVisibility=0x0 frame=[70,1100][820,1260]";
 const windowBlock = (title: string, state = visible) => "\n  Window #1 Window{a1 u0 " + title + "}:\n    " + state + "\n";
+
+async function nativeRun(id: string, answer: (command: string) => string) {
+  const journey = NATIVE_CRITERIA.find(entry => entry.id === id);
+  const { serial } = flags;
+  if (!journey || !isSerial(serial)) throw new Error("Missing criterion or serial");
+  const shell = async (command: string) => answer(command);
+  const unsupported = () => Promise.reject(new Error("Unexpected device input"));
+  const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
+  vi.useFakeTimers();
+  try {
+    const running = journey.run({ adb, outDir: ".", replyMs: 300, density: 1, height: 1400 })
+      .catch((error: unknown) => ({ verdict: "fail", evidence: error instanceof Error ? error.message : "failed" }));
+    await vi.runAllTimersAsync();
+    return await running;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+test("a Files provider without a launcher opens its own picker and a wrong foreground still fails", async () => {
+  const google = "com.google.android.documentsui";
+  for (const replacement of [false, true]) {
+    const launched: string[] = [];
+    let foreground = "";
+    const result = await nativeRun("floats-other-apps", command => {
+      if (command.startsWith("pm list packages ")) return "package:" + command.split(" ").at(-1);
+      if (command.startsWith("cmd package resolve-activity ")) {
+        const pkg = command.split(" ").at(-1);
+        if (pkg === google) return command.includes("OPEN_DOCUMENT") ? google + "/.picker.PickActivity" : "No activity found";
+        if (pkg === "org.mozilla.firefox") return pkg + "/.Browser";
+        throw new Error("No provider");
+      }
+      if (command.startsWith("am start -W ")) {
+        launched.push(command);
+        foreground = command.includes(google) && !replacement ? google : "org.mozilla.firefox";
+        return "Status: ok";
+      }
+      if (command === "input tap 40 4" || command === "input keyevent KEYCODE_HOME") return "";
+      if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{42 u0 " + foreground + "/.Activity}";
+      if (command === "dumpsys window windows") return windowBlock("AskAlphaOverlay");
+      throw new Error("Unexpected command " + command);
+    });
+    expect(launched).toHaveLength(2);
+    expect(launched[1]).toContain("android.intent.action.OPEN_DOCUMENT");
+    expect(launched[1]).toContain(google + "/.picker.PickActivity");
+    expect(result.evidence).toContain("org.mozilla.firefox");
+    expect(result.evidence).toContain(google + " (file picker)");
+    expect(result.verdict).toBe(replacement ? "fail" : "pass");
+  }
+});
+
+test("the second Back requires both a live Core pill and a visible dock", async () => {
+  for (const variant of ["restored", "no service", "no dock", "sheet still visible"]) {
+    let detent = "";
+    let closed = false;
+    const result = await nativeRun("sheet-full-and-back", command => {
+      if (command === "dumpsys window windows") {
+        if (closed && variant === "no dock") return "";
+        if (detent || (closed && variant === "sheet still visible")) return windowBlock(sheet);
+        return windowBlock("AskAlphaOverlay");
+      }
+      if (command.startsWith("dumpsys activity service")) {
+        if (!detent) return closed && variant === "no service" ? "" : "mode=PILL sheet=none";
+        return "mode=SHEET sheetDetent=" + detent + " composer=[40,800][600,900] expand=[10,20][40,50]";
+      }
+      if (command === "input keyevent KEYCODE_HOME") return "";
+      if (command.startsWith("input swipe ")) detent = "HALF";
+      else if (command === "input tap 25 35") detent = "FULL";
+      else if (command === "input keyevent KEYCODE_BACK") {
+        closed = detent === "HALF";
+        detent = closed ? "" : "HALF";
+      } else throw new Error("Unexpected command " + command);
+      return "";
+    });
+    expect(result.verdict, result.evidence).toBe(variant === "restored" ? "pass" : "fail");
+  }
+});
+
+test.each([
+  ["offline Core", "", ""],
+  ["new resident", "servingEpoch=0", "servingEpoch=1"],
+  ["replacement process", "pid=17", "pid=18"],
+  ["changed interaction", "interactionGeneration=5", "interactionGeneration=6"],
+  ["another recording", "voiceGeneration=9", "voiceGeneration=10"],
+  ["missing evidence", "voiceGeneration=9", ""],
+])("cross-app recording checks its session before Stop with %s", async (_, before, after) => {
+  const input: string[] = [];
+  let active = false;
+  let started = false;
+  let host = "launcher";
+  let replacement = false;
+  const result = await nativeRun("voice-survives-app-switch", command => {
+    if (command.startsWith("pm list packages ")) return command.includes("firefox") ? "" : "package:" + command.split(" ").at(-1);
+    if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{42 u0 " + host + "/.Activity}";
+    if (command === "dumpsys window windows") return windowBlock("AskAlphaOverlay");
+    if (command.startsWith("dumpsys activity service")) {
+      const dump = "pid=17 interactionGeneration=5 servingEpoch=0 voiceGeneration=" + (started ? "9" : "8")
+        + " controlActive=false voicePaused=false turnInFlight=false attachments=0 voiceSpeaking=false "
+        + (active ? "mode=VOICE_ACTIVE composerBusy=true voiceListening=true recorderStarted=true recorderReleased=false stop=[190,1120][210,1140]"
+          : "mode=PILL composerBusy=false voiceListening=false recorderStarted=false recorderReleased=true talk=[90,1120][110,1140]");
+      if (active && host === notes && before && !replacement) {
+        replacement = true;
+        return dump.replace(before, after);
+      }
+      return dump;
+    }
+    if (replacement) input.push(command);
+    if (command === "input keyevent KEYCODE_HOME") host = "launcher";
+    else if (command === "input tap 100 1130") active = started = true;
+    else if (command === "input tap 200 1130") active = false;
+    else if (command.startsWith("am start -W ")) host = command.split(" -n ")[1].split("/")[0];
+    else if (command !== "input tap 40 4") throw new Error("Unexpected command " + command);
+    return "";
+  });
+  expect(started).toBe(true);
+  expect(replacement).toBe(Boolean(before));
+  expect(input).toEqual([]);
+  expect(result.verdict, result.evidence).toBe(before ? "fail" : "pass");
+  expect(active).toBe(Boolean(before));
+});
 
 test('the dock opens over Calendar and Back must restore its activity (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', async () => {
   const journey = NATIVE_CRITERIA.find(entry => entry.id === "calendar-dock-and-back");

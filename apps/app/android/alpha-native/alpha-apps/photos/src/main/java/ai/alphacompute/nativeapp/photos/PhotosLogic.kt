@@ -26,6 +26,8 @@ enum class MediaKind(val wireId: String) {
     VIDEO("video"),
 }
 
+internal enum class PhotosAccess { ASK, RESELECT, SETTINGS }
+
 enum class PhotosPermissionState {
     FULL,
     PARTIAL,
@@ -106,9 +108,18 @@ data class PhotosUiState(
     val infoRequest: Long = 0,
     val isLoadingLibrary: Boolean = false,
     val permissionState: PhotosPermissionState = PhotosPermissionState.DENIED,
-    val permissionPermanentlyDenied: Boolean = false,
+    val askedLibrary: Boolean = false,
+    val supportsReselection: Boolean = false,
     val statusMessage: String? = null,
 ) {
+    // spec/app/photos/index.md, "Story: Give Photos access"
+    internal val access: PhotosAccess?
+        get() = when (permissionState) {
+            PhotosPermissionState.FULL -> null
+            PhotosPermissionState.PARTIAL -> if (supportsReselection) PhotosAccess.RESELECT else PhotosAccess.SETTINGS
+            PhotosPermissionState.DENIED -> if (askedLibrary) PhotosAccess.SETTINGS else PhotosAccess.ASK
+        }
+
     val showSearchField: Boolean get() = searchExpanded || searchQuery.isNotEmpty()
 
     val visibleItems: List<PhotoItem>
@@ -310,8 +321,9 @@ class PhotosStore(
 
     fun setPermissionState(
         state: PhotosPermissionState,
-        permanentlyDenied: Boolean = false,
+        askedLibrary: Boolean = false,
         externalReadGranted: Boolean = false,
+        supportsReselection: Boolean = false,
     ) {
         _uiState.update { current ->
             val reduced = state != PhotosPermissionState.FULL
@@ -327,7 +339,8 @@ class PhotosStore(
             } else current
             clean.copy(
                 permissionState = state,
-                permissionPermanentlyDenied = state == PhotosPermissionState.DENIED && permanentlyDenied,
+                askedLibrary = askedLibrary,
+                supportsReselection = supportsReselection,
             )
         }
     }

@@ -467,7 +467,7 @@ private fun PhotosGallerySurface(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Open settings",
+                                        text = if (uiState.permissionState == PhotosPermissionState.PARTIAL) "Allow all photos" else "Open settings",
                                         color = palette.fg,
                                         fontSize = 15.sp,
                                     )
@@ -506,28 +506,17 @@ private fun PhotosGallerySurface(
         }
 
         if (isDenied) {
+            val settings = uiState.access == PhotosAccess.SETTINGS
             PhotosAccessPromptRow(
-                label = if (uiState.permissionPermanentlyDenied) "Open settings" else "Allow access",
-                contentDesc = if (uiState.permissionPermanentlyDenied) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
+                label = if (settings) "Open settings" else "Allow access",
+                contentDesc = if (settings) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
                 palette = palette,
-                onClick = if (uiState.permissionPermanentlyDenied) onOpenAppSettings else onRequestPermissions,
+                onClick = if (settings) onOpenAppSettings else onRequestPermissions,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp, bottom = 8.dp),
             )
-            if (uiState.permissionPermanentlyDenied) {
-                PhotosAccessPromptRow(
-                    label = "Allow access",
-                    contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
-                    palette = palette,
-                    onClick = onRequestPermissions,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                )
-            }
             PhotosOgEmptyState(
                 icon = Icons.Rounded.Image,
                 title = "No photos",
@@ -537,11 +526,13 @@ private fun PhotosGallerySurface(
         }
 
         if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+            val reselect = uiState.access == PhotosAccess.RESELECT
+            val label = if (reselect) "Choose items or allow all" else "Allow all photos"
             PhotosAccessPromptRow(
-                label = "Choose items or allow all",
-                contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
+                label = label,
+                contentDesc = label,
                 palette = palette,
-                onClick = onRequestPermissions,
+                onClick = if (reselect) onRequestPermissions else onOpenAppSettings,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)

@@ -40,6 +40,23 @@ class PhotosLogicTest {
         assertNull(store.uiState.value.activeExif)
     }
 
+    // spec/app/photos/index.md, "Story: Give Photos access"
+    @Test
+    fun denialSurvivesResumeAndLimitedAccessOffersOnlySupportedReselection() {
+        val store = PhotosStore()
+        assertEquals(PhotosAccess.ASK, store.uiState.value.access)
+        repeat(2) {
+            store.setPermissionState(PhotosPermissionState.DENIED, askedLibrary = true)
+            assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        }
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true)
+        assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true, supportsReselection = true)
+        assertEquals(PhotosAccess.RESELECT, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.FULL, askedLibrary = true, supportsReselection = true)
+        assertNull(store.uiState.value.access)
+    }
+
     @Test
     fun narrowingLibraryAccessDropsPrivateViewsAndPreservesSeparateOpenItem() {
         val store = PhotosStore()

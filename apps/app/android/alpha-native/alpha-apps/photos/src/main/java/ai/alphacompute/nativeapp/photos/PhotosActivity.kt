@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
@@ -70,11 +71,15 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }
     }
 
+    private val requests by lazy { getSharedPreferences("permission_requests", MODE_PRIVATE) }
+
+    private var requestingMedia = false
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        syncPermissions(afterRequest = true)
-        if (store.uiState.value.permissionState != PhotosPermissionState.DENIED) {
+        requestingMedia = false
+        syncPermissions()
+        if (isActivityResumed && store.uiState.value.permissionState != PhotosPermissionState.DENIED) {
             refreshLibrary()
         }
     }
@@ -95,12 +100,8 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "photos")
-        syncPermissions(afterRequest = false)
+        syncPermissions()
         handleIncomingIntent(intent)
-
-        if (store.uiState.value.permissionState == PhotosPermissionState.DENIED && intent.action != Intent.ACTION_VIEW) {
-            requestMediaPermissions()
-        }
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -138,6 +139,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                     }
                 }
 
+                val shownAccess = uiState.access
                 CompositionLocalProvider(LocalPhotoPlacements provides placements) {
                     PhotosScreen(
                         uiState = uiState,
@@ -160,7 +162,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                         onConfirmLegacyDelete = { item -> performLegacyDelete(item) },
                         onDismissLegacyDelete = { pendingConfirmLegacyDelete = null },
                         onOpenCamera = { openNativeCamera() },
-                        onRequestPermissions = { requestMediaPermissions() },
+                        onRequestPermissions = { requestMediaPermissions(shownAccess) },
                         onOpenAppSettings = { openAppSettings() },
                         onDismissStatus = { store.setStatusMessage(null) },
                     )
@@ -189,7 +191,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        syncPermissions(afterRequest = false)
+        syncPermissions()
         resolvePendingExternal()
         if (store.uiState.value.permissionState != PhotosPermissionState.DENIED) {
             refreshLibrary()
@@ -455,7 +457,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }
     }
 
-    private fun syncPermissions(afterRequest: Boolean) {
+    private fun syncPermissions() {
         val state = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
                 val hasImages = hasPermission(Manifest.permission.READ_MEDIA_IMAGES)
@@ -484,14 +486,6 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                 }
             }
         }
-        val primaryPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        val permanentlyDenied = afterRequest &&
-            state == PhotosPermissionState.DENIED &&
-            !shouldShowRequestPermissionRationale(primaryPerm)
         if (state != PhotosPermissionState.FULL) {
             libraryLoadJob?.cancel()
             thumbnailCache.evictAll()
@@ -501,10 +495,22 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         val external = store.uiState.value.externalViewItem
         val granted = external != null && hasExternalRead(Uri.parse(external.uriString))
         if (external != null && !granted) thumbnailCache.evictAll()
-        store.setPermissionState(state, permanentlyDenied, externalReadGranted = granted)
+        store.setPermissionState(
+            state,
+            askedLibrary = requests.getBoolean("library", false),
+            externalReadGranted = granted,
+            supportsReselection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+        )
     }
 
-    private fun requestMediaPermissions() {
+    private fun requestMediaPermissions(shown: PhotosAccess?) {
+        if (requestingMedia || !isActivityResumed || !hasWindowFocus() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        syncPermissions()
+        if (shown != store.uiState.value.access) {
+            refreshLibrary()
+            return
+        }
+        if (shown != PhotosAccess.ASK && shown != PhotosAccess.RESELECT) return
         val permissions = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
@@ -517,6 +523,8 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
+        requests.edit().putBoolean("library", true).apply()
+        requestingMedia = true
         permissionLauncher.launch(permissions)
     }
 
@@ -524,6 +532,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun openAppSettings() {
+        if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this)) return
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", packageName, null)
         }

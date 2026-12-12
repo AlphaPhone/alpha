@@ -1000,7 +1000,7 @@ public final class AlphaFloatingOverlayController implements
                 + " screenPublished=" + (current && screen.browserPage != null && screen.browserPage.publication() > 0)
                 + " screenFollowing=" + (sheetPresentation != null && followingPresentation == sheetPresentation));
             out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased()
-                + " handoffConfirmed=" + chatClient.handoffConfirmed());
+                + " handoffConfirmed=" + chatClient.handoffConfirmed() + " voiceGeneration=" + chatClient.voiceGeneration());
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
                 + " refreshing=" + (pendingScreenRefresh != null));

@@ -8,7 +8,7 @@ import type { CommandResult } from "../runner.ts";
 import { agentIpcIssue } from "./alpha-next-ipc.ts";
 import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
-import { ALPHA_PACKAGE as CORE, visibleKeyboardFrame } from "./qa/device-adb.ts";
+import { ALPHA_PACKAGE as CORE, followVoice, visibleKeyboardFrame, voiceIdentity } from "./qa/device-adb.ts";
 
 const SETTINGS = "ai.alphacompute.os.settings";
 const ASSISTANT = "ai.alphacompute.native.assistant";
@@ -45,7 +45,7 @@ function fields(raw: string): Readout {
   if (!["true", "false"].includes(state.seeScreen) || !state.mode || !state.composerBusy) {
     throw new MissingPrerequisite("Install the debug Core overlay and verify its foreground service");
   }
-  if (![state.interactionGeneration, state.servingEpoch, state.composerRevision].every(value => /^\d+$/.test(value))) {
+  if (!/^[1-9]\d*$/.test(state.pid) || ![state.interactionGeneration, state.servingEpoch, state.composerRevision].every(value => /^\d+$/.test(value))) {
     throw new MissingPrerequisite("Update debug Core to verify the resident and draft before changing screen consent");
   }
   return state;
@@ -130,7 +130,14 @@ function labDevice(adb: Adb, avd: string) {
   const focus = () => focusedWindow()?.[1] ?? "";
   let owner: string | OwnerChanged | undefined;
   const live = () => {
-    const state = fields(shell("dumpsys", "activity", "service", CORE + "/.overlay.AlphaFloatingOverlayService"));
+    if (owner instanceof OwnerChanged) throw owner;
+    let state: Readout;
+    try {
+      state = fields(shell("dumpsys", "activity", "service", CORE + "/.overlay.AlphaFloatingOverlayService"));
+    } catch (error) {
+      if (owner !== undefined) owner = new OwnerChanged("Lost the Core identity. No further controls will be pressed");
+      throw error;
+    }
     const current = [state.pid, state.interactionGeneration, state.servingEpoch].join("/");
     owner ??= current;
     if (owner !== current) {
@@ -165,7 +172,7 @@ function labDevice(adb: Adb, avd: string) {
     await sleepMs(400);
     return focused(host);
   }
-  function tap(host: string, bounds: string, expectedWindow?: string) {
+  function tap(host: string, bounds: string, expectedWindow?: string, beforeInput?: () => void) {
     const [x, y] = center(bounds);
     const dump = displays();
     const window = focusedWindow(dump);
@@ -176,6 +183,7 @@ function labDevice(adb: Adb, avd: string) {
     if (!window || !on(window[1], host) || (expectedWindow && window[0] !== expectedWindow)) {
       throw new LabFailure("Window changed before tap");
     }
+    beforeInput?.();
     shell("input", "tap", String(x), String(y));
     return window[0];
   }
@@ -202,11 +210,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
-  async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET) {
+  async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET, read = live) {
     if (key === "capture" || key === "remove") verifyDevice();
     let previous = "";
     let since = 0;
-    const settled = await waitFor(live, state => {
+    const settled = await waitFor(read, state => {
       const bounds = state[key];
       if (previous !== bounds) {
         since = Date.now();
@@ -230,6 +238,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         throw new LabFailure("The staged screenshot changed. The current draft was left untouched");
       }
       tap(host, settled.remove, staged.window);
+    } else if (key === "stop") {
+      tap(host, settled.stop, undefined, () => {
+        const latest = read();
+        requireEvidence(latest.voiceListening === "true" && latest.stop === settled.stop, "Microphone or Stop control changed");
+      });
     } else tap(host, settled[key]);
   }
   async function removeScreenshot() {
@@ -386,8 +399,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         return "Original See screen choice restored";
       });
     }
-    if (steps.find(step => step.stage === "restore-consent")?.status === "passed"
-        && !steps.some(step => step.status === "failed")) await check("voice-cross-app", async () => {
+    if (steps.every(step => step.status === "passed")) await check("voice-cross-app", async () => {
       if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
       for (const pkg of [ASSISTANT, CORE]) {
         const dump = shell("dumpsys", "package", pkg);
@@ -399,32 +411,57 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       }
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");
+      const ready = await waitFor(live, state => state.accessibility === "true", "Core accessibility did not reconnect after inspection");
+      const identify = (state: Readout) => voiceIdentity(name => state[name]);
+      const initial = identify(ready);
+      if (!initial) throw new MissingPrerequisite("Update debug Core to verify the microphone session");
+      const observe = followVoice(initial);
+      const read = () => {
+        const state = live();
+        const phase = observe(identify(state));
+        if (phase === "lost" || (phase === "waiting" && state.voiceListening === "true")) {
+          observe(undefined);
+          throw new OwnerChanged("Microphone session changed. No further controls will be pressed");
+        }
+        return state;
+      };
       let stopped = false;
-      live();
-      tap(ASSISTANT, talk.bounds);
+      let attempted = false;
       try {
+        tap(ASSISTANT, talk.bounds, undefined, () => {
+          const state = live();
+          if (observe(identify(state)) !== "waiting" || state.accessibility !== "true" || state.residentServing !== "true"
+              || state.composerBusy !== "false" || state.turnInFlight !== "false" || state.controlActive !== "false"
+              || state.voicePaused !== "false" || state.voiceListening !== "false" || state.voiceSpeaking !== "false"
+              || state.recorderStarted !== "false" || state.recorderReleased !== "true" || state.attachments !== "0") {
+            throw new MissingPrerequisite("Start with the same idle resident, microphone and composer");
+          }
+          attempted = true;
+        });
         await sleepMs(300);
+        read();
         await launch(clock);
-        await waitFor(live, recording, "Core did not confirm microphone acquisition");
-        await waitFor(live, state => recording(state) && state.handoffConfirmed === "true",
+        await waitFor(read, recording, "Core did not confirm microphone acquisition");
+        await waitFor(read, state => recording(state) && state.handoffConfirmed === "true",
           "The previous recognizer did not confirm the handoff", 20_500);
         await launch(NOTES);
         await sleepMs(300);
-        const active = live();
+        const active = read();
         requireEvidence(recording(active) && active.handoffConfirmed === "true",
           "Microphone did not survive the second activity switch");
       } finally {
-        const state = live();
-        if (state.voiceListening === "true") {
-          const host = on(focus(), SHEET) ? SHEET : on(focus(), NOTES) ? NOTES : clock;
-          await tapOverlay("stop", host);
-          await waitFor(live, value => value.voiceListening === "false" && value.voiceSpeaking === "false"
+        if (attempted && read().voiceListening === "true") {
+          const window = focus();
+          const host = [SHEET, NOTES, clock, ASSISTANT].find(pkg => on(window, pkg)) ?? "";
+          requireEvidence(!!host, "Window changed before Stop. Check the microphone");
+          await tapOverlay("stop", host, read);
+          await waitFor(read, value => value.voiceListening === "false" && value.voiceSpeaking === "false"
             && value.recorderStarted === "false" && value.recorderReleased === "true", "Stop did not release microphone");
           stopped = true;
         }
       }
       requireEvidence(stopped, "Microphone ended before Stop");
-      return "Core received the previous recognizer’s final result, recorded over Clock and Notes, and confirmed release on Stop";
+      return "Core acknowledged the prior recognizer, kept the same recorder over Clock and Notes, and confirmed release on Stop. Speech content was not checked.";
     });
   }
   for (const stage of STEPS) {
