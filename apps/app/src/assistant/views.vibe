@@ -495,19 +495,26 @@ effect function openOverlayDirections(ticket: number, held: DirectionsHeld) {
 }
 
 effect function openBlankNote(ticket: number, asked: number) {
-  if (!(try navigated(ticket, "Notes"))) return false
   const views = try Views
   const conversation = try Conversation.Machine
   const shell = try Shell
+  const source = (try conversation.get()).context.revision
+  if (!(try navigated(ticket, "Notes"))) return false
   const route = (try shell.get()).route
-  const current = effect {
-    const { context, turn } = try conversation.get()
-    return (try views.current()) === asked && turn.send.id === ticket && !turn.stopping && !context.sensitive
-      && context.showing.tag === "App" && context.showing.view === "Notes" && (try shell.get()).route === route
+  const destination = effect {
+    const { context, turn, observing } = try conversation.get()
+    const front = try shell.get()
+    if ((try views.current()) !== asked || turn.send.id !== ticket || turn.stopping || context.sensitive || !observing
+      || front.route !== route || !showing(front, "Notes")) return undefined
+    if (context.showing.tag === "App" && context.showing.view === "Notes") return context
+    return context.revision === source ? "arriving" as const : undefined
   }
   const press = { type: "screen_press", label: "New note" } as const
-  for (let attempt = 0; attempt < 30 && (try current); attempt++) {
-    const { context } = try conversation.get()
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (attempt > 0) try sleep(Duration.millis(100))
+    const context = try destination
+    if (context === undefined) return false
+    if (context === "arriving") continue
     const seen = screenShown("notes", context.revision, context.sensitive, true, false, "Press New note")
     if (seen?.place?.kind === "dom" && seen.place.layer === undefined) {
       const page = seen.place.root
@@ -515,12 +522,12 @@ effect function openBlankNote(ticket: number, asked: number) {
         && !page.querySelector('[data-alpha-subview="notes-editor"]')) catch () => false
       const visit = screenVisit(seen, "Press New note")
       if (list && screenRunNow(press, false, visit) === "ControlRunsNow") {
+        const current = Effect.map(destination, (now) => now !== undefined && now !== "arriving" && now.revision === context.revision)
         const result = try screenAction(press, () => Effect.runPromise(current), false, visit)
         return result?.kind === "applied" && (try current)
           && (Effect.try(() => page.querySelector<HTMLInputElement>('[data-alpha-subview="notes-editor"] input[aria-label="Title"]')?.value === "") catch () => false)
       }
     }
-    try sleep(Duration.millis(100))
   }
   return false
 }
