@@ -18,6 +18,7 @@ internal const val SIGNAL_CHAT_SEARCH_BUTTON = "Search in chat"
 internal const val SIGNAL_CHAT_SEARCH_FIELD = "Search messages in chat"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
 internal const val SIGNAL_REFRESH_LABEL = "Refresh"
+internal const val SIGNAL_SYNC_LABEL = "Sync from phone"
 
 internal class SignalScreenMounts(private val changed: () -> Unit) {
     val buttons = ScreenPlacements(Unit, changed)
@@ -70,7 +71,7 @@ internal class SignalScreenFrameCache(private val mounts: SignalScreenMounts) {
 }
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
-    isLinked && !checkingIdentity && !containsCredentials && !notOffered && !unreachable && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
+    isLinked && !checkingIdentity && !containsCredentials && !notOffered && !unreachable && !syncingFromPhone && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
         overlay == null && !settingsOpen && !safetyBusy && safetyNumberSheet == null &&
         !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
         editingMessage == null && replyingToMessage == null &&
@@ -147,7 +148,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                     drawn { it.activeChatId == null && !it.loadingStatus && !it.loadingChats && it.errorBanner == null }
                 })
             }
-            for (filter in SignalChatFilter.entries) {
+            for (filter in SignalChatFilter.railFilters(state.requestCount)) {
                 if (filter == state.filter || filter.label !in frame.visible) continue
                 add(ScreenControl.Button(filter.label) {
                     if (uiState.value !== state) return@Button false

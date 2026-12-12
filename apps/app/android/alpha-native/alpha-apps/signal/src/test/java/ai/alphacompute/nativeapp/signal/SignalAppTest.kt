@@ -403,6 +403,61 @@ class SignalAppTest {
     }
 
     @Test
+    fun phoneSyncRequiresForegroundAndConfirmationAndDropsRetiredReceipts() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        var revision = 1
+        var requested = 0
+        val gate = CompletableDeferred<Unit>()
+        var receipt = """{"ok":true}"""
+        fake.intercept = { frame ->
+            val json = when (frame.path) {
+                "/api/signal/account/status" ->
+                    """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:test"}}"""
+                "/api/signal/account/sync" -> {
+                    requested++
+                    gate.await()
+                    receipt
+                }
+                else -> null
+            }
+            json?.let { BrokerResponseFrame(frame.callId, 200, it) }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-sync-account-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.setOverlay(SignalOverlay.LIST_OPTIONS)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        assertFalse(store.syncFromPhone())
+        store.setOverlay(null)
+        val previous = async(start = CoroutineStart.UNDISPATCHED) { store.syncFromPhone() }
+        assertTrue(store.uiState.value.syncingFromPhone)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        assertFalse(store.syncFromPhone())
+        assertEquals(1, requested)
+        revision++
+        store.refreshStatusAndData()
+        gate.complete(Unit)
+        assertFalse(previous.await())
+        assertNull(store.uiState.value.statusMessage)
+        assertNull(store.uiState.value.errorBanner)
+        assertFalse(store.uiState.value.syncingFromPhone)
+        store.setResumed(false)
+        assertFalse(store.syncFromPhone())
+        store.setResumed(true)
+        assertFalse(store.syncFromPhone())
+        assertEquals(1, requested)
+        store.refreshStatusAndData()
+        for (body in listOf("{}", """{"ok":false}""", """{"ok":"true"}""")) {
+            receipt = body
+            assertFalse(store.syncFromPhone())
+            assertNotNull(store.uiState.value.errorBanner)
+            assertNull(store.uiState.value.statusMessage)
+            assertFalse(store.uiState.value.syncingFromPhone)
+        }
+    }
+
+    @Test
     fun credentialRotationInvalidatesDelayedConversationCreationSettingsAndExports() = runTest {
         val fake = FakeSignalProbe().apply { state = "connected" }
         var revision = 1
@@ -1046,7 +1101,7 @@ class SignalAppTest {
         val frameCache = SignalScreenFrameCache(mounts)
         val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
         val assistant = Any()
-        var visible = setOf(SIGNAL_REFRESH_LABEL, "All", "Unread", "Groups")
+        var visible = setOf(SIGNAL_REFRESH_LABEL, SIGNAL_SYNC_LABEL, "All", "Unread", "Groups", "Archived", "Note to Self")
         var clearDrawn = true
         fun drawing(text: String) = SearchPillDrawing(text, clearVisible = clearDrawn && text.isNotEmpty(), emptyHintVisible = text.isEmpty())
         val listPill = MountedSearchPill { drawing(store.uiState.value.searchQuery) }

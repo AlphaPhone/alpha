@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class SignalOverlay { NEW_CHAT, CHAT_OPTIONS, DISAPPEARING }
+enum class SignalOverlay { NEW_CHAT, LIST_OPTIONS, CHAT_OPTIONS, DISAPPEARING }
 
 class SignalSearchEdit internal constructor() {
     private val submitted = AtomicBoolean()
@@ -54,6 +54,7 @@ data class SignalUiState(
     val chatsById: Map<String, SignalChat> = emptyMap(),
     val requestCount: Int = 0,
     val loadingChats: Boolean = false,
+    val syncingFromPhone: Boolean = false,
     val searchResults: List<SignalSearchResult> = emptyList(),
     val activeChatId: String? = null,
     val activeChatSnapshot: SignalChat? = null,
@@ -217,6 +218,7 @@ class SignalStore(
     private var settingsRequest = 0L
     private var creatingChat = false
     private var proposalRequest = 0L
+    private var syncRequest = 0L
     private var listRequest = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
@@ -230,6 +232,7 @@ class SignalStore(
     suspend fun setResumed(resumed: Boolean) {
         foreground = resumed
         if (!resumed) {
+            syncRequest++
             statusRequest++
             historyRequest++
             safetyRequest++
@@ -238,6 +241,8 @@ class SignalStore(
                 it.copy(
                     loadingMessages = false,
                     checkingIdentity = it.isLinked,
+                    syncingFromPhone = false,
+                    overlay = it.overlay.takeUnless { overlay -> overlay == SignalOverlay.LIST_OPTIONS },
                     safetyNumberSheet = null,
                     safetyBusy = false,
                     settingsOpen = false,
@@ -777,6 +782,47 @@ class SignalStore(
             }
         }
         return response is SignalApiResult.Ok && uiState.value.searchEdit === edit
+    }
+
+    suspend fun syncFromPhone(): Boolean {
+        val start = _uiState.value
+        if (!isActiveAccount() || start.syncingFromPhone || start.activeChatId != null || start.notOffered ||
+            start.unreachable || start.unlinkConfirmOpen || start.settingsOpen || start.overlay != null
+        ) return false
+        val account = accountRevision
+        val request = ++syncRequest
+        val visit = chatVisit
+        fun current() = request == syncRequest && account == accountRevision && visit == chatVisit && isActiveAccount()
+        _uiState.update { it.copy(syncingFromPhone = true, errorBanner = null, statusMessage = null) }
+        try {
+            val result = api.requestSync()
+            if (!current()) return false
+            if (result is SignalApiResult.Unreachable) {
+                _uiState.update { it.copy(unreachable = true, errorBanner = result.message) }
+                return false
+            }
+            refreshStatusAndData()
+            if (!current()) return false
+            val refreshed = _uiState.value
+            if (refreshed.errorBanner != null || refreshed.notOffered || refreshed.unreachable ||
+                refreshed.loadingStatus || refreshed.loadingChats
+            ) return false
+            if (result is SignalApiResult.Error) {
+                _uiState.update { it.copy(errorBanner = result.message) }
+                return false
+            }
+            val notice = if (result is SignalApiResult.Ok) {
+                "Sync requested from your phone."
+            } else {
+                "Phone sync is unavailable. Refreshed chats on this device."
+            }
+            _uiState.update { it.copy(statusMessage = notice) }
+            return true
+        } finally {
+            if (request == syncRequest && account == accountRevision) {
+                _uiState.update { it.copy(syncingFromPhone = false) }
+            }
+        }
     }
 
     suspend fun refreshChats(isBackgroundPoll: Boolean = false): Boolean {

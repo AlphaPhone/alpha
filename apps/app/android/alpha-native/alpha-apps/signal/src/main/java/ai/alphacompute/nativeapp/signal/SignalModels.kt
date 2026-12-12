@@ -55,6 +55,17 @@ enum class SignalChatFilter(val label: String, val wireValue: String) {
 
     val unreadOnly: Boolean
         get() = this == UNREAD
+
+    companion object {
+        fun railFilters(requestCount: Int): List<SignalChatFilter> = buildList {
+            add(ALL)
+            add(UNREAD)
+            add(GROUPS)
+            if (requestCount > 0) {
+                add(REQUESTS)
+            }
+        }
+    }
 }
 
 data class SignalStatus(

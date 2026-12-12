@@ -446,6 +446,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { submit { refreshStatusAndData() } },
+                    onSyncFromPhone = { submit { syncFromPhone() } },
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { submit { startDeviceLinking() } },
@@ -548,7 +549,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onEditProposal = { submit { editProposal(renderedProposal) } },
                     onApproveProposal = { submit { decideProposal(renderedProposal, approve = true) } },
                     onDeclineProposal = { submit { decideProposal(renderedProposal, approve = false) } },
-                    onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
+                    onUnlinkConfirmChange = { if (sameVisit()) store.setUnlinkConfirmOpen(it) },
                     onConfirmUnlink = {
                         if (uiState.unlinkConfirmOpen && store.uiState.value.unlinkConfirmOpen) {
                             submit { unlinkDevice() }
