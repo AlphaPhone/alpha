@@ -595,7 +595,14 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
 ];
 
-type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
+const draftEditors = {
+  "New event": { app: "Calendar", receipt: /^Filled the event draft\.$/ },
+  "New contact": { app: "Contacts", receipt: /^Filled the contact draft\.$/ },
+  "New reminder": { app: "Reminders", receipt: /^Filled the reminder draft\.$/ },
+  "New list": { app: "Reminders", receipt: /^Filled the list draft\.$/ },
+  "Start chat": { app: "Messages", receipt: /^Done\.$/ },
+} as const;
+type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
 type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
@@ -834,22 +841,26 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
   return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
 };
 
-function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],
+const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
+  && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+
+function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
+  const { app, receipt } = draftEditors[open];
   const draft = (expected: string): Matches => ({ has, fields, disabled }) => form.every(has) && fields.length === count
     && (app !== "Messages" || (disabled("Continue") && !has("Start")))
     && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
     && (!fields[0]?.description || fields[0].description === label);
-  const fill = { prompt: "Fill " + label + " with " + value, after: draft(value) };
-  const receipt = { Calendar: /^Filled the event draft\.$/, Contacts: /^Filled the contact draft\.$/, Reminders: /^Filled the reminder draft\.$/ };
-  const last = app === "Messages" ? { ...fill, reply: /^Done\.$/ } : {
-    ...fill, reply: receipt[app],
+  const fill = { prompt: "Fill " + label + " with " + value, after: draft(value), reply: receipt };
+  const last = app === "Messages" ? fill : {
+    ...fill,
     review: { title: `Fill “${label}”`, detail: `${value}\n\n${app}\n\nThis edits “${label}” in the open draft. It won’t save it.` },
   };
   return {
-    id: "live-" + app.toLowerCase() + "-draft", app, initial,
+    id: open === "New list" ? "live-reminders-list-draft" : "live-" + app.toLowerCase() + "-draft", app, initial,
     criterion: `Ask Alpha opens ${open} in ${app}, names ${label}, and fills only that field${app === "Messages" ? "" : " after owner review"} without saving or sending`,
     steps: [
+      ...(open === "New list" ? [{ prompt: "What controls are available", reply: /Visible controls include [^\n]*\bNew list\b/u, after: initial }] : []),
       { prompt: "Press " + open, reply: /^Done\.$/, after: draft("") },
       { prompt: "What controls are visible", reply: new RegExp("Visible controls include [^\\n]*\\b" + label + "\\b", "u"), after: draft("") },
       last,
@@ -999,15 +1010,14 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
-  draftJourney("Calendar", calendarDay,
-    "New event", ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
-  draftJourney("Reminders", ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
-    && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text)),
-    "New reminder", ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
-  draftJourney("Contacts", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
-    "New contact", ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
-  draftJourney("Messages", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
-    "Start chat", ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
+  draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
+  draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
+    ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),
+  draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
+    ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
+  draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
+    ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),
