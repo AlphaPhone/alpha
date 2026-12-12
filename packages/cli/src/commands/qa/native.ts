@@ -910,7 +910,7 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes"))
+  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes") || pkg === nativePackage("Contacts"))
     ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
   return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
@@ -1004,6 +1004,9 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
   };
+  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
+    attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
+  const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
   const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
     const row = /^Row (\d{2})$/u.exec(text);
     if (!row || !parent?.includes('clickable="true"')) return [];
@@ -1022,7 +1025,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1071,8 +1074,8 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
-const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected }) =>
-  has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
+const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected, contactViewport }) =>
+  !!contactViewport && has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
   && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
   && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
@@ -1344,8 +1347,9 @@ const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due dat
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled }) => {
+  const draft = (expected: string): Matches => ({ has, fields, disabled, contactViewport }) => {
     if (!form.every(has) || fields.length !== count) return false;
+    if (app === "Contacts" && !contactViewport) return false;
     if (app === "Messages") {
       if (expected === "" && fields.some((field) => field.text !== "")) {
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");

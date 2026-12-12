@@ -12,6 +12,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -93,6 +94,7 @@ fun rememberOwnerIme(visit: Any): WindowInsets {
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun rememberAppBarOwnerInsets(visit: Any): WindowInsets {
     val density = LocalDensity.current

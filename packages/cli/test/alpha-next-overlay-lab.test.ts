@@ -493,9 +493,9 @@ function liveNode(text: string, attrs = "", kind = "TextView") {
   return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
 }
 
-function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }) {
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3]) {
   const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
-  const parsed = parseLiveWindow(xml, pkg, review);
+  const parsed = parseLiveWindow(xml, pkg, review, dock);
   if (!parsed) throw new Error("Expected a usable window");
   return parsed;
 }
@@ -1165,10 +1165,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
-    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
+  const contact = (phone: boolean, email: boolean, bottom = 993) => liveUi("ai.alphacompute.native.contacts",
+    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
+    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`) + liveField("").repeat(8)
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
-    + choice("Email Personal", !email) + choice("Email Work", email));
+    + choice("Email Personal", !email) + choice("Email Work", email), undefined,
+    { window: { left: 192, top: 993, right: 347, bottom: 1079 }, density: 1.375 });
+  expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
+  expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
+  expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
   expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
