@@ -1256,15 +1256,35 @@ class NotesStore(
         return uiState.value.notes.any { it.id == noteId }
     }
 
+    private suspend fun fetchCurrent(client: NotesAgentClient): NotesRemoteSnapshot? {
+        val snapshot = client.fetchState() ?: return null
+        synchronized(metaLock) {
+            val known = remoteRevision ?: return snapshot
+            if (snapshot.revision < known) return null
+            if (snapshot.revision == known) {
+                val active = snapshot.notes.mapTo(HashSet()) { it.id }
+                if (_uiState.value.notes.any { it.id in syncedRemoteIds && it.id !in active }) return null
+            }
+        }
+        return snapshot
+    }
+
+    private suspend fun ensureRevision(client: NotesAgentClient): Boolean {
+        if (synchronized(metaLock) { remoteRevision } != null) return true
+        val current = fetchCurrent(client) ?: return false
+        synchronized(metaLock) {
+            remoteRevision = current.revision
+            persistSyncMetaLocked()
+        }
+        return true
+    }
+
     private suspend fun runSyncPass(client: NotesAgentClient): Boolean {
         return syncMutex.withLock {
             _uiState.update { it.copy(isSyncing = true, agentLive = true) }
             try {
-                val initialSnapshot = client.fetchState()
-                if (initialSnapshot == null) {
-                    return@withLock false
-                }
-                var snapshot: NotesRemoteSnapshot = initialSnapshot
+                var snapshot = fetchCurrent(client) ?: return@withLock false
+                var complete = true
                 synchronized(metaLock) {
                     remoteRevision = snapshot.revision
                     persistSyncMetaLocked()
@@ -1282,7 +1302,7 @@ class NotesStore(
                         continue
                     }
                     val outcome = deleteWithConflictRetryLocked(client, delId)
-                    if (outcome.ok || outcome.notFound) {
+                    if (outcome.ok) {
                         synchronized(metaLock) {
                             pendingDeleteIds.remove(delId)
                             syncedRemoteIds.remove(delId)
@@ -1290,6 +1310,8 @@ class NotesStore(
                             persistSyncMetaLocked()
                         }
                         outcome.snapshot?.let { snapshot = it }
+                    } else {
+                        complete = false
                     }
                 }
 
@@ -1301,13 +1323,12 @@ class NotesStore(
                 }
                 for (local in toPush) {
                     val pushed = pushUpsertInternalLocked(client, local.id)
-                    if (pushed != null) {
-                        snapshot = pushed
-                    }
+                    if (pushed != null) snapshot = pushed else complete = false
                 }
 
+                if (snapshot.revision < synchronized(metaLock) { remoteRevision ?: 0 }) return@withLock false
                 applyRemoteSnapshotLocked(snapshot)
-                true
+                complete
             } finally {
                 _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
             }
@@ -1318,14 +1339,7 @@ class NotesStore(
         val client = agentClient ?: return false
         if (!client.isLive) return false
         return syncMutex.withLock {
-            if (synchronized(metaLock) { remoteRevision } == null) {
-                client.fetchState()?.let { initial ->
-                    synchronized(metaLock) {
-                        remoteRevision = initial.revision
-                        persistSyncMetaLocked()
-                    }
-                }
-            }
+            if (!ensureRevision(client)) return@withLock false
             val updated = pushUpsertInternalLocked(client, noteId)
             if (updated != null) {
                 applyRemoteSnapshotLocked(updated)
@@ -1342,16 +1356,9 @@ class NotesStore(
         return syncMutex.withLock {
             val stillPendingDelete = synchronized(metaLock) { noteId in pendingDeleteIds }
             if (!stillPendingDelete) return@withLock true
-            if (synchronized(metaLock) { remoteRevision } == null) {
-                client.fetchState()?.let { initial ->
-                    synchronized(metaLock) {
-                        remoteRevision = initial.revision
-                        persistSyncMetaLocked()
-                    }
-                }
-            }
+            if (!ensureRevision(client)) return@withLock false
             val outcome = deleteWithConflictRetryLocked(client, noteId)
-            if (outcome.ok || outcome.notFound) {
+            if (outcome.ok) {
                 synchronized(metaLock) {
                     pendingDeleteIds.remove(noteId)
                     syncedRemoteIds.remove(noteId)
@@ -1396,17 +1403,18 @@ class NotesStore(
         val client = agentClient ?: return false
         if (!client.isLive) return false
         return syncMutex.withLock {
-            val fresh = client.fetchState() ?: return@withLock false
+            val fresh = fetchCurrent(client) ?: return@withLock false
             synchronized(metaLock) {
                 remoteRevision = fresh.revision
                 persistSyncMetaLocked()
             }
             val needle = noteId.trim()
             val matchedTrash = fresh.trash.firstOrNull { it.note.id == needle }
-                ?: fresh.trash.firstOrNull { it.note.title.trim().equals(needle, ignoreCase = true) }
-            val resolvedNoteId = matchedTrash?.note?.id ?: needle
-            val resolvedDeletedAt = deletedAtIso?.takeIf { it.isNotBlank() }
-                ?: matchedTrash?.deletedAtIso
+                ?: fresh.trash.singleOrNull { it.note.title.trim().equals(needle, ignoreCase = true) }
+                ?: return@withLock false
+            val resolvedNoteId = matchedTrash.note.id
+            val resolvedDeletedAt = matchedTrash.deletedAtIso
+            if (!deletedAtIso.isNullOrBlank() && deletedAtIso != resolvedDeletedAt) return@withLock false
             val outcome = restoreWithConflictRetryLocked(client, resolvedNoteId, resolvedDeletedAt)
             if (!outcome.ok) return@withLock false
             synchronized(metaLock) {
@@ -1415,7 +1423,7 @@ class NotesStore(
                 outcome.snapshot?.let { remoteRevision = it.revision }
                 persistSyncMetaLocked()
             }
-            val nextSnapshot = outcome.snapshot ?: client.fetchState() ?: return@withLock true
+            val nextSnapshot = outcome.snapshot ?: return@withLock false
             applyRemoteSnapshotLocked(nextSnapshot)
             true
         }
@@ -1425,7 +1433,8 @@ class NotesStore(
         val client = agentClient ?: return false
         if (!client.isLive) return false
         return syncMutex.withLock {
-            val fresh = client.fetchState() ?: return@withLock false
+            val fresh = fetchCurrent(client) ?: return@withLock false
+            if (fresh.trash.none { it.note.id == noteId && it.deletedAtIso == deletedAtIso }) return@withLock false
             val erased = client.eraseTrashEntry(noteId, deletedAtIso, fresh.revision) ?: return@withLock false
             applyRemoteSnapshotLocked(erased)
             true
@@ -1436,7 +1445,12 @@ class NotesStore(
         val client = agentClient ?: return false
         if (!client.isLive) return false
         return syncMutex.withLock {
-            val fresh = client.fetchState() ?: return@withLock false
+            val fresh = fetchCurrent(client) ?: return@withLock false
+            val shown = _uiState.value.trashedNotes
+            val targets = shown.mapTo(HashSet()) { it.note.id to it.deletedAtIso }
+            if (targets.isEmpty() || fresh.trash.size != targets.size ||
+                fresh.trash.any { (it.note.id to it.deletedAtIso) !in targets }
+            ) return@withLock false
             val erased = client.emptyTrash(fresh.revision) ?: return@withLock false
             applyRemoteSnapshotLocked(erased)
             true
@@ -1455,7 +1469,7 @@ class NotesStore(
             val rev = synchronized(metaLock) { remoteRevision }
             var outcome = client.updateNote(local, expectedRevision = rev)
             if (outcome.conflict) {
-                val fresh = client.fetchState()
+                val fresh = fetchCurrent(client)
                 if (fresh != null) {
                     synchronized(metaLock) {
                         remoteRevision = fresh.revision
@@ -1463,13 +1477,8 @@ class NotesStore(
                     }
                     if (fresh.notes.any { it.id == noteId }) {
                         outcome = client.updateNote(local, expectedRevision = fresh.revision)
-                    } else {
-                        return createAndRemapLocked(client, local, sentEpoch)
                     }
                 }
-            }
-            if (outcome.notFound) {
-                return createAndRemapLocked(client, local, sentEpoch)
             }
             if (!outcome.ok) return null
             val currentAfter = _uiState.value.notes.firstOrNull { it.id == noteId }
@@ -1497,13 +1506,16 @@ class NotesStore(
     ): NotesRemoteSnapshot? {
         val outcome = client.createNote(local, creationId = local.id)
         if (!outcome.ok) return null
-        val remoteId = outcome.note?.id?.takeIf { it.isNotBlank() } ?: local.id
+        val committed = outcome.snapshot ?: return null
+        if (committed.revision < synchronized(metaLock) { remoteRevision ?: 0 }) return null
+        val remoteId = outcome.note?.id ?: return null
+        if (remoteId != local.id && _uiState.value.notes.any { it.id == remoteId }) return null
         val currentAfter = _uiState.value.notes.firstOrNull { it.id == local.id }
         val editedInFlight = currentAfter != null && currentAfter.updatedEpochSec > sentEpoch
         if (remoteId != local.id) {
             val remappedNote = (currentAfter ?: local).copy(id = remoteId)
+            if (currentAfter != null) persistence.upsert(remappedNote)
             persistence.delete(local.id)
-            persistence.upsert(remappedNote)
             _uiState.update { state ->
                 val updatedNotes = state.notes.map { entry ->
                     if (entry.id == local.id) remappedNote else entry
@@ -1529,16 +1541,14 @@ class NotesStore(
             dirtyNoteIds.remove(local.id)
             syncedRemoteIds.remove(local.id)
             syncedRemoteIds.add(remoteId)
-            if (editedInFlight) {
-                dirtyNoteIds.add(remoteId)
-            }
-            outcome.snapshot?.let { remoteRevision = it.revision }
+            if (currentAfter == null) pendingDeleteIds.add(remoteId)
+            if (editedInFlight) dirtyNoteIds.add(remoteId)
+            remoteRevision = committed.revision
             persistSyncMetaLocked()
         }
-        if (editedInFlight) {
-            onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
-        }
-        return outcome.snapshot
+        if (currentAfter == null) onSyncEvent?.invoke(NotesSyncEvent.Delete(remoteId))
+        if (editedInFlight) onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
+        return committed
     }
 
     private suspend fun deleteWithConflictRetryLocked(
@@ -1547,8 +1557,8 @@ class NotesStore(
     ): NotesInteractOutcome {
         val rev = synchronized(metaLock) { remoteRevision }
         val first = client.deleteNote(noteId, expectedRevision = rev)
-        if (!first.conflict) return first
-        val fresh = client.fetchState() ?: return first
+        if (!first.conflict && !first.notFound) return first
+        val fresh = fetchCurrent(client) ?: return first
         synchronized(metaLock) {
             remoteRevision = fresh.revision
             persistSyncMetaLocked()
@@ -1556,6 +1566,7 @@ class NotesStore(
         if (fresh.notes.none { it.id == noteId }) {
             return NotesInteractOutcome(ok = true, notFound = true, snapshot = fresh)
         }
+        if (!first.conflict || synchronized(metaLock) { noteId !in pendingDeleteIds }) return first
         return client.deleteNote(noteId, expectedRevision = fresh.revision)
     }
 
@@ -1568,26 +1579,25 @@ class NotesStore(
             ?: _uiState.value.trashedNotes.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
         var rev = synchronized(metaLock) { remoteRevision }
         if (rev == null || resolvedDeletedAt == null) {
-            val fresh = client.fetchState()
-            if (fresh != null) {
-                synchronized(metaLock) {
-                    remoteRevision = fresh.revision
-                    persistSyncMetaLocked()
-                }
-                rev = fresh.revision
-                val fromTrash = fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
-                if (fromTrash != null) {
-                    resolvedDeletedAt = fromTrash
-                } else if (fresh.notes.any { it.id == noteId }) {
-                    return NotesInteractOutcome(ok = true, snapshot = fresh)
-                } else {
-                    return NotesInteractOutcome(ok = false, notFound = true, snapshot = fresh)
-                }
+            val fresh = fetchCurrent(client) ?: return NotesInteractOutcome(ok = false)
+            synchronized(metaLock) {
+                remoteRevision = fresh.revision
+                persistSyncMetaLocked()
+            }
+            rev = fresh.revision
+            val fromTrash = fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
+            if (fromTrash != null) {
+                if (resolvedDeletedAt != null && resolvedDeletedAt != fromTrash) return NotesInteractOutcome(ok = false)
+                resolvedDeletedAt = fromTrash
+            } else if (fresh.notes.any { it.id == noteId }) {
+                return NotesInteractOutcome(ok = true, snapshot = fresh)
+            } else {
+                return NotesInteractOutcome(ok = false, notFound = true, snapshot = fresh)
             }
         }
         val first = client.restoreNote(noteId, expectedRevision = rev, deletedAtIso = resolvedDeletedAt)
         if (!first.conflict) return first
-        val fresh = client.fetchState() ?: return first
+        val fresh = fetchCurrent(client) ?: return first
         synchronized(metaLock) {
             remoteRevision = fresh.revision
             persistSyncMetaLocked()
@@ -1597,13 +1607,13 @@ class NotesStore(
         }
         val retryDeletedAt = fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
             ?: return NotesInteractOutcome(ok = false, notFound = true, snapshot = fresh)
+        if (resolvedDeletedAt != retryDeletedAt) return first
         return client.restoreNote(noteId, expectedRevision = fresh.revision, deletedAtIso = retryDeletedAt)
     }
 
     private fun applyRemoteSnapshotLocked(snapshot: NotesRemoteSnapshot) {
         val currentState = _uiState.value
         val existingById = currentState.notes.associateBy { it.id }
-        val editingId = currentState.editingNoteId
         val remoteIds = LinkedHashSet<String>()
         val merged = LinkedHashMap<String, NoteEntry>()
 
@@ -1668,7 +1678,7 @@ class NotesStore(
         val removedIds = mutableSetOf<String>()
         for (local in currentState.notes) {
             if (local.id in merged) continue
-            val keepLocalOnly = local.id !in knownSynced || (local.id == editingId && local.id in dirtySnapshot)
+            val keepLocalOnly = local.id !in knownSynced || local.id in dirtySnapshot
             if (keepLocalOnly) {
                 merged[local.id] = local
             } else {
@@ -1686,6 +1696,7 @@ class NotesStore(
         synchronized(metaLock) {
             syncedRemoteIds.clear()
             syncedRemoteIds.addAll(remoteIds)
+            syncedRemoteIds.addAll(knownSynced.intersect(dirtySnapshot))
             remoteRevision = snapshot.revision
             persistSyncMetaLocked()
         }
