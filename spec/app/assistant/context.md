@@ -628,7 +628,8 @@ number, Message (optional) and Cancel when each control is drawn. Filling
 Message (optional) requires review. A fill confirms after its own mounted
 field shows the requested text in the same draft. The other draft fields
 keep their text. Cancel confirms after that dialog closes and the same
-filtered list is drawn. Start stays with the owner.
+filtered list is drawn. Continue stays with the owner. It remains disabled
+when Recipient contains only a name and Phone number is empty.
 A fully visible, already-read conversation in the native Messages list
 can offer **Open conversation in position N**. The position counts the
 whole filtered conversation list from the top, including rows Ask Alpha

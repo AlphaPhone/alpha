@@ -1,3 +1,4 @@
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -198,7 +199,7 @@ export interface OverlayState {
   readonly stowed: boolean;
   readonly windowType: number;
   readonly sheetDetent: string;
-  readonly turnInFlight: boolean;
+  readonly turnInFlight: boolean | undefined;
   readonly voiceListening: boolean;
   readonly sheet?: Frame;
   readonly composer?: Frame;
@@ -210,13 +211,15 @@ export function overlayState(dump: string): OverlayState | undefined {
   const field = (name: string) => new RegExp(`\\b${name}=(\\S+)`).exec(dump)?.[1];
   const frame = (name: string) => frameNamed(dump, name);
   const mode = field("mode");
+  const turn = field("turnInFlight");
   if (mode === undefined) return undefined;
   const sheetFrame = frame("sheet");
   const composerFrame = frame("composer");
   const expandFrame = frame("expand");
   return {
     mode, placement: field("placement") ?? "", stowed: field("stowed") === "true", windowType: Number(field("windowType") ?? "0"),
-    sheetDetent: field("sheetDetent") ?? "", turnInFlight: field("turnInFlight") === "true", voiceListening: field("voiceListening") === "true",
+    sheetDetent: field("sheetDetent") ?? "", turnInFlight: turn === "true" ? true : turn === "false" ? false : undefined,
+    voiceListening: field("voiceListening") === "true",
     ...(sheetFrame === undefined ? {} : { sheet: sheetFrame }),
     ...(composerFrame === undefined ? {} : { composer: composerFrame }),
     ...(expandFrame === undefined ? {} : { expand: expandFrame }),
@@ -267,7 +270,7 @@ async function ask(phone: NativePhone, prompt: string): Promise<string> {
     await sleepMs(2500);
     const now = await state(phone);
     if (now?.sheet === undefined) return last;
-    if (now.turnInFlight) continue;
+    if (now.turnInFlight !== false) continue;
     const said = await readText(phone, now.sheet, name);
     if (said === last && said !== "") break;
     last = said;
@@ -584,16 +587,36 @@ async function inFront(adb: Adb, app: LiveApp) {
   return top.includes(" u0 " + component + " ");
 }
 
-async function liveWindow(adb: Adb, pkg: string) {
+type DraftReview = { readonly title: string; readonly detail: string };
+
+async function liveWindow(adb: Adb, pkg: string, expected?: DraftReview) {
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
+  return parseLiveWindow(xml, pkg, expected);
+}
+
+/** Only a complete, package-matched window can establish a live checkpoint. */
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
   if (pkg === ALPHA_PACKAGE && nodes.some((node) => node.label === "Try again")) {
     throw new Error("Core could not complete the turn and offered a retry. No retry was submitted.");
   }
+  const decisions = nodes.filter(({ label }) => /^(Approve|Decline)$/iu.test(label));
+  const review = pkg === ALPHA_PACKAGE && decisions.length > 0;
+  if (review) {
+    const visible = nodes.filter(({ label }) => label !== "");
+    const index = visible.findIndex(({ label }) => label === expected?.title);
+    if (!expected || index < 0 || visible[index + 1]?.label !== expected.detail
+      || decisions.length !== 2 || visible[index + 2] !== decisions[0] || visible[index + 3] !== decisions[1]
+      || decisions[0]?.label !== "Decline" || decisions[1]?.label !== "Approve"
+      || !decisions.every(({ attrs }) => attrs.includes('class="android.widget.Button"')
+        && attrs.includes('enabled="true"') && attrs.includes('clickable="true"'))) {
+      throw new Error("Unexpected review. Leave it untouched.");
+    }
+  }
   if (pkg === ALPHA_PACKAGE && nodes.some(({ label, description, text, attrs }) =>
-    /^(?:Clear reply or edit|Remove .+|Screen off|Private screen|Approve|Decline|Not now|Close attachments)$/iu.test(label)
+    /^(?:Clear reply or edit|Remove .+|Screen off|Private screen|Not now|Close attachments)$/iu.test(label)
     || /:id\/alpha_overlay_(?:attachments_strip|quote_bar|screen_chip)"/u.test(attrs)
     || (text !== "" && text === description && attrs.includes('class="android.widget.TextView"') && attrs.includes('clickable="true"')))) {
     throw new Error("Ask Alpha has a pending action, attachment, quote, edit or private screen. Leave it untouched.");
@@ -602,15 +625,24 @@ async function liveWindow(adb: Adb, pkg: string) {
   const field = fields.length === 1 && fields[0]?.attrs.includes('enabled="true"') ? fields[0] : undefined;
   if (fields.some(({ attrs }) => attrs.includes('password="true"'))) throw new Error("A private field is visible.");
   if (pkg === ALPHA_PACKAGE && (fields.length > 1 || (fields.length === 1 && !field))) return undefined;
-  const labels = nodes.filter((node) => !fields.includes(node) && node.label !== "").map((node) => node.label);
+  const controls = nodes.filter((node) => !fields.includes(node));
+  const labels = controls.flatMap(({ label, description, attrs }) => {
+    if (pkg === ALPHA_PACKAGE) return attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`) ? [] : [label];
+    return description && description !== label ? [label, description] : [label];
+  }).filter(Boolean);
   const has = (label: string) => labels.includes(label);
+  const disabled = (label: string) => {
+    const matches = controls.filter((node) => node.label === label || node.description === label);
+    return matches.length === 1 && matches[0]?.attrs.includes('enabled="false"') === true;
+  };
+  const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
   const button = (label: "Send" | "Minimize chat") => {
     const id = label === "Send" ? "alpha_overlay_send" : "alpha_overlay_minimize";
     const matches = nodes.filter((node) => node.description === label && node.attrs.includes('class="android.widget.ImageButton"')
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  return { labels, has, button, field, fields };
+  return { labels, has, disabled, exposes, button, field, fields, review };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -619,7 +651,7 @@ const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No ci
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
 type Matches = (ui: LiveWindow) => boolean;
-type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string };
+type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly review?: DraftReview };
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveStep[] };
 
 const clockSteps = [
@@ -631,27 +663,78 @@ const clockSteps = [
   { prompt: "Fill Search cities with London", after: london, reply: /^Done\.$/ },
 ] as const;
 
-async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches, stage: string) {
+class LivePrerequisite extends Error {}
+
+export function initialBlocker(app: LiveApp, ui: LiveWindow) {
+  if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
+    return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
+  }
+  if (app === "Calendar" && ui.has("Open month picker") && ui.has("New event") && !ui.has("Save")
+    && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui)) {
+    return "Calendar reports an incomplete read. The visible timeline could not be verified as empty.";
+  }
+  return undefined;
+}
+
+async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches, stage: string, initial = false) {
   const { adb } = phone;
   let consecutive = 0;
   let reason = "No focused " + app + " window";
+  let previousBlocker: string | undefined;
   const confirmed = await waitFor(async () => {
     if (!await inFront(adb, app)) throw new Error(app + " lost the foreground " + stage);
     const ui = await liveWindow(adb, nativePackage(app));
-    consecutive = ui && matches(ui) ? consecutive + 1 : 0;
+    const blocker = initial && ui ? initialBlocker(app, ui) : undefined;
+    if (blocker && blocker === previousBlocker) throw new LivePrerequisite(blocker);
+    previousBlocker = blocker;
+    consecutive = !blocker && ui && matches(ui) ? consecutive + 1 : 0;
     reason = !ui ? "No usable app hierarchy" : consecutive === 0 ? "Unexpected app controls" : "App controls did not settle";
     return consecutive === 2 ? true : undefined;
   }, phone.replyMs);
   if (!confirmed) throw new Error(reason + " " + stage);
 }
 
-async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
+const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
+  && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
+
+/** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
+export function stableReply({ prompt, reply, privateDraft, review }: LiveStep) {
+  let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
+  let previous: string | undefined;
+  return {
+    get waiting() { return phase === "waiting"; },
+    observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
+      const last = previous;
+      previous = undefined;
+      if (privateDraft && ui?.exposes(privateDraft)) throw new Error("Core echoed the private draft.");
+      if (ui?.review) {
+        if (!review || phase === "closed" || !ui.has("Ask Alpha sheet") || !ui.has("Stop")) {
+          throw new Error("Unexpected review outside the current turn.");
+        }
+        phase = "waiting";
+        return undefined;
+      }
+      if (phase === "waiting" && ui?.has("Ask Alpha sheet")) phase = "closed";
+      if (!ui || status?.mode !== "SHEET" || status.turnInFlight !== false || !empty(ui) || ui.has("Stop") || ui.has("Thinking")) return undefined;
+      const start = ui.labels.lastIndexOf("Ask Alpha messages");
+      const end = ui.labels.lastIndexOf("Add attachment");
+      if (start < 0 || end <= start + 1) return undefined;
+      if (!privateDraft && !review && (ui.labels[end - 2] !== prompt || ui.labels.indexOf(prompt) !== end - 2)) return undefined;
+      const text = ui.labels[end - 1];
+      const minimize = ui.button("Minimize chat");
+      if (!text || !reply.test(text) || !minimize) return undefined;
+      if (phase === "required") throw new Error("Core reported completion without the required owner review.");
+      previous = text;
+      return last === text ? minimize : undefined;
+    },
+  };
+}
+
+async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
-  const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
-    && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
   let before = initial;
   let screenshot: string | undefined;
   for (const step of steps) {
@@ -661,7 +744,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
-    await confirmWindow(phone, app, before, "before " + prompt);
+    await confirmWindow(phone, app, before, "before " + prompt, step === steps[0]);
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
@@ -698,27 +781,23 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     const send = draft?.button("Send");
     const keyboard = await keyboardFrame();
     if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
-    if (privateDraft && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
+    if ((privateDraft || step.review) && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
     }
     if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
-    const answer = await waitFor(async () => {
-      const ui = await readCore();
-      if (!ui || !ui.has("Talk") || ui.has("Stop") || ui.has("Thinking")) return undefined;
-      if (privateDraft) {
-        if (ui.labels.some((text) => text.includes(privateDraft))) throw new Error("Core echoed the private draft.");
-        const messages = ui.labels.slice(ui.labels.lastIndexOf("Ask Alpha messages") + 1, ui.labels.lastIndexOf("Add attachment"));
-        if (!empty(ui) || !ui.has("Ask Alpha messages") || !ui.has("Add attachment") || !step.reply.test(messages.at(-1) ?? "")) return undefined;
-        return { matches: true, minimize: ui.button("Minimize chat") };
-      }
-      const index = ui.labels.lastIndexOf(prompt);
-      const reply = index < 0 ? undefined : ui.labels[index + 1];
-      if (!reply || reply === "Add attachment" || reply === "Talk") return undefined;
-      return { matches: step.reply.test(reply), minimize: ui.button("Minimize chat") };
+    const answer = stableReply(step);
+    const minimize = await waitFor(async () => {
+      if (!await inFront(adb, app)) throw new Error(app + " lost the foreground during the turn.");
+      const ui = await liveWindow(adb, ALPHA_PACKAGE, step.review);
+      const waiting = answer.waiting;
+      const button = answer.observe(ui, await state(phone));
+      if (!waiting && answer.waiting && !ctx.json) ctx.io.writeErr(`Waiting for your decision on the emulator for ${app}. The driver will leave the review untouched.\n`);
+      return button;
     }, phone.replyMs);
-    if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
-    await tap(adb, answer.minimize);
+    if (answer.waiting) return fail("Still waiting for the owner’s decision. The review was left untouched.");
+    if (!minimize || !await inFront(adb, app)) return fail("No stable matching Core response for " + id);
+    await tap(adb, minimize);
     await confirmWindow(phone, app, step.after, "after " + prompt);
     if (app === "Assistant") {
       const dump = await windows(phone);
@@ -731,18 +810,32 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
 }
 
+const calendarDay: Matches = ({ has, labels, fields }) => {
+  if (fields.length !== 0 || !has("Open month picker") || !has("New event") || has("Save") || has("Checking calendars…")
+    || has("Today") || !labels.some((label) => label.endsWith(", today"))) return false;
+  const notices = labels.filter((label) => label === "Some events may be missing.").length;
+  return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
+};
+
 function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
-  const draft = (expected: string): Matches => ({ has, fields }) => form.every(has) && fields.length === count
+  const draft = (expected: string): Matches => ({ has, fields, disabled }) => form.every(has) && fields.length === count
+    && (app !== "Messages" || (disabled("Continue") && !has("Start")))
     && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
     && (!fields[0]?.description || fields[0].description === label);
+  const fill = { prompt: "Fill " + label + " with " + value, after: draft(value) };
+  const receipt = { Calendar: /^Filled the event draft\.$/, Contacts: /^Filled the contact draft\.$/, Reminders: /^Filled the reminder draft\.$/ };
+  const last = app === "Messages" ? { ...fill, reply: /^Done\.$/ } : {
+    ...fill, reply: receipt[app],
+    review: { title: `Fill “${label}”`, detail: `${value}\n\n${app}\n\nThis edits “${label}” in the open draft. It won’t save it.` },
+  };
   return {
     id: "live-" + app.toLowerCase() + "-draft", app, initial,
-    criterion: `Ask Alpha opens ${open} in ${app}, names ${label}, and fills only that field without saving or sending`,
+    criterion: `Ask Alpha opens ${open} in ${app}, names ${label}, and fills only that field${app === "Messages" ? "" : " after owner review"} without saving or sending`,
     steps: [
       { prompt: "Press " + open, reply: /^Done\.$/, after: draft("") },
       { prompt: "What controls are visible", reply: new RegExp("Visible controls include [^\\n]*\\b" + label + "\\b", "u"), after: draft("") },
-      { prompt: "Fill " + label + " with " + value, reply: /^Done\.$/, after: draft(value) },
+      last,
     ],
   };
 }
@@ -784,7 +877,7 @@ function withheldSetup(app: keyof typeof unlinked): LiveJourney {
   };
 }
 
-const liveJourneys: readonly LiveJourney[] = [
+export const liveJourneys: readonly LiveJourney[] = [
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
@@ -889,7 +982,7 @@ const liveJourneys: readonly LiveJourney[] = [
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
-  draftJourney("Calendar", ({ has }) => has("Open month picker") && has("New event") && has("Nothing scheduled today") && !has("Save"),
+  draftJourney("Calendar", calendarDay,
     "New event", ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
   draftJourney("Reminders", ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
     && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text)),
@@ -897,7 +990,7 @@ const liveJourneys: readonly LiveJourney[] = [
   draftJourney("Contacts", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     "New contact", ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
   draftJourney("Messages", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
-    "Start chat", ["New conversation", "Cancel", "Start"], 3, "Recipient", "Alex"),
+    "Start chat", ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),
@@ -918,7 +1011,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     return { ok: false, exitCode: 2, message: `Use --only ${live.id} with --serial emulator-<port> on a disposable API 36 emulator and the live agent enabled.` };
   }
   const criteria: readonly NativeCriterion[] = live
-    ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live) }]
+    ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live, ctx) }]
     : NATIVE_CRITERIA;
   const unknown = (wanted ?? []).filter((id) => !criteria.some((one) => one.id === id));
   if (unknown.length > 0) return { ok: false, exitCode: 2, message: `No criterion ${unknown.join(", ")}; known: ${[...NATIVE_CRITERIA, ...liveJourneys].map((one) => one.id).join(", ")}.` };
@@ -941,7 +1034,8 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   const results: NativeResult[] = [];
   for (const one of picked) {
     const started = Date.now();
-    const outcome = await one.run(phone).catch((error: unknown): NativeOutcome => fail(`could not run: ${error instanceof Error ? error.message : String(error)}`));
+    const outcome = await one.run(phone).catch((error: unknown): NativeOutcome =>
+      error instanceof LivePrerequisite ? setup(error.message) : fail(`could not run: ${error instanceof Error ? error.message : String(error)}`));
     const result: NativeResult = { id: one.id, criterion: one.criterion, ms: Date.now() - started, ...outcome };
     results.push(result);
     if (!ctx.json) ctx.io.writeErr(`[${result.verdict.toUpperCase()}] ${result.id}: ${result.evidence}${result.screenshot === undefined ? "" : ` (${result.screenshot})`}\n`);
@@ -951,5 +1045,6 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts["needs-setup"])} need setup of ${String(results.length)} on ${serial} (core ${report.coreVersion}); report ${path.join(outDir, "report.json")}`;
-  return counts.fail === 0 ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
+  return counts.fail === 0 && (!live || counts.pass === 1)
+    ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
 }

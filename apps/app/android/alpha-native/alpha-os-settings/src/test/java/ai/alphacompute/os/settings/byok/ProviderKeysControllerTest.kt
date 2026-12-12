@@ -34,6 +34,7 @@ class ProviderKeysControllerTest {
         var malformedMethod: String? = null
         var failedMethod: String? = null
         var confirmsRevision = true
+        var busyMethod: String? = null
         var beforeReply: (String) -> Unit = {}
         val coreCalls = mutableListOf<Triple<String, String, String>>()
 
@@ -68,6 +69,9 @@ class ProviderKeysControllerTest {
             argsJson: String,
         ): CorePluginReply {
             coreCalls += Triple(pluginName, method, argsJson)
+            if (method == busyMethod) {
+                return CorePluginReply(ok = false, errorCode = "BUSY", errorMessage = "private fixture")
+            }
             if (pluginName in unsupportedPlugins || method == failedMethod) {
                 return CorePluginReply(
                     ok = false,
@@ -428,6 +432,26 @@ class ProviderKeysControllerTest {
         )
         controller.start(LocalAiMode.LOCAL)
         assertEquals("Local", controller.state.value.hubStatusPill)
+        bridge.busyMethod = "saveConfig"
+        controller.updateLlmApiKeyInput("csk-fixture-secret")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        val busy = requireNotNull(controller.state.value.errorMessage)
+        assertTrue(busy.contains("busy"))
+        assertFalse(busy.contains("private fixture"))
+        assertFalse(busy.contains("csk-fixture-secret"))
+        assertEquals("csk-fixture-secret", store.load().llm?.apiKey)
+        assertEquals("", controller.state.value.llmApiKeyInput)
+        assertNull(controller.state.value.busyAction)
+        controller.selectAiEngine(LocalAiMode.OWN_KEY)
+        advanceUntilIdle()
+        assertEquals(busy, controller.state.value.errorMessage)
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        assertTrue(selected.isEmpty())
+        assertEquals(listOf("saveConfig", "saveConfig"), bridge.coreCalls.map { it.second })
+        bridge.coreCalls.clear()
+        bridge.busyMethod = null
         bridge.malformedMethod = "saveConfig"
         controller.updateLlmApiKeyInput("csk-fixture-secret")
         controller.saveLlmKey()
@@ -481,6 +505,19 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
         val expected = requireNotNull(store.load().llm)
         bridge.coreCalls.clear()
+        bridge.busyMethod = "clearConfigIfCurrent"
+        controller.removeLlmKey()
+        advanceUntilIdle()
+        assertEquals(listOf("clearConfigIfCurrent"), bridge.coreCalls.map { it.second })
+        assertEquals(expected, store.load().llm)
+        assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertNull(controller.state.value.busyAction)
+        val busy = requireNotNull(controller.state.value.errorMessage)
+        assertTrue(busy.contains("busy"))
+        assertFalse(busy.contains("private fixture"))
+        bridge.coreCalls.clear()
+        bridge.busyMethod = null
         bridge.failedMethod = "clearConfigIfCurrent"
         controller.removeLlmKey()
         advanceUntilIdle()

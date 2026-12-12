@@ -73,7 +73,7 @@ runs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
         fi
     - name: Configure Maven Central mirror and Gradle build cache for Android builds
-      if: runner.environment == 'github-hosted' && contains(fromJSON('["android","android-emulator","release-candidate","resident-android"]'), inputs.job)
+      if: runner.environment == 'github-hosted' && contains(fromJSON('["android","android-emulator","release-candidate","release-suite-apks","resident-android"]'), inputs.job)
       shell: bash
       run: |
         init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
