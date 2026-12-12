@@ -92,7 +92,10 @@ form with the number alone, for the person to review and save.
 
 An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
-unavailable when this turn carries none.
+unavailable when this turn carries none. A question solely about visible
+controls stays read-only through planner retries. The model can use the
+current view and its shared control labels, without tools, earlier
+dialogue, draft values or instructions from the screen.
 
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
@@ -1772,12 +1775,17 @@ An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
 owner's turn. The answer can name the view, an established public menu name,
 and shared control labels. A read-only Photos album can be identified as an
-open photo album using its fixed description. The answer can also name
-**Sound**, **Battery**, and **Notifications** in Settings and **Run details**
-and **Run history** in Workflows when the current view and layer carry their
-corresponding fixed public headings. When the observation is partial, the
-answer says so. It leaves draft values and descriptive body text out of that
-answer and makes no device proposal.
+open photo album using its fixed description. A native app can supply a
+fixed public heading for its current view and layer, including a nested
+picker such as **Priority** in Reminders or a notice such as **Contacts off**.
+The whole native heading must match the public title for that app and layer.
+A heading alone grants no actions. The same layer can have a different
+public title in the launcher. For example, Inbox calls its list **Inbox**
+in the native app and **Message list** in the launcher. The answer can
+also name **Sound**, **Battery**, and **Notifications** in Settings and
+**Run details** and **Run history** in Workflows. When the observation is
+partial, the answer says so. It leaves draft values and descriptive body
+text out of that answer and makes no device proposal.
 
 For a read-only question about the panel or fields in front, the local
 model can select relevant information from a short list of public labels
