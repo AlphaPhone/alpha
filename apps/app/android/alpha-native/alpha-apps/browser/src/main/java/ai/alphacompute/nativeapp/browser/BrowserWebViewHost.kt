@@ -24,6 +24,8 @@ import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -485,6 +487,23 @@ class BrowserWebViewPool(
                 webView.clearMatches()
                 onFindMatches(0, 0)
             }
+        }
+    }
+
+    internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? {
+        val managed = entries[page.id] ?: return null
+        val generation = managed.navigationGen
+        val view = managed.webView
+        fun current() = entries[page.id] === managed && !managed.isPrivate &&
+            managed.navigationGen == generation && view.isShown && view.url == page.url
+        if (!page.canAskAlpha || !current()) return null
+        return suspendCancellableCoroutine { result ->
+            runCatching {
+                view.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
+                    if (!result.isActive) return@evaluateJavascript
+                    result.resume(if (current()) BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) else null)
+                }
+            }.onFailure { if (result.isActive) result.resume(null) }
         }
     }
 

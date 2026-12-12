@@ -227,7 +227,7 @@ class BrowserLogicTest {
         assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), addressId, ScreenInput.Fill("alphacompute.ai")))
         assertEquals("https://alphacompute.ai", store.uiState.value.activeTab?.url)
 
-        assertNull(store.buildAskAlphaPromptForActivePage())
+        assertFalse(store.uiState.value.activeTab?.canAskAlpha == true)
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
         store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai", "")
         val pageOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
@@ -275,12 +275,14 @@ class BrowserLogicTest {
 
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
         store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai", "")
-        val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
-        assertTrue(prompt.contains("https://alphacompute.ai"))
+        assertTrue(store.uiState.value.activeTab?.canAskAlpha == true)
 
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
     }
+
+    private suspend fun BrowserStore.openFixtureDraft(page: BrowserTab? = uiState.value.activeTab) =
+        askAlphaAboutActivePage(page) { "My question\n\nEdited excerpt" }
 
     private fun session(epoch: Long = 1L, owner: String = "a"): ResidentSession =
         requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""))
@@ -317,10 +319,9 @@ class BrowserLogicTest {
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "Alpha Docs", false, false)
         store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "")
 
-        assertTrue(store.askAlphaAboutActivePage())
+        assertTrue(store.openFixtureDraft())
         assertEquals(1, overlayCalls.size)
-        assertTrue(overlayCalls.single().contains("https://alphacompute.ai/docs"))
-        assertTrue(overlayCalls.single().contains("Alpha Docs"))
+        assertEquals("My question\n\nEdited excerpt", overlayCalls.single())
         assertFalse(recordedBrokerPaths.any { it.startsWith("/api/conversations") || it.startsWith("/api/chat") })
         val reviewed = store.uiState.value.activeTab
         assertNotNull(store.reviewedPage(reviewed))
@@ -329,15 +330,15 @@ class BrowserLogicTest {
         store.onWebProgressChanged(id, 100)
         assertNull(store.reviewedPage(store.uiState.value.activeTab))
         store.onWebPageFinished(id, "https://example.org", "Example", true, false)
-        assertFalse(store.askAlphaAboutActivePage(reviewed))
+        assertFalse(store.openFixtureDraft(reviewed))
         assertNull(store.reviewedPage(reviewed))
         store.onWebNavigationError(id, "Offline")
         store.onWebPageFinished(id, "https://example.org", "Example", true, false)
         assertNull(store.reviewedPage(store.uiState.value.activeTab))
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
         store.onWebPageFinished(privateId, "https://private.example.org", "Private", false, false)
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         assertEquals(1, overlayCalls.size)
     }
 
@@ -357,7 +358,7 @@ class BrowserLogicTest {
             val url = "https://example.org/story"
             store.onWebPageFinished(id, url, "Story", false, false)
             store.onWebPageTextExtracted(id, url, "Story")
-            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.askAlphaAboutActivePage() }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.openFixtureDraft() }
             when (change) {
                 "tab" -> {
                     store.openNewTab(isPrivate = true)
@@ -396,16 +397,16 @@ class BrowserLogicTest {
         val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Page", false, false)
         store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://example.org/", "")
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         assertEquals(0, attempts)
         sessions.value = session()
-        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.askAlphaAboutActivePage() }
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.openFixtureDraft() }
         val abandoned = requireNotNull(lookup)
         opening.cancel()
         assertNull(abandoned())
         opening.join()
         ready.complete(Unit)
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         assertEquals(2, attempts)
         assertNull(requireNotNull(lookup)())
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
@@ -417,15 +418,82 @@ class BrowserLogicTest {
         val id = store.uiState.value.activeTabId
         for (url in listOf("http://example.org/", "https://example.org/checkout", "https://vault.example.org/")) {
             store.onWebPageFinished(id, url, "Secret", false, false)
-            assertNull(store.buildAskAlphaPromptForActivePage())
+            assertFalse(store.uiState.value.activeTab?.canAskAlpha == true)
         }
         val url = "https://example.org/docs?token=private#secret"
         store.onWebPageFinished(id, url, url, false, false)
         store.onWebPageTextExtracted(id, url, "")
-        val draft = requireNotNull(store.buildAskAlphaPromptForActivePage())
-        assertTrue(draft.endsWith("URL: https://example.org/docs"))
+        val snapshot = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+        assertEquals("https://example.org/docs", snapshot.browserPage?.url)
+        val draft = snapshot.toBoundedSnapshotJson()
         assertFalse(draft.contains("private"))
         assertFalse(draft.contains("secret"))
+    }
+
+    @Test
+    fun freshReviewTransfersOnlyTheWordsConfirmedAndRejectsAnOlderCardOrRepeatedTap() = runTest {
+        val calls = mutableListOf<String>()
+        val dispatcher = BrowserAskAlphaDispatcher { read -> calls.add(requireNotNull(read())) }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = MutableStateFlow(session()))
+        val url = "https://example.com/docs"
+        val id = store.uiState.value.activeTabId
+        store.onWebPageFinished(id, url, "Unrelated title", false, false)
+        store.onWebPageTextExtracted(id, url, "Earlier copy")
+        var reads = 0
+        val review = BrowserExcerptReview {
+            reads++
+            ExtractedPagePayload("Fresh text", true, false)
+        }
+        val request = async(start = CoroutineStart.UNDISPATCHED) {
+            store.askAlphaAboutActivePage(store.uiState.value.activeTab, review::review)
+        }
+        val initial = requireNotNull(review.state.value)
+        assertEquals("Fresh text", initial.words?.excerpt)
+        assertTrue(initial.words?.truncated == true)
+        assertFalse(review.confirm(initial))
+        review.edit(initial.visit, question = "My  question?", excerpt = "Edited  excerpt")
+        assertFalse(review.confirm(initial))
+        assertTrue(calls.isEmpty())
+        val ready = requireNotNull(review.state.value)
+        assertTrue(review.confirm(ready))
+        assertFalse(review.confirm(ready))
+        assertTrue(request.await())
+        assertEquals(listOf("My  question?\n\nEdited  excerpt"), calls)
+        assertEquals(2, reads)
+        assertNull(review.state.value)
+    }
+
+    @Test
+    fun changedSensitiveMissingAndTimedOutReadsNeverHandOverTheExcerpt() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.com/docs"
+        store.onWebPageFinished(id, url, "Docs", false, false)
+        store.onWebPageTextExtracted(id, url, "Docs")
+        val page = requireNotNull(store.uiState.value.activeTab)
+        for (reason in listOf("changed", "secret", "sensitive", "missing", "timeout", "cancel")) {
+            var count = 0
+            val review = BrowserExcerptReview {
+                if (++count == 1) ExtractedPagePayload("Public", false, false) else when (reason) {
+                    "changed" -> ExtractedPagePayload("Edited in the page", false, false)
+                    "secret" -> ExtractedPagePayload("password: secret", false, false)
+                    "sensitive" -> ExtractedPagePayload("", false, true)
+                    "timeout" -> CompletableDeferred<ExtractedPagePayload?>().await()
+                    else -> null
+                }
+            }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { review.review(page) }
+            val card = requireNotNull(review.state.value)
+            review.edit(card.visit, question = "password: secret")
+            assertFalse(review.confirm(requireNotNull(review.state.value)))
+            review.edit(card.visit, question = "Question?")
+            if (reason == "cancel") pending.cancel() else {
+                assertTrue(review.confirm(requireNotNull(review.state.value)))
+                assertNull(reason, pending.await())
+            }
+            pending.join()
+            assertNull(review.state.value)
+        }
     }
 
     @Test
@@ -571,7 +639,7 @@ class BrowserLogicTest {
         denied()
         store.onWebPageFinished(tab, url, "story", false, false)
         denied()
-        assertNull(store.buildAskAlphaPromptForActivePage())
+        assertFalse(store.uiState.value.activeTab?.canAskAlpha == true)
         store.onWebPageTextExtracted(tab, url, "public")
         assertNotNull(BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true).browserPage)
         store.setActiveSheet(BrowserSheet.HISTORY)
@@ -683,7 +751,14 @@ class BrowserLogicTest {
         reads.single().complete(true)
         runCurrent()
         assertNotNull(shown?.browserPage)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(sharing.permits(page))
+        sharing.withholdForDraft()
+        assertNull(shown)
+        sharing.releaseDraft()
+        assertNotNull(shown?.browserPage)
         sharing.choiceChanged()
+        assertFalse(sharing.permits(page))
         assertNull(shown)
         runCurrent()
         sharing.choiceChanged()

@@ -32,6 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,6 +50,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         override fun onChange(selfChange: Boolean) = pageSharing.choiceChanged()
     }
     private var pendingAsk: Job? = null
+    private lateinit var excerptReview: BrowserExcerptReview
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
@@ -77,6 +80,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             },
             publish = contextPublisher::publish,
             clear = contextPublisher::clear,
+            revokeReview = { pendingAsk?.cancel() },
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -90,6 +94,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
+        excerptReview = BrowserExcerptReview(webViewPool::readPage)
         handleIncomingIntent(intent)
 
         setContent {
@@ -180,6 +185,13 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onCoverChanged = ::coverChanged,
                 )
 
+                val review by excerptReview.state.collectAsState()
+                review?.let { state ->
+                    BrowserReviewDialog(excerptReview, state) {
+                        if (excerptReview.state.value?.visit === state.visit) pendingAsk?.cancel()
+                    }
+                }
+
                 SideEffect {
                     val secure = uiState.activeTab?.isPrivate == true ||
                         (uiState.activeSheet == BrowserSheet.TABS && uiState.privateTabs.isNotEmpty())
@@ -264,12 +276,41 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         currentScreen()
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (isActivityResumed && pendingAsk?.isActive != true) pageSharing.releaseDraft()
+    }
+
     private fun triggerAskAlphaAboutPage(expected: BrowserTab?): Boolean {
-        if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this) ||
-            store.buildAskAlphaPromptForActivePage(expected) == null
+        if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this) || expected == null ||
+            !expected.canAskAlpha || store.uiState.value.activeTab !== expected
         ) return false
         if (pendingAsk?.isActive == true) return true
-        pendingAsk = lifecycleScope.launch { store.askAlphaAboutActivePage(expected) }
+        if (!pageSharing.permits(expected)) {
+            Toast.makeText(this, "Check Browser page sharing or reload the page.", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        val reviewed = store.uiState.value
+        pendingAsk = lifecycleScope.launch outer@{
+            coverChanged(excerptReview, true)
+            pageSharing.withholdForDraft()
+            val changed = launch {
+                store.uiState.first { it !== reviewed }
+                this@outer.cancel()
+            }
+            var opened = false
+            try {
+                opened = store.askAlphaAboutActivePage(expected) { page ->
+                    val prompt = excerptReview.review(page)
+                    if (prompt == null) pageChanged()
+                    prompt?.takeIf { pageSharing.permits(page) && AlphaCrossAppIntents.isUnlocked(this@BrowserActivity) }
+                }
+            } finally {
+                changed.cancel()
+                coverChanged(excerptReview, false)
+                if (!opened) pageSharing.releaseDraft()
+            }
+        }
         return true
     }
 

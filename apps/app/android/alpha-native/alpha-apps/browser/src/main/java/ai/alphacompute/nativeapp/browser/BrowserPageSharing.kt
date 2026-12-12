@@ -16,10 +16,13 @@ internal class BrowserPageSharing(
     private val readChoice: suspend () -> Boolean,
     private val publish: (ForegroundContextSnapshot) -> Unit,
     private val clear: () -> Unit,
+    private val revokeReview: () -> Unit = {},
 ) {
     private var watching: Job? = null
     private var sharing: Job? = null
     private var ownerScope: String? = null
+    private var approved: ResidentSession? = null
+    private var held: BrowserUiState? = null
     private var previousTabs = emptyMap<String, Long>()
 
     fun resume() {
@@ -37,7 +40,34 @@ internal class BrowserPageSharing(
         refresh(null)
     }
 
+    fun permits(page: BrowserTab): Boolean {
+        val owner = approved ?: return false
+        return owner === sessions.value && pages.value.activeTab === page && page.canAskAlpha &&
+            previousTabs[page.id] != page.pageTextRevision
+    }
+
+    fun withholdForDraft() {
+        held = pages.value
+        clear()
+    }
+
+    fun releaseDraft() {
+        if (held == null) return
+        held = null
+        publishCurrent(pages.value)
+    }
+
+    private fun publishCurrent(state: BrowserUiState) {
+        if (state === held || approved == null || approved !== sessions.value) return
+        held = null
+        val checked = state.activeTab?.let(::permits) == true
+        publish(BrowserContextBuilder.fromState(state, browserPageShared = checked))
+    }
+
     private fun refresh(owner: ResidentSession?) {
+        approved = null
+        held = null
+        revokeReview()
         sharing?.cancel()
         sharing = null
         clear()
@@ -48,13 +78,8 @@ internal class BrowserPageSharing(
         ownerScope = owner.ownerScope
         sharing = scope.launch {
             if (!readChoice() || !isActive || sessions.value !== owner) return@launch
-            pages.collect { state ->
-                if (isActive && sessions.value === owner) {
-                    val active = state.activeTab
-                    val checked = active != null && previousTabs[active.id] != active.pageTextRevision
-                    publish(BrowserContextBuilder.fromState(state, browserPageShared = checked))
-                }
-            }
+            approved = owner
+            pages.collect { state -> if (isActive && sessions.value === owner) publishCurrent(state) }
         }
     }
 }

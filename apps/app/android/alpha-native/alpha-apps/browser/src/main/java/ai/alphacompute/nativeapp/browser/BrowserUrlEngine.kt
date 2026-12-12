@@ -289,17 +289,6 @@ object BrowserUrlEngine {
         if ('?' in url || '#' in url) return ""
         return AlphaContextContract.sanitizeSummary(safe.text, AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS)
     }
-
-    fun buildAskAlphaPrompt(title: String, url: String): String? {
-        val cleanUrl = AlphaContextContract.publishableHttpUrl(url) ?: return null
-        if (!cleanUrl.startsWith("https://") || isSensitivePageUrl(url)) return null
-        val cleanTitle = publishableTitle(title, url) ?: return null
-        return if (cleanTitle.isNotEmpty() && cleanTitle != cleanUrl) {
-            "Summarize and answer questions about this web page:\nTitle: $cleanTitle\nURL: $cleanUrl"
-        } else {
-            "Summarize and answer questions about this web page:\nURL: $cleanUrl"
-        }
-    }
 }
 
 object BrowserIntentParser {

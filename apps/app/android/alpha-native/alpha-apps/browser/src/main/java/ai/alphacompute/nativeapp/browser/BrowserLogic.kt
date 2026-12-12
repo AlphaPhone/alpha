@@ -741,23 +741,24 @@ class BrowserStore(
     fun reviewedPage(expected: BrowserTab?): BrowserTab? =
         _uiState.value.activeTab?.takeIf { it === expected && it.shareable }
 
-    fun buildAskAlphaPromptForActivePage(expected: BrowserTab? = _uiState.value.activeTab): String? {
-        val active = reviewedPage(expected)?.takeIf { it.canAskAlpha } ?: return null
-        return BrowserUrlEngine.buildAskAlphaPrompt(active.title, active.url)
-    }
-
-    suspend fun askAlphaAboutActivePage(expected: BrowserTab? = _uiState.value.activeTab): Boolean {
+    internal suspend fun askAlphaAboutActivePage(
+        expected: BrowserTab?,
+        review: suspend (BrowserTab) -> String?,
+    ): Boolean {
         val page = _uiState.value
         if (page.activeSheet != BrowserSheet.NONE || page.clearing || page.isEditingOmnibox) return false
-        val prompt = buildAskAlphaPromptForActivePage(expected) ?: return false
+        val tab = reviewedPage(expected)?.takeIf { it.canAskAlpha } ?: return false
         val owner = ownerSession.value
         val request = currentCoroutineContext()
         fun current() = request.isActive && _uiState.value === page && ownerSession.value === owner
         val unused = AtomicBoolean(true)
         val opened = try {
-            owner != null && askAlphaDispatcher?.openPageDraft {
-                if (unused.compareAndSet(true, false) && current()) prompt else null
-            } == true
+            if (owner == null || askAlphaDispatcher == null) false else {
+                val prompt = review(tab)?.takeIf { it.isNotBlank() } ?: return false
+                current() && askAlphaDispatcher.openPageDraft {
+                    if (unused.compareAndSet(true, false) && current()) prompt else null
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: RuntimeException) {
@@ -829,6 +830,9 @@ object BrowserPageTextSanitizer {
         RegexOption.IGNORE_CASE,
     )
     private val OTP_DIGITS_PATTERN = Regex("""(?<![\d:/-])(?<!\d[.,])\d{6,8}(?![\d:/-])(?![.,]\d)""")
+
+    fun sensitiveDraft(text: String): Boolean =
+        SECRET_PATTERN.containsMatchIn(text) || OTP_DIGITS_PATTERN.containsMatchIn(text)
 
     fun sanitize(rawText: String, truncatedByExtractor: Boolean = false): SanitizedPageText {
         val (cleaned, cutFirst) = AlphaContextContract.sanitizeMultilineText(rawText, MAX_TEXT_CHARS)
