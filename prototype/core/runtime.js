@@ -90,6 +90,7 @@ const PAGES = [
   ["inbox.html", "Inbox"],
   ["drive.html", "Drive"],
   ["approvals.html", "Approvals"],
+  ["workflows.html", "Workflows"],
   ["account.html", "Account"],
   ["apps.html", "Apps"],
 ];
@@ -104,6 +105,7 @@ const SCENARIOS = [
   ["emergency", "Emergency Refusal"],
   ["control-lease", "Control Lease"],
   ["incoming-call", "Incoming Call"],
+  ["phone-roles", "Other phone and SMS apps"],
   ["ringing", "Ringing Alarm"],
   ["reminder-alert", "Due Reminder"],
   ["edit-home", "Edit Home"],
@@ -558,7 +560,7 @@ function renderToastsAndKept(S) {
 function bootPrototype(config = {}) {
   const S = createCoreState();
   const root = document.getElementById("app");
-  const storyControls = [...root.querySelectorAll("[data-story][data-proto-id]")];
+  const storyControls = [...root.querySelectorAll("[data-story]:is([data-proto-id], [data-act])")];
   const currentFile = config.pageFile || "index.html";
   let toastTimer = null;
 
@@ -1054,12 +1056,20 @@ function bootPrototype(config = {}) {
     </div>`;
 
     for (const control of storyControls) {
-      const slot = root.querySelector(`[data-proto-id="${control.dataset.protoId}"]`);
-      if (!slot) continue;
-      const live = control.cloneNode();
-      for (const { name, value } of slot.attributes) live.setAttribute(name, value);
-      live.append(...slot.childNodes);
-      slot.replaceWith(live);
+      const selector = control.dataset.protoId
+        ? `[data-proto-id="${control.dataset.protoId}"]`
+        : `[data-act="${control.dataset.act}"]`;
+      for (const slot of root.querySelectorAll(selector)) {
+        const live = control.cloneNode();
+        for (const { name, value } of slot.attributes) {
+          if ((name === "data-story" || name === "data-quint") && control.getAttribute(name) !== value) {
+            throw new Error(`${selector} has a different ${name} from its prototype entrypoint`);
+          }
+          live.setAttribute(name, value);
+        }
+        live.append(...slot.childNodes);
+        slot.replaceWith(live);
+      }
     }
     restoreFocusAndScroll(snap);
     const transcript = root.querySelector(".assistant-transcript");

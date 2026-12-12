@@ -18,6 +18,7 @@ import {
 } from "../src/commands/qa/run.ts";
 import { builtFrom } from "../src/commands/qa/services.ts";
 import { commands, defineCommand, runCli } from "../src/index.ts";
+import { asRecord } from "../src/runner.ts";
 import { createRecorder, parseJsonObject as parseJson } from "./helpers.ts";
 
 const tempDirs: string[] = [];
@@ -442,6 +443,21 @@ describe("pnpm cli qa story-driven commands", () => {
     });
 
     await verifyManualCounterPass(root, "feat/demo");
+    const traceRec = createRecorder();
+    expect(await runCli({
+      argv: ["qa", "trace", "--story", "Increment the counter", "--branch", "feat/demo", "--json"],
+      commands, rootDir: root, cwd: root, io: traceRec.io,
+    })).toBe(0);
+    expect(parseJson(traceRec.out()).data).toMatchObject({
+      ok: true,
+      summary: { total: 1, linked: 1, passing: 1 },
+      stories: [{
+        id: 'spec/index.md, "Story: Increment the counter"',
+        srcFiles: ["src/counter.ts"],
+        journeyFiles: ["test/counter.test.ts"],
+        qa: { status: "cached", receipt: { branch: "feat/demo", manual: false } },
+      }],
+    });
     const cachedPlanRec = createRecorder();
     expect(
       await runCli({
@@ -528,6 +544,26 @@ describe("pnpm cli qa story-driven commands", () => {
     });
   });
 
+  test("rejects a passive test-file citation and keeps the trace diagnostics and repair instructions", async () => {
+    const root = createMiniSpecProject();
+    writeFiles(root, {
+      "test/counter.test.ts": [
+        '// spec/index.md, "Story: Increment the counter"',
+        'import { increment } from "../src/counter.ts";',
+        "export const checked = increment(1);",
+      ].join("\n"),
+    });
+    const rec = createRecorder();
+    expect(await runCli({ argv: ["qa", "trace", "--json"], commands, rootDir: root, cwd: root, io: rec.io })).toBe(1);
+    const result = parseJson(rec.out());
+    const data = asRecord(result.data);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('active test citing spec/index.md, "Story: Increment the counter"');
+    expect(data).toMatchObject({ ok: false, summary: { total: 2, linked: 0, passing: 0, incomplete: 1, modelOnly: 1 } });
+    expect(data?.problems).toContain(result.error);
+    expect(data?.next).toContain("qa trace");
+  });
+
   test("surfaces spec story coverage in qa coverage when rootDir is provided while keeping legacy calls intact", () => {
     const root = createMiniSpecProject();
     const matrixDir = path.join(root, "matrix");
@@ -558,7 +594,7 @@ describe("pnpm cli qa story-driven commands", () => {
       },
     });
     const rendered = coverageLines(withRoot).join("\n");
-    expect(rendered).toContain("spec stories: 2 total, 1 covered by citing tests/QA, 1 uncovered");
+    expect(rendered).toContain("spec stories: 2 total, 1 covered by active journeys, 1 uncovered");
     expect(rendered).toContain('uncovered story: spec/index.md, "Story: Reset the counter"');
   });
 
@@ -591,6 +627,7 @@ describe("pnpm cli qa story-driven commands", () => {
     expect(runData.plan.selectedStoryIds).toEqual([]);
 
     const conflictMatrix: readonly (readonly string[])[] = [
+      ["qa", "trace", "--area", "phone", "--json"],
       ["qa", "plan", "--area", "phone", "--json"],
       ["qa", "status", "--jobs", "2", "--json"],
       ["qa", "status", "--serial", "emulator-5554", "--json"],
