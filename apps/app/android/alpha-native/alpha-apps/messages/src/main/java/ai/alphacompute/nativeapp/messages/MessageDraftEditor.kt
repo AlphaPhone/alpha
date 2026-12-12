@@ -10,6 +10,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,6 +26,16 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun canLeaveNewChat(
+    draft: NewChatDraft,
+    latest: MessageDraft?,
+    saved: MessageDraft?,
+    ready: Boolean,
+    failed: Boolean,
+    conflict: Boolean,
+): Boolean = ready && !failed && !conflict && latest != null && latest === saved &&
+    latest.pending == null && latest.text == draft.encodeFields()
+
 internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     private val appContext = context.applicationContext
     private val repository = MessageDrafts.open(appContext)
@@ -34,6 +45,39 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     var reload by mutableIntStateOf(0)
     var conflict by mutableStateOf<MessageDraft?>(null)
     var failure by mutableStateOf<String?>(null)
+    private var savedEdit by mutableStateOf<MessageDraft?>(null, referentialEqualityPolicy())
+    var discarding by mutableStateOf(false)
+        private set
+
+    fun mayLeave(draft: NewChatDraft): Boolean = canLeaveNewChat(
+        draft, latest, savedEdit, ready && !discarding, failure != null, conflict != null,
+    )
+
+    suspend fun discardNewChat(): Boolean {
+        if (!ready || discarding || conflict != null || latest?.pending != null) return false
+        discarding = true
+        latest = null
+        savedEdit = null
+        try {
+            val result = MessageDrafts.writes.async {
+                runCatching {
+                    if (persisted.revision != null) {
+                        repository.save(id, MessageDraft(revision = persisted.revision), writePictures = false)
+                    }
+                    persisted = MessageDraft()
+                }
+            }.await()
+            if (result.isFailure) {
+                if (result.exceptionOrNull() is DraftConflict) ready = false
+                failure = "Could not discard the draft. Retry before closing."
+                return false
+            }
+            failure = null
+            return true
+        } finally {
+            discarding = false
+        }
+    }
 
     private fun readDraft(): MessageDraft =
         repository.read(id) { CarrierJournal.open(appContext).status(it) } ?: MessageDraft()
@@ -42,14 +86,15 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
         persisted = readDraft()
         latest = persisted
         persisted
-    }.await()
+    }.await().also { savedEdit = it }
 
     fun edit(text: String, pictures: List<MmsPicture>) {
-        if (!ready || conflict != null || failure != null) return
+        if (!ready || discarding || conflict != null || failure != null) return
         val last = latest
         if (last?.pending != null || last?.text == text && last.pictures == pictures) return
         val next = MessageDraft(text, pictures)
         latest = next
+        savedEdit = null
         MessageDrafts.writes.launch {
             if (latest !== next) return@launch
             val result = runCatching {
@@ -61,12 +106,14 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
                 if (latest !== next) return@withContext
                 if (saved != null) conflict = saved
                 else if (result.isFailure) failure = "Draft not saved. Check storage and shorten the draft, then retry."
+                else savedEdit = next
             }
         }
     }
 
     fun retry() {
         if (!ready) reload++
+        savedEdit = null
         latest = null
         failure = null
     }
@@ -74,6 +121,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     fun choose(snapshot: MessageDraft, useSaved: Boolean) {
         persisted = snapshot
         latest = if (useSaved) snapshot else null
+        savedEdit = latest
         conflict = null
         ready = true
     }

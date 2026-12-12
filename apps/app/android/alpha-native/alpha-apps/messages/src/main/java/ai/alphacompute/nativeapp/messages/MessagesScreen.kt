@@ -86,8 +86,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -113,6 +115,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun MessagesScreen(
@@ -1206,14 +1210,21 @@ private fun NewChatDialog(
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
     val editor = rememberNewChatEditor(owner, draft, onDraftChange)
+    val latestDraft by rememberUpdatedState(draft)
+    val scope = key(editor) { rememberCoroutineScope() }
     fun discard() {
-        editor.edit("", emptyList())
-        onDismiss()
+        if (!editor.ready && editor.failure != null) {
+            onDismiss()
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (editor.discardNewChat() && latestDraft === draft) onDismiss()
+        }
     }
     // Swiping the sheet away keeps the saved draft. Only explicit cancellation discards it.
     AlphaEntrySheet(
         onDismiss = onDismiss,
-        allowDismiss = { editor.ready && editor.conflict == null && editor.failure == null },
+        allowDismiss = { editor.mayLeave(latestDraft) },
     ) {
         val view = LocalView.current
         val layout = remember(draft.visit, view) { NewChatLayout(draft.visit, view) }
@@ -1230,8 +1241,8 @@ private fun NewChatDialog(
         SideEffect { report() }
         NewConversationSheetContent(
             draft = draft,
-            ready = editor.ready && editor.conflict == null,
-            canContinue = editor.failure == null,
+            ready = editor.ready && editor.conflict == null && !editor.discarding,
+            canContinue = editor.mayLeave(draft),
             error = editor.failure ?: recipientError,
             onEdit = { field, value ->
                 editor.edit(draft.edit(field, value).encodeFields(), emptyList())
@@ -1239,7 +1250,7 @@ private fun NewChatDialog(
             },
             onCancel = ::discard,
             onContinue = {
-                if (editor.ready && editor.conflict == null && editor.failure == null) {
+                if (latestDraft === draft && editor.mayLeave(draft)) {
                     onCreate(draft.recipient, draft.phoneNumber, draft.message)
                     editor.edit("", emptyList())
                 }
@@ -1255,7 +1266,7 @@ private fun NewChatDialog(
                 layout.title.coordinates = it
                 report()
             },
-            retry = if (editor.failure == null) null else editor::retry,
+            retry = if (editor.failure == null || editor.discarding) null else editor::retry,
         )
     }
 }

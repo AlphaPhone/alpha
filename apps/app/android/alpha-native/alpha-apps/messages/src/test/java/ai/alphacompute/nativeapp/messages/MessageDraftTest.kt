@@ -138,6 +138,38 @@ class MessageDraftTest {
     }
 
     @Test
+    fun passiveNewConversationDismissalRequiresTheLatestMatchingSavedEdit() {
+        val blank = NewChatDraft()
+        val empty = MessageDraft()
+        val draft = NewChatDraft("Alex", phone, "New text")
+        val first = MessageDraft(draft.encodeFields())
+        val retry = first.copy()
+        fun allowed(
+            visible: NewChatDraft = draft,
+            latest: MessageDraft? = retry,
+            saved: MessageDraft? = retry,
+            ready: Boolean = true,
+            failed: Boolean = false,
+            conflict: Boolean = false,
+        ) = canLeaveNewChat(visible, latest, saved, ready, failed, conflict)
+
+        assertFalse(allowed(blank, null, null, ready = false))
+        assertTrue(allowed(blank, empty, empty))
+        assertFalse(allowed(latest = first, saved = null))
+        assertFalse(allowed(latest = first, saved = null, failed = true))
+        assertFalse(allowed(latest = null, saved = null))
+        assertFalse(allowed(saved = first))
+        assertFalse(allowed(ready = false))
+        assertFalse(allowed(failed = true))
+        assertFalse(allowed(conflict = true))
+        assertFalse(allowed(draft.copy(phoneNumber = "123")))
+        assertFalse(allowed(draft.copy(message = "Edited")))
+        val pending = retry.copy(pending = "operation")
+        assertFalse(allowed(draft, pending, pending))
+        assertTrue(allowed())
+    }
+
+    @Test
     fun newConversationRetainsAllFieldsAndCancellationRemovesThePayload() {
         val before = NewChatDraft("Alex", phone, "Line one\nLine two")
         val after = decodeNewDraft(before.encodeFields())
