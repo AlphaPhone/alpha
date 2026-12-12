@@ -10,6 +10,7 @@ import {
   type LocalLlmCatalogSnapshot,
   type LocalLlmDownloadProgress,
   type LocalLlmModel,
+  insufficientLocalModelRam,
   readLocalLlmCatalog,
   readStoredLlmMode,
   registered,
@@ -31,6 +32,7 @@ export type LocalModelReadiness =
   | { readonly kind: "downloading"; readonly modelId: string; readonly modelName: string; readonly percent: number }
   | { readonly kind: "verifying"; readonly modelId: string; readonly modelName: string }
   | { readonly kind: "notDownloaded"; readonly modelId: string; readonly modelName: string; readonly metered: boolean }
+  | { readonly kind: "insufficientMemory"; readonly modelId: string; readonly modelName: string }
   | { readonly kind: "downloadFailed"; readonly modelId: string; readonly modelName: string }
   | { readonly kind: "justInstalled"; readonly modelId: string; readonly modelName: string };
 
@@ -67,7 +69,7 @@ function sameReadiness(a: LocalModelReadiness, b: LocalModelReadiness): boolean 
 
 /**
  * Classifies whether a live `ProviderIssue` in local mode is actually caused by the selected on-device model
- * still downloading, verifying, waiting to be downloaded, or having just finished installing while the notice is open.
+ * needing more RAM, waiting for its download, or having just finished installing while the notice is open.
  */
 export function localModelReadinessOf(
   catalog: LocalLlmCatalogSnapshot,
@@ -78,6 +80,9 @@ export function localModelReadinessOf(
   const activeModel = catalog.models.find((entry) => entry.id === activeId);
   const modelName = localModelLabel(activeId, catalog.models);
 
+  if (insufficientLocalModelRam(catalog, activeId)) {
+    return { kind: "insufficientMemory", modelId: activeId, modelName };
+  }
   if (activeModel?.installPhase === "verifying") {
     return { kind: "verifying", modelId: activeId, modelName };
   }
@@ -100,7 +105,7 @@ export function localModelReadinessOf(
   return READY;
 }
 
-/** Human-readable card title and detail when a local model download explains a live `ProviderIssue`. */
+/** Human-readable card title and detail when a local model explains a live `ProviderIssue`. */
 export function localModelReadinessCopy(
   readiness: LocalModelReadiness,
 ): { readonly title: string; readonly detail: string } | undefined {
@@ -124,6 +129,11 @@ export function localModelReadinessCopy(
           ? "Connect to Wi-Fi or download it in Settings"
           : "Download it in Settings to reply on this phone",
       };
+    case "insufficientMemory":
+      return {
+        title: `${readiness.modelName} needs more RAM`,
+        detail: "Choose a compatible model or another provider in Settings before sending again",
+      };
     case "downloadFailed":
       return {
         title: `${readiness.modelName} download failed`,
@@ -132,7 +142,7 @@ export function localModelReadinessCopy(
     case "justInstalled":
       return {
         title: `${readiness.modelName} is ready`,
-        detail: "Tap Try again to resend your message",
+        detail: "Tap Try again to edit your message before sending",
       };
   }
 }
@@ -189,13 +199,13 @@ function readinessStoreFor(runtime: LocalModelReadinessRuntime): ReadinessStore 
         const next = localModelReadinessOf(nextCatalog, watchedModelId);
         if (next.kind === "downloading" || next.kind === "verifying") {
           watchedModelId = next.modelId;
-        } else if (nextCatalog.status.mode !== "local") {
+        } else if (next.kind === "insufficientMemory" || nextCatalog.status.mode !== "local") {
           watchedModelId = undefined;
         }
         publish(next);
       },
       () => {
-        if (ticket !== requestTicket || listeners.size === 0) return;
+        if (ticket !== requestTicket || listeners.size === 0 || readiness.kind === "insufficientMemory") return;
         publish(READY);
       },
     );
@@ -207,6 +217,10 @@ function readinessStoreFor(runtime: LocalModelReadinessRuntime): ReadinessStore 
       return;
     }
     if (catalog.status.mode !== "local" || event.modelId !== catalog.status.activeModelId) return;
+    if (insufficientLocalModelRam(catalog, event.modelId)) {
+      if (event.phase !== "downloading" && event.phase !== "verifying") sync();
+      return;
+    }
     const modelName = localModelLabel(event.modelId, catalog.models);
     if (event.phase === "downloading") {
       watchedModelId = event.modelId;
@@ -220,7 +234,6 @@ function readinessStoreFor(runtime: LocalModelReadinessRuntime): ReadinessStore 
     }
     if (event.phase === "installed") {
       watchedModelId = event.modelId;
-      publish({ kind: "justInstalled", modelId: event.modelId, modelName });
       sync();
       return;
     }

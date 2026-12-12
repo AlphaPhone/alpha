@@ -140,7 +140,7 @@ object LocalAiJsonParser {
         }
         val nextStatus = when (event.phase) {
             "installed" -> "Model verified and installed."
-            "cancelled" -> "Download paused. Partial file kept for resume."
+            "cancelled" -> if (event.downloadedBytes > 0L) "Download paused. Partial file kept for resume." else "Download cancelled."
             else -> state.statusMessage
         }
         return state.copy(

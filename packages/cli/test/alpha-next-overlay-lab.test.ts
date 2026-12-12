@@ -886,11 +886,29 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveStep("clock-weekday", 3).reply.test(weekly(true))).toBe(true);
   expect(liveStep("clock-weekday", 3).reply.test(weekly(false))).toBe(false);
   expect(liveStep("clock-weekday").reply.test(weekly(false))).toBe(true);
-  const dial = (extra: string[]) => liveUi("ai.alphacompute.native.phone",
-    ["Place call", "*", "#", "2", ...extra].map((label) => liveNode(label)).join(""));
-  expect(liveStep("phone-keypad", 2).after(dial(["Backspace"]))).toBe(false);
-  expect(liveStep("phone-keypad", 2).after(dial(["2", "Backspace"]))).toBe(true);
-  expect(liveStep("phone-keypad", 3).after(dial([]))).toBe(true);
+  const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
+  const call = (enabled: string, caption = callIcon) =>
+    `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
+    + caption + liveNode("", 'enabled="true" clickable="false"', "Button") + "</node>";
+  const off = call('enabled="false"');
+  const on = call('enabled="true"');
+  const dial = (readout: string, control: string, extra = "") => liveUi("ai.alphacompute.native.phone",
+    ["*", "#", "2"].map((label) => liveNode(label)).join("") + control
+    + liveNode(readout, 'enabled="true" clickable="false"', "HorizontalScrollView") + extra);
+  const erase = liveNode("", 'content-desc="Backspace" enabled="true" clickable="true"', "Button");
+  const dialed = liveStep("phone-keypad", 2);
+  const cleared = liveStep("phone-keypad", 3);
+  expect(dialed.after(dial("2", on, erase))).toBe(true);
+  expect(cleared.after(dial("", off))).toBe(true);
+  expect(dialed.after(dial("", on, erase + liveNode("2")))).toBe(false);
+  expect(dialed.after(dial("2", off, erase))).toBe(false);
+  expect(dialed.after(dial("2", on))).toBe(false);
+  expect(cleared.after(dial("9", off))).toBe(false);
+  for (const unknown of [call(""), callIcon, on + off, call('enabled="false"', callIcon + liveNode("Other"))]) {
+    expect(cleared.after(dial("", unknown))).toBe(false);
+    expect(dialed.after(dial("2", unknown, erase))).toBe(false);
+  }
+  expect(cleared.after(dial("", on))).toBe(false);
   const pass = (title: string) => liveUi("ai.alphacompute.native.wallet", liveNode("Add to Passes") + liveNode("Close add pass")
     + liveNode("Pass title") + liveField("", title));
   expect(liveStep("wallet-sections", 3).after(pass("Existing title"))).toBe(false);

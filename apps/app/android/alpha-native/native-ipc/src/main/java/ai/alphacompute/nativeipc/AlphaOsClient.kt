@@ -1168,8 +1168,10 @@ class AlphaOsClient(
                 is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
                 is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
                     is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
-                    is LocalAiJsonParser.PluginEnvelope.Ok ->
-                        refreshLocalAiStatusSync(statusMessage = "Download paused. Partial file kept for resume.")
+                    is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                        val accepted = env.result.opt("ok") == true && env.result.opt("modelId") == trimmed
+                        refreshLocalAiStatusSync(statusMessage = if (accepted) "Cancellation requested." else null)
+                    }
                 }
             }
         }
@@ -1328,6 +1330,7 @@ class AlphaOsClient(
         }
         if (event.phase == "installed" || event.phase == "failed" || event.phase == "cancelled") {
             scope.launch {
+                localAiJob?.join()
                 if (localAiJob?.isActive != true) {
                     localAiJob = scope.launch(ioDispatcher) {
                         refreshLocalAiStatusSync(statusMessage = _state.value.localAi.statusMessage)

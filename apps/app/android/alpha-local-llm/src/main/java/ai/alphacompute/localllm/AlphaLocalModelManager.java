@@ -147,6 +147,7 @@ public final class AlphaLocalModelManager {
 
     private static final class ActiveDownload {
         enum State { RUNNING, CANCELLED, FINALIZING }
+        final boolean requestedByOwner;
         volatile State state = State.RUNNING;
         Thread worker;
 
@@ -154,10 +155,8 @@ public final class AlphaLocalModelManager {
             return state == State.CANCELLED;
         }
 
-        synchronized boolean beginFinalizing() {
-            if (cancelled()) return false;
-            state = State.FINALIZING;
-            return true;
+        ActiveDownload(boolean requestedByOwner) {
+            this.requestedByOwner = requestedByOwner;
         }
     }
 
@@ -464,40 +463,64 @@ public final class AlphaLocalModelManager {
     }
 
     /** Starts an asynchronous resumable download for {@code modelId}. */
-    public synchronized DownloadProgress startDownload(String modelId, boolean allowMetered, ProgressListener listener)
+    public DownloadProgress startDownload(String modelId, boolean allowMetered, ProgressListener listener)
         throws ModelRefusedException {
         return startDownload(requireEntry(modelId), allowMetered, listener, true);
     }
 
     private DownloadProgress startDownload(AlphaLocalLlmCatalog.ModelEntry entry, boolean allowMetered,
                                            ProgressListener listener, boolean requestedByOwner) throws ModelRefusedException {
-        requireRam(entry);
-        ActiveDownload existing = activeDownloads.get(entry.id());
-        if (existing != null) {
-            if (existing.cancelled()) throw new ModelRefusedException("DOWNLOAD_STOPPING", "Wait for the download to stop");
-            return lastProgress.getOrDefault(
-                entry.id(),
-                new DownloadProgress(entry.id(), "downloading", existingPartialBytes(entry), entry.sizeBytes(), 0, null)
-            );
+        ActiveDownload task;
+        DownloadProgress started;
+        synchronized (this) {
+            requireRam(entry);
+            ActiveDownload existing = activeDownloads.get(entry.id());
+            if (existing != null) {
+                if (existing.cancelled()) throw new ModelRefusedException("DOWNLOAD_STOPPING", "Wait for the download to stop");
+                return lastProgress.getOrDefault(
+                    entry.id(),
+                    new DownloadProgress(entry.id(), "downloading", existingPartialBytes(entry), entry.sizeBytes(), 0, null)
+                );
+            }
+            if (isInstalled(entry)) {
+                task = null;
+                started = new DownloadProgress(entry.id(), "installed", entry.sizeBytes(), entry.sizeBytes(), 100, null);
+            } else {
+                task = reserveDownload(entry, allowMetered, requestedByOwner);
+                long existingBytes = existingPartialBytes(entry);
+                started = new DownloadProgress(entry.id(), "downloading", existingBytes, entry.sizeBytes(),
+                    percentOf(existingBytes, entry.sizeBytes()), null);
+            }
+            lastProgress.put(entry.id(), started);
         }
-        if (isInstalled(entry)) {
-            return recordProgress(listener, new DownloadProgress(entry.id(), "installed", entry.sizeBytes(), entry.sizeBytes(), 100, null));
-        }
-        ActiveDownload task = reserveDownload(entry, allowMetered, requestedByOwner);
-        long existingBytes = existingPartialBytes(entry);
-        DownloadProgress started = new DownloadProgress(
-            entry.id(),
-            "downloading",
-            existingBytes,
-            entry.sizeBytes(),
-            percentOf(existingBytes, entry.sizeBytes()),
-            null
-        );
-        lastProgress.put(entry.id(), started);
         notifyProgress(listener, started);
-        downloadExecutor.execute(() -> downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(),
+        if (task != null) downloadExecutor.execute(() -> downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(),
             allowMetered, task, listener));
         return started;
+    }
+
+    private boolean wantsAutomaticDownloadLocked(String id) {
+        return "local".equals(mode) && id.equals(activeModelId) && !stoppedByOwner.contains(id);
+    }
+
+    private boolean beginFinalizing(ActiveDownload task, AlphaLocalLlmCatalog.ModelEntry entry) {
+        synchronized (task) {
+            if (task.state == ActiveDownload.State.RUNNING) {
+                synchronized (stateLock) {
+                    task.state = task.requestedByOwner || wantsAutomaticDownloadLocked(entry.id())
+                        ? ActiveDownload.State.FINALIZING : ActiveDownload.State.CANCELLED;
+                }
+            }
+            return task.state == ActiveDownload.State.FINALIZING;
+        }
+    }
+
+    private boolean shouldStop(ActiveDownload task, AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (task.cancelled()) return true;
+        if (task.requestedByOwner) return false;
+        synchronized (stateLock) {
+            return !wantsAutomaticDownloadLocked(entry.id());
+        }
     }
 
     private ActiveDownload reserveDownload(AlphaLocalLlmCatalog.ModelEntry entry, boolean allowMetered, boolean requestedByOwner)
@@ -510,9 +533,14 @@ public final class AlphaLocalModelManager {
             throw new ModelRefusedException("INSUFFICIENT_STORAGE", AlphaLocalLlmCatalog.deviceFit(entry, totalRamMb(), room).reason());
         }
         if (requestedByOwner) setStoppedByOwner(entry.id(), false);
-        ActiveDownload task = new ActiveDownload();
-        activeDownloads.put(entry.id(), task);
-        return task;
+        synchronized (stateLock) {
+            if (!requestedByOwner && !wantsAutomaticDownloadLocked(entry.id())) {
+                throw new ModelRefusedException("MODEL_CHANGED", "The selected model changed.");
+            }
+            ActiveDownload task = new ActiveDownload(requestedByOwner);
+            activeDownloads.put(entry.id(), task);
+            return task;
+        }
     }
 
     private long downloadRoomMb(AlphaLocalLlmCatalog.ModelEntry entry, long freeDiskMb) {
@@ -536,10 +564,10 @@ public final class AlphaLocalModelManager {
      * Starts fetching the selected chat model while text runs on the device and the network is unmetered,
      * resuming any partial file; a metered network or a full disk leaves the download to the owner.
      */
-    public synchronized void fetchSelectedWhenLocal() {
+    public void fetchSelectedWhenLocal() {
         AlphaLocalLlmCatalog.ModelEntry selected;
         synchronized (stateLock) {
-            if (!"local".equals(mode) || stoppedByOwner.contains(activeModelId)) return;
+            if (!wantsAutomaticDownloadLocked(activeModelId)) return;
             selected = AlphaLocalLlmCatalog.byId(activeModelId);
         }
         if (selected == null || !"chat".equals(selected.role()) || isInstalled(selected)) return;
@@ -585,10 +613,11 @@ public final class AlphaLocalModelManager {
             if (activeDownloads.containsKey(entry.id())) {
                 throw new ModelRefusedException("DOWNLOAD_IN_PROGRESS", "Wait for the current download to finish");
             }
-            if (isInstalled(entry) && expectedBytes == entry.sizeBytes() && entry.sha256().equalsIgnoreCase(expectedSha256)) {
-                return recordProgress(listener, new DownloadProgress(entry.id(), "installed", expectedBytes, expectedBytes, 100, null));
-            }
-            task = reserveDownload(entry, allowMetered, true);
+            task = expectedBytes == entry.sizeBytes() && entry.sha256().equalsIgnoreCase(expectedSha256) && isInstalled(entry)
+                ? null : reserveDownload(entry, allowMetered, true);
+        }
+        if (task == null) {
+            return recordProgress(listener, new DownloadProgress(entry.id(), "installed", expectedBytes, expectedBytes, 100, null));
         }
         return downloadBlockingInternal(entry, url, expectedBytes, expectedSha256, allowMetered, task, listener);
     }
@@ -617,7 +646,7 @@ public final class AlphaLocalModelManager {
                 task.worker = Thread.currentThread();
             }
             DownloadProgress result = transfer(entry, url, expectedBytes, expectedSha256, allowMetered, task, listener);
-            if (!task.beginFinalizing()) result = cancelled(entry, expectedBytes);
+            if (!beginFinalizing(task, entry)) result = cancelled(entry, expectedBytes);
             return recordProgress(listener, result);
         } finally {
             synchronized (task) {
@@ -636,7 +665,7 @@ public final class AlphaLocalModelManager {
         ActiveDownload task,
         ProgressListener listener
     ) {
-        if (task.cancelled()) return cancelled(entry, expectedBytes);
+        if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
         File target = modelFile(entry);
         File partial = partialFile(entry);
         File parent = target.getParentFile();
@@ -651,8 +680,9 @@ public final class AlphaLocalModelManager {
         try {
             if (existing < expectedBytes) {
                 if (!allowMetered && isNetworkMetered()) return networkPaused(entry, existing, expectedBytes);
+                if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
                 try (HttpRangeTransport.Response response = transport.open(url, existing)) {
-                    if (task.cancelled()) return cancelled(entry, expectedBytes);
+                    if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
                     int status = response.statusCode();
                     boolean append;
                     if (status == 206 && existing > 0L) {
@@ -677,15 +707,16 @@ public final class AlphaLocalModelManager {
                     try (InputStream in = response.stream();
                          FileOutputStream out = new FileOutputStream(partial, append)) {
                         while (true) {
-                            if (task.cancelled() || Thread.currentThread().isInterrupted()) {
+                            if (shouldStop(task, entry) || Thread.currentThread().isInterrupted()) {
                                 return cancelled(entry, expectedBytes);
                             }
                             if (!allowMetered && received >= nextNetworkCheck && received < expectedBytes) {
                                 if (isNetworkMetered()) return networkPaused(entry, received, expectedBytes);
+                                if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
                                 nextNetworkCheck = received + 1_048_576L;
                             }
                             int read = in.read(buffer);
-                            if (task.cancelled()) return cancelled(entry, expectedBytes);
+                            if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
                             if (read < 0) break;
                             if (read > expectedBytes - received) {
                                 return new DownloadProgress(entry.id(), "failed", received,
@@ -710,11 +741,12 @@ public final class AlphaLocalModelManager {
                     }
                 }
             }
-            if (task.cancelled()) return cancelled(entry, expectedBytes);
+            if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
             long finalLen = partial.length();
             recordProgress(listener, new DownloadProgress(entry.id(), "verifying", finalLen, expectedBytes, 100, null));
+            if (shouldStop(task, entry)) return cancelled(entry, expectedBytes);
             String actualDigest = finalLen == expectedBytes ? sha256Hex(partial, task) : null;
-            if (!task.beginFinalizing()) return cancelled(entry, expectedBytes);
+            if (!beginFinalizing(task, entry)) return cancelled(entry, expectedBytes);
             if (finalLen != expectedBytes) {
                 if (finalLen > expectedBytes) partial.delete();
                 return new DownloadProgress(entry.id(), "failed", finalLen, expectedBytes, 0, "SIZE_MISMATCH");
@@ -749,18 +781,21 @@ public final class AlphaLocalModelManager {
     public synchronized boolean cancelDownload(String modelId) throws ModelRefusedException {
         var entry = requireEntry(modelId);
         ActiveDownload active = activeDownloads.get(entry.id());
-        boolean stopping = false;
-        if (active != null) {
-            synchronized (active) {
+        if (active == null) {
+            setStoppedByOwner(entry.id(), true);
+            return false;
+        }
+        synchronized (active) {
+            try {
+                setStoppedByOwner(entry.id(), true);
+            } finally {
                 if (active.state != ActiveDownload.State.FINALIZING && activeDownloads.get(entry.id()) == active) {
                     active.state = ActiveDownload.State.CANCELLED;
                     if (active.worker != null && active.worker != Thread.currentThread()) active.worker.interrupt();
-                    stopping = true;
                 }
             }
+            return active.cancelled();
         }
-        setStoppedByOwner(entry.id(), true);
-        return stopping;
     }
 
     record Activation(AlphaLocalLlmCatalog.ModelEntry entry, long revision, String stamp) {}

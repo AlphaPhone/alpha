@@ -2917,7 +2917,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/account/provider.md, "Story: See where my requests go"
-  it("classifies local model readiness only when local mode is blocked by an active model download or install", () => {
+  it("classifies active model memory fit and installation readiness only in local mode", () => {
     const baseCatalog = (overrides: {
       mode?: "local" | "cloud" | "own-key";
       activeModelId?: string;
@@ -2930,6 +2930,8 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       modelDownloaded?: boolean;
       modelProgress?: number;
       embeddingDownloading?: boolean;
+      totalRamMb?: number;
+      fit?: LocalLlmCatalogSnapshot["models"][number]["fit"];
     }): LocalLlmCatalogSnapshot => {
       const activeId = overrides.activeModelId ?? "gemma-4-e2b-it-q4";
       return {
@@ -2938,7 +2940,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
           activeModelId: activeId,
           loaded: overrides.loaded ?? false,
           nativeAvailable: overrides.nativeAvailable ?? true,
-          totalRamMb: 8192,
+          totalRamMb: overrides.totalRamMb ?? 8192,
           freeDiskMb: 12000,
           metered: overrides.metered ?? false,
           ...(overrides.downloadingModelId !== undefined ? { downloadingModelId: overrides.downloadingModelId } : {}),
@@ -2948,6 +2950,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
           if (model.id === activeId) {
             return {
               ...model,
+              fit: overrides.fit ?? model.fit,
               downloaded: overrides.modelDownloaded ?? false,
               installPhase: overrides.modelPhase ?? "absent",
               ...(overrides.modelProgress !== undefined ? { downloadProgress: overrides.modelProgress } : {}),
@@ -2976,13 +2979,26 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       detail: "Almost ready for on-device replies",
     });
 
+    const installed = { modelPhase: "installed", modelDownloaded: true, loaded: true } as const;
+    for (const totalRamMb of [0, 6144, 8192]) {
+      expect(localModelReadinessOf(baseCatalog({ ...installed, totalRamMb })).kind).toBe("ready");
+    }
+    expect(localModelReadinessOf(baseCatalog({ ...installed, mode: "cloud", totalRamMb: 4096 })).kind).toBe("ready");
+    expect(localModelReadinessOf(baseCatalog({ ...installed, fit: "insufficient" })).kind).toBe("insufficientMemory");
+    expect(localModelReadinessOf(baseCatalog({ modelPhase: "failed", totalRamMb: 4096 })).kind).toBe("insufficientMemory");
+    const blocked = localModelReadinessOf(baseCatalog({ ...installed, totalRamMb: 6143, fit: "fits" }), "gemma-4-e2b-it-q4");
+    expect(localModelReadinessCopy(blocked)).toEqual({
+      title: "Gemma 4 E2B needs more RAM",
+      detail: "Choose a compatible model or another provider in Settings before sending again",
+    });
+
     const watchedInstalled = localModelReadinessOf(
       baseCatalog({ modelPhase: "installed", modelDownloaded: true, loaded: true }),
       "gemma-4-e2b-it-q4",
     );
     expect(localModelReadinessCopy(watchedInstalled)).toEqual({
       title: "Gemma 4 E2B is ready",
-      detail: "Tap Try again to resend your message",
+      detail: "Tap Try again to edit your message before sending",
     });
 
     expect(localModelReadinessOf(baseCatalog({ modelPhase: "installed", modelDownloaded: true, embeddingDownloading: true }))).toEqual({
@@ -3014,6 +3030,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     let phase: "downloading" | "verifying" | "installed" | "absent" = "downloading";
     let percent = 24;
     let metered = false;
+    let deviceRamMb = 8192;
 
     const fakeLocalLlm: Faked = (emit) => {
       emitProgress = emit;
@@ -3022,7 +3039,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
         activeModelId: "gemma-4-e2b-it-q4",
         loaded: phase === "installed",
         engineAvailable: true,
-        deviceRamMb: 8192,
+        deviceRamMb,
         freeDiskMb: 12000,
         metered,
         models: [
@@ -3088,7 +3105,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await drawn(() => vi.waitFor(() => {
       const text = logText();
       expect(text).toContain("Gemma 4 E2B is ready");
-      expect(text).toContain("Tap Try again to resend your message");
+      expect(text).toContain("Tap Try again to edit your message before sending");
     }));
 
     const sentBeforeRetry = world.ask.said.length;
@@ -3114,5 +3131,15 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       expect(text).toContain("Connect to Wi-Fi or download it in Settings");
       expect(text).not.toContain("Provider error");
     }));
+
+    deviceRamMb = 4096;
+    await pushProgress("installed", 100);
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("Gemma 4 E2B needs more RAM")));
+    await pushProgress("downloading", 42);
+    expect(logText()).toContain("Gemma 4 E2B needs more RAM");
+    const sentBeforeEdit = world.ask.said.length;
+    await press("Try again");
+    await drawn(() => vi.waitFor(() => expect(composerText()).toBe("Check offline summary")));
+    expect(world.ask.said.length).toBe(sentBeforeEdit);
   });
 });
