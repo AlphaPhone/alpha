@@ -1887,11 +1887,16 @@ sys.exit(2)
 
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
+    expect(script).toContain('gms_key="$AOSP_ROOT"/build/make/target/product/security/gmscompat_lib');
+    expect(script.indexOf("gms_cert_pub=")).toBeLessThan(script.indexOf("fetch-gmscompat.py"));
     expect(script).toContain("apps/app/aosp/sandboxed-play/appsearch.json");
     expect(script).toContain("apps/app/aosp/sandboxed-play/generic-image.json");
     expect(script).toContain('if [[ "$DEVELOPMENT" = true && "$TARGET" = cuttlefish && ! -e "$gms_key.pk8" && ! -e "$gms_key.x509.pem" ]]');
     expect(script).toContain('openssl pkcs8 -topk8 -outform DER -nocrypt -out "$gms_key.pk8"');
     expect(script).toContain('if [[ -z "$gms_cert_pub" || "$gms_cert_pub" != "$gms_key_pub" ]]');
+    expect(script).toContain('"$apksigner" verify --print-certs "$ANDROID_PRODUCT_OUT/system/app/GmsCompatLib/GmsCompatLib.apk"');
+    expect(script).toContain('if [[ -z "$gms_expected" || "$gms_expected" != "$gms_actual" ]]');
+    expect(script.indexOf("gms_actual=")).toBeLessThan(script.indexOf('storage -T "${images[0]}"'));
     expect(script).toContain("fetch-heliboard.py");
     expect(script).toContain("fetch-seedvault.py");
     expect(script).toContain("--with-heliboard");

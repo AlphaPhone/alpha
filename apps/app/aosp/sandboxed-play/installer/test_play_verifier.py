@@ -159,6 +159,106 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
         for java_file in (INSTALLER_ROOT / 'src').rglob('*.java'):
             self.assertNotIn('//', java_file.read_text(), f'Inline comment in {java_file}')
 
+    def test_platform_port_has_pinned_preimages_and_only_approved_destinations(self):
+        sys.path.insert(0, str(ROOT))
+        try:
+            import platform_sources as sources
+        finally:
+            sys.path.pop(0)
+        pin = json.loads((ROOT / 'gmscompat-pin.json').read_text())
+        plan = sources.manifest()
+        upstream = pin['repositories']['frameworksBaseGmsCompat']
+        self.assertEqual(plan['upstream'], upstream['commit'])
+        self.assertEqual(plan['tag'], pin['aospTag'])
+        projects = {p['path']: p for p in plan['projects']}
+        self.assertEqual(set(projects), {'frameworks/base', 'packages/apps/GmsCompat', 'art', 'bionic', 'libcore', 'system/tools/aidl'})
+        self.assertEqual(len(projects), len(plan['projects']))
+        for name, project in projects.items():
+            self.assertRegex(project['revision'], r'^[a-f0-9]{40}$')
+            patch = sources.checked(ROOT, project['patch']).read_bytes()
+            self.assertEqual(sources.digest(patch), project['patchSha256'])
+            touched = {line[6:] for line in patch.decode().splitlines() if line.startswith('+++ b/')}
+            copied = set(project.get('copy', []))
+            self.assertFalse(touched & copied)
+            self.assertEqual(touched | copied, set(project['files']))
+            for path, (before, after) in project['files'].items():
+                self.assertFalse(Path(path).is_absolute())
+                self.assertNotIn('..', Path(path).parts)
+                self.assertNotIn(Path(path).suffix, FORBIDDEN_BINARY_SUFFIXES)
+                if before is not None:
+                    self.assertRegex(before, r'^[a-f0-9]{64}$')
+                self.assertRegex(after, r'^[a-f0-9]{64}$')
+        framework = projects['frameworks/base']
+        for item in upstream['verifiedFiles']:
+            expected = item.get('integratedSha256', item['sha256'])
+            self.assertEqual(framework['files'][item['path']][1], expected)
+        self.assertEqual(projects['packages/apps/GmsCompat']['revision'], pin['repositories']['GmsCompat']['commit'])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'redirect').symlink_to(root)
+            for invalid in ('', '../file', '/file', 'redirect/file'):
+                with self.assertRaises(ValueError):
+                    sources.checked(root, invalid)
+            template = b'key=' + sources.SIGNER
+            signed = template.replace(sources.SIGNER, b'a' * 64)
+            self.assertTrue(sources.matches(signed, sources.LIB, sources.digest(template), b'a' * 64))
+            self.assertFalse(sources.matches(signed, sources.LIB, sources.digest(template), b'b' * 64))
+            self.assertFalse(sources.matches(signed, 'other', sources.digest(template), b'a' * 64))
+
+    def test_platform_port_validates_the_entire_batch_before_writing(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT))
+        try:
+            import platform_sources as sources
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'project'
+            project.mkdir()
+            git = ['git', '-C', str(project)]
+            subprocess.run([*git, 'init', '-q'], check=True)
+            first = project / 'first'
+            second = project / 'second'
+            first.write_bytes(b'original\n')
+            subprocess.run([*git, 'add', 'first'], check=True)
+            subprocess.run([*git, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test',
+                            '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'], check=True)
+            head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            change = (b'--- a/first\n+++ b/first\n@@ -1 +1 @@\n-original\n+updated\n'
+                      b'--- /dev/null\n+++ b/second\n@@ -0,0 +1 @@\n+new\n')
+            (root / 'port.patch').write_bytes(change)
+            files = {'first': [sources.digest(first.read_bytes()), sources.digest(b'updated\n')],
+                     'second': [None, sources.digest(b'new\n')]}
+            plan = {'upstream': head, 'projects': [{'path': 'project', 'revision': head, 'files': files,
+                    'patch': 'port.patch', 'patchSha256': sources.digest(change)}]}
+            def integrate(verify=False):
+                return sources.integrate(root, {'commit': head}, verify=verify)
+            with patch.object(sources, 'HERE', root), patch.object(sources, 'manifest', return_value=plan), \
+                    patch.object(sources, 'signer', return_value=b'a' * 64):
+                second.write_bytes(b'foreign\n')
+                with self.assertRaises(ValueError):
+                    integrate()
+                self.assertEqual(first.read_bytes(), b'original\n')
+                second.unlink()
+                original = files['second'][1]
+                files['second'][1] = '0' * 64
+                with self.assertRaises(ValueError):
+                    integrate()
+                self.assertEqual(first.read_bytes(), b'original\n')
+                self.assertFalse(second.exists())
+                files['second'][1] = original
+                self.assertEqual(integrate(), 2)
+                self.assertEqual(integrate(), 2)
+                self.assertEqual(integrate(True), 2)
+                first.write_bytes(b'unexpected\n')
+                for verify in (False, True):
+                    with self.assertRaises(ValueError):
+                        integrate(verify)
+                (root / 'port.patch').write_bytes(b'bad')
+                with self.assertRaisesRegex(ValueError, 'Unreviewed patch'):
+                    integrate()
+
     def test_java_compile_and_play_verifier_unit_suite(self):
         self.assertTrue(API.exists(), 'Android API 36 android.jar required')
         with tempfile.TemporaryDirectory(prefix='alpha-play-verifier-') as directory:

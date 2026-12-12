@@ -80,10 +80,7 @@ applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/build-host/m
 applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/sandboxed-play/appsearch.json");
 applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/sandboxed-play/generic-image.json");
 JS
-python3 apps/app/aosp/sandboxed-play/fetch-gmscompat.py --aosp-root "$AOSP_ROOT"
-python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "$AOSP_ROOT"
-cd "$AOSP_ROOT"
-gms_key=build/make/target/product/security/gmscompat_lib
+gms_key="$AOSP_ROOT"/build/make/target/product/security/gmscompat_lib
 if [[ "$DEVELOPMENT" = true && "$TARGET" = cuttlefish && ! -e "$gms_key.pk8" && ! -e "$gms_key.x509.pem" ]]; then
   test "$LUNCH_TARGET" = alpha_cf_x86_64_phone-trunk_staging-userdebug
   openssl req -new -newkey rsa:2048 -nodes -x509 -sha256 -days 3650 \
@@ -100,6 +97,9 @@ if [[ -z "$gms_cert_pub" || "$gms_cert_pub" != "$gms_key_pub" ]]; then
   echo 'GmsCompatLib certificate and private key do not match.' >&2
   exit 1
 fi
+python3 apps/app/aosp/sandboxed-play/fetch-gmscompat.py --aosp-root "$AOSP_ROOT"
+python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "$AOSP_ROOT"
+cd "$AOSP_ROOT"
 export GOGC=100 GOMEMLIMIT
 export DIST_DIR="$AOSP_ROOT/out/dist"
 set +u
@@ -107,6 +107,15 @@ source build/envsetup.sh
 lunch "$LUNCH_TARGET"
 m -j"$JOBS" target-files-package dist
 set -u
+apksigner=$(find /opt/alpha-android -name apksigner -type f)
+test -x "$apksigner"
+gms_expected=$(openssl x509 -in "$gms_key.x509.pem" -outform DER | sha256sum | cut -d' ' -f1)
+gms_actual=$("$apksigner" verify --print-certs "$ANDROID_PRODUCT_OUT/system/app/GmsCompatLib/GmsCompatLib.apk" |
+  awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }')
+if [[ -z "$gms_expected" || "$gms_expected" != "$gms_actual" ]]; then
+  echo 'Installed GmsCompatLib signer differs from the certificate pinned in the framework.' >&2
+  exit 1
+fi
 cd "$DIST_DIR"
 shopt -s nullglob
 images=("${LUNCH_TARGET%%-*}"-img-*.zip)

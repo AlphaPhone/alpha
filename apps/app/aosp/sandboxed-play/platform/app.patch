@@ -1,0 +1,707 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 7649a9d2a084a2aa87c490e94c14c268dff4129a..62792673e7f3e43143f74f2e456934601006b3cb 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -11,8 +11,6 @@
+   <!-- needed to be able to create TempServiceBinding to any package-->
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+     <uses-permission android:name="app.grapheneos.logviewer.SHOW_ERROR_REPORT" />
+-    <!-- needed for config fragments for updating permissions for Android Auto, etc. -->
+-    <uses-permission android:name="android.permission.UPDATE_AND_INVALIDATE_PERMISSION_STATE" />
+
+     <permission
+         android:name="app.grapheneos.gmscompat.SHOW_UI"
+diff --git a/src/app/grapheneos/gmscompat/BinderGms2Gca.kt b/src/app/grapheneos/gmscompat/BinderGms2Gca.kt
+index be60a9cddb354bc73163524911cdab37bfd41c8d..2744d803bf70e1a81ea0232a0d847401aee82dc7 100644
+--- a/src/app/grapheneos/gmscompat/BinderGms2Gca.kt
++++ b/src/app/grapheneos/gmscompat/BinderGms2Gca.kt
+@@ -242,20 +242,9 @@ object BinderGms2Gca : IGms2Gca.Stub() {
+     override fun onUncaughtException(aer: ApplicationErrorReport) {
+         val TAG = "onGmsUncaughtException"
+
+-        val stackTrace = aer.crashInfo.stackTrace
+-
+-        if (aer.packageName == PackageId.ANDROID_AUTO_NAME) {
+-            val perm = android.Manifest.permission.REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION
+-            if (ctx.checkCallingPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+-                Log.d(TAG, "skipped Android Auto crash report: baseline permissions are not granted")
+-                showAndroidAutoMissingBaselinePermsNotif()
+-                return
+-            }
+-            if (stackTrace.contains("java.lang.IllegalStateException: OutOfCarLifecycle")) {
+-                showAndroidAutoCarConnectionLossNotif()
+-                return
+-            }
+-        }
++        val caller = ctx.packageManager.getAppInfoOrNull(aer.packageName ?: return) ?: return
++        if (caller.uid != Binder.getCallingUid()) return
++        val stackTrace = aer.crashInfo?.stackTrace ?: return
+
+         val ts = SystemClock.elapsedRealtime()
+
+@@ -309,25 +298,6 @@ object BinderGms2Gca : IGms2Gca.Stub() {
+         }
+     }
+
+-    private fun showAndroidAutoCarConnectionLossNotif() {
+-        Notifications.builder(Notifications.CH_APP_CRASHED).run {
+-            setContentTitle(ctx.getText(R.string.notif_android_auto_car_connection_lost))
+-            setShowWhen(true)
+-            setSmallIcon(R.drawable.ic_info)
+-            show(Notifications.generateUniqueNotificationId())
+-        }
+-    }
+-
+-    private fun showAndroidAutoMissingBaselinePermsNotif() {
+-        Notifications.builder(Notifications.CH_APP_CRASHED).run {
+-            setContentTitle(ctx.getText(R.string.notif_android_auto_needs_baseline_perms_title))
+-            setContentText(ctx.getText(R.string.notif_android_auto_needs_baseline_perms_text))
+-            setShowWhen(true)
+-            setSmallIcon(R.drawable.ic_configuration_required)
+-            show(Notifications.ID_ANDROID_AUTO_NEEDS_BASELINE_PERMS)
+-        }
+-    }
+-
+     override fun getConfig(): GmsCompatConfig {
+         return this.config
+     }
+@@ -339,25 +309,31 @@ object BinderGms2Gca : IGms2Gca.Stub() {
+         val method = "update_package"
+         val pkgName = ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE
+
+-        // otherwise synchronous waiting for callback would deadlock
+-        check(Thread.currentThread() !== App.mainThread())
+-
+-        val handler = Handler(ctx.mainLooper) { msg ->
+-            val configUpdated = msg.arg1 != 0
+-            configUpdateCallback.accept(configUpdated)
+-            return@Handler true
++        val provider = ctx.packageManager.resolveContentProvider(authority, PackageManager.MATCH_SYSTEM_ONLY)
++        if (provider == null || provider.packageName != "app.grapheneos.apps" ||
++            !provider.enabled || !provider.exported || !provider.applicationInfo.enabled ||
++            !provider.applicationInfo.isSystemApp) {
++            configUpdateCallback.accept(false)
++            return
+         }
+
+-        val callback = Messenger(handler)
+-        val extras = Bundle().apply {
+-            putParcelable("callback", callback)
++        var complete = false
++        fun finish(updated: Boolean) {
++            if (!complete) {
++                complete = true
++                configUpdateCallback.accept(updated)
++            }
+         }
+-
++        val handler = Handler(ctx.mainLooper) { msg ->
++            if (msg.sendingUid == provider.applicationInfo.uid) finish(msg.arg1 != 0)
++            true
++        }
++        handler.postDelayed({ finish(false) }, 5_000L)
++        val extras = Bundle().apply { putParcelable("callback", Messenger(handler)) }
+         try {
+             cr.call(authority, method, pkgName, extras)
+-        } catch (e: Exception) {
+-            handler.obtainMessage().sendToTarget() // Message.arg1 is 0 by default
+-            Log.d("requestConfigUpdate", "unable to call " + authority, e)
++        } catch (e: RuntimeException) {
++            handler.post { finish(false) }
+         }
+     }
+
+@@ -374,35 +350,33 @@ object BinderGms2Gca : IGms2Gca.Stub() {
+     fun showGmsCrashNotification(aer: ApplicationErrorReport) {
+         val stackTrace = aer.crashInfo?.stackTrace
+         if (stackTrace != null && shouldIgnoreCrash(stackTrace)) {
+-            Log.d(TAG, "showGmsCrashNotification: ignored $stackTrace")
+             return
+         }
+
+         val ctx = App.ctx()
+
+-        val intent = Intent(Intent.ACTION_APP_ERROR)
+-        intent.putExtra(Intent.EXTRA_BUG_REPORT, aer)
+-        val configVersion = ctx.packageManager.getPackageInfo(ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE,
+-                PackageManager.PackageInfoFlags.of(0L)).longVersionCode
+-        intent.putExtra(LogViewerApp.EXTRA_SHOW_REPORT_BUTTON, true)
+-        intent.putExtra(Intent.EXTRA_TEXT, "GmsCompatConfig version: $configVersion")
+-        intent.setPackage(LogViewerApp.getPackageName());
+-
+-        val reportAction = run {
+-            val url = "https://github.com/GrapheneOS/os-issue-tracker/issues"
+-            val urlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+-            val label = ctx.getText(R.string.notif_gms_crash_report)
+-            Notification.Action.Builder(null, label, activityPendingIntent(urlIntent)).build()
+-        }
++        val pm = ctx.packageManager
++        val reported = pm.getAppInfoOrNull(aer.packageName ?: return) ?: return
++        val viewerPackage = LogViewerApp.getPackageName()
++        val intent = Intent(Intent.ACTION_APP_ERROR).setPackage(viewerPackage)
++        val viewer = pm.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo
+
+         Notifications.builder(Notifications.CH_APP_CRASHED).run {
+-            setContentTitle(ctx.getString(R.string.notif_gms_crash_title, getApplicationLabel(ctx, aer.packageName)))
+-            setContentText(ctx.getText(R.string.notif_gms_crash_text))
+-            setContentIntent(activityPendingIntent(intent))
++            setContentTitle(ctx.getString(R.string.notif_gms_crash_title, pm.getApplicationLabel(reported)))
++            if (viewer != null && viewer.packageName == viewerPackage && viewer.exported &&
++                viewer.enabled && viewer.applicationInfo.enabled && viewer.applicationInfo.isSystemApp &&
++                (viewer.permission == null ||
++                    ctx.checkSelfPermission(viewer.permission) == PackageManager.PERMISSION_GRANTED)) {
++                intent.setClassName(viewerPackage, viewer.name)
++                intent.putExtra(Intent.EXTRA_BUG_REPORT, aer)
++                intent.putExtra(LogViewerApp.EXTRA_SHOW_REPORT_BUTTON, true)
++                intent.putExtra(Intent.EXTRA_TEXT, "GmsCompatConfig version: " + config.version)
++                setContentText(ctx.getText(R.string.notif_gms_crash_text))
++                setContentIntent(activityPendingIntent(intent))
++            }
+             setShowWhen(true)
+             setAutoCancel(true)
+             setSmallIcon(R.drawable.ic_crash_report)
+-            addAction(reportAction)
+             show(Notifications.generateUniqueNotificationId())
+         }
+     }
+@@ -472,7 +446,5 @@ object BinderGms2Gca : IGms2Gca.Stub() {
+         Notifications.handleGmsCoreRestrictedBackgroundDataNotif()
+     }
+
+-    override fun maybeShowRcsRequirementsNotification(isTs43Verification: Boolean) {
+-        Notifications.handleRcsNotification(isTs43Verification)
+-    }
++    override fun maybeShowRcsRequirementsNotification(isTs43Verification: Boolean) = Unit
+ }
+diff --git a/src/app/grapheneos/gmscompat/MainFragment.kt b/src/app/grapheneos/gmscompat/MainFragment.kt
+index f25a9769f08154821c29d0f88d356fed935aff0e..c56bbdfa4c416af1ee2508cd02cb64f140e61193 100644
+--- a/src/app/grapheneos/gmscompat/MainFragment.kt
++++ b/src/app/grapheneos/gmscompat/MainFragment.kt
+@@ -44,19 +44,6 @@ class MainFragment : SettingsBasePreferenceFragment() {
+             intent = appSettingsIntent(PackageId.GMS_CORE_NAME)
+         }
+
+-        if (checkPackageId(PackageId.GMS_CORE_NAME, PackageId.GMS_CORE)) {
+-            screen.addPref().apply {
+-                setTitle(R.string.play_services_special_permissions)
+-                setSummary(R.string.play_services_special_permissions_summary)
+-                setOnPreferenceClickListener {
+-                    val route = NavRoute.PlayServicesConfig.parseRoute(activity?.intent?.extras)
+-                        ?: NavRoute.PlayServicesConfig()
+-                    navigateWithAnimation(route)
+-                    true
+-                }
+-            }
+-        }
+-
+         if (checkPackageId(PackageId.PLAY_STORE_NAME, PackageId.PLAY_STORE)) {
+             val playStore = getString(R.string.play_store)
+             screen.addPref().apply {
+@@ -65,16 +52,6 @@ class MainFragment : SettingsBasePreferenceFragment() {
+             }
+         }
+
+-        if (checkPackageId(PackageId.ANDROID_AUTO_NAME, PackageId.ANDROID_AUTO)) {
+-            screen.addPref().apply {
+-                setTitle(R.string.android_auto)
+-                setOnPreferenceClickListener {
+-                    navigateWithAnimation(NavRoute.AndroidAutoConfig)
+-                    true
+-                }
+-            }
+-        }
+-
+         screen.addPref().apply {
+             title = getString(R.string.google_settings)
+             val i = Intent("com.android.settings.action.EXTRA_SETTINGS")
+diff --git a/src/app/grapheneos/gmscompat/Notifications.kt b/src/app/grapheneos/gmscompat/Notifications.kt
+index 88f3fc408daaa5a28e1abddad85aced1ec962b19..73b3d8fe0eb7e6611927e29643a56e1f8876575d 100644
+--- a/src/app/grapheneos/gmscompat/Notifications.kt
++++ b/src/app/grapheneos/gmscompat/Notifications.kt
+@@ -9,14 +9,9 @@ import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.ext.PackageId
+ import android.net.Uri
+-import android.os.Bundle
+ import android.os.PowerManager
+ import android.provider.Settings
+-import android.util.Log
+ import app.grapheneos.gmscompat.App.MainProcessPrefs
+-import app.grapheneos.gmscompat.configui.IssueCheck
+-import app.grapheneos.gmscompat.configui.getAllIssueRes
+-import app.grapheneos.gmscompat.configui.gmscore.rcsIssueChecks
+ import com.android.internal.gmscompat.GmsInfo
+ import java.util.concurrent.atomic.AtomicInteger
+
+@@ -45,7 +40,6 @@ object Notifications {
+     const val ID_GmsCore_BACKGROUND_DATA_EXEMPTION_PROMPT = 11
+     const val ID_MANAGE_PLAY_INTEGRITY_API = 12
+     const val ID_ENABLE_GOOGLE_CREDENTIAL_PROVIDER = 13
+-    const val ID_MISSING_RCS_PERMISSIONS = 14
+
+     private val uniqueNotificationId = AtomicInteger(10_000)
+     fun generateUniqueNotificationId() = uniqueNotificationId.getAndIncrement()
+@@ -255,75 +249,7 @@ object Notifications {
+         }
+     }
+
+-    private var handledRcsNotification = false
+
+-    fun unmarkRcsNotificationHandled() {
+-        handledRcsNotification = false
+-    }
+-
+-    fun handleRcsNotification(isTs43Verification: Boolean) {
+-        if (handledRcsNotification) {
+-            return
+-        }
+-        handledRcsNotification = true
+-
+-        val ctx = App.ctx()
+-        val pm = ctx.packageManager
+-        // TODO: Examine new Manifest.permission.USE_ICC_AUTH in Android 17
+-        val needsIccAuth = isTs43Verification && pm.checkPermission(
+-            android.Manifest.permission.USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER,
+-            PackageId.GMS_CORE_NAME) != PackageManager.PERMISSION_GRANTED
+-
+-        val tag = "GmsCompat/RCS"
+-
+-        val options = Bundle().also { IssueCheck.App.addSkipPlayStoreInstallSourceWarning(it) }
+-        val needsBaselinePerms = rcsIssueChecks.getAllIssueRes(ctx, options).any()
+-        val isOwnerUser = ctx.userId == 0
+-        Log.d(tag, "needsIccAuth $needsIccAuth needsBaselinePerms $needsBaselinePerms isOwnerUser $isOwnerUser")
+-        if (!needsIccAuth && !needsBaselinePerms && isOwnerUser) {
+-            return
+-        }
+-
+-        val id = ID_MISSING_RCS_PERMISSIONS
+-        val doNotShowAgainAction = doNotShowAgainAction(id)
+-        if (doNotShowAgainAction == null) {
+-            return
+-        }
+-
+-        val deepLinkPendingIntent = activityPendingIntent(
+-            NavRoute.PlayServicesConfig(isIccAuthPotentialIssue = needsIccAuth).createIntent()
+-        )
+-
+-        builder(CH_MISSING_PERMISSION).apply {
+-            setSmallIcon(R.drawable.ic_configuration_required)
+-            setContentTitle(
+-                if (isOwnerUser) {
+-                    R.string.notif_rcs_needs_baseline_perms_title
+-                } else {
+-                    R.string.notif_rcs_not_owner_user_title
+-                }
+-            )
+-            setContentText(
+-                if (isOwnerUser) {
+-                    if (needsIccAuth) {
+-                        if (needsBaselinePerms) {
+-                            R.string.notif_rcs_needs_baseline_perms_text_icc_and_other_perms
+-                        } else {
+-                            R.string.notif_rcs_needs_baseline_perms_text_icc
+-                        }
+-                    } else {
+-                        R.string.notif_rcs_needs_baseline_perms_text
+-                    }
+-                } else {
+-                    R.string.notif_rcs_not_owner_user_text
+-                }
+-            )
+-            setStyle(Notification.BigTextStyle())
+-            setContentIntent(deepLinkPendingIntent)
+-            addAction(doNotShowAgainAction)
+-            show(id)
+-        }
+-    }
+ }
+
+ fun Notification.Builder.setContentTitle(resId: Int) {
+diff --git a/src/app/grapheneos/gmscompat/configui/BaseGosConfigFragment.kt b/src/app/grapheneos/gmscompat/configui/BaseGosConfigFragment.kt
+index 5c6be0cab2311ccf81ce17086582ce1f509b69cf..a6b1d3fec41e8aea37cd2a6bddf062f00a9df518 100644
+--- a/src/app/grapheneos/gmscompat/configui/BaseGosConfigFragment.kt
++++ b/src/app/grapheneos/gmscompat/configui/BaseGosConfigFragment.kt
+@@ -6,13 +6,11 @@ import android.content.Context
+ import android.content.Intent
+ import android.content.IntentFilter
+ import android.content.pm.ApplicationInfo
+-import android.content.pm.GosPackageState
+ import android.content.pm.PackageManager
+ import android.ext.PackageId
+ import android.net.Uri
+ import android.os.Bundle
+ import android.os.PatternMatcher
+-import android.permission.PermissionManager
+ import android.provider.Settings
+ import android.view.MenuItem
+ import androidx.appcompat.app.AlertDialog
+@@ -20,30 +18,15 @@ import androidx.annotation.StringRes
+ import androidx.preference.Preference
+ import androidx.preference.PreferenceGroup
+ import androidx.preference.PreferenceScreen
+-import androidx.preference.SwitchPreferenceCompat
+ import com.android.settingslib.widget.SettingsBasePreferenceFragment
+ import app.grapheneos.gmscompat.R
+ import app.grapheneos.gmscompat.getAppInfoOrNull
+ import app.grapheneos.gmscompat.pressBack
+
+-/**
+- * Base fragment for specifying a configuration fragment for the given [packageName] with handling
+- * for [GosPackageState] preferences and app dependency preferences. App dependency preferences
+- * either direct the user to the Play Store if not installed, or directs the user to configure it.
+- *
+- * Use [addPkgFlagPerm] to create a switch preference that will toggle a flag for a package flag in
+- * [GosPackageState]. These switch preferences are updated automatically and added to [pkgFlagPrefs]
+- *
+- * To display potential issues, create a Preference and then use [updateWithIssues] with a list of
+- * issue checks in the [updateNonPkgStateUi] function on the Preference.
+- *
+- * Use [packagePrefs] to add preferences for packages that should be listening for package updates.
+- */
+ abstract class BaseGosConfigFragment(
+     val configuringPkgName: String,
+     @StringRes val titleStringRes: Int,
+ ) : SettingsBasePreferenceFragment() {
+-    protected val pkgFlagPrefs = mutableMapOf<Int, SwitchPreferenceCompat>()
+     /**
+      * A map of package names to Preferences for packages that should be updated when the
+      * corresponding package state changes
+@@ -99,58 +82,6 @@ abstract class BaseGosConfigFragment(
+         updateUi()
+     }
+
+-    protected fun addPkgFlagPerm(
+-        dst: PreferenceGroup,
+-        flag: Int,
+-        @StringRes title: Int,
+-        @StringRes confirmationText: Int,
+-        @StringRes summary: Int = 0
+-    ): SwitchPreferenceCompat {
+-        val pref = SwitchPreferenceCompat(dst.context)
+-        pref.setTitle(title)
+-        if (summary != 0) {
+-            pref.setSummary(summary)
+-        }
+-
+-        pkgFlagPrefs[flag] = pref
+-
+-        pref.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValueB ->
+-            val newValue = newValueB as Boolean
+-
+-            val ctx = requireContext()
+-
+-            if (newValue) {
+-                AlertDialog.Builder(ctx).run {
+-                    setMessage(getText(confirmationText))
+-                    setPositiveButton(R.string.grant_dialog_button_allow) { _, _ ->
+-                        updatePackageFlag(ctx, flag, true)
+-                        updateUi()
+-                    }
+-                    setNegativeButton(android.R.string.cancel, null)
+-                    show()
+-                }
+-                false
+-            } else {
+-                updatePackageFlag(ctx, flag, false)
+-                true
+-            }
+-        }
+-
+-        dst.addPreference(pref)
+-        return pref
+-    }
+-
+-    private fun updatePackageFlag(ctx: Context, flag: Int, flagValue: Boolean) {
+-        val userId = android.os.Process.myUserHandle().identifier
+-        GosPackageState.edit(configuringPkgName, userId).run {
+-            setPackageFlagState(flag, flagValue)
+-            applyOrPressBack()
+-        }
+-
+-        val permManager = ctx.getSystemService(PermissionManager::class.java)!!
+-        permManager.updatePermissionStateAndInvalidateCache(configuringPkgName, userId)
+-    }
+-
+     protected fun createAppInfoIntent(pkgName: String): Intent {
+         return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+             data = Uri.fromParts("package", pkgName, null)
+@@ -208,7 +139,7 @@ abstract class BaseGosConfigFragment(
+     }
+
+     /**
+-     * Handle updating UI state from sources other than [GosPackageState] preferences and app
++     * Handle updating UI state from sources other than app
+      * dependency preferences. Those preferences are already updated by the base class.
+      * The [applicationInfo] corresponds to [configuringPkgName].
+      *
+@@ -225,11 +156,6 @@ abstract class BaseGosConfigFragment(
+             return
+         }
+
+-        val ps = GosPackageState.get(configuringPkgName, requireContext().user)
+-        pkgFlagPrefs.entries.forEach {
+-            it.value.isChecked = ps.hasPackageFlag(it.key)
+-        }
+-
+         packagePrefs.entries.forEach { (pkgName, pref) ->
+             val appInfo = pkgManager.getAppInfoOrNull(pkgName)
+
+@@ -251,15 +177,6 @@ abstract class BaseGosConfigFragment(
+         updateNonPkgStateUi(packageAppInfo)
+     }
+
+-    protected fun GosPackageState.Editor.applyOrPressBack() {
+-        if (apply()) {
+-            updateUi()
+-        } else {
+-            // apply() fails only if the package is uninstalled
+-            pressBack()
+-        }
+-    }
+-
+     // it's not clear how to resolve deprecation warnings for setHasOptionsMenu and onOptionsItemSelected,
+     // they are suppressed in upstream fragments that use android.R.id.home too
+     @Suppress("DEPRECATION")
+diff --git a/src/app/grapheneos/gmscompat/configui/aauto/AndroidAutoConfig.kt b/src/app/grapheneos/gmscompat/configui/aauto/AndroidAutoConfig.kt
+index 984cdfcac0b4111ca8ce08230c7454828a6ba1ae..7d0d64b9bbc2507f2d9744f8cb71b897512f68d6 100644
+--- a/src/app/grapheneos/gmscompat/configui/aauto/AndroidAutoConfig.kt
++++ b/src/app/grapheneos/gmscompat/configui/aauto/AndroidAutoConfig.kt
+@@ -1,7 +1,6 @@
+ package app.grapheneos.gmscompat.configui.aauto
+
+ import android.Manifest
+-import android.app.compat.gms.AndroidAutoPackageFlag
+ import android.content.ComponentName
+ import android.content.Intent
+ import android.content.pm.ApplicationInfo
+@@ -65,27 +64,6 @@ class AndroidAutoConfigFragment : BaseGosConfigFragment(
+         }
+
+         screen.addCategory(R.string.permissions_category).apply {
+-            addPkgFlagPerm(
+-                this, AndroidAutoPackageFlag.GRANT_PERMS_FOR_WIRED_ANDROID_AUTO,
+-                R.string.aauto_wired_perms_title,
+-                R.string.aauto_wired_perms_confirm,
+-            )
+-            addPkgFlagPerm(
+-                this, AndroidAutoPackageFlag.GRANT_PERMS_FOR_WIRELESS_ANDROID_AUTO,
+-                R.string.aauto_wireless_perms_title,
+-                R.string.aauto_wireless_perms_confirm,
+-            )
+-            addPkgFlagPerm(
+-                this, AndroidAutoPackageFlag.GRANT_AUDIO_ROUTING_PERM,
+-                R.string.audio_routing_perm_title,
+-                R.string.audio_routing_perm_confirm,
+-            )
+-            addPkgFlagPerm(
+-                this, AndroidAutoPackageFlag.GRANT_PERMS_FOR_ANDROID_AUTO_PHONE_CALLS,
+-                R.string.aauto_phone_perm_title,
+-                R.string.aauto_phone_perm_confirm,
+-            )
+-
+             addPref(getText(R.string.aauto_app_info_title)).apply {
+                 setSummary(R.string.aauto_app_info_summary)
+                 intent = createAppInfoIntent(configuringPkgName)
+diff --git a/src/app/grapheneos/gmscompat/configui/gmscore/GmsCoreConfig.kt b/src/app/grapheneos/gmscompat/configui/gmscore/GmsCoreConfig.kt
+index e986b81edb9c2cbc0f7e5262e72f06fbd4d481f1..3f2f05190cb974babfffe318167a8456b643293b 100644
+--- a/src/app/grapheneos/gmscompat/configui/gmscore/GmsCoreConfig.kt
++++ b/src/app/grapheneos/gmscompat/configui/gmscore/GmsCoreConfig.kt
+@@ -1,63 +1,15 @@
+ package app.grapheneos.gmscompat.configui.gmscore
+
+-import android.Manifest
+-import android.app.compat.gms.GmsCorePackageFlag
+ import android.content.pm.ApplicationInfo
+ import android.ext.PackageId
+-import android.util.Log
+-import androidx.preference.Preference
+ import androidx.preference.PreferenceScreen
+-import androidx.navigation.fragment.findNavController
+-import androidx.navigation.toRoute
+ import app.grapheneos.gmscompat.BaseCollapsingToolbarFragment
+-import app.grapheneos.gmscompat.NavRoute
+-import app.grapheneos.gmscompat.Notifications
+ import app.grapheneos.gmscompat.R
+ import app.grapheneos.gmscompat.configui.BaseGosConfigFragment
+-import app.grapheneos.gmscompat.configui.IssueCheck
+-import app.grapheneos.gmscompat.configui.addCategory
+ import app.grapheneos.gmscompat.configui.addPref
+
+-private const val TAG = "GmsCoreConfig"
+-
+ private const val CONFIG_PKG_NAME = PackageId.GMS_CORE_NAME
+
+-val rcsIssueChecks = sequenceOf(
+-    IssueCheck.OwnerUser(R.string.rcs_issue_not_owner_user),
+-    IssueCheck.PermissionOnly(
+-        CONFIG_PKG_NAME,
+-        Manifest.permission.READ_PHONE_STATE,
+-        R.string.rcs_issue_gmscore_no_phone_perm,
+-    ),
+-    IssueCheck.PermissionOnly(
+-        CONFIG_PKG_NAME,
+-        Manifest.permission.INTERNET,
+-        R.string.rcs_issue_gmscore_no_internet_perm,
+-    ),
+-    IssueCheck.App(
+-        packageName = PackageId.BUGLE_NAME,
+-        packageId = PackageId.BUGLE,
+-        notInstalledStringRes = R.string.rcs_issue_bugle_not_installed,
+-        notEnabledStringRes = R.string.rcs_issue_bugle_disabled,
+-        notFromPlayStoreStringRes = R.string.rcs_issue_bugle_not_from_play_store,
+-        appChecks = listOf(
+-            IssueCheck.App.SmsRole(R.string.rcs_issue_bugle_not_sms_app),
+-            IssueCheck.App.Permission(
+-                Manifest.permission.INTERNET,
+-                R.string.rcs_issue_bugle_no_internet_perm,
+-            )
+-        )
+-    )
+-)
+-
+-private val rcsIssueChecksWithIcc = rcsIssueChecks + sequenceOf(
+-    IssueCheck.PermissionOnly(
+-        CONFIG_PKG_NAME,
+-        Manifest.permission.USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER,
+-        R.string.rcs_issue_gmscore_no_icc_auth_perm,
+-    ),
+-)
+-
+ class GmsCoreConfigWrapperFragment : BaseCollapsingToolbarFragment() {
+     override fun createPreferenceFragment() = GmsCoreConfigFragment()
+ }
+@@ -67,48 +19,12 @@ class GmsCoreConfigFragment : BaseGosConfigFragment(
+     titleStringRes = R.string.gmscore_settings
+ ) {
+
+-    lateinit var rcsPotentialIssues: Preference
+-
+     override fun configurePreferenceScreen(screen: PreferenceScreen) {
+         screen.addPref(getText(R.string.gmscore_app_info_title)).apply {
+             setSummary(R.string.gmscore_app_info_summary)
+             intent = createAppInfoIntent(configuringPkgName)
+         }
+-
+-        screen.addCategory(R.string.permissions_category).apply {
+-            addPkgFlagPerm(
+-                this, GmsCorePackageFlag.GRANT_PERMS_FOR_ICC_AUTHENTICATION,
+-                R.string.gmscore_icc_auth_perms_title,
+-                R.string.gmscore_icc_auth_perms_confirm,
+-            )
+-        }
+-
+-        screen.addCategory(R.string.rcs_activation_category).apply {
+-            addAppDependencyPref(PackageId.BUGLE_NAME, R.string.google_messages_app)
+-            rcsPotentialIssues = addPref(getText(R.string.rcs_potential_issues))
+-        }
+     }
+
+-    override fun updateNonPkgStateUi(applicationInfo: ApplicationInfo) {
+-        val issueCheckToUse = try {
+-            val route = findNavController()
+-                .getBackStackEntry<NavRoute.PlayServicesConfig>()
+-                .toRoute<NavRoute.PlayServicesConfig>()
+-            if (route.isIccAuthPotentialIssue) {
+-                rcsIssueChecksWithIcc
+-            } else {
+-                rcsIssueChecks
+-            }
+-        } catch (e: Exception) {
+-            Log.d(TAG, "failed to parse route", e)
+-            rcsIssueChecks
+-        }
+-
+-        rcsPotentialIssues.updateWithIssues(
+-            R.string.rcs_issue_header,
+-            issueCheckToUse
+-        )
+-
+-        Notifications.unmarkRcsNotificationHandled()
+-    }
++    override fun updateNonPkgStateUi(applicationInfo: ApplicationInfo) = Unit
+ }
+diff --git a/src/app/grapheneos/gmscompat/GmsCompatConfigParser.java b/src/app/grapheneos/gmscompat/GmsCompatConfigParser.java
+index 444420060e8474fcafab398b0cf18435b1c2d7a0..0ccaefcde04fe07e9a6ef15b59638702b4822206 100644
+--- a/src/app/grapheneos/gmscompat/GmsCompatConfigParser.java
++++ b/src/app/grapheneos/gmscompat/GmsCompatConfigParser.java
+@@ -42,19 +42,8 @@ public class GmsCompatConfigParser {
+     private GmsCompatConfigParser() {}
+
+     public static GmsCompatConfig exec(Context ctx) {
+-        if (IS_DEV_BUILD) {
+-            try {
+-                GmsCompatConfig res = execInner(ctx, ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE_DEV);
+-                return Objects.requireNonNull(res);
+-            } catch (PackageManager.NameNotFoundException e) {
+-                // fallthrough
+-            } catch (IOException e) {
+-                throw new RuntimeException(e);
+-            }
+-        }
+-
+         try {
+-            GmsCompatConfig res = execInner(ctx, ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE);
++            GmsCompatConfig res = execInner(ctx);
+             return Objects.requireNonNull(res);
+         } catch (Throwable t) {
+             Log.e(TAG, "unable to obtain config", t);
+@@ -64,21 +53,21 @@ public class GmsCompatConfigParser {
+     }
+
+     public static ApplicationInfo configHolderInfo(Context ctx) throws PackageManager.NameNotFoundException {
+-        var flags = PackageManager.ApplicationInfoFlags.of(0L);
+         PackageManager pm = ctx.getPackageManager();
+-        if (IS_DEV_BUILD) {
+-            try {
+-                return pm.getApplicationInfo(ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE_DEV, flags);
+-            } catch (PackageManager.NameNotFoundException e) {
+-                // fallthrouugh
+-            }
++        String pkg = ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE;
++        ApplicationInfo info = pm.getApplicationInfo(pkg,
++                PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_SYSTEM_ONLY));
++        if (!info.enabled || !info.isSystemApp() || info.longVersionCode < 179L ||
++                !pm.hasSigningCertificate(pkg, java.util.HexFormat.of().parseHex(
++                        "6ebb65c5daa95641f7a774ea35d26ff251575cb32e34a8a5d655b2742b57321f"),
++                        PackageManager.CERT_INPUT_SHA256)) {
++            throw new SecurityException("Untrusted GmsCompatConfig");
+         }
+-        return pm.getApplicationInfo(ConfigUpdateReceiver.CONFIG_HOLDER_PACKAGE, flags);
++        return info;
+     }
+
+-    private static GmsCompatConfig execInner(Context ctx, String pkg) throws PackageManager.NameNotFoundException, IOException {
+-        ApplicationInfo appInfo = ctx.getPackageManager()
+-                .getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0));
++    private static GmsCompatConfig execInner(Context ctx) throws PackageManager.NameNotFoundException, IOException {
++        ApplicationInfo appInfo = configHolderInfo(ctx);
+         String path = appInfo.publicSourceDir;
+         final long version = appInfo.longVersionCode;
+
+diff --git a/src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java b/src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java
+index 2544ed858680fed6a5d32230545ff0392f6ffff6..48a8f5515a0dd8ac8b39b52a4039fde2e891c366 100644
+--- a/src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java
++++ b/src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java
+@@ -9,22 +9,14 @@ import android.util.Log;
+ import com.android.internal.gmscompat.GmsCompatApp;
+
+ import static android.os.PatternMatcher.PATTERN_LITERAL;
+-import static app.grapheneos.gmscompat.Const.IS_DEV_BUILD;
+
+ public class ConfigUpdateReceiver extends BroadcastReceiver {
+     public static final String CONFIG_HOLDER_PACKAGE = "app.grapheneos.gmscompat.config";
+-    public static final String CONFIG_HOLDER_PACKAGE_DEV = CONFIG_HOLDER_PACKAGE + ".dev";
+
+     public ConfigUpdateReceiver(Context ctx) {
+         IntentFilter filter = new IntentFilter(Intent.ACTION_PACKAGE_REPLACED);
+         filter.addDataScheme("package");
+         filter.addDataSchemeSpecificPart(CONFIG_HOLDER_PACKAGE, PATTERN_LITERAL);
+
+-        if (IS_DEV_BUILD) {
+-            filter.addAction(Intent.ACTION_PACKAGE_ADDED);
+-            filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+-            filter.addDataSchemeSpecificPart(CONFIG_HOLDER_PACKAGE_DEV, PATTERN_LITERAL);
+-        }
+-
+         ctx.registerReceiver(this, filter);
+     }

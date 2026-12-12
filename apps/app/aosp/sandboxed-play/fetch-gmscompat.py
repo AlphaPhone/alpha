@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import zipfile
 from typing import Any
 
@@ -57,6 +56,10 @@ def load_pin(pin_path: Path) -> dict[str, Any]:
         for item in verified:
             if not isinstance(item, dict) or not HEX_64.match(str(item.get("sha256", ""))):
                 raise ValueError(f"Repository {key} has invalid verifiedFiles SHA-256 entry")
+            if "integratedSha256" in item and (
+                key != "frameworksBaseGmsCompat" or not HEX_64.fullmatch(str(item["integratedSha256"]))
+            ):
+                raise ValueError(f"Repository {key} has an invalid platform digest")
     return raw
 
 
@@ -116,7 +119,7 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
         file_checks: list[dict[str, Any]] = []
         for item in entry["verifiedFiles"]:
             rel_path = item["path"]
-            expected_sha = item["sha256"].lower()
+            expected_sha = item.get("integratedSha256", item["sha256"]).lower()
             full_path = target_dir / rel_path
             if not full_path.is_file():
                 failures.append(f"{key}: missing verified file {full_path}")
@@ -150,7 +153,13 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
                 "files": file_checks,
             }
         )
-    return {"ok": len(failures) == 0, "results": results, "failures": failures}
+    from platform_sources import integrate
+    platform_files = 0
+    try:
+        platform_files = integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        failures.append(f"Platform integration failed verification: {error}")
+    return {"ok": not failures, "results": results, "platformFiles": platform_files, "failures": failures}
 
 
 def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
@@ -175,30 +184,8 @@ def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
             check=True,
         )
 
-    fb = repos["frameworksBaseGmsCompat"]
-    fb_target = aosp_root / fb["targetPath"]
-    with tempfile.TemporaryDirectory(prefix="alpha-gmscompat-") as tmp:
-        git = ["git", "-C", tmp]
-        subprocess.run([*git, "init", "--bare", "--quiet"], check=True)
-        subprocess.run([*git, "remote", "add", "origin", fb["url"]], check=True)
-        subprocess.run([*git, "config", "remote.origin.promisor", "true"], check=True)
-        subprocess.run(
-            [*git, "fetch", "--depth=1", "--no-tags", "--filter=blob:none", "origin", fb["commit"]],
-            check=True,
-        )
-        fetched = subprocess.check_output([*git, "rev-parse", "FETCH_HEAD"], text=True).strip()
-        if fetched != fb["commit"]:
-            raise ValueError("Unexpected GmsCompat framework commit")
-        files: dict[Path, bytes] = {}
-        for item in fb["verifiedFiles"]:
-            rel_path = item["path"]
-            data = subprocess.check_output([*git, "show", f"{fetched}:{rel_path}"])
-            if hashlib.sha256(data).hexdigest() != item["sha256"].lower():
-                raise ValueError(f"Pinned framework hash mismatch for {rel_path}")
-            files[fb_target / rel_path] = data
-        for dst, data in files.items():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(data)
+    from platform_sources import integrate
+    integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=False)
 
 
 def build_plan(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Pinned MIT-licensed GrapheneOS Android 17 Sandboxed Google Play compatibility repositories and fail-closed verification metadata. Zero proprietary Google binaries are stored in Git or preinstalled in system partitions.",
+  "description": "Pinned GrapheneOS Android 17 compatibility sources, Android 17 platform port and verification metadata. Google apps are installed only on the data partition.",
   "androidRelease": "17",
   "aospTag": "android-17.0.0_r1",
   "license": "MIT",
@@ -86,11 +86,13 @@
       "verifiedFiles": [
         {
           "path": "core/java/android/app/compat/gms/GmsCompat.java",
-          "sha256": "b0f9c7895b121a796b2168f34e3b135c3c89f9e0a7002ec75cc9084cb48d230b"
+          "sha256": "b0f9c7895b121a796b2168f34e3b135c3c89f9e0a7002ec75cc9084cb48d230b",
+          "integratedSha256": "b50c917f69b49e74834d49fa3c142358a1360624c751c4d84b26c34cfde253de"
         },
         {
           "path": "core/java/com/android/internal/gmscompat/GmsHooks.java",
-          "sha256": "98e61bdfe4eacedaa7559e0ef6c38d12a01e789d72947f266720c51c63cbea71"
+          "sha256": "98e61bdfe4eacedaa7559e0ef6c38d12a01e789d72947f266720c51c63cbea71",
+          "integratedSha256": "c071b19035decfdae00dbbe99a13458d8db2d43dd713563a0e3849084c2516b8"
         },
         {
           "path": "core/java/com/android/internal/gmscompat/GmsInfo.java",
