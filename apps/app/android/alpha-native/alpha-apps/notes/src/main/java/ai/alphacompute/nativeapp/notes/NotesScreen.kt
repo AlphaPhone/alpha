@@ -433,18 +433,19 @@ private fun NotesHomeScreen(
     onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    var isSelecting by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showTrashSheet by remember { mutableStateOf(false) }
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    val selecting = uiState.listMode as? NotesListMode.Selecting
+    val isSelecting = selecting != null
+    val selectedIds = selecting?.ids.orEmpty()
+    fun listPlacement(control: NotesScreenControl) = Modifier.onGloballyPositioned { onListControlPlaced(control, it) }
+    fun toggleSelection(id: String) {
+        onListModeChange(NotesListMode.Selecting(if (id in selectedIds) selectedIds - id else selectedIds + id))
+    }
     var renamingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var deletingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
 
     val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
-    if (isSelecting || showTrashSheet || showCreateFolderDialog || renamingFolder != null ||
-        deletingFolder != null || moveTargetNote != null
-    ) {
+    if (renamingFolder != null || deletingFolder != null || moveTargetNote != null) {
         NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
     }
     val recentlyDeleted = uiState.recentlyDeletedNote
@@ -474,8 +475,7 @@ private fun NotesHomeScreen(
 
     LaunchedEffect(hasVisibleNotes) {
         if (!hasVisibleNotes && isSelecting) {
-            isSelecting = false
-            selectedIds = emptySet()
+            onListModeChange(NotesListMode.LIST)
         }
     }
 
@@ -506,7 +506,8 @@ private fun NotesHomeScreen(
                     .statusBarsPadding(),
             ) {
                 when {
-                    isSelecting -> {
+                    selecting != null -> {
+                        NotesListCoverEffect(selecting, onListCoverChanged)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -532,8 +533,7 @@ private fun NotesHomeScreen(
                                     enabled = selectedIds.isNotEmpty(),
                                     onClick = {
                                         val targets = selectedIds.toList()
-                                        selectedIds = emptySet()
-                                        isSelecting = false
+                                        onListModeChange(NotesListMode.LIST)
                                         targets.forEach(onDeleteNote)
                                     },
                                 ) {
@@ -545,13 +545,11 @@ private fun NotesHomeScreen(
                                     )
                                 }
                                 TextButton(
-                                    onClick = {
-                                        isSelecting = false
-                                        selectedIds = emptySet()
-                                    },
+                                    onClick = { onListModeChange(NotesListMode.LIST) },
+                                    modifier = listPlacement(NotesScreenControl.DONE),
                                 ) {
                                     Text(
-                                        text = "Done",
+                                        text = NotesScreenControl.DONE.label,
                                         fontSize = 15.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.foreground,
@@ -672,28 +670,23 @@ private fun NotesHomeScreen(
                                         border = BorderStroke(1.dp, palette.border),
                                         shadowElevation = 6.dp,
                                     ) {
-                                        NotesListCoverEffect(NotesListCover.OPTIONS, onListCoverChanged)
+                                        NotesListCoverEffect(NotesListMode.OPTIONS, onListCoverChanged)
                                         if (hasVisibleNotes) {
                                             NotesOverflowMenuItem(
-                                                label = "Select",
+                                                label = NotesScreenControl.SELECT.label,
+                                                modifier = listPlacement(NotesScreenControl.SELECT),
                                                 icon = Icons.Outlined.CheckBox,
                                                 palette = palette,
-                                                onClick = {
-                                                    onListModeChange(NotesListMode.LIST)
-                                                    isSelecting = true
-                                                    selectedIds = emptySet()
-                                                },
+                                                onClick = { onListModeChange(NotesListMode.Selecting()) },
                                             )
                                         }
                                         if (uiState.folders.size < NoteFolderRules.MAX_FOLDERS) {
                                             NotesOverflowMenuItem(
-                                                label = "New folder",
+                                                label = NotesScreenControl.NEW_FOLDER.label,
+                                                modifier = listPlacement(NotesScreenControl.NEW_FOLDER),
                                                 icon = Icons.Outlined.CreateNewFolder,
                                                 palette = palette,
-                                                onClick = {
-                                                    onListModeChange(NotesListMode.LIST)
-                                                    showCreateFolderDialog = true
-                                                },
+                                                onClick = { onListModeChange(NotesListMode.NewFolder()) },
                                             )
                                         }
                                         val trashedCount = uiState.trashedNotes.size
@@ -701,14 +694,12 @@ private fun NotesHomeScreen(
                                             label = if (trashedCount > 0) {
                                                 "Recently deleted ($trashedCount)"
                                             } else {
-                                                "Recently deleted"
+                                                NotesScreenControl.TRASH.label
                                             },
+                                            modifier = listPlacement(NotesScreenControl.TRASH),
                                             icon = Icons.Outlined.DeleteOutline,
                                             palette = palette,
-                                            onClick = {
-                                                onListModeChange(NotesListMode.LIST)
-                                                showTrashSheet = true
-                                            },
+                                            onClick = { onListModeChange(NotesListMode.TRASH) },
                                         )
                                         val activeFolder = uiState.selectedFolder
                                         if (activeFolder != null) {
@@ -746,7 +737,7 @@ private fun NotesHomeScreen(
                                             val layout = NotesScreenControl.Layout(uiState.isGridMode)
                                             NotesOverflowMenuItem(
                                                 label = layout.label,
-                                                modifier = Modifier.onGloballyPositioned { onListControlPlaced(layout, it) },
+                                                modifier = listPlacement(layout),
                                                 icon = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
                                                 palette = palette,
                                                 onClick = onToggleLayoutMode,
@@ -1027,7 +1018,7 @@ private fun NotesHomeScreen(
                             onPlaced = onSavedCardPlaced,
                             onClick = {
                                 if (isSelecting) {
-                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                    toggleSelection(note.id)
                                 } else {
                                     onOpenNote(note.id)
                                 }
@@ -1066,7 +1057,7 @@ private fun NotesHomeScreen(
                             onPlaced = onSavedCardPlaced,
                             onClick = {
                                 if (isSelecting) {
-                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                    toggleSelection(note.id)
                                 } else {
                                     onOpenNote(note.id)
                                 }
@@ -1119,7 +1110,7 @@ private fun NotesHomeScreen(
                             onPlaced = onSavedCardPlaced,
                             onClick = {
                                 if (isSelecting) {
-                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                    toggleSelection(note.id)
                                 } else {
                                     onOpenNote(note.id)
                                 }
@@ -1158,7 +1149,7 @@ private fun NotesHomeScreen(
                             onPlaced = onSavedCardPlaced,
                             onClick = {
                                 if (isSelecting) {
-                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                    toggleSelection(note.id)
                                 } else {
                                     onOpenNote(note.id)
                                 }
@@ -1200,19 +1191,24 @@ private fun NotesHomeScreen(
         )
     }
 
-    if (showCreateFolderDialog) {
+    val creating = uiState.listMode as? NotesListMode.NewFolder
+    if (creating != null) {
         FolderNameDialog(
-            title = "New folder",
+            title = creating.heading,
             confirmLabel = "Create",
-            initialName = "",
+            draft = creating.name,
+            onDraftChange = { onListModeChange(NotesListMode.NewFolder(it)) },
+            fieldModifier = listPlacement(NotesScreenControl.FOLDER_NAME),
+            cancelModifier = listPlacement(NotesScreenControl.CANCEL),
+            onDrawn = { NotesListCoverEffect(creating, onListCoverChanged) },
             palette = palette,
             existingFolders = uiState.folders,
             excludingFolderId = null,
-            onDismiss = { showCreateFolderDialog = false },
+            onDismiss = { onListModeChange(NotesListMode.LIST) },
             onConfirm = { name ->
                 val created = onCreateFolder(name)
                 if (created != null) {
-                    showCreateFolderDialog = false
+                    onListModeChange(NotesListMode.LIST)
                 }
             },
         )
@@ -1220,10 +1216,12 @@ private fun NotesHomeScreen(
 
     val folderToRename = renamingFolder
     if (folderToRename != null) {
+        var name by remember(folderToRename) { mutableStateOf(folderToRename.name) }
         FolderNameDialog(
             title = "Rename folder",
             confirmLabel = "Save",
-            initialName = folderToRename.name,
+            draft = name,
+            onDraftChange = { name = it },
             palette = palette,
             existingFolders = uiState.folders,
             excludingFolderId = folderToRename.id,
@@ -1250,11 +1248,12 @@ private fun NotesHomeScreen(
         )
     }
 
-    if (showTrashSheet) {
+    if (uiState.listMode == NotesListMode.TRASH) {
         ModalBottomSheet(
-            onDismissRequest = { showTrashSheet = false },
+            onDismissRequest = { onListModeChange(NotesListMode.LIST) },
             containerColor = palette.elevated,
         ) {
+            NotesListCoverEffect(NotesListMode.TRASH, onListCoverChanged)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1268,7 +1267,8 @@ private fun NotesHomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Recently deleted",
+                        text = NotesScreenControl.TRASH_HEADING.label,
+                        modifier = listPlacement(NotesScreenControl.TRASH_HEADING),
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.foreground,
@@ -1277,7 +1277,7 @@ private fun NotesHomeScreen(
                         TextButton(
                             onClick = {
                                 onEmptyTrash()
-                                showTrashSheet = false
+                                onListModeChange(NotesListMode.LIST)
                             },
                         ) {
                             Text("Empty", color = palette.danger, fontWeight = FontWeight.Medium)
@@ -2428,10 +2428,12 @@ private fun MoveToFolderBottomSheet(
     }
 
     if (showInlineCreate) {
+        var name by remember { mutableStateOf("") }
         FolderNameDialog(
             title = "New folder",
             confirmLabel = "Create and move",
-            initialName = "",
+            draft = name,
+            onDraftChange = { name = it },
             palette = palette,
             existingFolders = folders,
             excludingFolderId = null,
@@ -2512,14 +2514,17 @@ private fun MoveFolderDestinationRow(
 private fun FolderNameDialog(
     title: String,
     confirmLabel: String,
-    initialName: String,
+    draft: String,
+    onDraftChange: (String) -> Unit,
     palette: NotesPalette,
     existingFolders: List<NoteFolder>,
     excludingFolderId: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    fieldModifier: Modifier = Modifier,
+    cancelModifier: Modifier = Modifier,
+    onDrawn: @Composable () -> Unit = {},
 ) {
-    var draft by remember(initialName) { mutableStateOf(initialName) }
     val normalized = NoteFolderRules.normalizeName(draft)
     val isDuplicate = normalized != null && existingFolders.any { folder ->
         folder.id != excludingFolderId &&
@@ -2546,17 +2551,16 @@ private fun FolderNameDialog(
             )
         },
         text = {
+            onDrawn()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { next ->
-                        if (next.length <= NoteFolderRules.MAX_NAME_LENGTH + 8) {
-                            draft = next
-                        }
+                        if (next.length <= NoteFolderRules.MAX_DRAFT_LENGTH) onDraftChange(next)
                     },
                     singleLine = true,
                     isError = errorText != null,
-                    placeholder = { Text("Folder name", color = palette.faint) },
+                    placeholder = { Text(NotesScreenControl.FOLDER_NAME.label, color = palette.faint) },
                     supportingText = {
                         Text(
                             text = errorText ?: "${draft.trim().length}/${NoteFolderRules.MAX_NAME_LENGTH}",
@@ -2570,7 +2574,7 @@ private fun FolderNameDialog(
                         unfocusedBorderColor = palette.border,
                         cursorColor = palette.accent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = fieldModifier.fillMaxWidth(),
                 )
             }
         },
@@ -2588,8 +2592,8 @@ private fun FolderNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.muted)
+            TextButton(onClick = onDismiss, modifier = cancelModifier) {
+                Text(NotesScreenControl.CANCEL.label, color = palette.muted)
             }
         },
     )

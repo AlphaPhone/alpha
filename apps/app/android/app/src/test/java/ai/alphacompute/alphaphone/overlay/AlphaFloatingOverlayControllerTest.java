@@ -103,7 +103,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
-    @Test public void readsNativeNotesCardsAndOnlyCloseFromCoveredLayers() {
+    @Test public void readsNativeNotesCardsAndOnlyMountedControlsFromCoveredLayers() throws Exception {
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
         var list = "notes-list";
@@ -113,16 +113,66 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(notes, List.of(showOptions, search), 1));
         assertNotNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", list, "button", "Close search"),
             nativeAction("notes", list, "field", "Search your notes")), 1));
+        var select = nativeAction("notes", options, "button", "Select");
+        var folder = nativeAction("notes", options, "button", "New folder");
+        var deleted = nativeAction("notes", options, "button", "Recently deleted");
+        assertEquals(2, AlphaNativeScreen.Offer.parse(notes, List.of(folder, deleted), 1).actions().size());
         for (String label : List.of("Grid view", "List view")) {
             var change = nativeAction("notes", options, "button", label);
             var popup = AlphaNativeScreen.Offer.parse(notes, List.of(change), 1);
             assertEquals("Notes options", popup.text());
             assertEquals(1, popup.actions().size());
+            var full = AlphaNativeScreen.Offer.parse(notes, List.of(select, folder, deleted, change), 1);
+            assertEquals(4, full.actions().size());
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(change, search), 1));
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", list, "button", label)), 1));
         }
         assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", options, "button", "Grid view"),
             nativeAction("notes", options, "button", "List view")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", options, "button", "Recently deleted (2)")), 1));
+        var done = nativeAction("notes", "notes-selection", "button", "Done");
+        assertEquals("Select notes", AlphaNativeScreen.Offer.parse(notes, List.of(done), 1).text());
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(done, select), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", "notes-selection", "button", "Delete")), 1));
+        var heading = nativeAction("notes", "notes-trash", "heading", "Recently deleted");
+        var trash = AlphaNativeScreen.Offer.parse(notes, List.of(heading), 1);
+        assertEquals("Recently deleted", trash.summary());
+        assertTrue(trash.actions().isEmpty());
+        JSONObject trashMetadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, trash));
+        assertFalse(trashMetadata.getJSONObject("screen").getBoolean("truncated"));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(heading, deleted), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", "notes-trash", "button", "Recently deleted")), 1));
+        heading.getExtras().putString("text", "Private note");
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(heading), 1));
+
+        var draft = "notes-folder-draft";
+        var name = nativeAction("notes", draft, "field", "Folder name");
+        var cancel = nativeAction("notes", draft, "button", "Cancel");
+        var dialog = AlphaNativeScreen.Offer.parse(notes, List.of(name, cancel), 1);
+        assertEquals("New folder", dialog.text());
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, dialog));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals(2, controls.length());
+        for (int index = 0; index < controls.length(); index++) {
+            assertEquals("destructive", controls.getJSONObject(index).getString("consequence"));
+            assertFalse(controls.getJSONObject(index).has("value"));
+        }
+        var input = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "field").put("label", "Folder name");
+        for (String value : List.of("", "a".repeat(48))) {
+            assertNotNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", value))));
+        }
+        for (String value : List.of("a".repeat(49), "one\ntwo", "one\ttwo")) {
+            assertNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", value))));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(name, cancel), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(name, nativeAction("notes", draft, "button", "Create")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", draft, "button", "Folder name")), 1));
+        cancel.getExtras().putLong("revision", 2);
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(name, cancel), 1));
+        name.getExtras().putString("value", "Private draft");
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(name), 1));
+
         var openFirst = nativeAction("notes", list, "button", "Open note in position 1");
         var openSecond = nativeAction("notes", list, "button", "Open note in position 2");
         openSecond.getExtras().putString("text", "Private note title");
@@ -798,6 +848,31 @@ public final class AlphaFloatingOverlayControllerTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(reviewButton(messages, "Decline").performClick());
             assertEquals(List.of(true, false), screenChoices);
+
+            var lease = "00000000-0000-4000-8000-000000000001";
+            var input = new JSONObject().put("lease", lease).put("role", "field").put("label", "Folder name").put("value", "Trips");
+            var fill = AlphaNativeScreen.Operation.parse(input);
+            var cancel = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", lease).put("role", "button").put("label", "Cancel"));
+            var detail = fill.draftReviewDetail("notes", "notes-folder-draft");
+            assertTrue(detail.contains("Trips"));
+            assertTrue(detail.contains("won’t create a folder"));
+            var folderChoices = new ArrayList<Boolean>();
+            turn.review(fill.draftReviewTitle(), detail, fill, folderChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(reviewButton(messages, "Approve").performClick());
+            assertFalse(turn.consumeActionReview(AlphaNativeScreen.Operation.parse(input.put("value", "Other"))));
+            assertFalse(turn.consumeActionReview(AlphaNativeScreen.Operation.parse(input.put("value", "Trips")
+                .put("lease", "00000000-0000-4000-8000-000000000002"))));
+            assertFalse(turn.consumeActionReview(cancel));
+            assertTrue(turn.consumeActionReview(fill));
+            assertFalse(turn.consumeActionReview(fill));
+            var discard = cancel.draftReviewDetail("notes", "notes-folder-draft");
+            assertTrue(discard.contains("discards the unsaved name"));
+            turn.review(cancel.draftReviewTitle(), discard, cancel, folderChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(reviewButton(messages, "Decline").performClick());
+            assertFalse(turn.consumeActionReview(cancel));
+            assertEquals(List.of(true, false), folderChoices);
 
             turn.review("Press Done?", "Synthetic", null, screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();

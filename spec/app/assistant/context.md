@@ -563,10 +563,16 @@ The owner signs in and grants permissions directly.
 On the native Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers New note and Search notes
 when drawn. Search notes opens the search field. Close search clears it
-and brings the toolbar back. With notes to show, Notes options opens the
-menu with its Grid view or List view choice. Choosing it closes the menu and confirms
-the changed layout when the list returns. A covered list offers none of
-its underlying controls. Native Notes, Phone Recents and Contacts, and the
+and brings the toolbar back. Notes options offers the drawn menu choices.
+With notes to show, Grid view or List view changes the layout and confirms
+when the list returns. Select opens selection. Ask Alpha can press Done
+while the selection is empty. Recently deleted exposes only the panel
+heading, without counts or contents. New folder opens a local draft while
+there is room for a folder. The owner reviews filling **Folder name** or
+pressing **Cancel** on that same draft. A fill confirms only when the
+dialog draws the requested name. The description omits the name. The
+owner selects notes, creates and manages folders, restores notes and
+deletes them. A covered list offers none of its underlying controls. Native Notes, Phone Recents and Contacts, and the
 native Messages list offer their search field while it is fully visible.
 A fill uses the owner's query handler and confirms when the same field
 draws the exact query on the current list. They offer **Clear search**

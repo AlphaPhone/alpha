@@ -73,6 +73,12 @@ final class AlphaNativeScreen {
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
     private static final String NATIVE_NOTES_OPTIONS = "notes-list-options";
+    private static final String NATIVE_NOTES_SELECTION = "notes-selection";
+    private static final String NATIVE_NOTES_FOLDER = "notes-folder-draft";
+    private static final String NATIVE_NOTES_TRASH = "notes-trash";
+    private static final int NOTES_FOLDER_INPUT_LIMIT = 48;
+    private static final Control NOTES_GRID = new Control("button", "Grid view");
+    private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
@@ -290,7 +296,10 @@ final class AlphaNativeScreen {
             "Notes", Map.of(
                 "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
                     "New note", "Search notes", "Close search", "Notes options"),
-                NATIVE_NOTES_OPTIONS, withButtons(Set.of(), "List view", "Grid view"),
+                NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
+                NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
+                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted")),
+                NATIVE_NOTES_FOLDER, Set.of(new Control("field", "Folder name"), new Control("button", "Cancel")),
                 NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
@@ -521,6 +530,7 @@ final class AlphaNativeScreen {
     }
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
+        if (NATIVE_NOTES.equals(app.activity().getPackageName())) return NATIVE_NOTES_FOLDER.equals(layer);
         if (NATIVE_CAMERA.equals(app.activity())) {
             return ("camera-photo".equals(layer) && "Video".equals(control.label()))
                 || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
@@ -603,6 +613,9 @@ final class AlphaNativeScreen {
         }
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
+            String value = operation.value();
+            if (NATIVE_NOTES_FOLDER.equals(layer) && value != null
+                && (value.length() > NOTES_FOLDER_INPUT_LIMIT || value.codePoints().anyMatch(Character::isISOControl))) return null;
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             return matching.size() == 1 ? matching.getFirst() : null;
         }
@@ -644,7 +657,8 @@ final class AlphaNativeScreen {
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
                     return new Offer(app.view(), place, version, Map.of(), heading);
                 }
-                if (NATIVE_NOTES_OPTIONS.equals(place) && actions.size() != 1) return null;
+                if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place))
+                    && extras.size() != 6) return null;
                 if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && extras.get("label") instanceof String label
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label))) {
@@ -680,6 +694,7 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
+            if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity())) {
                 var crypto = byControl.remove(WALLET_CRYPTO);
@@ -714,6 +729,8 @@ final class AlphaNativeScreen {
                 case "notes-list" -> "Notes";
                 case "notes-editor" -> "Note editor";
                 case NATIVE_NOTES_OPTIONS -> "Notes options";
+                case NATIVE_NOTES_SELECTION -> "Select notes";
+                case NATIVE_NOTES_FOLDER -> "New folder";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
                 case NATIVE_MESSAGES_LIST -> "Messages";
@@ -941,7 +958,8 @@ final class AlphaNativeScreen {
     private static JSONObject metadata(Offer offer) throws JSONException {
         JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
         return new JSONObject().put("observation", observation)
-            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty() && "notes".equals(offer.view())));
+            .put("screen", described(offer).put("text", offer.text()).put("truncated",
+                offer.actions().isEmpty() && "notes".equals(offer.view()) && !NATIVE_NOTES_TRASH.equals(offer.layer())));
     }
 
     record Operation(String lease, Control control, String value) {
@@ -968,6 +986,11 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
+            if ("notes".equals(app) && NATIVE_NOTES_FOLDER.equals(layer)) {
+                if (value == null) return "Notes\n\nCancel closes New folder and discards the unsaved name.";
+                String change = value.isEmpty() ? "Clear the folder name." : "Set the folder name to “" + value + "”.";
+                return change + "\n\nNotes\n\nThis edits the draft only. It won’t create a folder.";
+            }
             if (value == null) {
                 if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {
                     return "Camera\n\nThis can turn on the camera light. It won’t take a photo or start recording.";
