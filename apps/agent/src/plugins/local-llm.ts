@@ -834,6 +834,7 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, unknown> } & (
   | { readonly name: "VIEWS"; readonly view: string }
   | { readonly name: "INBOX_COMPOSE_EMAIL"; readonly recipient: string }
+  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly review: Extract<DeviceOperation, { type: "sms_compose"; target: unknown }>; readonly branch: Record<string, unknown> }
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
 );
 
@@ -842,10 +843,11 @@ async function screenTarget(
 ): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
   const opening = /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
-  const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__)$/iu.exec(request)?.[1];
+  const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
+  const sms = /^send ([\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
   const homeEdit = /^(?:put|add|move|remove) [\p{L}\p{N} ]{1,100} (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.test(request)
     && !/\b(?:and|then|instead|unless|without)\b/iu.test(request);
-  if (!opening && !homeEdit && !recipient && !exactScreenRequest(request)) return undefined;
+  if (!opening && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
   const name = opening ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
   if (!tool || duplicates.length) return undefined;
@@ -861,6 +863,29 @@ async function screenTarget(
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
+  if (sms) {
+    const [, query, body] = sms;
+    const offered = asRecord(properties.operation).anyOf;
+    if (!query || !body?.trim() || query.length > 128 || /\b(?:and|or|then|to|not|all)\b/iu.test(query)
+      || screen.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request
+      || asRecord(turn.message.content.metadata).pendingReviews !== undefined || !Array.isArray(offered)
+      || request.includes("__ELIZA_") || new SecretSwapSession().substituteText(request) !== request) return undefined;
+    const [branch, other] = offered.map(asRecord).filter((item) => {
+      const fields = asRecord(item.properties);
+      const types = asRecord(fields.type).enum;
+      const target = asRecord(asRecord(fields.target).properties);
+      const kinds = asRecord(target.kind).enum;
+      return Array.isArray(types) && types.length === 1 && types[0] === "sms_compose"
+        && Array.isArray(kinds) && kinds.includes("contact") && asRecord(target.query).type === "string"
+        && asRecord(fields.body).type === "string";
+    });
+    if (!branch || other) return undefined;
+    const review = { type: "sms_compose", target: { kind: "contact", query }, body } as const satisfies DeviceOperation;
+    const admitted = turn.admit(review)?.operation;
+    if (admitted?.type !== "sms_compose" || !("target" in admitted) || admitted.target.kind !== "contact"
+      || admitted.target.query !== query || admitted.body !== body || "draft" in admitted) return undefined;
+    return { turn, tool, name: PROPOSE_DEVICE_ACTION, review, branch };
+  }
   if (recipient) {
     const to = asRecord(properties.to);
     const entry = turn.swapped.find((swap) => swap.kind === "email" && swap.placeholder === recipient);
@@ -868,11 +893,17 @@ async function screenTarget(
     if (screen.view !== "inbox" || screen.layer !== undefined || screen.truncated || compose.kind !== "one"
       || compose.control.role !== "button" || compose.control.disabled || compose.control.label !== "Compose"
       || to.type !== "array" || asRecord(to.items).type !== "string" || !Array.isArray(schema.required)
-      || schema.required.some((key) => key !== "cue") || !entry?.value
-      || request.replace(recipient, () => entry.value) !== turn.ownerText || turn.message.content.text !== turn.ownerText) return undefined;
-    try {
-      if (getTrajectoryContext()?.secretSwapSession?.restoreText(request, { failOnUnresolved: true }) !== turn.ownerText) return undefined;
-    } catch {
+      || schema.required.some((key) => key !== "cue") || turn.message.content.text !== turn.ownerText) return undefined;
+    const swaps = getTrajectoryContext()?.secretSwapSession;
+    if (entry?.value) {
+      if (request.replace(recipient, () => entry.value) !== turn.ownerText) return undefined;
+      try {
+        if (swaps?.restoreText(request, { failOnUnresolved: true }) !== turn.ownerText) return undefined;
+      } catch {
+        return undefined;
+      }
+    } else if (request !== turn.ownerText || recipient.includes("__ELIZA_") || !recipient.includes("@")
+      || (swaps && swaps.substituteText(request) !== request) || turn.swapped.some((swap) => swap.value === recipient)) {
       return undefined;
     }
     return { turn, tool, name: "INBOX_COMPOSE_EMAIL", recipient };
@@ -953,11 +984,21 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   if (target.name === "INBOX_COMPOSE_EMAIL") {
     const to = { type: "array", minItems: 1, maxItems: 1, items: { type: "string", enum: [target.recipient] } };
     params.tools = [{ ...tool, parameters: { type: "object", additionalProperties: false, required: ["cue", "to"], properties: { cue: narrowed.cue, to } } }];
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + "Call INBOX_COMPOSE_EMAIL with the single address reference in to and an empty cue. Open a local draft only." }];
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to and an empty cue. Open a local draft only." }];
     params.toolChoice = "required";
     return;
   }
-  if (target.name === "VIEWS") {
+  if ("review" in target) {
+    const { review, branch } = target;
+    if (review.target.kind !== "contact") return;
+    const to = { type: "object", additionalProperties: false, required: ["kind", "query"], properties: {
+      kind: { type: "string", enum: ["contact"] }, query: { type: "string", enum: [review.target.query] },
+    } };
+    narrowed.operation = { anyOf: [{ ...branch, required: ["type", "target", "body"], additionalProperties: false, properties: {
+      type: asRecord(branch.properties).type, target: to, body: { type: "string", enum: [review.body] },
+    } }] };
+    instruction = "Propose sms_compose for the owner's review. Copy the contact name and quoted body exactly. No message has been sent.";
+  } else if (target.name === "VIEWS") {
     delete narrowed.note;
     narrowed.view = { ...asRecord(properties.view), enum: [target.view] };
     instruction = "Open the requested view with VIEWS using the view id from the schema.";
@@ -1490,6 +1531,10 @@ async function exactScreenTool(
   if (target.name === "VIEWS") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
     return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", view: target.view } }] };
+  }
+  if ("review" in target) {
+    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", operation: target.review } }] };
   }
   const { turn, operation } = target;
   calls.set(turn, { id, operation });
