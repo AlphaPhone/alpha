@@ -1758,8 +1758,11 @@ phone or publishes an update.
   launcher APKs and their packaged Node runtime. The build needs JDK 21
   and Android SDK platform and build-tools 36. A distributable release
   comes from the Release workflow's signed candidate.
-- **Staging:** `stage --target pixel10a|cuttlefish --apk <apk> --aosp-source <dir> --output <new dir>`
-  (Pixel 10a with `--factory-image`) checks that the AOSP checkout carries
+- **Staging:** `stage --target pixel10a --apk <apk> --descriptor <launcher descriptor> --aosp-source <dir> --factory-image <stock zip> --output <new dir>`
+  enrolls the enabled updater on the public stable channel by default. For a private
+  qualification image, pass `--purpose qualification` to use the reviewed private HTTPS
+  feed. Cuttlefish image builds are blocked until that target has a qualified updater
+  feed and matching OTA certificate. Pixel staging checks that the AOSP checkout carries
   eliza's `soong-app-native` patch and every patch named with `--patch`, and
   is a production stage, which needs a reviewed `--descriptor` and a
   distributable release APK; `--development` stages the owner's own build.
@@ -1812,9 +1815,10 @@ or conversation text.
   permissions and roles, `adb shell pm get-app-links --user cur ai.alphacompute.alphaphone`
   showing the sign-in host verified, an external browser on the image that
   can sign in to Google (the AOSP WebView Shell cannot), the crash buffer and
-  any SELinux denials of Alpha's. OS A/B updates stay off
-  (`os_update_enabled` false) until their signed image, channel, trust,
-  SELinux, engine and recovery gates pass. Then compare with the baseline:
+  any SELinux denials of Alpha's. On each new image, open System updates,
+  verify it checks the reviewed OS channel, and confirm that Android scheduled
+  the updater after reboot. Use the qualified channel for the preserving A/B
+  update. Compare the phone with its baseline after the update, including
   the signed-in screen, account and plan kept; Home, the app library,
   conversations, workflows and reminders; Notes, Files, Calendar and Inbox
   content present, without copying private data; Browser and Camera; and on

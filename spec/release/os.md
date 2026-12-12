@@ -1,20 +1,17 @@
 # OS
 
-The phone's operating system image has its own update channel, apart from
-the app's [Release](./index.md). The on-device updater ships disabled: its
-enrolment is staged on the image and stays off until every gate passes. The
-channel is pinned to one manifest, its download hosts, one product and
-device, and one set of certificates; it never downgrades, never rotates the
-platform or AVB keys, and never wipes data. Until enrolment is on, the
-release owner updates an image by hand, and four drills prove recovery. The
-drills and enrolment gate only the image's own updater: every production
-signing is published to the OS channel automatically.
+Every new Alpha operating system image ships with system updates enabled. Its
+updater reads the approved HTTPS manifest for that image's channel and accepts
+updates for its product, device and signing identity. The OS channel is separate
+from the [launcher update channel](./index.md). The release owner qualifies the
+channel on a spare before building a fleet image. Missing qualification stops
+the build. Previously shipped images with a disabled updater are the starting
+point for recovery drills and field migration.
 
 ## Story: Enrol the image's updater
 
-> As the release owner, I want the image's own updater to stay off until
-> signing, trust, security, the update engine and physical recovery have
-> all been proven.
+> As the release owner, I want every new image to include an enabled updater
+> for its qualified channel, so its owner can receive subsequent system updates.
 
 ### The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade
 
@@ -172,6 +169,41 @@ pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, publishe
     and baseline.product == pinned.product and baseline.device == pinned.device
     and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
     and published >= baseline.build and s.applied.contains(published)
+```
+
+### A private bridge qualifies only the retained v1508 to public v1532 installation
+
+The owner may apply a separately signed, source-specific incremental package to
+the designated spare to qualify this one historical pair. Its source is the
+retained v1508 signed release. Its complete installed target must equal the
+original public v1532 signed release. The public manifest and its publisher's
+receipt still name the original full OTA. The installer journal records the
+different incremental archive, the new slot and a preserving boot. Every
+existing drill and gate continues to apply. Compatible rollback can restore the original
+unconfirmed slot with data preserved. Once v1532 has booted and slot fallback is
+unavailable, the owner may instead wipe the spare with the signed compatible
+v1508 factory and verify that v1508 boots. An intentional factory wipe counts
+only as known-good recovery. The historical installation still must preserve data.
+Fleet enrolment using this
+historical bridge additionally requires two independent preserving, successful
+full updates: a cable sideload from a signed image with the corrected recovery,
+and an unattended update from Android's scheduled system updater.
+
+```quint
+type RetainedBridge = {
+  sourceRecord: str, targetRecord: str, publicFull: str, appliedArchive: str,
+  protectedSigner: bool, partitionsVerified: bool, preservingInstall: bool,
+  physicalDrills: bool, slotRollback: bool, wipedKnownGoodFactory: bool, correctedCableFull: bool, unattendedFull: bool
+}
+
+pure def qualifiesRetainedBridge(b: RetainedBridge, fleet: bool): bool =
+  b.sourceRecord == "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+    and b.targetRecord == "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+    and b.publicFull == "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
+    and b.appliedArchive != "" and b.appliedArchive != b.publicFull
+    and b.protectedSigner and b.partitionsVerified and b.preservingInstall and b.physicalDrills
+    and b.slotRollback != b.wipedKnownGoodFactory
+    and (not(fleet) or (b.correctedCableFull and b.unattendedFull))
 ```
 
 ### Physical recovery has passed only with all four drills passed
@@ -381,6 +413,23 @@ pure def osBuildAdmitted(unsigned: OsBuild): bool =
   unsigned.signersKept and unsigned.bootKeysKept and unsigned.abUpdate and not(unsigned.dataPartitions) and not(unsigned.hooks) and unsigned.identity
 
 pure def lawABuildThatReplacesDataIsNeverSigned(unsigned: OsBuild): bool = unsigned.dataPartitions implies not(osBuildAdmitted(unsigned))
+```
+
+### Every new image has an enabled updater for its reviewed channel
+
+The builder requires a reviewed channel before producing an Alpha OS image.
+Signing checks the privileged updater APK in the target files. The compiled
+enable flag, product, device, manifest URL, download hosts and trusted OTA
+certificate must all match that channel. This applies to local builds, native
+suite images, factory downloads, full updates and private qualification images.
+A preserving update for a pilot uses the channel enrolled on those phones.
+
+```quint
+pure def osImageAdmitted(unsigned: OsBuild, updaterOnReviewedChannel: bool): bool =
+  osBuildAdmitted(unsigned) and updaterOnReviewedChannel
+
+pure def lawEveryNewImageHasAWorkingUpdateChannel(unsigned: OsBuild, updaterOnReviewedChannel: bool): bool =
+  osImageAdmitted(unsigned, updaterOnReviewedChannel) implies updaterOnReviewedChannel
 ```
 
 ### The signed update is kept only when one certificate, the enrolled release key's, signs it whole, for the planned build and time, with no wipe and no downgrade

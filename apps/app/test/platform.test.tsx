@@ -274,10 +274,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   // spec/app/platform/index.md, "Story: Come back to my phone where I left it"
   it("Come back to my phone where I left it: one return is heard once, however often Android says the page shows (spec/app/platform/index.md, \"Story: Come back to my phone where I left it\")", async () => {
     const { alpha } = await open({ ...scene(), phone }, only("home"));
-    const heard = alpha.runtime.runPromise(Effect.flatMap(Device, (device) => Stream.runCollect(Stream.take(device.visible, 3))));
+    const heard = alpha.runtime.runPromise(Effect.flatMap(Device, (device) => Stream.runCollect(Stream.take(device.visible, 5))));
     // spec/app/platform/index.md, "Alpha hears it came back to the front once for each return, and a screen that has gone hears nothing more"
     for (const shown of [true, false, false, true, true, false]) await seen(shown);
-    expect(await heard).toEqual([false, true, false]);
+    await seen(true, false);
+    expect(await heard).toEqual([false, true, false, true, false]);
     await seen(true);
   });
 

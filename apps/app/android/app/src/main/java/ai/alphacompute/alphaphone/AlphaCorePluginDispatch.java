@@ -877,6 +877,10 @@ public final class AlphaCorePluginDispatch {
                     }
                     return;
                 }
+                if (FieldSystemUpdate.PAGE.equals(page)) {
+                    reject.accept("RequiresCoreActivity", "Open Alpha to confirm this system update");
+                    return;
+                }
                 if ("system-update".equals(page)) {
                     try {
                         Intent intent = new Intent(AlphaDevicePlugin.ACTION_SYSTEM_UPDATE_SETTINGS);
@@ -1828,6 +1832,7 @@ public final class AlphaCorePluginDispatch {
         JSObject out = new JSObject();
         out.put("androidRelease", Build.VERSION.RELEASE);
         out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
+        out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
         try {
             int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
             if (boot >= 0) out.put("bootCount", boot);

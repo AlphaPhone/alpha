@@ -37,28 +37,16 @@ function fixture(target: GcpAospTarget = "pixel10a") {
     fs.copyFileSync(path.join(root, name), file(name));
   }
   const flags: GcpAospFlags = {
-    target, action: "provision", instance: "alpha-test-builder", project: "alpha-test", zone: "us-east1-b",
+    target, action: "plan", nativePlan: true, instance: "alpha-test-builder", project: "alpha-test", zone: "us-east1-b",
     bucket: "gs://alpha-test-builds/path", serviceAccount: "native-builder@alpha-test.iam.gserviceaccount.com",
-    builderImage, builderImageId: "12345", spot: false, dryRun: false, machine: undefined, out: undefined,
+    builderImage, builderImageId: "12345", spot: false, dryRun: false, machine: undefined,
     launcherApk: "launcher.apk", launcherManifest: "published.json", apkDir: "suite",
   };
 
   binary("gcloud", String.raw`printf '%s\n' "$*" >> calls
 case "$*" in
-  'compute images describe '*) echo 12345 ;;
-  'storage cp --if-generation-match=0 '*) cp "$4" inputs.tar.gz ;;
-  'compute instances create '*)
-    for arg do
-      case "$arg" in
-        --metadata-from-file=*) test -f "${'${'}arg#*startup-script=}";;
-        --metadata=*) owner=${'${'}arg#*alpha-build-owner=}; owner=${'${'}owner%%,*}; target=${'${'}arg#*alpha-build-target=};;
-      esac
-    done
-    printf '{"id":"987","metadata":{"items":[{"key":"alpha-build-owner","value":"%s"},{"key":"alpha-build-target","value":"%s"}]}}' "$owner" "$target" > vm ;;
   'compute instances describe '*) cat vm ;;
-  'compute disks describe '*) echo 12345 ;;
   'compute instances delete '*) touch deleted ;;
-  'storage cp '*) for output do :; done; cp artifacts/* "$output" ;;
   *) exit 16 ;;
 esac`);
   vi.stubEnv("PATH", cwd + path.delimiter + (process.env.PATH ?? ""));
@@ -114,18 +102,21 @@ test("missing inputs, unsafe metadata, signer images and dry runs cannot reach g
   const { run, file, calls } = fixture();
   for (const extra of [
     { diskType: "unknown" }, { machine: "c3-standard-44", diskType: "pd-standard" },
-    { instance: undefined }, { project: undefined }, { zone: undefined }, { apkDir: undefined },
-    { serviceAccount: undefined }, { launcherApk: undefined }, { launcherManifest: undefined }, { development: true }, { builderImageId: undefined },
+    { instance: "bad!" }, { project: "@test" }, { zone: "bad-zone" }, { apkDir: undefined },
+    { serviceAccount: "bad" }, { launcherApk: undefined }, { launcherManifest: undefined }, { development: true }, { builderImageId: "invalid" },
     { bucket: "gs://alpha-test/$(touch unsafe)" }, { builderImage: builderImage.replace("builder", "signer") },
   ]) expect(run(extra).ok).toBe(false);
   expect(run({ action: "teardown" }).ok).toBe(false);
-  expect(run({ dryRun: true }).ok).toBe(true);
-  expect(run({ action: "bootstrap-script", dryRun: true, out: "out.sh" }).ok).toBe(true);
-  expect(fs.existsSync(file("out.sh"))).toBe(false);
+  const metadata = { apkDir: undefined, launcherManifest: undefined, launcherApk: undefined };
+  expect(run({ ...metadata, dryRun: true }).ok).toBe(true);
+  for (const action of ["bootstrap-script", "provision", "fetch"] as const) {
+    for (const dryRun of [true, false]) expect(run({ action, dryRun }).ok).toBe(false);
+  }
+  expect(fs.existsSync(file("alpha-test-builder.pixel10a.bootstrap.sh"))).toBe(false);
   expect(calls()).toBe("");
 });
 
-test("the wrong commit, invalid APK checksum and unpinned image ID are rejected before upload", () => {
+test("native preflight rejects the wrong commit, APK checksum, launcher version and malformed builder identity", () => {
   const { run, inputs, file, calls } = fixture();
   inputs();
   const manifest = file("suite/build-manifest.json");
@@ -144,7 +135,7 @@ test("the wrong commit, invalid APK checksum and unpinned image ID are rejected 
   expect(failure(run())).toContain("published version");
   expect(calls()).toBe("");
   fs.writeFileSync(published, baseline);
-  expect(failure(run({ builderImageId: "999" }))).toContain("image ID");
+  expect(failure(run({ builderImageId: "-1" }))).toContain("builder-image-id");
   expect(calls()).not.toContain("storage cp");
   expect(calls()).not.toContain("instances create");
 }, 60_000);
@@ -168,62 +159,58 @@ test("refuses the ARM-only Pixel release APK for Cuttlefish before uploading inp
   expect(calls()).toBe("");
 }, 60_000);
 
-test.each(["cuttlefish", "pixel10a"] as const)("binds %s provision, verified fetch and teardown to a single VM", (target) => {
-  const { run, cwd, file, inputs, calls } = fixture(target);
+test.each(["cuttlefish", "pixel10a"] as const)("verifies %s locally without provisioning, writing a guest or downloading an image", (target) => {
+  const { run, file, inputs, calls } = fixture(target);
   inputs();
-  const provision = run();
-  if (!provision.ok) throw new Error(provision.message);
-  const { plan } = provision.data;
+  const preview = run();
+  if (!preview.ok) throw new Error(preview.message);
+  const { plan } = preview.data;
   expect(plan.gcloudPath).toBe(file("gcloud"));
-  expect(calls()).toContain("--metadata-from-file=startup-script=" + plan.scriptPath);
-  expect(calls()).toContain("--max-run-duration=11h");
-  expect(calls()).toContain("--instance-termination-action=DELETE");
-  expect(calls()).not.toContain("cloud-platform");
-  expect(digest(file("inputs.tar.gz"))).toBe(plan.inputsSha256);
-  execFileSync("bash", ["-n", plan.scriptPath]);
-  const checkout = file("verified");
-  fs.mkdirSync(checkout);
-  execFileSync("tar", ["-xzf", file("inputs.tar.gz")], { cwd: checkout });
-  fs.renameSync(path.join(checkout, "source"), path.join(checkout, ".git"));
-  execFileSync("git", ["init", "-q", checkout]);
-  execFileSync("git", ["checkout", "-q", "--detach", plan.sourceCommit], { cwd: checkout });
-  expect(fs.existsSync(path.join(checkout, "apps/app/aosp/cuttlefish.json"))).toBe(true);
-  expect(fs.existsSync(path.join(checkout, "apps/app/aosp/headless-runtime.json"))).toBe(true);
-  expect(fs.existsSync(path.join(checkout, "gcloud"))).toBe(false);
-  expect(fs.existsSync(path.join(checkout, "launcher.apk"))).toBe(target === "pixel10a");
-  expect(fs.readdirSync(path.join(checkout, "suite")).filter((name) => name.endsWith(".apk"))).toHaveLength(22);
-  expect(fs.readFileSync(plan.scriptPath, "utf8")).toContain(plan.sourceCommit);
-  expect(run().ok).toBe(false);
-  expect(calls().match(/instances create/g)).toHaveLength(1);
-
-  fs.mkdirSync(file("artifacts"));
-  const [image, host] = plan.artifacts;
-  const manifest = plan.artifacts.at(-1)!;
-  fs.writeFileSync(file("artifacts/" + image), "image");
-  fs.writeFileSync(file("artifacts/" + host), "host");
-  const evidence = {
-    development: false,
-    imageSha256: digest(file("artifacts/" + image)), hostSha256: digest(file("artifacts/" + host)),
-    aospTag: plan.aospTag, lunch: plan.lunchTarget, owner: plan.owner, sourceCommit: plan.sourceCommit, inputsSha256: plan.inputsSha256,
-  };
-  fs.writeFileSync(file("artifacts/" + manifest), JSON.stringify(evidence));
-  fs.writeFileSync(file("artifacts/" + image), "corrupted");
+  expect(plan.native?.inputs).toMatchObject({
+    abi: target === "cuttlefish" ? "x86_64" : "arm64-v8a", apkCount: 22, signerSha256: releaseSigner,
+  });
+  expect(plan.native?.inputs?.sourceCommit).toMatch(/^[a-f0-9]{40}$/);
+  expect(preview.data.executed).toBe(false);
+  expect(preview.data.mode).toBe("dry-run");
+  expect(run({ action: "provision" }).ok).toBe(false);
   expect(run({ action: "fetch" }).ok).toBe(false);
-  const local = path.resolve(cwd, plan.commands.fetch.at(-1)!);
-  expect(fs.existsSync(local)).toBe(false);
-  fs.writeFileSync(file("artifacts/" + image), "image");
-  expect(run({ action: "fetch" }).ok).toBe(true);
-  expect(fs.readFileSync(path.join(local, image), "utf8")).toBe("image");
+  expect(fs.existsSync(file("inputs.tar.gz"))).toBe(false);
+  expect(fs.existsSync(file(plan.instanceName + ".alpha-next.json"))).toBe(false);
+  expect(calls()).toBe("");
+}, 60_000);
 
+test.each(["cuttlefish", "pixel10a"] as const)("binds %s teardown to a prior receipt and exactly one owned VM", (target) => {
+  const { run: request, file, calls } = fixture(target);
+  const run = (extra: Partial<GcpAospFlags> = {}) => request({ action: "teardown", nativePlan: false, ...extra });
+  const owner = "d".repeat(32);
+  const receipt = {
+    aospTag: "android-17.0.0_r1", lunchTarget: "alpha-userdebug", deviceCodename: "fixture",
+    sourceCommit: "c".repeat(40), inputsSha256: "a".repeat(64), owner, instanceId: "987",
+    instanceName: "alpha-test-builder", project: "alpha-test", zone: "us-east1-b", target,
+    bucket: "gs://alpha-test-builds/path", builderImage, builderImageId: "12345",
+  };
+  const receiptFile = file(receipt.instanceName + ".alpha-next.json");
+  expect(failure(run())).toContain("--receipt");
+  fs.writeFileSync(receiptFile, JSON.stringify({ ...receipt, instanceId: undefined }));
+  expect(failure(run())).toContain("instance ID");
+  fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+  for (const option of [{ project: undefined }, { zone: undefined }, { instance: undefined }, { nativePlan: true },
+    { bucket: "gs://not-owner" }, { zone: "us-west1-b" }, { target: target === "pixel10a" ? "cuttlefish" : "pixel10a" }] as const) {
+    expect(run(option).ok).toBe(false);
+  }
+  expect(run({ dryRun: true }).ok).toBe(true);
+  expect(calls()).toBe("");
   fs.unlinkSync(file(".eliza/packages/os/aosp/aosp.lock.json"));
-  const vm = fs.readFileSync(file("vm"), "utf8");
-  for (const altered of [vm.replace("987", "988"), vm.replace(plan.owner, "foreign"), vm.replace(target, "other")]) {
+  const ownership = [{ key: "alpha-build-owner", value: owner }, { key: "alpha-build-target", value: target }];
+  const vm = JSON.stringify({ id: "987", metadata: { items: ownership } });
+  for (const altered of [vm.replace("987", "988"), vm.replace(owner, "foreign"), vm.replace(target, "other"),
+    JSON.stringify({ id: "987", metadata: { items: [...ownership, ...ownership] } })]) {
     fs.writeFileSync(file("vm"), altered);
     expect(run({ action: "teardown" }).ok).toBe(false);
     expect(fs.existsSync(file("deleted"))).toBe(false);
   }
   fs.writeFileSync(file("vm"), vm);
-  expect(run({ action: "teardown", zone: "us-west1-b" }).ok).toBe(false);
+  expect(run({ nativePlan: true }).ok).toBe(false);
   expect(run({ action: "teardown" }).ok).toBe(true);
   expect(calls().match(/instances delete/g)).toHaveLength(1);
 }, 60_000);
@@ -239,11 +226,12 @@ test("a debug Cuttlefish build admits only matching debug packages and a staged 
   vi.stubEnv("FIXTURE_DEBUG", "1");
   const result = run(dev);
   if (!result.ok) throw new Error(result.message);
-  expect(result.data.plan.development).toBe(true);
-  expect(calls()).toContain("--boot-disk-type=pd-standard");
-  expect(calls()).toContain("--machine-type=n2-highmem-32");
+  expect(result.data.plan.native).toMatchObject({
+    development: true, diskType: "pd-standard", inputs: { signerSha256: debugSigner, abi: "x86_64", apkCount: 22 },
+  });
+  expect(result.data.plan.machine.machineType).toBe("n2-highmem-32");
   expect(result.data.plan.machine.vcpus).toBe(32);
-  expect(fs.readFileSync(result.data.plan.scriptPath, "utf8")).toContain("DEVELOPMENT='true'");
+  expect(calls()).toBe("");
 
   const service = "control-bridge/src/ai/alphacompute/control/AlphaControlBridgeService.java";
   const original = fs.readFileSync(path.join(root, "apps/app/aosp", service), "utf8");

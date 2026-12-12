@@ -1,5 +1,5 @@
 name: release-pixel
-run-name: Pixel 10a ${{ inputs.purpose }} for launcher publication ${{ inputs.publish_run }}.${{ inputs.publish_attempt }}
+run-name: Pixel 10a ${{ inputs.legacy_ota == 'original-v1508-v1532' && 'retained v1508 to v1532 OTA' || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,9 +9,15 @@ on:
         type: choice
         default: release
         options: [release, qualification]
+      legacy_ota:
+        description: Optional private preserving OTA packages for an approved hardware drill
+        required: false
+        type: choice
+        default: none
+        options: [none, original-v1508-v1532]
       publish_run:
-        description: Main launcher release workflow run that published the APK
-        required: true
+        description: Main launcher publication for a new image (unused for the original historical pair)
+        required: false
         type: string
       publish_attempt:
         description: Its successful publish or reconcile job attempt
@@ -52,7 +58,7 @@ env:
 
 jobs:
   admit:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.legacy_ota == '' || inputs.legacy_ota == 'none')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -148,26 +154,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PIXEL_SOURCE: ${{ steps.source.outputs.source }}
         run: bash .github/actions/pixel-vm/source.sh
-      - name: Check the reviewed eligibility file for a private qualification
-        if: inputs.purpose == 'qualification'
-        run: test -s apps/app/aosp/pixel10a-qualification.json
-      - name: Keep reviewed enrollment on subsequent main releases
-        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Require the updater enrollment for this image
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=apps/app/aosp/pixel10a-enrollment.json&per_page=1" |
-            jq -e 'if length == 0 then true else error("Restore the previously committed Pixel enrollment evidence") end'
+          record=apps/app/aosp/pixel10a-enrollment.json
+          if [[ "$PIXEL_PURPOSE" == qualification ]]; then record=apps/app/aosp/pixel10a-qualification.json; fi
+          if [[ ! -s "$record" ]]; then
+            echo "::error::New Pixel images require an enabled system updater. Missing $record."
+            exit 1
+          fi
       - uses: ./.github/actions/setup
-        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
         with:
           job: pixel-enrollment
           verification: 'false'
       - uses: ./.github/actions/prepare-release-tools
-        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
-      - name: Verify the qualified baseline and the live production OS channel before enrollment
-        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
+      - name: Verify the qualified baseline and the live OS channel before building
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -189,6 +190,13 @@ jobs:
             gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "os-publish-ledger-$run-$attempt" -D "$RUNNER_TEMP/prior-os"
             jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
           fi
+          while IFS=$'\t' read -r run signed controller; do
+            origin="repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$signed"
+            gh api "$origin" | jq -e --arg sha "$controller" '.head_sha == $sha and .head_branch == "main" and
+              .head_repository.id == 1396333361 and .event == "workflow_dispatch" and .path == ".github/workflows/release-pixel.yml"'
+            gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg sha "$controller" '.merge_base_commit.sha == $sha'
+            gh api --paginate --slurp "$origin/jobs?per_page=100" | jq -e '[.[].jobs[] | select(.name == "compute / sign / sign" and .conclusion == "success")] | length == 1'
+          done < <(jq -r '.historical.signers[]? | [.run,.signAttempt,.controllerCommit] | @tsv' "$RUNNER_TEMP/pixel-enrollment.json")
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
           asset_tag=$(jq -er '.url | capture("^https://github\\.com/AlphaPhone/alpha/releases/download/(?<tag>os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha\\.[1-9][0-9]*\\.[1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.zip$").tag' "$manifest")
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$asset_tag" --jq '.id')
@@ -315,8 +323,26 @@ jobs:
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
+  retained-pair:
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota == 'original-v1508-v1532'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Admit the historical pair on its protected release lane
+        env:
+          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
+        run: |
+          if [[ "$ORIGINAL_PAIR" != true ]]; then
+            echo "The original signed releases require purpose=release and the original OS inputs." >&2
+            exit 1
+          fi
+
   compute:
-    needs: admit
+    needs: [admit, retained-pair]
+    if: >-
+      ${{ !cancelled() && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' &&
+      ((needs.admit.result == 'success' && needs.retained-pair.result == 'skipped') ||
+      (needs.admit.result == 'skipped' && needs.retained-pair.result == 'success')) }}
     concurrency:
       group: alpha-production-pixel-compute
       queue: max
@@ -335,8 +361,8 @@ jobs:
       ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
       ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
     with:
-      source: ${{ needs.admit.outputs.source }}
-      attempt: ${{ needs.admit.outputs.attempt }}
+      source: ${{ needs.admit.outputs.source || github.sha }}
+      attempt: ${{ needs.admit.outputs.attempt || format('{0}', github.run_attempt) }}
       purpose: ${{ inputs.purpose || 'release' }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}

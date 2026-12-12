@@ -12,10 +12,10 @@ on:
         required: true
         type: string
       build_image_id:
-        required: true
+        required: false
         type: string
       host_image_id:
-        required: true
+        required: false
         type: string
       os_ci_run:
         required: false
@@ -53,6 +53,7 @@ jobs:
       contents: read
       id-token: write
     env:
+      PIXEL_LEGACY_OTA: ${{ github.event.inputs.legacy_ota || 'none' }}
       PIXEL_ROLE: sign
       PIXEL_SOURCE: ${{ inputs.source }}
       PIXEL_PURPOSE: ${{ inputs.purpose }}
@@ -67,16 +68,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TOOL_COMMIT: ${{ job.workflow_sha }}
+          PIXEL_NATIVE_UI: ${{ inputs.native_ui }}
           BUILDER_IMAGE_ID: ${{ inputs.build_image_id }}
           RESOLVED_IMAGE_ID: ${{ inputs.host_image_id }}
           PIXEL_RELEASE_IMAGE: ${{ vars.PIXEL_SIGNER_IMAGE }}
           PIXEL_RELEASE_IMAGE_ID: ${{ vars.PIXEL_SIGNER_IMAGE_ID }}
         run: bash .github/actions/pixel-vm/signer.sh
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
         with:
           name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
           path: ${{ runner.temp }}/build
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
         with:
           name: pixel-delivery-${{ inputs.attempt }}
           path: ${{ runner.temp }}/delivery
@@ -86,6 +90,7 @@ jobs:
           name: pixel-suite-${{ inputs.attempt }}
           path: ${{ runner.temp }}/suite
       - name: Verify the build used the admitted image and launcher
+        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
         env:
           GH_TOKEN: ${{ github.token }}
           OS_CI_RUN: ${{ inputs.os_ci_run }}
@@ -117,28 +122,38 @@ jobs:
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
       - run: bash "$VM" create
       - run: bash "$VM" connect
-      - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
+      - run: |
+          if [[ "$PIXEL_LEGACY_OTA" == original-v1508-v1532 ]]; then bash "$VM" prepare
+          else bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"; fi
       - name: Send the enrolled keys through the authenticated signer session
         env:
-          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
-          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
+          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 || '' }}
+          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD || '' }}
           ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
           ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
           ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
-          ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 }}
-          ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
-          ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
+          ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 || '' }}
+          ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 || '' }}
+          ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE || '' }}
         run: |
           set -euo pipefail
           set +x
           ulimit -c 0
-          names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE ALPHA_OS_MODULE_KEYS_PART1_B64 ALPHA_OS_MODULE_KEYS_PART2_B64 ALPHA_OS_MODULE_KEYS_PASSPHRASE)
+          names=(ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
+          if [[ "$PIXEL_LEGACY_OTA" != original-v1508-v1532 ]]; then
+            names+=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_MODULE_KEYS_PART1_B64 ALPHA_OS_MODULE_KEYS_PART2_B64 ALPHA_OS_MODULE_KEYS_PASSPHRASE)
+          fi
           node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
       - id: signed
         run: |
           bash "$VM" receipt
           jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA and .attempt == env.PIXEL_ATTEMPT and .signAttempt == env.GITHUB_RUN_ATTEMPT and .signerCommit == $pins[0].toolCommit and .sdkCommit == $pins[0].productSdk and .signerImageId == $pins[0].signerImageId and .builderImageId == $pins[0].builderImageId' "$RUNNER_TEMP/sign-receipt.json"
+          jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '(.privateBridgeSelection // "none") == ($pins[0].privateBridgeSelection // "none")' "$RUNNER_TEMP/sign-receipt.json"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          if [[ "$PIXEL_LEGACY_OTA" == original-v1508-v1532 ]]; then
+            jq -e '.schema == "alpha-pixel-historical-signing/v1" and (.privateBridges | length == 1) and (has("ota") or has("targetFiles") or has("image") or has("builderImageId") | not)' "$RUNNER_TEMP/sign-receipt.json"
+            exit 0
+          fi
           jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:

@@ -121,7 +121,11 @@ case "$1" in
             tar -czf - -C "$3" . | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha-release/suite-apks'
           fi
         fi
-        "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
+        if [[ "$PIXEL_ROLE" == sign && "${PIXEL_LEGACY_OTA:-none}" == original-v1508-v1532 ]]; then
+          test "$#" = 1
+        else
+          "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
+        fi
         ;;
       build)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == build ]]
@@ -149,9 +153,16 @@ case "$1" in
         printf 'ready=false\n' >> "$GITHUB_OUTPUT"
         ;;
       sign)
-        [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign && "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
+        [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign ]]
+        if [[ "${PIXEL_LEGACY_OTA:-none}" == original-v1508-v1532 ]]; then
+          [[ "$purpose" == release && "$PIXEL_SOURCE" == "$GITHUB_SHA" ]]
+          command="historical $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $GITHUB_RUN_ATTEMPT"
+        else
+          [[ "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
+          command="sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA $GITHUB_RUN_ATTEMPT"
+        fi
         mkfifo -m 600 "$directory/key-pipe"
-        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/.github/actions/pixel-vm/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA $GITHUB_RUN_ATTEMPT" < "$directory/key-pipe" &
+        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/.github/actions/pixel-vm/guest.sh $command" < "$directory/key-pipe" &
         receiver=$!
         trap 'kill "$receiver" 2>/dev/null || true; rm -f "$directory/key-pipe"' EXIT
         exec 3>"$directory/key-pipe"

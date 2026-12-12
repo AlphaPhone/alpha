@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import type { CliContext } from "../runner.ts";
-import type { GcpAospFlags, GcpAospPlan } from "./alpha-next-gcp-aosp.ts";
+import type { GcpAospFlags, GcpAospTarget } from "./alpha-next-gcp-aosp.ts";
 import { resolveAapt2Path } from "./alpha-next-validate.ts";
 import { launcherReleases } from "./ota/channel.ts";
 import { findBinary } from "./alpha-next-walkthrough.ts";
@@ -125,10 +126,9 @@ export function pinDevelopmentServiceSigner(stage: string) {
   for (const { service, patched } of updates) fs.writeFileSync(service, patched);
 }
 
-/** Archive the Git commit and selected verified inputs, excluding the working tree, history and local configuration. */
-export function packInputs(flags: GcpAospFlags, ctx: CliContext, plan: GcpAospPlan, work: string) {
-  if (!flags.apkDir) throw new Error("Provision requires --apk-dir with the native suite including Headless Core");
-  const pixel = plan.target === "pixel10a";
+function verifyInputs(flags: GcpAospFlags, ctx: CliContext, target: GcpAospTarget, development: boolean, work: string) {
+  if (!flags.apkDir) throw new Error("Native input verification requires --apk-dir with the native suite including Headless Core");
+  const pixel = target === "pixel10a";
   if (pixel && (!flags.launcherApk || !flags.launcherManifest)) throw new Error("Pixel needs --launcher-apk and --launcher-manifest");
   const suite = path.resolve(ctx.cwd, flags.apkDir);
   const source = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: ctx.rootDir, encoding: "utf8" }).trim();
@@ -139,9 +139,9 @@ export function packInputs(flags: GcpAospFlags, ctx: CliContext, plan: GcpAospPl
   const inputs = path.join(work, "inputs");
   const selected = path.join(inputs, "suite");
   fs.mkdirSync(selected, { recursive: true });
-  const sums = plan.development ? undefined : verifiedSuite(ctx.rootDir, suite, source);
+  const sums = development ? undefined : verifiedSuite(ctx.rootDir, suite, source);
   const checksums = SUITE.map(({ asset, debug }) => {
-    const sourceName = plan.development ? debug : asset;
+    const sourceName = development ? debug : asset;
     const dest = path.join(selected, asset);
     copyApk(path.join(suite, sourceName), dest);
     return `${sums?.get(asset) ?? digest(dest)}  ${asset}\n`;
@@ -153,9 +153,9 @@ export function packInputs(flags: GcpAospFlags, ctx: CliContext, plan: GcpAospPl
   if (!aapt) throw new Error("Install Android SDK Build Tools for aapt2 and apksigner preflight");
   const apksigner = path.join(path.dirname(aapt), "apksigner");
   const core = path.join(selected, HEADLESS_CORE_APK_NAME);
-  const signer = plan.development ? readSingleApkSignerSha256(core, apksigner) : release;
-  if (plan.development && signer === release) throw new Error("Development builds require a distinct debug signer");
-  for (const { asset, id } of SUITE) verifyPackage(path.join(selected, asset), id, signer, aapt, apksigner, plan.development);
+  const signer = development ? readSingleApkSignerSha256(core, apksigner) : release;
+  if (development && signer === release) throw new Error("Development builds require a distinct debug signer");
+  for (const { asset, id } of SUITE) verifyPackage(path.join(selected, asset), id, signer, aapt, apksigner, development);
   assertHeadlessCoreManifest(core, aapt);
   const abi = pixel ? "arm64-v8a" : "x86_64";
   const entries = execFileSync("unzip", ["-Z1", core], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
@@ -168,16 +168,14 @@ export function packInputs(flags: GcpAospFlags, ctx: CliContext, plan: GcpAospPl
     if (files.filter((file) => file === entry).length !== 1) throw new Error(`Headless Core requires exactly one ${entry}`);
   }
   if (pixel) prepareLauncher(flags, ctx, inputs, signer, aapt, apksigner);
+  return { sourceCommit: source, abi, apkCount: SUITE.length, signerSha256: signer };
+}
 
-  const objects = path.join(work, "objects");
-  execFileSync("git", ["init", "--quiet", "--bare", objects]);
-  execFileSync("git", ["fetch", "--quiet", "--depth=1", "--no-tags", ctx.rootDir, source], { cwd: objects });
-  const bare = path.join(inputs, "source");
-  fs.mkdirSync(bare);
-  for (const file of ["objects", "shallow"]) {
-    if (fs.existsSync(path.join(objects, file))) fs.renameSync(path.join(objects, file), path.join(bare, file));
+export function inspectInputs(flags: GcpAospFlags, ctx: CliContext, target: GcpAospTarget, development: boolean) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-native-preflight-"));
+  try {
+    return verifyInputs(flags, ctx, target, development, work);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
   }
-  const archive = path.join(work, "inputs.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", inputs, "."]);
-  return { source, archive, inputsSha256: digest(archive) };
 }

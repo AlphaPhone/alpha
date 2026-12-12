@@ -23,13 +23,16 @@ case "$1" in
     test "$(git rev-parse HEAD)" = "$2"
     pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" "${@:6}" --json
     ;;
-  sign)
+  sign|historical)
     test "$(git rev-parse HEAD)" = "$(jq -er .toolCommit /srv/alpha-release/signer.json)"
     test "$(git -C /srv/eliza rev-parse HEAD)" = "$(jq -er .commit eliza.lock.json)"
     ulimit -c 0
     swapoff -a
     sysctl -qw kernel.core_pattern=core
     test "$(stat -f -c %T /dev/shm)" = tmpfs
+    if [[ "$1" == historical ]]; then
+      exec node packages/cli/src/main.ts pixel-release historical --signer-provenance /srv/alpha-release/signer.json --commit "$2" --run "$3" --attempt "$4" --job-attempt "$5" --json
+    fi
     exec node packages/cli/src/main.ts pixel-release sign --build /srv/alpha-release/input.json \
       --signer-provenance /srv/alpha-release/signer.json --commit "$2" --controller-commit "$8" --run "$3" --attempt "$4" --job-attempt "${9:-$4}" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
     ;;

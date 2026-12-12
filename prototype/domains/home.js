@@ -212,6 +212,7 @@ function renderHomeView(S, ctx) {
           <button type="button" class="home-edit-done-btn" data-act="home-edit-done" data-proto-id="home-edit-done-btn">Done</button>
         </div>
       </div>` : ""}
+      ${!editing && S.sys?.update?.field === "eligible" ? ui.button({ label: "Enable system updates", variant: "secondary", act: "sys-field-update", id: "home-field-update" }) : ""}
       ${cardsHtml}
       <div aria-hidden="true" class="home-cards-gap"></div>
       <nav class="home-grid" aria-label="Apps on Home" data-proto-id="home-tile-grid">

@@ -21,6 +21,7 @@ import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.net.Uri;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -159,6 +160,47 @@ public final class LauncherSelfUpdateAuthorityTest {
 
  private static LauncherUpdateCoordinator.ParsedOffer offer(JSONObject manifest, LauncherApkVariant variant, String signer) throws Exception {
   return LauncherUpdateCoordinator.parseOfferForPhone(manifest.toString().getBytes(StandardCharsets.UTF_8), variant, signer);
+ }
+
+ @Test public void fieldInstallerRequiresTheQualifiedSourceAndMatchingNewSystemUpdaterArchive() throws Exception {
+  Application app = RuntimeEnvironment.getApplication();
+  var installed = variantPackage(app, LauncherApkVariant.LAUNCHER, 37);
+  installed.packageName = FieldSystemUpdate.PACKAGE;
+  installed.applicationInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+  var source = Files.createTempFile(app.getCacheDir().toPath(), "disabled-updater-", ".apk");
+  Files.write(source, new byte[]{1, 2, 3});
+  installed.applicationInfo.sourceDir = source.toString();
+  byte[] successor = {4, 5, 6};
+  String digest = AlphaUtil.sha256Hex(successor);
+  String certificate = AlphaUtil.sha256Hex(new byte[]{0x12, 0x34});
+  String fingerprint = "Alpha/alpha_stallion_phone/stallion:17/test/old:user/release-keys";
+  JSONObject offer = new JSONObject().put("schema", 1).put("packageName", FieldSystemUpdate.PACKAGE)
+    .put("versionCode", 38).put("sha256", digest).put("bytes", successor.length).put("certificateSha256", certificate)
+    .put("sources", new JSONArray().put(new JSONObject().put("fingerprint", fingerprint).put("versionCode", 37)
+      .put("sha256", AlphaUtil.sha256Hex(Files.readAllBytes(source)))));
+  var staged = source.resolveSibling(digest + ".apk");
+  FieldSystemUpdate.stageVerifiedArchive(new ByteArrayInputStream(successor), staged, successor.length, digest);
+  var candidate = variantPackage(app, LauncherApkVariant.LAUNCHER, 38);
+  candidate.packageName = FieldSystemUpdate.PACKAGE;
+  var packages = shadowOf(app.getPackageManager());
+  packages.setPackageArchiveInfo(staged.toString(), candidate);
+  assertTrue(FieldSystemUpdate.qualifiedSource(offer, installed, fingerprint));
+  assertTrue(FieldSystemUpdate.qualifiedCandidate(offer, app.getPackageManager().getPackageArchiveInfo(staged.toString(),
+    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)));
+  assertFalse(FieldSystemUpdate.qualifiedSource(offer, installed, fingerprint + "-other"));
+  assertThrows(IOException.class, () -> FieldSystemUpdate.stageVerifiedArchive(new ByteArrayInputStream(new byte[]{7,8,9}), staged, successor.length, digest));
+  assertThrows(IOException.class, () -> FieldSystemUpdate.stageVerifiedArchive(new ByteArrayInputStream(successor), staged, successor.length + 1L, digest));
+  assertEquals(digest, AlphaUtil.sha256Hex(Files.readAllBytes(staged)));
+  Files.write(source, new byte[]{3, 2, 1});
+  assertFalse(FieldSystemUpdate.qualifiedSource(offer, installed, fingerprint));
+  installed.setLongVersionCode(38);
+  assertFalse(FieldSystemUpdate.qualifiedSource(offer, installed, fingerprint));
+  candidate.packageName = app.getPackageName();
+  assertFalse(FieldSystemUpdate.qualifiedCandidate(offer, candidate));
+  candidate.packageName = FieldSystemUpdate.PACKAGE;
+  offer.put("certificateSha256", "0".repeat(64));
+  assertFalse(FieldSystemUpdate.qualifiedCandidate(offer, candidate));
+  assertNull(FieldSystemUpdate.verifiedIntent(app));
  }
 
  private static PackageInfo variantPackage(Application app, LauncherApkVariant flavor, long code) {

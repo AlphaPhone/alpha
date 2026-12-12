@@ -4,8 +4,14 @@ umask 077
 [[ "$TOOL_COMMIT" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$TOOL_COMMIT"
 test "$PIXEL_RELEASE_IMAGE" = "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-$TOOL_COMMIT"
-[[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ && "$BUILDER_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
-[[ "$BUILDER_IMAGE_ID" == "$RESOLVED_IMAGE_ID" && "$BUILDER_IMAGE_ID" != "$PIXEL_RELEASE_IMAGE_ID" ]]
+[[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
+if [[ "${PIXEL_LEGACY_OTA:-none}" == original-v1508-v1532 ]]; then
+  [[ "$PIXEL_SOURCE" == "$GITHUB_SHA" && -z "$BUILDER_IMAGE_ID" && -z "$RESOLVED_IMAGE_ID" ]]
+  gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
+    jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .head_repository.id == 1396333361 and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null
+else
+  [[ "$BUILDER_IMAGE_ID" =~ ^[1-9][0-9]*$ && "$BUILDER_IMAGE_ID" == "$RESOLVED_IMAGE_ID" && "$BUILDER_IMAGE_ID" != "$PIXEL_RELEASE_IMAGE_ID" ]]
+fi
 for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
     git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags --depth=1 origin "$commit"
@@ -14,6 +20,14 @@ for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
 done
 policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
   apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
+selection=${PIXEL_LEGACY_OTA:-none}
+case "$selection" in
+  none) ;;
+  original-v1508-v1532)
+    [[ "$PIXEL_PURPOSE" == release && "${PIXEL_NATIVE_UI:-false}" == false ]]
+    policy+=(apps/app/aosp/pixel10a-bridge-sources.json) ;;
+  *) exit 1 ;;
+esac
 if [[ "$PIXEL_PURPOSE" == qualification ]]; then
   policy+=(apps/app/aosp/pixel10a-qualification.json)
   test "$PIXEL_SOURCE" = "$GITHUB_SHA"
@@ -23,9 +37,35 @@ else
 fi
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$GITHUB_SHA" -- eliza.lock.json "${policy[@]}"
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${policy[@]}" ':(exclude)apps/app/aosp/signing/release-signer.json'
+if [[ "$selection" != none ]]; then
+  bridge_policy=apps/app/aosp/pixel10a-bridge-sources.json
+  jq -e '.schema == "alpha-pixel-bridge-sources/v1" and ([.sources[].version] | sort == [1508,1532])' "$bridge_policy" >/dev/null
+  while IFS= read -r published; do
+    version=$(jq -er '.version' <<< "$published")
+    bundle="$RUNNER_TEMP/bridge-publication-$version.json"
+    gh release download "alpha-v$version" --repo "$GITHUB_REPOSITORY" --pattern alpha-release-bundle.json --output "$bundle"
+    expected=$(jq -er '.publishedBundleSha256 | select(test("^[0-9a-f]{64}$"))' <<< "$published")
+    test "$(sha256sum "$bundle" | cut -d' ' -f1)" = "$expected"
+    jq -e --argjson pinned "$published" '
+      .version == $pinned.version and .pixel.source == $pinned.commit and .pixel.fingerprint == $pinned.fingerprint and
+      .signedRecord.sha256 == $pinned.record.sha256 and .signedRecord.bytes == $pinned.record.bytes and
+      .ota.sha256 == $pinned.ota.sha256 and .ota.bytes == $pinned.ota.bytes
+    ' "$bundle" >/dev/null
+  done < <(jq -ec '.sources[]' "$bridge_policy")
+  compare_ancestor() {
+    [[ "$1" =~ ^[0-9a-f]{40}$ && "$2" =~ ^[0-9a-f]{40}$ ]]
+    gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" --jq '.status' | grep -Exq 'ahead|identical'
+  }
+  old_commit=$(jq -er '.retainedPair.source as $hash | .sources[] | select(.version == 1508 and .targetFiles.sha256 == $hash) | .commit' "$bridge_policy")
+  new_commit=$(jq -er '.retainedPair.target as $hash | .sources[] | select(.version == 1532 and .targetFiles.sha256 == $hash) | .commit' "$bridge_policy")
+  test "$old_commit" != "$new_commit"
+  compare_ancestor "$old_commit" "$new_commit"
+  compare_ancestor "$new_commit" "$PIXEL_SOURCE"
+fi
 cert() { git show "$1:apps/app/aosp/signing/release-signer.json" | jq -er '.signerSha256 | select(test("^[0-9a-f]{64}$"))'; }
 test "$(cert "$PIXEL_SOURCE")" = "$(cert "$TOOL_COMMIT")"
 sdk=$(git show "$PIXEL_SOURCE:eliza.lock.json" | jq -er '.commit | select(test("^[0-9a-f]{40}$"))')
 jq -n --arg toolCommit "$TOOL_COMMIT" --arg productSdk "$sdk" --arg builderImageId "$BUILDER_IMAGE_ID" \
-  --arg signerImageId "$PIXEL_RELEASE_IMAGE_ID" '{$toolCommit,$productSdk,$builderImageId,$signerImageId}' > "$RUNNER_TEMP/pixel-signer.json"
+  --arg signerImageId "$PIXEL_RELEASE_IMAGE_ID" --arg selection "$selection" \
+  '{$toolCommit,$productSdk,$signerImageId} + (if $builderImageId == "" then {} else {$builderImageId} end) + (if $selection == "none" then {} else {privateBridgeSelection:$selection} end)' > "$RUNNER_TEMP/pixel-signer.json"
 printf 'PIXEL_RELEASE_IMAGE=%s\nPIXEL_RELEASE_IMAGE_ID=%s\n' "$PIXEL_RELEASE_IMAGE" "$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_ENV"

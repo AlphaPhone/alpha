@@ -21248,7 +21248,7 @@ SOFTWARE.
 
 ==============================================================================
 elizaOS (@elizaos/agent, @elizaos/os, @elizaos/cloud)
-Version: 6423adc456e03e80b143e990512ca5205785aa96
+Version: 54a23a1b2a543e064e1c179e51767f8e3e214857
 License: MIT
 Source: https://github.com/elizaOS/eliza.git (develop)
 
@@ -30541,7 +30541,7 @@ SOFTWARE.
 
 ==============================================================================
 vibestack
-Version: 0.4.3
+Version: 0.4.2
 License: MIT
 Source: git+https://github.com/eliza-research/alpha.git
 

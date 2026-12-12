@@ -1,7 +1,9 @@
-// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"
+// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
 import type { InstalledApp } from "@elizaos/os-bridges";
 import { AppsDrawer, type AppsDrawerProps, type DrawerApp, HomeScreen, type HomeTileItem, InstalledAppIcon } from "@repo/ui";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useMachine as useAndroid } from "../../gen/app__settings__android.react.ts";
+import { systemUpdaterShelf } from "../update/updates.vibe";
 import * as Home from "../../gen/app__home.ts";
 import { useMachine as useHome } from "../../gen/app__home.react.ts";
 import { useMachine as useDrawer } from "../../gen/app__home__drawer.react.ts";
@@ -13,7 +15,7 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { reportScreenPress } from "../assistant/screen-dom.ts";
-import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
+import { type Resident, type Shown, shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { homeAddFrame, homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
 import { feel } from "../shell/index.vibe";
@@ -93,6 +95,9 @@ function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: s
 /** Home: the day, its cards and the tiles kept on it, each control offered exactly when the rules allow its event. */
 export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const home = useHome(runtime);
+  const android = useTimed(alpha.runtime, useAndroid);
+  const updateShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
+  const updateAction = useStore(updateShelf);
   const h = home.state;
   const shell = useShell(alpha.runtime, shellAsIs, bothCovered);
   const canvas = useCanvas(alpha.runtime, h?.editing ? frameEditing : frameAtRest, shallow);
@@ -259,9 +264,14 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       close: () => { if (drawer.can({ type: "closeMenu" })) act({ type: "closeMenu" }); },
     },
   } : undefined;
+  const fieldUpdate = { type: "handOff", page: "General", target: "FieldSystemUpdate", channel: "", at: untimed } as const;
+  const enableUpdates = updateAction === "EnableSystemUpdates" && Home.onPhone(h) && !h.editing && !showingApps
+    && s.trail.length === 0 && layers !== undefined && !layers.inert && s.assistant === "Bar" && android.can(fieldUpdate)
+    ? () => { void android.send(fieldUpdate); } : undefined;
   const deck = (
     <HomeScreen
       launcher={h.host === "AsLauncher"}
+      onEnableSystemUpdates={enableUpdates}
       cards={Home.showsCards(h) ? day : []}
       tiles={tiles}
       cardsInert={s.assistant !== "Bar" && (!alongside || h.editing)}

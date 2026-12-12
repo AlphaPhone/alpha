@@ -45,6 +45,7 @@ interface AlphaNextFlags {
   readonly timeout: string | undefined;
   readonly project: string | undefined;
   readonly zone: string | undefined;
+  readonly "native-plan": boolean;
   readonly "disk-type": string | undefined;
   readonly machine: string | undefined;
   readonly bucket: string | undefined;
@@ -149,7 +150,7 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   },
   "gcp-aosp": {
     name: "gcp-aosp",
-    summary: "Plan a native Pixel or Cuttlefish build, emit a bootstrap template, provision a fresh compiler, verify downloads or remove the owned VM",
+    summary: "Find the enrolled Pixel release workflow, preview native inputs or tear down an owned GCP AOSP VM",
     run: (flags, positionals, ctx) => {
       const rawAction = positionals[1] ?? "plan";
       if (!isGcpAospAction(rawAction)) {
@@ -177,6 +178,7 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
         project: flags.project,
         zone: flags.zone,
         machine: flags.machine,
+        nativePlan: flags["native-plan"],
         diskType: flags["disk-type"],
         bucket: flags.bucket,
         instance: flags.instance,
@@ -190,7 +192,6 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
         receipt: flags.receipt,
         spot: flags.spot,
         dryRun: flags["dry-run"],
-        out: flags.out,
       }, ctx);
     },
   },
@@ -244,7 +245,7 @@ export const alphaNextCommand = defineCommand({
     },
     spot: {
       kind: "boolean",
-      description: "Use a GCP Spot/preemptible VM for gcp-aosp builds",
+      description: "Show the spot estimate for the legacy GCP build VM",
     },
     execute: {
       kind: "boolean",
@@ -258,7 +259,7 @@ export const alphaNextCommand = defineCommand({
     out: {
       kind: "string",
       short: "o",
-      description: "Override output path for generated resources, walkthrough artifacts, or GCP bootstrap script",
+      description: "Override output path for generated resources or walkthrough artifacts",
     },
     url: {
       kind: "string",
@@ -294,11 +295,15 @@ export const alphaNextCommand = defineCommand({
     },
     project: {
       kind: "string",
-      description: "GCP project ID for gcp-aosp VM provisioning",
+      description: "GCP project of the legacy AOSP VM",
     },
     zone: {
       kind: "string",
-      description: "GCP compute zone for gcp-aosp, required for live actions (preview: us-east1-b)",
+      description: "GCP compute zone for gcp-aosp, required for live teardown",
+    },
+    "native-plan": {
+      kind: "boolean",
+      description: "Preview native sizing and pins with gcp-aosp plan. Add --apk-dir for local package verification only",
     },
     "disk-type": {
       kind: "string",
@@ -306,11 +311,11 @@ export const alphaNextCommand = defineCommand({
     },
     machine: {
       kind: "string",
-      description: "GCP machine type for gcp-aosp (default: n2-highmem-64, smaller: n2-highmem-32)",
+      description: "GCP machine type for gcp-aosp (native plan default: n2-highmem-64, smaller: n2-highmem-32)",
     },
     instance: {
       kind: "string",
-      description: "Explicit name of the disposable gcp-aosp builder, required with --project and --zone",
+      description: "Name of a prior native builder, required with --project and --zone for teardown",
     },
     "builder-image": {
       kind: "string",
@@ -338,11 +343,11 @@ export const alphaNextCommand = defineCommand({
     },
     receipt: {
       kind: "string",
-      description: "gcp-aosp ownership receipt written by provision and required for fetch and teardown (default: INSTANCE.alpha-next.json)",
+      description: "Prior native build ownership receipt required for live teardown (default: INSTANCE.alpha-next.json)",
     },
     bucket: {
       kind: "string",
-      description: "Private GCS bucket or prefix (gs://...) for gcp-aosp source, APKs and build artifacts",
+      description: "Legacy GCS bucket to show in the VM plan",
     },
   },
   run: ({ flags, positionals }, ctx) => {
