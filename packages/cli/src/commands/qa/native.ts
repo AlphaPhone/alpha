@@ -82,6 +82,7 @@ const OTHER_APPS = ["org.mozilla.firefox", ...FILES_HOSTS] as const;
 const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 const APP_BAR_CLEARANCE_DP = 64;
+const PILL_SHADOW_INSET_TOP_DP = 8;
 
 interface NativeWindow {
   readonly title: string;
@@ -797,20 +798,20 @@ type DraftReview = { readonly title: string; readonly detail: string };
 class LivePrerequisite extends Error {}
 
 /** Shell UI automation can disconnect accessibility services, including the host of an open Ask Alpha sheet. */
-export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, expected?: DraftReview) {
+export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, expected?: DraftReview, density?: number) {
   const settings = await adb.shell("settings --user current get secure enabled_accessibility_services && settings --user current get secure accessibility_enabled");
   if (!/^(?:null)?\r?\n(?:0|null)$/u.test(settings.trimEnd())) {
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  const bar = pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
-  return parseLiveWindow(xml, pkg, expected, bar);
+  const window = density && pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
+  return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
 
 const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
-export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, bar?: Frame) {
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, dock?: { window: Frame; density: number }) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
@@ -891,18 +892,24 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
-  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent }) => {
+  const bar = dock && { ...dock.window, top: dock.window.top + Math.round(PILL_SHADOW_INSET_TOP_DP * dock.density) };
+  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
     const row = /^Row (\d{2})$/u.exec(text);
     if (!row || !parent?.includes('clickable="true"')) return [];
+    const list = controls.find((node) => node.index === parentIndex)?.parent;
+    if (!list?.includes('scrollable="true"')) return [];
     const bounds = frameNamed(parent.replace('bounds="', 'bounds='), "bounds");
-    if (!bounds || bounds.left >= bar.right || bounds.right <= bar.left) return [];
-    return [{ position: Number(row[1]), top: bounds.top, bottom: bounds.bottom }];
+    const viewport = frameNamed(list.replace('bounds="', 'bounds='), "bounds");
+    if (!bounds || !viewport || bounds.left >= bar.right || bounds.right <= bar.left) return [];
+    return [{
+      position: Number(row[1]),
+      clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar.top, viewport.bottom),
+      behindBar: bounds.top <= centre(bar).y && bounds.bottom > centre(bar).y,
+    }];
   }) : [];
-  const lastClear = bar && folderRows.findLast((row) => row.bottom <= bar.top);
-  const covered = bar && folderRows.some(({ top, bottom }) => top <= centre(bar).y && bottom > centre(bar).y);
-  const lastVisibleFolder = lastClear && covered && folderRows.every((row, index) => row.position === index + 1)
-    ? lastClear.position : undefined;
-  return { lastVisibleFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  const visibleFolders = folderRows.filter((row) => row.clear).map((row) => row.position);
+  const overlapsFolder = folderRows.some((row) => row.behindBar);
+  return { visibleFolders, overlapsFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -923,8 +930,24 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const deepFolders: Matches = ({ has, fields }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
-  && has("Row 61") && has("Row 62") && has("Row 63") && !has("Row 01") && !has("Empty folder");
+const firstFolders: Matches = ({ has, visibleFolders, overlapsFolder }) => has("Parent folder") && overlapsFolder
+  && visibleFolders.length > 0 && visibleFolders.every((position, index) => position === index + 1);
+const deepFolders: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
+  && [61, 62, 63].every((position) => visibleFolders.includes(position)) && !has("Row 01") && !has("Empty folder");
+
+function readFolders(prompt: string, ready: Matches) {
+  return (before: LiveWindow): LiveStep => {
+    if (!ready(before)) throw new LivePrerequisite("Keep the expected test folders fully visible above the Ask Alpha bar.");
+    const folders = before.visibleFolders.map((position) => "Open folder in position " + position).join(", ");
+    return {
+      prompt,
+      after: (ui) => ready(ui) && ui.visibleFolders.join() === before.visibleFolders.join(),
+      reply: new RegExp("^Files\\s+Visible controls include "
+        + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + folders + "\\.$", "u"),
+    };
+  };
+}
+
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
@@ -983,7 +1006,7 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
   let previousBlocker: string | undefined;
   const confirmed = await waitFor(async () => {
     if (!await inFront(adb, app)) throw new Error(app + " lost the foreground " + stage);
-    const ui = await liveWindow(adb, nativePackage(app));
+    const ui = await liveWindow(adb, nativePackage(app), undefined, phone.density);
     const blocker = initial && ui ? initialBlocker(app, ui) : undefined;
     if (blocker && blocker === previousBlocker) throw new LivePrerequisite(blocker);
     previousBlocker = blocker;
@@ -1336,25 +1359,15 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-clearance", app: "Files",
-    initial: ({ has, lastVisibleFolder }) => has("Parent folder") && lastVisibleFolder !== undefined,
+    initial: firstFolders,
     criterion: "Ask Alpha lists the last unobstructed folder and excludes folder rows overlapping the resting bar",
-    steps: [({ lastVisibleFolder }) => {
-      if (lastVisibleFolder === undefined) throw new LivePrerequisite("Open AlphaRows5594 at the start of the list with the full Ask Alpha bar visible.");
-      const visible = Array.from({ length: lastVisibleFolder }, (_, index) => "Open folder in position " + (index + 1));
-      return {
-        prompt: "What controls are visible right now",
-        after: (ui) => ui.lastVisibleFolder === lastVisibleFolder && ui.has("Parent folder"),
-        reply: new RegExp("^Files\\s+Visible controls include "
-          + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + visible.join(", ") + "\\.$", "u"),
-      };
-    }],
+    steps: [readFolders("What controls are visible right now", firstFolders)],
   },
   {
     id: "live-files-scroll", app: "Files", initial: deepFolders,
-    criterion: "Ask Alpha identifies visible folders past position 60 without their names and opens the right empty folder",
+    criterion: "Ask Alpha lists exactly the fully visible folder positions after scrolling and opens the right empty folder past position 60",
     steps: [
-      { prompt: "What controls are visible", after: deepFolders,
-        reply: /^Files\s+Visible controls include (?=.*Open folder in position 61\b)(?!.*(?:AlphaRows5594|Row |position 1\b))/u },
+      readFolders("What controls are visible", deepFolders),
       { prompt: "Press Open folder in position 61", reply: /^Done\.$/u,
         after: ({ has }) => has("Row 61") && has("Parent folder") && has("Empty folder") && !has("Row 62") },
       { prompt: "Press Parent folder", reply: /^Done\.$/u,
