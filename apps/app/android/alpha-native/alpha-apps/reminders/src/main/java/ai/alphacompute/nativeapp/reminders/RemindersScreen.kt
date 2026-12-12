@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -317,6 +318,7 @@ internal fun RemindersScreen(
         }
     }
 
+    val listState = rememberLazyListState()
     val draft = uiState.editorDraft
     if (draft != null) {
         ReminderEditorFullPage(
@@ -423,6 +425,7 @@ internal fun RemindersScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -441,7 +444,8 @@ internal fun RemindersScreen(
                             item(key = "search-empty") {
                                 OgEmptyState(
                                     icon = Icons.Rounded.Search,
-                                    title = "No matches",
+                                    title = REMINDERS_NO_MATCHES,
+                                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_NO_MATCHES, onControlPlaced),
                                     palette = palette,
                                 )
                             }
@@ -1729,9 +1733,10 @@ private fun OgEmptyState(
     icon: ImageVector,
     title: String,
     palette: OgRemindersPalette,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

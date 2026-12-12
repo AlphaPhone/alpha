@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 internal const val REMINDERS_SEARCH_LABEL = "Search reminders"
+internal const val REMINDERS_NO_MATCHES = "No matches"
 internal const val REMINDERS_CLEAR_SEARCH_LABEL = "Clear"
 internal const val REMINDERS_QUICK_ADD_LABEL = "New reminder..."
 internal const val REMINDERS_NEW_LABEL = "New reminder"
@@ -129,6 +130,15 @@ internal fun RemindersStore.remindersScreenSurface(
     fun sameList(candidate: RemindersUiState) =
         candidate.listDraft == null && candidate.editorDraft == null && candidate.navView == state.navView
 
+    fun searchDrawn(drawn: RemindersScreenFrame, results: List<ReminderItem>, opened: ReminderEditorDraft? = null): Boolean {
+        if (drawn.state.isSyncing || REMINDERS_SEARCH_LABEL !in drawn.visibleControls || displayedItems(drawn.state) != results) return false
+        if (results.isEmpty()) return opened?.editingItemId == null && REMINDERS_NO_MATCHES in drawn.visibleControls
+        return drawn.rows.any { row ->
+            results.getOrNull(row.position - 1) == row.item && (opened?.editingItemId == null ||
+                (row.item.id == opened.editingItemId && row.item.revision == opened.originalRevision))
+        }
+    }
+
     val draft = state.editorDraft
     val listDraft = state.listDraft
     val layer = if (listDraft != null) {
@@ -191,8 +201,7 @@ internal fun RemindersStore.remindersScreenSurface(
                 closeEditor()
                 confirm { returned ->
                     returned.state == closed && REMINDERS_NEW_LABEL in returned.visibleControls &&
-                        (!searching || (REMINDERS_SEARCH_LABEL in returned.visibleControls && displayedItems(returned.state) == results &&
-                            (results.isEmpty() || returned.rows.any { results.getOrNull(it.position - 1) == it.item })))
+                        (!searching || searchDrawn(returned, results, draft))
                 }
             }
             val pages = if (draft.dueDate == null) {
@@ -285,8 +294,14 @@ internal fun RemindersStore.remindersScreenSurface(
         }
         if (searching || state.navView == ReminderNavView.Overview) {
             field(REMINDERS_SEARCH_LABEL) { value ->
+                if (!sourceCurrent() || uiState.value !== state) return@field false
                 updateSearch(value)
-                confirm { sameList(it.state) && it.state.searchQuery == value && REMINDERS_SEARCH_LABEL in it.visibleControls }
+                val expected = uiState.value
+                val results = if (value.isBlank()) emptyList() else displayedItems(expected)
+                confirm {
+                    it.state === expected && it.state.searchQuery == value && REMINDERS_SEARCH_LABEL in it.visibleControls &&
+                        (value.isBlank() || searchDrawn(it, results))
+                }
             }
             if (state.searchQuery.isNotEmpty()) {
                 button(REMINDERS_CLEAR_SEARCH_LABEL) {

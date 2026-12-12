@@ -411,6 +411,8 @@ class RemindersLogicTest {
         assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
         assertEquals(originalLists, store.uiState.value.lists)
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
+        assertNull(fill(REMINDERS_SEARCH_LABEL, "unmounted"))
+        visibleAfter = visibleAfter + REMINDERS_NO_MATCHES
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         assertEquals("reminders-search", offer().layer)
         assertFalse(offer().targets.any { it.label == DEFAULT_REMINDER_LIST_NAME })
@@ -588,6 +590,7 @@ class RemindersLogicTest {
         assertEquals(true, press(REMINDERS_BACK_LABEL))
         val results = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_CLEAR_SEARCH_LABEL, REMINDERS_NEW_LABEL)
         visibleAfter = results
+        assertNull(fill(REMINDERS_SEARCH_LABEL, "beans"))
         rowsAfter = listOf(saved)
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         val staleRow = offer().targets.single { it.label == savedLabel }
