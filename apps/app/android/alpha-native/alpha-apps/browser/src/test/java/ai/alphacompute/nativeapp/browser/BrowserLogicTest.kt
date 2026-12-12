@@ -1874,40 +1874,57 @@ class BrowserLogicTest {
     }
 
     @Test
-    fun faviconCodecParsesExtractedUrlsAndBuildsSafeCandidates() {
-        assertEquals(
-            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
-            BrowserFaviconCodec.parseExtractedFaviconUrl("\"https:\\/\\/en.wikipedia.org\\/static\\/apple-touch\\/wikipedia.png\""),
-        )
-        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("\"javascript:alert(1)\""))
-        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("null"))
-        assertEquals("en.wikipedia.org", BrowserFaviconCodec.normalizeHost("https://www.en.wikipedia.org/wiki/Android"))
-        assertNull(BrowserFaviconCodec.normalizeHost("evil host/path"))
+    fun siteInitialsUseOnlyTheDisplayedLabelAndPreserveUnicode() {
+        assertEquals("E", siteInitial(" example.org"))
+        assertEquals("🦊", siteInitial("🦊 Site"))
+        assertEquals("?", siteInitial("  "))
+        assertEquals("?", siteInitial("\u200fhidden"))
+    }
 
-        val withIcon = BrowserFaviconCodec.candidateUrlsForHost(
-            "https://en.wikipedia.org/wiki/Main_Page",
-            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
+    @Test
+    fun recentSitesKeepOriginsSeparateAndNeverShowInPrivateTabs() {
+        val urls = listOf(
+            "https://example.org/first", "https://EXAMPLE.ORG:443/duplicate", "https://www.example.org/host",
+            "https://example.org:8443/port", "http://example.org/insecure", "https://name@example.org/",
         )
+        val saved = urls.mapIndexed { i, url -> BookmarkEntry("$i", url, "Saved", i.toLong()) }
+        val history = listOf(HistoryEntry("h", "https://example.org/second", "Second", 1))
+        assertTrue(browserRecentSites(true, saved, history).isEmpty())
         assertEquals(
             listOf(
-                "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
-                "https://en.wikipedia.org/apple-touch-icon.png",
-                "https://en.wikipedia.org/favicon.ico",
+                "example.org" to urls[0],
+                "www.example.org" to urls[2],
+                "example.org:8443" to urls[3],
+                "http://example.org" to urls[4],
             ),
-            withIcon,
+            browserRecentSites(false, saved, history),
         )
+        val many = (1..20).map { HistoryEntry("$it", "https://site$it.example.org/", "Page", 1) }
+        assertEquals(8, browserRecentSites(false, emptyList(), many).size)
+    }
 
-        val skippingSvg = BrowserFaviconCodec.candidateUrlsForHost(
-            "https://github.com/AlphaPhone",
-            "https://github.githubassets.com/favicons/favicon.svg",
-        )
-        assertEquals(
-            listOf(
-                "https://github.com/apple-touch-icon.png",
-                "https://github.com/favicon.ico",
-            ),
-            skippingSvg,
-        )
+    @Test
+    fun legacyIconCleanupRemovesOnlyGeneratedFilesAndRecoversAfterInterruption() {
+        val root = kotlin.io.path.createTempDirectory("browser-cache").toFile()
+        try {
+            val icons = root.resolve("browser_favicons")
+            assertTrue(LegacyBrowserIcons.clear(root))
+            assertFalse(icons.exists())
+            assertTrue(icons.mkdir())
+            val good = icons.resolve("a".repeat(64) + ".png").apply { writeText("generated") }
+            val pending = icons.resolve("favicon12345.tmp").apply { writeText("interrupted") }
+            val unrelated = icons.resolve("other.png").apply { writeText("other") }
+            assertFalse(LegacyBrowserIcons.clear(root))
+            assertFalse(good.exists())
+            assertFalse(pending.exists())
+            assertEquals("other", unrelated.readText())
+            assertTrue(unrelated.delete())
+            assertTrue(LegacyBrowserIcons.clear(root))
+            assertFalse(icons.exists())
+            assertTrue(LegacyBrowserIcons.clear(root))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

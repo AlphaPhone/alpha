@@ -1,11 +1,9 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
-import android.graphics.Bitmap
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,17 +65,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -166,9 +163,6 @@ private fun splitAddressParts(url: String): AddressParts {
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
-    thumbnails: Map<String, Bitmap> = emptyMap(),
-    faviconsByHost: Map<String, Bitmap> = emptyMap(),
-    onEnsureFavicon: (String) -> Unit = {},
     onOmniboxChange: (String) -> Unit,
     onOmniboxFocusChange: (Boolean) -> Unit,
     onSubmitOmnibox: () -> Unit,
@@ -279,11 +273,10 @@ fun BrowserScreen(
                 if (activeTab == null || activeTab.isBlank) {
                     BrowserNewTabContent(
                         palette = palette,
+                        tabId = uiState.activeTabId,
                         isPrivate = activeTab?.isPrivate == true,
                         bookmarks = uiState.bookmarks,
                         history = uiState.history,
-                        faviconsByHost = faviconsByHost,
-                        onEnsureFavicon = onEnsureFavicon,
                         dockClearance = dockClearance,
                         onSubmitQuery = { query ->
                             onOmniboxChange(query)
@@ -391,9 +384,6 @@ fun BrowserScreen(
             BrowserTabsOverlay(
                 palette = palette,
                 uiState = uiState,
-                thumbnails = thumbnails,
-                faviconsByHost = faviconsByHost,
-                onEnsureFavicon = onEnsureFavicon,
                 dockClearance = dockClearance,
                 onBack = onDismissSheet,
                 onSelectTab = onSelectTab,
@@ -415,8 +405,6 @@ fun BrowserScreen(
                 onReplace = { onReplaceBookmarks(uiState) },
                 bookmarks = uiState.bookmarks,
                 history = uiState.history,
-                faviconsByHost = faviconsByHost,
-                onEnsureFavicon = onEnsureFavicon,
                 dockClearance = dockClearance,
                 onSectionChange = onOpenSheet,
                 onBack = onDismissSheet,
@@ -948,76 +936,61 @@ private fun BrowserOverflowMenuOverlay(
     }
 }
 
-@Composable
-private fun SiteFavicon(
-    urlOrHost: String,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
-    palette: BrowserOgPalette,
-    size: androidx.compose.ui.unit.Dp,
-    fallbackSize: androidx.compose.ui.unit.Dp = size,
-    cornerRadius: androidx.compose.ui.unit.Dp = 4.dp,
-) {
-    val hostKey = remember(urlOrHost) { BrowserFaviconCodec.normalizeHost(urlOrHost) }
-    val bitmap = if (hostKey != null) faviconsByHost[hostKey] else null
-    LaunchedEffect(urlOrHost, bitmap == null) {
-        if (urlOrHost.isNotBlank() && bitmap == null) {
-            onEnsureFavicon(urlOrHost)
+internal fun browserRecentSites(
+    isPrivate: Boolean,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+): List<Pair<String, String>> {
+    if (isPrivate) return emptyList()
+    return (bookmarks.asSequence().map { it.url } + history.asSequence().map { it.url })
+        .mapNotNull { url ->
+            val safe = BrowserUrlEngine.sanitizeWebUrl(url) ?: return@mapNotNull null
+            val parsed = URI(safe)
+            val secure = parsed.scheme.equals("https", ignoreCase = true)
+            val port = parsed.port.takeIf { it >= 0 && it != (if (secure) 443 else 80) }
+            val label = (if (secure) "" else "http://") + parsed.host.lowercase() + (port?.let { ":$it" } ?: "")
+            label to safe
         }
-    }
-    if (bitmap != null) {
-        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-        Image(
-            bitmap = imageBitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .size(size)
-                .clip(RoundedCornerShape(cornerRadius)),
-        )
-    } else {
-        Icon(
-            imageVector = BrowserOgIcons.Globe,
-            contentDescription = null,
-            tint = palette.mutedForeground,
-            modifier = Modifier.size(fallbackSize),
-        )
-    }
+        .distinctBy { it.first }
+        .take(8)
+        .toList()
+}
+
+// The Library and start page draw only a local initial. Listing a site must not contact that site.
+internal fun siteInitial(label: String): String {
+    val text = label.trimStart()
+    if (text.isEmpty()) return "?"
+    val first = text.codePointAt(0)
+    return if (Character.isISOControl(first) || Character.isIdentifierIgnorable(first)) "?"
+    else String(Character.toChars(Character.toUpperCase(first)))
+}
+
+@Composable
+private fun SiteInitial(label: String, palette: BrowserOgPalette) {
+    Text(
+        text = siteInitial(label),
+        color = palette.foreground,
+        fontSize = 20.sp,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics {},
+    )
 }
 
 @Composable
 private fun BrowserNewTabContent(
     palette: BrowserOgPalette,
+    tabId: String,
     isPrivate: Boolean,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onSubmitQuery: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by remember(tabId) { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
     val recentSites = remember(isPrivate, bookmarks, history) {
-        if (isPrivate) {
-            emptyList()
-        } else {
-            val byHost = LinkedHashMap<String, String>()
-            for (bm in bookmarks) {
-                val host = BrowserUrlEngine.displayHost(bm.url)
-                if (host.isNotBlank() && host !in byHost) byHost[host] = bm.url
-                if (byHost.size >= 8) break
-            }
-            if (byHost.size < 8) {
-                for (entry in history) {
-                    val host = BrowserUrlEngine.displayHost(entry.url)
-                    if (host.isNotBlank() && host !in byHost) byHost[host] = entry.url
-                    if (byHost.size >= 8) break
-                }
-            }
-            byHost.entries.map { it.key to it.value }
-        }
+        browserRecentSites(isPrivate, bookmarks, history)
     }
 
     Column(
@@ -1182,15 +1155,7 @@ private fun BrowserNewTabContent(
                                         .border(0.5.dp, palette.border, CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    SiteFavicon(
-                                        urlOrHost = url,
-                                        faviconsByHost = faviconsByHost,
-                                        onEnsureFavicon = onEnsureFavicon,
-                                        palette = palette,
-                                        size = 26.dp,
-                                        fallbackSize = 22.dp,
-                                        cornerRadius = 6.dp,
-                                    )
+                                    SiteInitial(host.removePrefix("http://"), palette)
                                 }
                                 Text(
                                     text = host,
@@ -1264,9 +1229,6 @@ private fun GoogleWordmark(
 private fun BrowserTabsOverlay(
     palette: BrowserOgPalette,
     uiState: BrowserUiState,
-    thumbnails: Map<String, Bitmap>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -1382,7 +1344,6 @@ private fun BrowserTabsOverlay(
                 val isCurrent = tab.id == uiState.activeTabId
                 val title = tab.title.ifBlank { if (tab.isPrivate) "Private tab" else "New tab" }
                 val where = tab.displayHost.ifBlank { if (tab.isPrivate) "Private" else "Start page" }
-                val previewBitmap = if (tab.isPrivate || tab.isBlank) null else thumbnails[tab.id]
 
                 Box(
                     modifier = Modifier
@@ -1421,16 +1382,6 @@ private fun BrowserTabsOverlay(
                                         modifier = Modifier.size(28.dp),
                                     )
                                 }
-                                previewBitmap != null -> {
-                                    val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
-                                    Image(
-                                        bitmap = imageBitmap,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        alignment = Alignment.TopCenter,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
                                 tab.isBlank -> {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1455,15 +1406,7 @@ private fun BrowserTabsOverlay(
                                     }
                                 }
                                 else -> {
-                                    SiteFavicon(
-                                        urlOrHost = tab.url,
-                                        faviconsByHost = faviconsByHost,
-                                        onEnsureFavicon = onEnsureFavicon,
-                                        palette = palette,
-                                        size = 30.dp,
-                                        fallbackSize = 26.dp,
-                                        cornerRadius = 8.dp,
-                                    )
+                                    Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(26.dp))
                                 }
                             }
                         }
@@ -1494,15 +1437,7 @@ private fun BrowserTabsOverlay(
                                         )
                                     }
                                     else -> {
-                                        SiteFavicon(
-                                            urlOrHost = tab.url,
-                                            faviconsByHost = faviconsByHost,
-                                            onEnsureFavicon = onEnsureFavicon,
-                                            palette = palette,
-                                            size = 15.dp,
-                                            fallbackSize = 14.dp,
-                                            cornerRadius = 3.dp,
-                                        )
+                                        Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(14.dp))
                                     }
                                 }
                                 Text(
@@ -1560,8 +1495,6 @@ private fun BrowserLibraryOverlay(
     onDrawn: () -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onSectionChange: (BrowserSheet) -> Unit,
     onBack: () -> Unit,
@@ -1813,15 +1746,7 @@ private fun BrowserLibraryOverlay(
                                 .border(0.5.dp, palette.border, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            SiteFavicon(
-                                urlOrHost = url,
-                                faviconsByHost = faviconsByHost,
-                                onEnsureFavicon = onEnsureFavicon,
-                                palette = palette,
-                                size = 20.dp,
-                                fallbackSize = 18.dp,
-                                cornerRadius = 4.dp,
-                            )
+                            SiteInitial(title, palette)
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(

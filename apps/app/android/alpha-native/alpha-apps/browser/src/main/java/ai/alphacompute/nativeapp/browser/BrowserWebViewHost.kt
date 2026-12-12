@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.view.View
@@ -23,13 +22,10 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -123,6 +119,20 @@ object BrowserPageExtractionCodec {
     }
 }
 
+/** Previous versions retained decoded icons by host. No current surface writes or reads those files. */
+internal object LegacyBrowserIcons {
+    private val generatedName = Regex("""(?:[a-f0-9]{64}\.png|favicon-?[0-9]+\.tmp)""")
+
+    fun clear(cacheRoot: File): Boolean = runCatching {
+        val directory = File(cacheRoot.canonicalFile, "browser_favicons")
+        if (!directory.exists()) return true
+        if (directory.canonicalFile != directory || !directory.isDirectory) return false
+        val entries = directory.listFiles() ?: return false
+        entries.filter { it.isFile && generatedName.matches(it.name) }.forEach { it.delete() }
+        directory.delete() || !directory.exists()
+    }.getOrDefault(false)
+}
+
 class BrowserWebViewPool(
     private val context: Context,
     private val onPageStarted: (tabId: String, url: String) -> Unit,
@@ -154,35 +164,6 @@ class BrowserWebViewPool(
                 profiles.allProfileNames.filter { it.startsWith(PRIVATE_PREFIX) && it !in activeProfiles }
                     .forEach { name -> runCatching { profiles.deleteProfile(name) } }
             }
-        }
-    }
-
-    private val faviconCache = BrowserFaviconCache(context)
-    private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
-    val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
-    val faviconsByHost: StateFlow<Map<String, Bitmap>> = faviconCache.faviconsByHost
-
-    fun ensureFaviconForUrl(rawUrl: String) {
-        faviconCache.ensureFavicon(rawUrl)
-    }
-
-    fun captureThumbnail(tabId: String) {
-        val managed = entries[tabId] ?: return
-        if (managed.isPrivate) return
-        val webView = managed.webView
-        val w = webView.width
-        val h = webView.height
-        if (w <= 0 || h <= 0) return
-        val targetW = 360
-        val targetH = ((targetW.toFloat() * h.toFloat()) / w.toFloat()).toInt().coerceIn(240, 520)
-        runCatching {
-            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            val scale = targetW.toFloat() / w.toFloat()
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            _thumbnails.update { current -> current + (tabId to bmp) }
         }
     }
 
@@ -225,7 +206,6 @@ class BrowserWebViewPool(
                 iterator.remove()
             }
         }
-        _thumbnails.update { current -> current.filterKeys { it in liveTabIds } }
         if (entries.values.none { it.isPrivate }) releasePrivateProfile()
     }
 
@@ -258,9 +238,8 @@ class BrowserWebViewPool(
         }.isSuccess
         val normalIds = entries.filterValues { !it.isPrivate }.keys
         normalIds.forEach { entries.remove(it)?.let(::destroyManaged) }
-        _thumbnails.value = emptyMap()
-        val faviconsCleared = faviconCache.clear()
-        val ok = cacheCleared && faviconsCleared
+        val iconsCleared = LegacyBrowserIcons.clear(context.cacheDir)
+        val ok = cacheCleared && iconsCleared
         runCatching {
             val storage = WebStorage.getInstance()
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
@@ -286,9 +265,7 @@ class BrowserWebViewPool(
     fun destroyAll() {
         entries.values.forEach(::destroyManaged)
         entries.clear()
-        _thumbnails.value = emptyMap()
         releasePrivateProfile()
-        faviconCache.close()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -351,15 +328,6 @@ class BrowserWebViewPool(
                         onTitleChanged(tab.id, title)
                     }
                 }
-
-                override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
-                    if (!tab.isPrivate && icon != null && entries[tab.id]?.webView === view) {
-                        val pageUrl = view?.url.orEmpty()
-                        if (pageUrl.isNotBlank()) {
-                            faviconCache.recordBitmap(pageUrl, icon)
-                        }
-                    }
-                }
             }
 
             webViewClient = object : WebViewClient() {
@@ -404,17 +372,6 @@ class BrowserWebViewPool(
                         view?.canGoBack() == true,
                         view?.canGoForward() == true,
                     )
-                    if (!tab.isPrivate && view != null && finishedUrl.isNotBlank()) {
-                        view.postDelayed({ captureThumbnail(tab.id) }, 250L)
-                        view.postDelayed({ captureThumbnail(tab.id) }, 900L)
-                        runCatching {
-                            view.evaluateJavascript(BrowserFaviconCodec.FAVICON_URL_EXTRACTION_SCRIPT) { raw ->
-                                if (entries[tab.id] !== managed || managed.navigationGen != expectedGen) return@evaluateJavascript
-                                val iconUrl = BrowserFaviconCodec.parseExtractedFaviconUrl(raw)
-                                faviconCache.ensureFavicon(finishedUrl, iconUrl)
-                            }
-                        }
-                    }
                     if (!tab.isPrivate &&
                         view != null &&
                         finishedUrl.isNotBlank() &&

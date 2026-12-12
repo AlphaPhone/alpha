@@ -69,6 +69,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
+        lifecycleScope.launch(Dispatchers.IO) { LegacyBrowserIcons.clear(applicationContext.cacheDir) }
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
@@ -115,8 +116,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 val uiState by store.uiState.collectAsState()
-                val thumbnails by webViewPool.thumbnails.collectAsState()
-                val faviconsByHost by webViewPool.faviconsByHost.collectAsState()
 
                 val tabIds = uiState.tabs.map { it.id }.toSet()
                 LaunchedEffect(tabIds) {
@@ -140,9 +139,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
-                    thumbnails = thumbnails,
-                    faviconsByHost = faviconsByHost,
-                    onEnsureFavicon = webViewPool::ensureFaviconForUrl,
                     onOmniboxChange = store::updateOmniboxText,
                     onOmniboxFocusChange = store::setEditingOmnibox,
                     onSubmitOmnibox = { store.submitOmnibox() },
@@ -154,28 +150,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onSharePage = ::sharePage,
                     onOpenPasswords = { openPasswordsManager() },
                     onOpenDownloads = { openDownloadsManager() },
-                    onOpenSheet = { sheet ->
-                        if (sheet == BrowserSheet.TABS) {
-                            store.uiState.value.activeTab?.let { tab ->
-                                if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                            }
-                        }
-                        store.setActiveSheet(sheet)
-                    },
+                    onOpenSheet = store::setActiveSheet,
                     onDismissSheet = { store.setActiveSheet(BrowserSheet.NONE) },
-                    onSelectTab = { tabId ->
-                        store.uiState.value.activeTab?.let { tab ->
-                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                        }
-                        store.selectTab(tabId)
-                    },
+                    onSelectTab = store::selectTab,
                     onCloseTab = store::closeTab,
-                    onNewTab = { isPrivate ->
-                        store.uiState.value.activeTab?.let { tab ->
-                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                        }
-                        store.openNewTab(isPrivate)
-                    },
+                    onNewTab = { store.openNewTab(it) },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
