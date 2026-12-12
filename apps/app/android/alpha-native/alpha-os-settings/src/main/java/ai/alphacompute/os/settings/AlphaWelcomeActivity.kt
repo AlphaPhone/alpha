@@ -2162,7 +2162,7 @@ private fun WizardBottomBar(
 internal fun readyChatModel(state: LocalAiState): LocalAiModelItem? =
     state.activeModel?.takeIf {
         state.loaded && state.brokerConnected && state.engineAvailable && state.mode == LocalAiMode.LOCAL &&
-            state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel
+            state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel && it.fit.fitsRam
     }
 
 internal fun configuredEngine(

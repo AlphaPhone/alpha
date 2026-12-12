@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -1001,6 +1002,13 @@ class AlphaOsClientEnginesTest {
         )
         assertEquals("partial", paused.models.single().installPhase)
         assertTrue(paused.models.single().isPartial)
+        assertEquals("Download paused. Partial file kept for resume.", paused.statusMessage)
+        val empty = LocalAiJsonParser.applyDownloadProgress(
+            downloading,
+            progress.copy(phase = "cancelled", downloadedBytes = 0L, percent = 0),
+        )
+        assertEquals("absent", empty.models.single().installPhase)
+        assertEquals("Download cancelled.", empty.statusMessage)
 
         assertEquals("1.80 GB", LocalAiJsonParser.formatBytes(1932735283L))
         assertEquals("512 MB", LocalAiJsonParser.formatBytes(512L * 1024L * 1024L))
@@ -1217,6 +1225,67 @@ class AlphaOsClientEnginesTest {
             assertTrue(calls.any { it.first == "activate" })
             assertTrue(calls.any { it.first == "unload" })
             assertTrue(calls.any { it.first == "delete" })
+        } finally {
+            client.close()
+        }
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun cancellationReadsTheWinningDownloadStateWithoutClaimingAPause() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val id = "gemma-4-e2b-it-q4"
+        var receipt = ""
+        var phase = "installed"
+        var duringStatus: (() -> Unit)? = null
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            ioDispatcher = dispatcher,
+            onPlatformPluginCall = { _, method, _ ->
+                when (method) {
+                    "cancelDownload" -> """{"ok":true,"result":$receipt}"""
+                    "status" -> {
+                        val installed = phase == "installed"
+                        val model = """{"id":"$id","installed":$installed,"installPhase":"$phase","downloadedBytes":42}"""
+                        duringStatus?.invoke()
+                        """{"ok":true,"result":{"mode":"local","models":[$model]}}"""
+                    }
+                    else -> error("Unexpected method $method")
+                }
+            },
+        )
+        try {
+            for (reply in listOf(
+                """{"ok":false,"modelId":"$id"}""",
+                """{"ok":"true","modelId":"$id"}""",
+                """{"ok":true,"modelId":"other"}""",
+                """{"ok":true}""",
+            )) {
+                receipt = reply
+                client.cancelLocalAiDownload(id)
+                advanceUntilIdle()
+                val state = client.state.value.localAi
+                assertTrue(state.models.single().installed)
+                assertFalse(state.busy)
+                assertNull(state.statusMessage)
+            }
+            phase = "downloading"
+            receipt = """{"ok":true,"modelId":"$id"}"""
+            client.cancelLocalAiDownload(id)
+            advanceUntilIdle()
+            assertTrue(client.state.value.localAi.models.single().isDownloading)
+            assertEquals("Cancellation requested.", client.state.value.localAi.statusMessage)
+
+            duringStatus = {
+                duringStatus = null
+                phase = "partial"
+                client.applyLocalAiDownloadProgressJson("""{"modelId":"$id","phase":"cancelled","downloadedBytes":42}""")
+            }
+            client.refreshLocalAiStatus()
+            advanceUntilIdle()
+            assertTrue(client.state.value.localAi.models.single().isPartial)
         } finally {
             client.close()
         }
