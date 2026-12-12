@@ -1056,7 +1056,10 @@ effect function turnReviews(
 ): PendingReviewSnapshot!! {
   if (!effectiveTold) return emptyPendingReviews
   const seen = board.snapshot()
-  return try capturePendingReviews({ seen: { ...seen, media: keptReviews(seen.media, conversation) }, conversation, conversationId, revision, sensitive })
+  return try capturePendingReviews({
+    seen: { ...seen, media: keptReviews(seen.media, conversation) }, lastSentId: board.lastSentId,
+    conversation, conversationId, revision, sensitive,
+  })
 }
 
 function dropUnkeptReviews(board: Board, conversation: number): void {
@@ -1191,7 +1194,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     board.lastSent = text
     if (command !== undefined) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
-      board.lastPost = undefined
+      if (command.kind !== "ownerReview") board.lastPost = undefined
       const live = effect {
         const state = try conversation.get()
         return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
