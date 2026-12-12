@@ -798,7 +798,9 @@ class BrowserLogicTest {
         val persistence = InMemoryBrowserPersistence()
         val store = createStore(persistence)
         val assistant = Any()
-        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val visible = mutableSetOf<String>()
+        val retained = mutableMapOf<String, RetainedPage>()
+        val frames = BrowserScreenFrames({ visible }, { retained[it.id] }).apply { foregroundChanged(true) }
         var drawing: SearchPillDrawing? = null
         val field = MountedSearchPill { drawing }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame ->
@@ -974,7 +976,54 @@ class BrowserLogicTest {
         assertEquals("", store.uiState.value.omniboxText)
         assertTrue(store.uiState.value.isEditingOmnibox)
         assertEquals(listOf(url, ""), store.uiState.value.normalTabs.map { it.url })
+        val blank = store.uiState.value.activeTabId
+        val other = requireNotNull(store.openNewTab())
+        val otherUrl = "https://example.org/other"
+        store.onWebPageFinished(other, otherUrl, "Example Domain", false, false)
+        store.onWebPageTextExtracted(other, otherUrl, "Other article")
+        visible.addAll(listOf(tabId, blank, other))
+        retained[other] = RetainedPage(Any(), 1)
+        store.selectTab(blank)
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertEquals(setOf("Back to page", "New tab"), requireNotNull(offer()).targets.map { it.label }.toSet())
         store.selectTab(tabId)
+        act("Tabs")
+        val card = "Open tab in position 3"
+        fun target(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
+        val scrolled = target(card)
+        visible.remove(other)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), scrolled, ScreenInput.Press))
+        visible.add(other)
+        val replaced = target(card)
+        val page = requireNotNull(retained[other]).copy(navigation = 2)
+        retained[other] = page
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), replaced, ScreenInput.Press))
+        assertEquals(tabId, store.uiState.value.activeTabId)
+        assertEquals(setOf("Back to page", "New tab", card), requireNotNull(offer()).targets.map { it.label }.toSet())
+        val before = store.uiState.value
+        fun pick(label: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            val id = target(label)
+            actions.perform(assistant, frames.capture(store.uiState.value), id, ScreenInput.Press)
+        }
+        val selected = pick(card)
+        render()
+        frames.pageDrawn(before, page.view)
+        frames.pageDrawn(store.uiState.value, Any())
+        testScheduler.runCurrent()
+        assertFalse(selected.isCompleted)
+        frames.pageDrawn(store.uiState.value, page.view)
+        assertEquals(true, selected.await())
+        assertEquals(other, store.uiState.value.activeTabId)
+        assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
+        assertEquals(before.tabs, store.uiState.value.tabs)
+        assertEquals(before.history, store.uiState.value.history)
+        act("Tabs")
+        assertEquals(setOf("Back to page", "New tab"), requireNotNull(offer()).targets.map { it.label }.toSet())
+        retained[tabId] = RetainedPage(Any(), 1)
+        val neverDrawn = pick("Open tab in position 1")
+        render()
+        assertNull(neverDrawn.await())
+        assertEquals(tabId, store.uiState.value.activeTabId)
         store.onWebPageStarted(tabId, url)
         store.onWebPageFinished(tabId, url, "Example Domain", false, false)
         render()
@@ -1086,6 +1135,12 @@ class BrowserLogicTest {
         assertEquals("browser-tabs", surface()?.layer)
         store.setTabSwitcherPrivateFilter(true)
         assertNull(surface())
+        val privateId = requireNotNull(store.openNewTab(isPrivate = true))
+        store.selectTab(id)
+        assertFalse(requireNotNull(surface()).controls.any { it.label == "Tabs" })
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertNull(surface())
+        store.closeTab(privateId)
         store.setActiveSheet(BrowserSheet.MENU)
         store.onWebPageTextExtracted(id, url, "", sensitiveWithheld = true)
         assertNull(surface())
@@ -1949,6 +2004,9 @@ class BrowserLogicTest {
         sharing.resume()
         runCurrent()
         assertEquals(second, shown?.browserPage?.tabId)
+        val background = store.uiState.value.tabs.single { it.id == first }
+        assertTrue(sharing.permitsSelection(background))
+        assertFalse(sharing.permits(background))
         sessions.value = null
         runCurrent()
         assertNull(shown)
@@ -1959,6 +2017,7 @@ class BrowserLogicTest {
         sessions.value = session(3, "b")
         runCurrent()
         assertNull(shown?.browserPage)
+        assertFalse(sharing.permitsSelection(background))
         store.selectTab(first)
         runCurrent()
         assertNull(shown?.browserPage)

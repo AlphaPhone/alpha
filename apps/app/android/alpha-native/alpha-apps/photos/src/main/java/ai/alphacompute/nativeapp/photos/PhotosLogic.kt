@@ -339,12 +339,17 @@ class PhotosStore(
     fun replaceItems(items: List<PhotoItem>) {
         _uiState.update { state ->
             if (state.permissionState == PhotosPermissionState.DENIED) return@update state
+            val previous = state.items.associateBy { it.uriString }
+            val current = items.mapTo(ArrayList(items.size)) { item ->
+                previous[item.uriString]?.takeIf { it == item } ?: item
+            }
+            current.sortByDescending { it.dateTakenMs }
             val currentViewer = state.activeViewerUri
             val stillValid = currentViewer == null ||
                 state.externalViewItem?.uriString == currentViewer ||
                 state.activeViewerItem?.let { it in items } == true
             state.copy(
-                items = items.sortedByDescending { it.dateTakenMs },
+                items = current,
                 isLoadingLibrary = false,
                 activeViewerUri = if (stillValid) currentViewer else null,
                 activeExif = if (stillValid) state.activeExif else null,

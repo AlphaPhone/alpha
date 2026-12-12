@@ -681,6 +681,31 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const step = liveStep("clock-city", 3);
   const result = liveStep("clock-city");
   const city = liveStep("clock-pin");
+  const choice = (name: string, selected: boolean) => liveNode("", `content-desc="${name}" selected="${selected}" enabled="true"`);
+  const repeat = (days: readonly string[]) => liveUi("ai.alphacompute.native.clock",
+    ["New alarm", "Cancel", "Weekdays", "Every day"].map((name) => liveNode(name)).join("")
+    + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
+  const monday = liveStep("clock-weekday", 2);
+  expect(monday.after(repeat(["Monday"]))).toBe(true);
+  expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
+  expect(liveStep("clock-weekday").after(repeat([]))).toBe(true);
+  const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
+    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
+    + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
+    + choice("Email Personal", !email) + choice("Email Work", email));
+  expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
+  expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
+  expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
+    ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
+      .map((name) => liveNode(name)).join(""));
+  const position = liveStep("photos-seek", 1);
+  expect(position.after(clip("0:08"))).toBe(true);
+  expect(position.after(clip("0:08", true))).toBe(false);
+  expect(position.after(clip("0:01"))).toBe(false);
+  expect(liveStep("photos-seek", 2).after(clip("0:01"))).toBe(true);
+  expect(liveStep("photos-seek", 0).reply.test("Photo viewer\nVisible controls include Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
   expect(result.after(picker)).toBe(true);

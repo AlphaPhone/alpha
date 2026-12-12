@@ -94,6 +94,13 @@ public final class NativeAppScreensTest {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
             actions.add(action(view, layer, field(fieldName)));
+        } else if ("photos-viewer".equals(layer) && field("Video position").equals(control)) {
+            var photos = component(view);
+            assertNull(AlphaNativeScreen.Offer.parse(photos, actions, 1));
+            var pause = action(view, layer, button("Pause"));
+            assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), pause), 1));
+            actions.add(action(view, layer, button("Play")));
+            assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), actions.get(1), pause), 1));
         } else if ("browser-find".equals(layer)) {
             if (!"Find in page".equals(control.label())) actions.add(action(view, layer, field("Find in page")));
             if (!"Close find in page".equals(control.label())) actions.add(action(view, layer, button("Close find in page")));
