@@ -12,6 +12,7 @@ import { positiveGuardEvaluation, positiveGuardProbe, refusalEvaluation, refusal
 import { codeOf, modules, type Rule, type Spec } from "./parse.ts";
 import type { Result } from "./pipeline.ts";
 import { TABLE, compiledAs } from "./simulator.ts";
+import { decodeCachedValue, encodeCachedValue } from "./trace-values.ts";
 import { allDone, digest, indent, SIMULATIONS, writeWhole } from "./util.ts";
 
 const SAMPLES = 10000;
@@ -456,59 +457,7 @@ export interface Simulation {
   said: Result[];
   tested?: Simulated;
   opaqueTraces?: OpaqueReplayTrace[];
-}
-
-const BIGINT_TAG = "$vsBigInt";
-const MAP_TAG = "$vsMap";
-const SET_TAG = "$vsSet";
-const OBJ_TAG = "$vsObj";
-
-export function encodeCachedValue(value: unknown): unknown {
-  if (typeof value === "bigint") return { [BIGINT_TAG]: value.toString() };
-  if (Array.isArray(value)) return value.map(encodeCachedValue);
-  if (value instanceof Map) {
-    return { [MAP_TAG]: [...value.entries()].map(([k, v]) => [encodeCachedValue(k), encodeCachedValue(v)]) };
-  }
-  if (value instanceof Set) {
-    return { [SET_TAG]: [...value.values()].map(encodeCachedValue) };
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of entries) out[k] = encodeCachedValue(v);
-    if (entries.length === 1 && (entries[0]![0] === BIGINT_TAG || entries[0]![0] === MAP_TAG || entries[0]![0] === SET_TAG || entries[0]![0] === OBJ_TAG)) {
-      return { [OBJ_TAG]: out };
-    }
-    return out;
-  }
-  return value;
-}
-
-export function decodeCachedValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(decodeCachedValue);
-  if (value !== null && typeof value === "object") {
-    const rec = value as Record<string, unknown>;
-    const keys = Object.keys(rec);
-    if (keys.length === 1) {
-      const only = keys[0]!;
-      if (only === BIGINT_TAG && typeof rec[only] === "string") return BigInt(rec[only]);
-      if (only === MAP_TAG && Array.isArray(rec[only])) {
-        return new Map((rec[only] as [unknown, unknown][]).map(([k, v]) => [decodeCachedValue(k), decodeCachedValue(v)]));
-      }
-      if (only === SET_TAG && Array.isArray(rec[only])) {
-        return new Set((rec[only] as unknown[]).map(decodeCachedValue));
-      }
-      if (only === OBJ_TAG && rec[only] !== null && typeof rec[only] === "object") {
-        const inner: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(rec[only] as Record<string, unknown>)) inner[k] = decodeCachedValue(v);
-        return inner;
-      }
-    }
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rec)) out[k] = decodeCachedValue(v);
-    return out;
-  }
-  return value;
+  quintTraces?: Step[][];
 }
 
 const opaqueTraceKey = (value: unknown) => JSON.stringify(encodeCachedValue(value));
@@ -618,7 +567,7 @@ async function runMainAndAuxSimulations(
   }
 }
 
-export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Model, domainOrLoad: any, seed: number): Promise<Simulation> {
+export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Model, domainOrLoad: any, seed: number, retainQuint = false): Promise<Simulation> {
   const citation = (rule: Rule) => `"${rule.key}" (${spec.file}:\0${rule.key}\0)`;
   const ruleByDef = new Map<string, Rule>();
   for (const r of spec.rules) for (const d of r.defs) if (!ruleByDef.has(d)) ruleByDef.set(d, r);
@@ -644,8 +593,10 @@ export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Mod
     spec: spec.file,
     rules: spec.rules.map((r) => `${r.key}\0${r.defs.join(" ")}`).join("\n"),
     profile: String([SAMPLES, WITNESS_SAMPLES, WITNESS_PREFLIGHT_SAMPLES, COMPARED_SAMPLES, REPLAYED, LASSO_TRACES, simulationSteps, ...DEPTHS, seed]),
+    ...(retainQuint ? { quintReplay: "v1" } : {}),
     ...(model.opaques.length ? { opaqueReplay: "v2" } : {}),
   };
+  let originalTraces: Step[][] | undefined;
   return remembered<Simulation>(memory, entry(memory.root, "simulate", spec.name, key), async (memory) => {
     const domain = typeof domainOrLoad === "function" ? await domainOrLoad() : domainOrLoad;
     const mainInput = await project();
@@ -834,6 +785,7 @@ export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Mod
           + (neverRefused.length ? `; never seen to refuse it within ${STEPS} events or for any value tried, so check that each restricts what its rule says: ${neverRefused.join(", ")}` : ", and refuse it in another"));
       const replayed = refusalTraces.length ? [...traces, ...refusalTraces] : traces;
       for (const t of replayed) replay(domain, t, model);
+      if (retainQuint) originalTraces = replayed;
       const compared = new Set(replayed.flatMap((t) => t.flatMap((s) => (s.evaluated ? [s.evaluated.name] : []))));
       const missed = [...model.evals.map((v) => v.name).filter((n) => !compared.has(n)), ...model.uncompared];
       say(true, "replay", `generated TypeScript agrees with Quint on ${replayed.length} traces: every state${model.laws.length ? ", every law" : ""}, and ${compared.size} definitions evaluated on them`
@@ -850,9 +802,10 @@ export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Mod
     return {
       said,
       ...(tested ? { tested: encodeCachedValue(tested) as Simulated } : {}),
+      ...(originalTraces ? { quintTraces: encodeCachedValue(originalTraces) as Step[][] } : {}),
       ...(opaqueTraces ? { opaqueTraces: encodeCachedValue(opaqueTraces) as OpaqueReplayTrace[] } : {}),
     };
-  }, ({ said }) => reusable && !said.some((r) => r.summary === COULD_NOT_RUN), inTurn).then(async ({ said, tested, opaqueTraces }) => {
+  }, ({ said }) => reusable && !said.some((r) => r.summary === COULD_NOT_RUN), inTurn).then(async ({ said, tested, opaqueTraces, quintTraces }) => {
     let replayReady = true;
     if (said.some((row) => row.detail.includes(replayCommand))) {
       const mainInput = await project();
@@ -873,6 +826,7 @@ export function simulation(memory: Memory, spec: Spec, specs: Spec[], model: Mod
     return {
       said: said.map((r) => ({ ...r, summary: placed(r.summary), detail: placed(detail(r.detail)) })),
       ...(tested ? { tested: decodeCachedValue(tested) as Simulated } : {}),
+      ...(quintTraces ? { quintTraces: originalTraces ?? decodeCachedValue(quintTraces) as Step[][] } : {}),
       ...(opaqueTraces ? { opaqueTraces: decodeCachedValue(opaqueTraces) as OpaqueReplayTrace[] } : {}),
     };
   });

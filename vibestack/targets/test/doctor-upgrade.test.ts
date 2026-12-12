@@ -201,6 +201,16 @@ describe("doctor Chromium skipping and polyglot target toolchains", () => {
     expect(projectNeedsChromium(path.join(repoRoot, "examples/python-llm"))).toBe(true);
   });
 
+  it("stops before installing tools for an invalid owner instead of assuming a Node project", async () => {
+    const root = makeTempDir("vs-doctor-invalid-");
+    writeJson(path.join(root, "vibestack.json"), { spec: { owners: { bad: { dir: "..", lang: "rust" } } } });
+    const report = await doctor(root, { install: "all" });
+    expect(report.ok).toBe(false);
+    expect(report.checks.at(-1)).toMatchObject({ name: "configuration", status: "fail" });
+    expect(report.next).toContain("vibestack doctor");
+    expect(report.next).not.toContain("pnpm");
+  });
+
   it("omits Chromium, pnpm, stack, and unconfigured optional tools from doctor() on pure Rust, Python, and Solidity repos", async () => {
     const rustDir = makeTempDir("vs-doctor-run-rust-");
     writeJson(path.join(rustDir, "vibestack.json"), { defaults: { lang: "rust" } });
@@ -254,6 +264,12 @@ describe("doctor Chromium skipping and polyglot target toolchains", () => {
     expect(rustOk.map((c) => [c.name, c.status])).toEqual([["cargo", "ok"], ["rustc", "ok"]]);
     const rustMissing = await checkTargetToolchains(rustDir, makeMockOptions({}));
     expect(rustMissing.map((c) => [c.name, c.status])).toEqual([["cargo", "fail"], ["rustc", "fail"]]);
+    for (const [verify, binary] of [["kani", "cargo-kani"], ["verus", "verus"]] as const) {
+      const dir = makeTempDir("vs-tc-verifier-");
+      writeJson(path.join(dir, "vibestack.json"), { defaults: { lang: "rust" }, stages: { verify } });
+      const probes = await checkTargetToolchains(dir, { findBinary: () => process.execPath, readVersion: () => Promise.resolve(undefined) });
+      expect(probes.find((probe) => probe.name === binary)).toMatchObject({ status: "fail", detail: expect.stringContaining("--version failed") });
+    }
 
     const pyDir = makeTempDir("vs-tc-py-");
     writeJson(path.join(pyDir, "vibestack.json"), { defaults: { lang: "python" } });
@@ -346,6 +362,7 @@ describe("initProject and upgradeProject on non-Node / polyglot repos", () => {
       expect(fs.existsSync(path.join(dir, ".agents/skills/prove/SKILL.md"))).toBe(true);
       const agentsMd = fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8");
       expect(agentsMd).toContain("vibestack check");
+      expect(agentsMd).toContain("reuse the launcher and pinned package");
       expect(agentsMd).not.toContain("pnpm check");
       expect(agentsMd).not.toContain("pnpm selftest");
       expect(agentsMd).not.toContain("Alchemy");
@@ -357,6 +374,36 @@ describe("initProject and upgradeProject on non-Node / polyglot repos", () => {
       const second = initProject(dir, { yes: true, warn: () => {} });
       expect(second).toEqual([]);
     }
+  });
+
+  it.each(["rust", "python"])("keeps the local check command and both targets in a hybrid %s workspace through upgrades", async (lang) => {
+    const dir = makeTempDir("vs-hybrid-agents-");
+    const pkg = {
+      name: "hybrid", packageManager: "pnpm@10.24.0", devDependencies: { vibestack: "file:" + VIBESTACK_PKG_DIR },
+      scripts: { check: "spec check", accept: "spec accept" },
+    };
+    writeJson(path.join(dir, "package.json"), pkg);
+    fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages:\n  - apps/web\n");
+    writeJson(path.join(dir, "apps/web/package.json"), { name: "@hybrid/web" });
+    writeJson(path.join(dir, "vibestack.json"), {
+      defaults: { lang: "specs-only" },
+      spec: { owners: { counter: { dir: "apps/api", lang, targets: [lang, "ts"] }, web: { dir: "apps/web", lang: "ts" } } },
+    });
+    initProject(dir, { yes: true, warn: () => {} });
+    const instructions = fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8");
+    expect(instructions).toContain("`pnpm check`");
+    expect(instructions).toContain("`pnpm accept unproved` (always the user's call)");
+    expect(instructions).toContain("`pnpm exec vibestack qa trace`");
+    expect(instructions).toContain("`pnpm exec vibestack qa run --changed`");
+    expect(instructions).toContain(lang === "rust" ? "cargo nextest" : "pytest");
+    expect(instructions).toContain("TypeScript and Vitest");
+    expect(instructions).not.toContain("targets `specs-only`");
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))).toEqual(pkg);
+    const dry = await upgradeProject(dir, { from: VIBESTACK_PKG_DIR, dryRun: true, warn: () => {} });
+    expect(dry.updated).not.toContain("AGENTS.md (Vibestack instructions)");
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), instructions.replaceAll("pnpm check", "vibestack check"));
+    const stale = await upgradeProject(dir, { from: VIBESTACK_PKG_DIR, dryRun: true, warn: () => {} });
+    expect(stale.updated).toContain("AGENTS.md (Vibestack instructions)");
   });
 
   it("does not force module type, pnpm@10.24.0, or vibelang deps when default target is non-JS even if package.json exists", () => {
@@ -672,6 +719,8 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     initProject(pyDir, { lang: "python", yes: true, warn: () => {} });
     expect(fs.existsSync(path.join(pyDir, "pyproject.toml"))).toBe(true);
     expect(fs.readFileSync(path.join(pyDir, "pyproject.toml"), "utf8")).toContain("[build-system]");
+    expect(fs.readFileSync(path.join(pyDir, "pyproject.toml"), "utf8")).toMatch(/^dev = .*"hypothesis>=6\.122"/m);
+    expect(fs.readFileSync(path.join(pyDir, "pyproject.toml"), "utf8")).toContain(`packages = ["src/${path.basename(pyDir).toLowerCase().replaceAll("-", "_")}"]`);
     expect(fs.existsSync(path.join(pyDir, "pyrightconfig.json"))).toBe(true);
     const pyEntries = gitignoreEntriesFor(pyDir, "python");
     expect(pyEntries).toEqual(expect.arrayContaining([".venv/", "__pycache__/", "*.pyc", "*.egg-info/", ".coverage", ".ty_cache/", ".pytest_cache/", ".spec-cache/"]));
@@ -717,6 +766,8 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     const rustDir = makeTempDir("vs-doc-nonnode-");
     writeJson(path.join(rustDir, "vibestack.json"), { defaults: { lang: "rust" } });
     const report = await doctor(rustDir);
+    expect(report.next).toContain("vibestack ");
+    expect(report.next).not.toContain("pnpm exec vibestack");
     const skills = report.checks.find((c) => c.name === "skills");
     const manifest = report.checks.find((c) => c.name === "manifest");
     expect(skills?.detail).toContain("vibestack init");
@@ -973,6 +1024,9 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     };
     const denyExtras = await checkPolyglotToolchainExtras(denyDir, mockMissing);
     expect(denyExtras.find((c) => c.name === "cargo-deny")?.status).toBe("fail");
+    const remedy = denyExtras.find((c) => c.name === "cargo-deny")?.detail;
+    expect(remedy).toContain("cargo install --locked cargo-deny");
+    expect(remedy).not.toContain("skip");
 
     const installed: { cmd: string; args: readonly string[] }[] = [];
     const actions = await installPolyglotToolchains(denyDir, {
@@ -1033,7 +1087,8 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
 
     const targeted = resolveKaniTargetInvocations(wsDir);
     expect(targeted).toEqual([
-      { args: ["kani", "-p", "demo-core", "-p", "demo-gen"], label: "demo-core, demo-gen" },
+      { args: ["kani", "-p", "demo-core"], label: "demo-core" },
+      { args: ["kani", "-p", "demo-gen"], label: "demo-gen" },
     ]);
 
     const standaloneDir = makeTempDir("vs-kani-standalone-gen-");
@@ -1059,7 +1114,7 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     fs.writeFileSync(path.join(fakeBin, "cargo-kani"), "#!/bin/sh\necho 'cargo-kani 0.56.0'\n", { mode: 0o755 });
     fs.writeFileSync(
       path.join(fakeBin, "cargo"),
-      `#!/bin/sh\necho "$*" >> "${logFile}"\nexit 0\n`,
+      `#!/bin/sh\necho "$*" >> "${logFile}"\nn=1\nif [ "$3" = demo-gen ] && [ -f "${fakeBin}/empty" ]; then n=0; fi\necho "Complete - $n successfully verified harnesses, 0 failures, $n total."\n`,
       { mode: 0o755 },
     );
     const prevPath = process.env.PATH;
@@ -1080,7 +1135,7 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
 
       writeJson(path.join(wsDir, "vibestack.json"), { defaults: { lang: "rust" }, stages: { verify: "kani" } });
       const wsMemory = { root: wsDir, dir: openCache(wsDir), used: new Set<string>(), wrote: false, fresh: true };
-      const wsRes = await rustTarget.verify!({
+      const verifyWorkspace = () => rustTarget.verify!({
         root: wsDir,
         ownerDir: wsDir,
         dirPrefix: "",
@@ -1089,11 +1144,18 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
         models: new Map(),
         memory: wsMemory,
       });
+      const wsRes = await verifyWorkspace();
       expect(wsRes?.ok).toBe(true);
+      expect(wsRes?.summary).toContain("Kani verified 2 harnesses");
       expect(wsRes?.summary).toContain("demo-core, demo-gen");
       const logged = fs.readFileSync(logFile, "utf8");
-      expect(logged).toContain("kani -p demo-core -p demo-gen");
+      expect(logged).toContain("kani -p demo-core --output-format terse");
+      expect(logged).toContain("kani -p demo-gen --output-format terse");
       expect(logged).not.toContain("demo-cli");
+      fs.writeFileSync(path.join(fakeBin, "empty"), "");
+      const partial = await verifyWorkspace();
+      expect(partial?.ok).toBe(false);
+      expect(partial?.summary).toContain("Kani did not confirm any complete proof run (demo-gen)");
     } finally {
       process.env.PATH = prevPath;
     }

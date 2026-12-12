@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { TargetLang } from "../config.ts";
 import { formatStamp, onPath } from "../run.ts";
+import { PYTEST_CONFIG_FILES } from "../testing/python-evidence.ts";
 
 export function sameEntries(a: readonly [string, string][], b: readonly [string, string][]): boolean {
   if (a.length !== b.length) return false;
@@ -62,13 +64,58 @@ const PYTHON_ROOT_FILES = [
   "conftest.py",
   "ty.toml",
 ] as const;
+
+export function isPythonInput(name: string): boolean {
+  return /\.(?:pyi?|html?|[cm]?js|css|jinja2?|j2)$/i.test(name)
+    || PYTEST_CONFIG_FILES.has(name) || name === "_vibestack.semgrep.yml";
+}
+
+const INHERITED_PYTEST_FILES = [...PYTEST_CONFIG_FILES, "conftest.py"];
+
+export function inheritedPytestFiles(root: string, ownerDir: string): string[] {
+  const project = path.resolve(root);
+  const inherited: string[] = [];
+  for (let current = path.resolve(ownerDir); current !== project && current !== path.dirname(current);) {
+    current = path.dirname(current);
+    for (const name of INHERITED_PYTEST_FILES) {
+      const file = path.join(current, name);
+      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) inherited.push(file);
+    }
+  }
+  return inherited;
+}
+
 const SOLIDITY_SKIP = new Set(["out", "cache", "broadcast", "lib", ".git", "node_modules", ".spec-cache", ".turbo"]);
 const SOLANA_SKIP = new Set(["target", ".anchor", "test-ledger", ".git", "node_modules", ".spec-cache", ".turbo"]);
 const SWIFT_SKIP = new Set([".build", ".swiftpm", "DerivedData", ".git", "node_modules"]);
 const KOTLIN_SKIP = new Set([".gradle", "build", ".git", "node_modules"]);
 
-const RUST_BINS = ["rustc", "cargo", "cargo-clippy", "rustfmt", "cargo-nextest", "cargo-audit", "cargo-deny", "cargo-kani", "verus"] as const;
-const PYTHON_BINS = ["python", "python3", "uv", "ruff", "pyright", "basedpyright", "ty", "mypy", "pytest", "semgrep", "crosshair", "pip-audit"] as const;
+const RUST_ENV = [
+  "VIBESTACK_OFFLINE", "CARGO_NET_OFFLINE", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTUP_HOME",
+  "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTDOCFLAGS", "KANI_HOME", "CARGO_HOME",
+  "CARGO_BUILD_RUSTFLAGS", "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+];
+const PYTHON_ENV = [
+  "PYENV_VERSION", "PYTHONPATH", "PYTHONHOME", "PYTHONOPTIMIZE", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON",
+  "PYTHONHASHSEED", "PYTHONNOUSERSITE", "MYPYPATH", "RUFF_CONFIG",
+];
+
+export function targetEnvironment(lang: TargetLang, tests = true): string {
+  const keys = lang === "rust" || lang === "solana"
+    ? [...RUST_ENV, ...(tests ? [
+      "CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "NEXTEST_PROFILE", "NEXTEST_RETRIES", "NEXTEST_FLAKY_RESULT", "NEXTEST_NO_TESTS",
+      "NEXTEST_USER_CONFIG_FILE", "NEXTEST_TEST_THREADS", "NEXTEST_MESSAGE_FORMAT", "NEXTEST_MESSAGE_FORMAT_VERSION",
+      ...Object.keys(process.env).filter((key) => /^(?:PROPTEST|RUST_TEST)_/.test(key)).sort(),
+    ] : [])]
+    : lang === "python"
+      ? [...PYTHON_ENV, ...(tests ? ["PYTEST_ADDOPTS", "HYPOTHESIS_PROFILE", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"] : [])]
+      : [];
+  if (tests) keys.push("VIBESTACK_NIGHTLY");
+  return createHash("sha256").update(JSON.stringify(keys.map((key) => [key, process.env[key]]))).digest("hex");
+}
+
+export const RUST_BINS = ["rustc", "cargo", "cargo-clippy", "rustfmt", "cargo-nextest", "cargo-audit", "cargo-deny", "cargo-kani", "verus"] as const;
+export const PYTHON_BINS = ["python", "python3", "uv", "ruff", "pyright", "basedpyright", "ty", "mypy", "pytest", "semgrep", "crosshair", "pip-audit"] as const;
 const SOLIDITY_BINS = ["forge", "anvil", "halmos", "kontrol", "slither", "aderyn"] as const;
 const SOLANA_BINS = ["rustc", "cargo", "cargo-build-sbf", "anchor", "cargo-nextest", "trident", "cargo-kani", "cargo-audit", "cargo-deny"] as const;
 const SWIFT_BINS = ["swift", "swiftc", "swiftlint", "swift-format"] as const;
@@ -150,7 +197,9 @@ function stampPaths(
     for (const { name, path: binPath } of bins) {
       if (!binPath) continue;
       try {
-        out.push([`bin:${name}`, formatStamp(fs.statSync(binPath, { bigint: true }))]);
+        const stat = fs.statSync(binPath, { bigint: true });
+        if (clock) clock.maxCtimeMs = Math.max(clock.maxCtimeMs, Number(stat.ctimeNs) / 1e6);
+        out.push([`bin:${name}`, formatStamp(stat)]);
       } catch {
         continue;
       }
@@ -184,11 +233,21 @@ function solanaIdlPaths(ownerDir: string): string[] {
   return [...paths];
 }
 
-function collectCargoConfigFiles(ownerDir: string): string[] {
-  return [
-    path.join(ownerDir, ".cargo", "config.toml"),
-    path.join(ownerDir, ".cargo", "config"),
-  ].filter((f) => fs.existsSync(f));
+export function rustSettingsFiles(ownerDir: string, tests = false): string[] {
+  const rustup = process.env.RUSTUP_HOME || path.join(os.homedir(), ".rustup");
+  const cargo = process.env.CARGO_HOME || path.join(os.homedir(), ".cargo");
+  const hashes = path.join(rustup, "update-hashes");
+  const files = [path.join(rustup, "settings.toml"), path.join(cargo, "config.toml"), path.join(cargo, "config")];
+  if (tests) {
+    files.push(path.join(ownerDir, ".config", "nextest.toml"), path.join(ownerDir, "gen", ".config", "nextest.toml"));
+    if (process.env.NEXTEST_USER_CONFIG_FILE) files.push(path.resolve(ownerDir, process.env.NEXTEST_USER_CONFIG_FILE));
+  }
+  if (fs.existsSync(hashes)) for (const name of fs.readdirSync(hashes).sort()) files.push(path.join(hashes, name));
+  for (let dir = path.resolve(ownerDir); ; dir = path.dirname(dir)) {
+    for (const name of ["rust-toolchain.toml", "rust-toolchain", ".cargo/config.toml", ".cargo/config"]) files.push(path.join(dir, name));
+    if (path.dirname(dir) === dir) break;
+  }
+  return files.filter((f) => fs.existsSync(f));
 }
 
 export function collectTargetFastStamps(
@@ -202,26 +261,28 @@ export function collectTargetFastStamps(
   const genPrefix = `${path.resolve(ownerDir, "gen")}${path.sep}`;
   switch (lang) {
     case "rust": {
-      const extraDirs = [path.join(home, ".cargo", "bin"), path.join(home, ".local", "bin")];
+      const extraDirs = [path.join(process.env.CARGO_HOME || path.join(home, ".cargo"), "bin"), path.join(home, ".local", "bin")];
       const walked = walkMatchingFiles(ownerDir, RUST_SKIP, (n) => n.endsWith(".rs") || RUST_CONFIG_FILES.has(n));
-      const files = [...new Set([...walked, ...collectCargoConfigFiles(ownerDir)])].sort((a, b) => a.localeCompare(b));
+      const files = [...new Set([...walked, ...rustSettingsFiles(ownerDir, true)])].sort((a, b) => a.localeCompare(b));
       return stampPaths(root, files, clock, [genPrefix], RUST_BINS.map((name) => ({ name, path: locateExecutable(name, extraDirs) })));
     }
     case "python": {
       const venvBin = path.join(ownerDir, ".venv", process.platform === "win32" ? "Scripts" : "bin");
-      const extraDirs = [venvBin, path.join(home, ".local", "bin")];
+      const extraDirs = [venvBin, path.join(root, ".venv", process.platform === "win32" ? "Scripts" : "bin"), path.join(home, ".local", "bin")];
       const rootFiles = [
+        ...inheritedPytestFiles(root, ownerDir),
         ...PYTHON_ROOT_FILES.map((n) => path.join(ownerDir, n)),
         path.join(ownerDir, ".venv", "pyvenv.cfg"),
+        path.join(root, ".venv", "pyvenv.cfg"),
       ].filter((f) => fs.existsSync(f));
-      const walked = walkMatchingFiles(ownerDir, PYTHON_SKIP, (n) => n.endsWith(".py") || n.endsWith(".pyi") || n === "_vibestack.semgrep.yml", true);
+      const walked = walkMatchingFiles(ownerDir, PYTHON_SKIP, isPythonInput, true);
       const unique = [...new Set([...rootFiles, ...walked])].sort((a, b) => a.localeCompare(b));
       return stampPaths(root, unique, clock, [genPrefix], PYTHON_BINS.map((name) => ({ name, path: locateExecutable(name, extraDirs, true) })));
     }
     case "solidity": {
       const extraDirs = [
         path.join(home, ".foundry", "bin"),
-        path.join(home, ".cargo", "bin"),
+        path.join(process.env.CARGO_HOME || path.join(home, ".cargo"), "bin"),
         path.join(home, ".local", "bin"),
         "/opt/miniconda3/bin",
       ];
@@ -235,7 +296,7 @@ export function collectTargetFastStamps(
     }
     case "solana": {
       const extraDirs = [
-        path.join(home, ".cargo", "bin"),
+        path.join(process.env.CARGO_HOME || path.join(home, ".cargo"), "bin"),
         path.join(home, ".local", "share", "solana", "install", "active_release", "bin"),
       ];
       const walked = walkMatchingFiles(
@@ -243,7 +304,7 @@ export function collectTargetFastStamps(
         SOLANA_SKIP,
         (n) => n.endsWith(".rs") || RUST_CONFIG_FILES.has(n) || n === "Anchor.toml" || n === "Trident.toml" || n === "codama.json" || n.endsWith("_spec_meta.json"),
       );
-      const files = [...new Set([...walked, ...collectCargoConfigFiles(ownerDir), ...solanaIdlPaths(ownerDir)])].sort((a, b) => a.localeCompare(b));
+      const files = [...new Set([...walked, ...rustSettingsFiles(ownerDir), ...solanaIdlPaths(ownerDir)])].sort((a, b) => a.localeCompare(b));
       return stampPaths(root, files, clock, [genPrefix], SOLANA_BINS.map((name) => ({ name, path: locateExecutable(name, extraDirs) })));
     }
     case "swift": {

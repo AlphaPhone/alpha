@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ownerConfigFor } from "../../config.ts";
 import { readSpecs } from "../../parse.ts";
 import { createTempTracker } from "../../targets/test/_helpers.ts";
-import { checkPolyglotTestFiles } from "../check.ts";
+import { checkPolyglotTestFiles, polyglotTestCitationLines, polyglotTestNames, rustInlineCitationLines } from "../check.ts";
 
 const cite = (spec: string, heading: string): string => `${spec}, "${heading}"`;
 const temps = createTempTracker();
@@ -17,6 +17,11 @@ function makeProject(files: Record<string, string>): string {
     fs.writeFileSync(filePath, content, "utf8");
   }
   return dir;
+}
+
+function inspectProject(root: string) {
+  const result = checkPolyglotTestFiles(root, "", readSpecs(root), ownerConfigFor(root, ""));
+  return { ...result, details: result.problems.map((issue) => issue[3]).join("\n") };
 }
 
 afterEach(() => temps.cleanup());
@@ -189,5 +194,243 @@ describe("checkPolyglotTestFiles on Cargo workspaces", () => {
     const details = result.problems.map((p) => p[3]).join("\n");
     expect(details).toContain("tests/drivers/index.py:1");
     expect(details).not.toContain("gen.fake");
+  });
+});
+
+describe("Python static story evidence", () => {
+  it("does not attribute disabled or shadowed Python tests to an active sibling", () => {
+    const citation = `# ${cite("spec/index.md", "Story: Move player")}`;
+    const root = makeProject({
+      "tests/test_module.py": [citation, "import pytest", "pytestmark = pytest.mark.skip()", "def test_a(): assert run()"].join("\n"),
+      "tests/test_method.py": [
+        "import pytest",
+        citation,
+        "def test_a(): assert run()",
+        citation,
+        "def test_a(): assert 1 == 1",
+        citation,
+        "@pytest.mark.skipif(condition=True, reason='offline')",
+        "def test_skipped(): assert run()",
+        citation,
+        "@pytest.mark.skipif(True and False, reason='active')",
+        "def test_b(): assert run()",
+      ].join("\n"),
+    });
+    expect(polyglotTestNames(path.join(root, "tests/test_module.py"), "spec").size).toBe(0);
+    expect([...polyglotTestNames(path.join(root, "tests/test_method.py"), "spec")]).toEqual([[9, ["test_b"]]]);
+  });
+
+  it("distinguishes runnable methods from lookalikes and follows the application through helpers", () => {
+    const story = cite("spec/index.md", "Story: Move player");
+    const root = makeProject({
+      "vibestack.json": JSON.stringify({ defaults: { lang: "python" } }),
+      "spec/index.md": SPEC_INDEX,
+      "src/app.py": "def run(): return True\n",
+      "tests/drivers/script.py": [
+        "import os, gen.game as alias",
+        "import gen as model",
+        "import os; from gen.game import advance as send",
+        "from gen import _conformance",
+        "from gen._conformance import Outcome",
+        'unused = """',
+        "from gen.fake import step",
+        '"""',
+      ].join("\n"),
+      "src/test_moves.py": [
+        "from __future__ import annotations",
+        "import pytest",
+        "from app import run",
+        "from gen.game import initial as start",
+        'text = """',
+        "def test_fake():",
+        `    # ${cite("spec/index.md", "False positive")}`,
+        '"""',
+        "def helper(): return run()",
+        "class TestMoves:",
+        "    @pytest.mark.parametrize(",
+        '        "value", [1, 2],',
+        "    )",
+        "    async def test_active(",
+        "        self, value,",
+        "    ):",
+        `        # ${story}`,
+        "        assert helper() != start(value)",
+        "    def test_oracle(self):",
+        `        # ${story}`,
+        "        assert start(1)",
+        "    @pytest.mark.skip()",
+        "    def test_disabled(self):",
+        `        # ${story}`,
+        "        assert run()",
+        "    def test_empty(self): ...",
+        "    def test_unrelated(self): assert helper()",
+        "    def test_constant(self): assert True",
+        "    def test_shadowed(self): assert run()",
+        "    def test_shadowed(self): assert helper()",
+      ].join("\n"),
+    });
+    const { details } = inspectProject(root);
+    expect(details).not.toMatch(/gen\.fake|False positive|src\/test_moves\.py:1[1-8]\b/);
+    for (const line of [1, 2, 3]) expect(details).toContain(`tests/drivers/script.py:${line}:`);
+    expect(details).not.toMatch(/tests\/drivers\/script\.py:[45]:/);
+    for (const line of [19, 22, 26, 27, 28, 29]) expect(details).toContain(`src/test_moves.py:${line}`);
+  });
+});
+
+describe("Rust story evidence", () => {
+  const citation = "// " + cite("spec/index.md", "Story: Move player");
+  const base = {
+    "vibestack.json": JSON.stringify({ defaults: { lang: "rust" } }),
+    "spec/index.md": SPEC_INDEX,
+    "Cargo.toml": '[package]\nname = "demo-app"\nversion = "0.1.0"\n',
+    "gen/Cargo.toml": '[package]\nname = "demo-gen"\nversion = "0.1.0"\n',
+  };
+
+  it("keeps source and inactive inline references out of execution evidence", () => {
+    const root = makeProject({
+      ...base,
+      "src/lib.rs": [
+        citation,
+        "pub fn run() -> bool { true }",
+        'const EXAMPLE: &str = r###"',
+        "#[test] fn fake() {}",
+        citation,
+        '"###;',
+        "#[cfg(test)]",
+        "mod tests {",
+        "    use super::run;",
+        "    " + citation,
+        "    #[tokio::test(",
+        '        flavor = "current_thread"',
+        "    )]",
+        "    async fn live() { assert!(run()); }",
+        "    " + citation,
+        "    #[ignore] #[test] fn ignored() { assert!(run()); }",
+        "    " + citation,
+        "    #[test] fn empty() { /* pretend */ }",
+        "}",
+        "#[test] fn uncited() { assert!(run()); }",
+      ].join("\n"),
+    });
+    const file = path.join(root, "src/lib.rs");
+    const { citations, details, notes } = inspectProject(root);
+    expect(citations).toHaveLength(4);
+    for (const line of [16, 18, 20]) expect(details).toContain("src/lib.rs:" + line);
+    expect(details).not.toContain("src/lib.rs:14");
+    expect([...rustInlineCitationLines(file, "src/lib.rs", "spec")]).toEqual([10, 15, 17]);
+    expect([...polyglotTestCitationLines(file, "src/lib.rs", "spec")]).toEqual([10]);
+    expect(polyglotTestNames(file, "spec").get(10)).toEqual(["tests::live"]);
+    expect(notes).toEqual([]);
+  });
+
+  it("distinguishes local helper reachability from adjacent generated-only tests and orphan comments", () => {
+    const root = makeProject({
+      ...base,
+      "src/lib.rs": "pub fn run() -> i32 { 1 }",
+      "tests/test.rs": [
+        "use demo_app::run as send;",
+        "use demo_gen::{game::{initial as start}};",
+        "fn helper() -> i32 { send() }",
+        citation,
+        "fn unrelated() {}",
+        "#[test] fn uncited() { assert_eq!(helper(), 1); }",
+        citation,
+        "#[test] fn real() { assert_eq!(helper(), start()); }",
+        citation,
+        "#[test] fn generated() { assert_eq!(1, start()); }",
+        citation,
+        "#[test] fn empty() { assert!(true); }",
+      ].join("\n"),
+    });
+    const { details } = inspectProject(root);
+    for (const line of [6, 10, 12]) expect(details).toContain("tests/test.rs:" + line);
+    expect(details).not.toContain("tests/test.rs:8");
+    const file = path.join(root, "tests/test.rs");
+    expect([...polyglotTestCitationLines(file, "tests/test.rs", "spec")]).toEqual([7]);
+    expect(polyglotTestNames(file, "spec")).toEqual(new Map([[7, ["real"]]]));
+  });
+
+  it("does not credit disabled modules or mistake a generated symbol for an identically named app import", () => {
+    const root = makeProject({
+      ...base,
+      "src/lib.rs": [
+        "pub fn step() -> bool { true }",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    use super::*;",
+        "    use super::step;",
+        "    " + citation,
+        "    #[test] fn real() { assert_eq!(step(), demo_gen::game::step()); }",
+        "    " + citation,
+        "    #[test] fn generated() { assert!(demo_gen::game::step()); }",
+        "    " + citation,
+        "    #[cfg_attr(test, ignore)]",
+        "    #[test] fn ignored() { assert!(step()); }",
+        "    #[cfg(any())]",
+        "    mod disabled {",
+        "        " + citation,
+        "        #[test] fn never_runs() { assert!(super::step()); }",
+        "    }",
+        "    fn oracle() -> bool { demo_gen::game::step() }",
+        "    " + citation,
+        "    #[test] fn indirect() { assert!(oracle()); }",
+        "    " + citation,
+        "    #[test] fn compared() { assert_eq!(Game::run(), oracle()); }",
+        "}",
+        "struct Game;",
+        "impl Game { fn run() -> bool { true } }",
+      ].join("\n"),
+    });
+    const file = path.join(root, "src/lib.rs");
+    const { details } = inspectProject(root);
+    for (const line of [9, 12, 16, 20]) expect(details).toContain("src/lib.rs:" + line);
+    expect(polyglotTestNames(file, "spec")).toEqual(new Map([[6, ["tests::real"]], [21, ["tests::compared"]]]));
+    expect([...polyglotTestCitationLines(file, "src/lib.rs", "spec")]).toEqual([6, 21]);
+  });
+
+  it("checks configured Cargo and Python commands even outside conventional driver directories", () => {
+    const root = makeProject({
+      ...base,
+      "vibestack.json": JSON.stringify({
+        defaults: { lang: "rust" },
+        drivers: {
+          game: "cargo run --quiet -p demo-app --bin=bridge",
+          data: { command: "uv run python adapter.py", cwd: "src" },
+          auth: "python -m commands.auth",
+        },
+      }),
+      "src/bin/bridge.rs": "use demo_gen::game::initial;",
+      "src/bin/client.rs": "use demo_gen::game::initial;",
+      "src/adapter.py": "from gen.game import initial",
+      "src/commands/auth.py": "from gen.auth import initial",
+    });
+    const errors = inspectProject(root).problems;
+    expect(errors).toHaveLength(1);
+    for (const file of ["src/bin/bridge.rs", "src/adapter.py", "src/commands/auth.py"]) expect(errors[0]![3]).toContain(file);
+    expect(errors[0]![3]).not.toContain("src/bin/client.rs");
+  });
+
+  it("tracks nested, renamed, direct and whole-module oracle access while preserving drivers using the generated protocol", () => {
+    const root = makeProject({
+      ...base,
+      "src/bin/driver/main.rs": [
+        "use demo_gen::game as alias;",
+        "use demo_gen::{game::{self, can_move as check}, game_conformance::*};",
+        "extern crate demo_gen as other;",
+        "use demo_gen::game::Event;",
+        'const EXAMPLE: &str = r#"use demo_gen::game::step;"#;',
+        "/* outer /* nested */ use demo_gen::game::enabled; */",
+        "fn main() { let _ = demo_gen :: game ::",
+        "  move_player; }",
+        "use r#gen::game::initial;",
+        "use demo_gen::game_machine::{AsyncMachine as Engine, Machine};",
+      ].join("\n"),
+    });
+    const { details } = inspectProject(root);
+    for (const line of [1, 2, 3, 7, 9, 10]) expect(details).toContain("src/bin/driver/main.rs:" + line + ":");
+    expect(details).toContain("::AsyncMachine");
+    expect(details).toContain("::Machine");
+    expect(details).toContain("::can_move");
+    expect(details).not.toMatch(/::game_conformance|::Event|::step|::enabled/);
   });
 });

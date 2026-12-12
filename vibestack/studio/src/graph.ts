@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { specName } from "../../parse.ts";
 import { escapeRegex } from "../../run.ts";
 import type { ComponentIndex } from "../../stories/emit.ts";
-import { codeDirs, isTestFile, short, type Citation } from "../../util.ts";
+import { codeDirs, short, type Citation } from "../../util.ts";
 import { itemsOf, outlineOf, ruleKey, storyKey } from "./markdown.ts";
 
 export type RuleRole =
@@ -807,13 +807,6 @@ function roleOfRule(block: ParsedRuleBlock, transitions: Set<string>, guards: Se
   return "helper";
 }
 
-function isTestPath(at: string): boolean {
-  const file = at.replace(/:\d+$/, "");
-  return isTestFile(file)
-    || /(?:^|\/)(?:test|tests|Tests)\//.test(file)
-    || /\.test\.|\.t\.sol$|_test\.(?:rs|py)$|(?:^|\/)test_[^/]+\.py$|Tests\.swift$|Test\.kt$/.test(file);
-}
-
 function enrichMeta(
   file: string,
   outline: ReturnType<typeof outlineOf>,
@@ -822,7 +815,7 @@ function enrichMeta(
   transitions: ParsedDef[],
   guards: Map<string, ParsedDef>,
   components?: ComponentIndex,
-  allCitations?: Citation[],
+  journeys?: Citation[],
 ): { stories: Record<string, StoryMeta>; rules: Record<string, RuleMeta>; specComponents: { id: string; name: string; file: string }[] } {
   const targetFile = normSpec(file);
   const allComponents = components?.components ?? [];
@@ -850,8 +843,8 @@ function enrichMeta(
   const transSet = new Set(transitions.map((t) => t.name));
   const guardNameSet = new Set([...guards.values()].map((g) => g.name));
   const testFilesByHeading = new Map<string, Set<string>>();
-  for (const c of allCitations ?? []) {
-    if (normSpec(c.spec) !== targetFile || !isTestPath(c.at)) continue;
+  for (const c of journeys ?? []) {
+    if (normSpec(c.spec) !== targetFile) continue;
     let set = testFilesByHeading.get(c.heading);
     if (!set) testFilesByHeading.set(c.heading, set = new Set());
     set.add(c.at.replace(/:\d+$/, ""));
@@ -869,6 +862,8 @@ function enrichMeta(
     }
   }
 
+  const headingCounts = new Map<string, number>();
+  for (const { heading } of parsed.ruleBlocks) headingCounts.set(heading, (headingCounts.get(heading) ?? 0) + 1);
   const blocksByStoryKey = new Map<string, ParsedRuleBlock[]>();
   const rules: Record<string, RuleMeta> = {};
   for (const block of parsed.ruleBlocks) {
@@ -897,7 +892,7 @@ function enrichMeta(
       ...(firstEdge ? { transition: { name: firstEdge.name, from: firstEdge.from, to: firstEdge.to, sender: firstEdge.sender, guard: firstEdge.guard } } : {}),
       ...(firstLine ? { exprPreview: Array.from(firstLine).slice(0, 120).join("") } : {}),
       components: linkedComps,
-      tests: testFilesFor(block.heading),
+      tests: [...new Set([...testFilesFor(block.key), ...(headingCounts.get(block.heading) === 1 ? testFilesFor(block.heading) : [])])],
     };
   }
 
@@ -943,7 +938,7 @@ export function graphOfSpec(
   specDir: string,
   text: string,
   components?: ComponentIndex,
-  allCitations?: Citation[],
+  journeys?: Citation[],
 ): SpecModelGraph {
   const module = safeModuleName(file, specDir);
   const { outline, parsed } = parseSpecMarkdown(file, text);
@@ -1022,7 +1017,7 @@ export function graphOfSpec(
     goals = collectGoals(parsed.defs);
   }
 
-  const { stories, rules, specComponents } = enrichMeta(file, outline, parsed, edges, transitions, guards, components, allCitations);
+  const { stories, rules, specComponents } = enrichMeta(file, outline, parsed, edges, transitions, guards, components, journeys);
   return {
     file, module, ...(stateType ? { stateType } : {}), stateFields, roles, ...(roleType ? { roleType } : {}),
     projectionKind: proj.kind, projectionLabel, ...(statusField ? { statusField } : {}),

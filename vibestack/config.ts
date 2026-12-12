@@ -660,8 +660,8 @@ function resolveOwnerConfig(
     store: ownerCfg?.faces?.store ?? defaultFaces?.store ?? defaultStore,
     react: ownerCfg?.faces?.react ?? defaultFaces?.react ?? defaultReact,
     uniffi: ownerCfg?.faces?.uniffi ?? defaultFaces?.uniffi ?? false,
-    hypothesis: ownerCfg?.faces?.hypothesis ?? defaultFaces?.hypothesis ?? (lang === "python"),
-    proptest: ownerCfg?.faces?.proptest ?? defaultFaces?.proptest ?? (lang === "rust" || lang === "solana"),
+    hypothesis: ownerCfg?.faces?.hypothesis ?? defaultFaces?.hypothesis ?? targets.includes("python"),
+    proptest: ownerCfg?.faces?.proptest ?? defaultFaces?.proptest ?? (targets.includes("rust") || targets.includes("solana")),
   };
 
   const explore = ownerCfg?.explore;
@@ -731,11 +731,13 @@ function readProjectConfig(root: string): { pkgRecord: Record<string, unknown>; 
   return { pkgRecord, rawConfig: pkgRecord.vibestack === undefined ? {} : parseRawConfig(pkgRecord.vibestack, configSource), configSource };
 }
 
+function projectStamp(root: string): string {
+  return `${statStamp(path.join(root, "vibestack.json"))}|${statStamp(path.join(root, "package.json"))}`;
+}
+
 function loadConfigEntry(root: string): { config: ResolvedVibestackConfig; explicitSignOff: boolean } {
   const resolvedRoot = path.resolve(root);
-  const configFile = path.join(resolvedRoot, "vibestack.json");
-  const packageFile = path.join(resolvedRoot, "package.json");
-  const stamp = `${statStamp(configFile)}|${statStamp(packageFile)}`;
+  const stamp = projectStamp(resolvedRoot);
   const cached = configCache.get(resolvedRoot);
   if (cached && cached.stamp === stamp && cached.ownerStamp === ownerStampsFor(resolvedRoot, cached.config.spec.owners)) {
     return cached;
@@ -868,15 +870,34 @@ export function loadConfig(root: string): ResolvedVibestackConfig {
   return loadConfigEntry(root).config;
 }
 
+export function ownerConfigsFor(root: string, dirs: readonly string[]): Map<string, ResolvedOwnerConfig> {
+  const resolvedRoot = path.resolve(root);
+  const config = loadConfig(resolvedRoot);
+  const declared = new Map(Object.values(config.spec.ownerConfigs).map((cfg) => [cfg.dir, cfg]));
+  declared.set("", config.rootOwner);
+  return new Map(dirs.map((dir) => {
+    const normalized = normalizeOwnerPrefix(dir);
+    return [dir, declared.get(normalized) ?? conventionalOwner(resolvedRoot, config, normalized)];
+  }));
+}
+
+function normalizeOwnerPrefix(dirPrefix: string): string {
+  const raw = dirPrefix.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  return raw === "." ? "" : raw;
+}
+
 export function ownerConfigFor(root: string, dirPrefix: string): ResolvedOwnerConfig {
   const resolvedRoot = path.resolve(root);
   const config = loadConfig(resolvedRoot);
-  const rawNormalized = dirPrefix.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-  const normalized = rawNormalized === "." ? "" : rawNormalized;
+  const normalized = normalizeOwnerPrefix(dirPrefix);
   if (!normalized) return config.rootOwner;
   for (const ownerCfg of Object.values(config.spec.ownerConfigs)) {
     if (ownerCfg.dir === normalized) return ownerCfg;
   }
+  return conventionalOwner(resolvedRoot, config, normalized);
+}
+
+function conventionalOwner(resolvedRoot: string, config: ResolvedVibestackConfig, normalized: string): ResolvedOwnerConfig {
   const cached = configCache.get(resolvedRoot);
   return resolveOwnerConfig(
     resolvedRoot,
@@ -906,7 +927,10 @@ export function isExcludedSpecPath(relPosixPath: string, specConfig: Pick<Resolv
 }
 
 export function cacheDirectory(root: string): string {
-  return path.join(root, loadConfig(root).cacheDir);
+  const resolved = path.resolve(root);
+  const cached = configCache.get(resolved);
+  const cfg = cached && cached.stamp === projectStamp(resolved) ? cached.config : loadConfig(resolved);
+  return path.join(root, cfg.cacheDir);
 }
 
 export interface WorkspaceGlobs {

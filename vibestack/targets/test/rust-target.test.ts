@@ -5,11 +5,12 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ResolvedOwnerConfig } from "../../config.ts";
 import type { Model } from "../../gen.ts";
-import { emitRustOwner } from "../../gen/rust.ts";
+import { emitRustOwner, rustKaniOrigins } from "../../gen/rust.ts";
 import { readSpecs, type Spec } from "../../parse.ts";
 import type { Step } from "../../simulate.ts";
-import { ensureClippyConfDir, replayRustBatch, rustTarget } from "../rust.ts";
-import { runCargoCommand } from "../shared.ts";
+import { readRawCargoPackageName } from "../../util.ts";
+import { ensureClippyConfDir, replayRustBatch, resolveKaniTargetInvocations, resolveUserCargoFmtArgs, runKaniOrVerusVerify, rustTarget } from "../rust.ts";
+import { clearToolVersionCache, findBinaryIn, probeToolVersion, runCargoCommand } from "../shared.ts";
 import {
   compileSpecsWithQuint,
   createTempTracker,
@@ -22,6 +23,7 @@ const temps = createTempTracker();
 const makeTempDir = temps.makeTempDir;
 const prevCargoTargetDir = process.env.CARGO_TARGET_DIR;
 const sharedCargoTargetDir = prevCargoTargetDir || path.join(os.tmpdir(), "vibestack-rust-test-target");
+const kani = findBinaryIn("cargo-kani", [path.join(os.homedir(), ".cargo", "bin")]);
 
 beforeAll(() => {
   fs.mkdirSync(sharedCargoTargetDir, { recursive: true });
@@ -106,6 +108,12 @@ pure def truncDiv(a: int, b: int): int = if (b == 0) 0 else a / b
 pure def truncMod(a: int, b: int): int = if (b == 0) 0 else a % b
 
 pure def isAdmin(r: Role): bool = r == Admin
+
+pure def positiveCount(s: State): int = s.history.select(x => x > 0).length()
+
+pure def keptHistory(s: State): List[int] = s.history.select(x => x > 0)
+
+pure def extendedCount(s: State): int = s.history.append(2).select(x => x > 0).length()
 \`\`\`
 
 ## Transitions
@@ -233,6 +241,63 @@ async function emitOrderFixture(prefix: string, namespace: string) {
 }
 
 describe("Mode-1 Rust native emitter & TargetBackend", () => {
+  it("connects generated Kani proof names to the source rules of this Rust owner", async () => {
+    const { root, emitted, models } = await emitOrderFixture("vs-rust-origins-", "orders");
+    expect(rustKaniOrigins(root, models).size).toBe(0);
+    writeEmittedCrate(root, emitted.files);
+    const origins = rustKaniOrigins(root, models);
+    const order = emitted.files.find((f) => f.path === "src/order.rs")!.content;
+    const proofs = [...order.matchAll(/\bfn (proof_\w+)\(\)/g)].map((m) => `order::kani_proofs::${m[1]}`);
+    expect([...origins.keys()]).toEqual(proofs);
+    expect(origins.get("order::kani_proofs::proof_pay_preserves_inv")).toMatch(/spec\/order\.md:\d+ .*Pay an order/);
+  });
+
+  it("can reach every variant of a large symbolic enum and isolates proof counts per crate", async () => {
+    const root = createMinimalWorkspace("vs-kani-tags-", "consumer", "#[cfg(kani)]\nmod dormant {}\n");
+    fs.writeFileSync(path.join(root, "Cargo.toml"), '[workspace]\nmembers = ["crates/app", "gen"]\nresolver = "3"\n');
+    const tags = Array.from({ length: 257 }, (_, i) => `Choice${i}`);
+    const specs = readSpecs(root, { "spec/choices.md": `# Choices
+
+## Rules
+
+### Choice equality
+
+\`\`\`quint
+type Choice = ${tags.join(" | ")}
+pure def lawEqual(x: Choice): bool = x == x
+\`\`\`
+` });
+    const models = await compileSpecs(specs);
+    const emitted = emitRustOwner({ root, ownerDir: root, namespace: "choices", owner: makeRustOwnerConfig(), specs, models, needed: ["choices"] });
+    writeEmittedCrate(root, emitted.files);
+    const choices = emitted.files.find((f) => f.path === "src/choices.rs")!.content;
+    expect(choices).toContain("let tag: usize = kani::any()");
+    expect(choices).toContain("(tag as usize) < 257");
+    expect(choices).toContain("_ => super::Choice::Choice256");
+    expect(resolveKaniTargetInvocations(root).map(({ args }) => args)).toEqual([
+      ["kani", "-p", "consumer"], ["kani", "-p", "choices_gen"],
+    ]);
+  });
+
+  it("reads Copy fields directly and clones only the owned field from a borrowed Rust record", async () => {
+    const { emitted } = await emitOrderFixture("vs-rust-fields-", "fields");
+    const order = emitted.files.find((f) => f.path === "src/order.rs")!.content;
+    expect(order).toContain("(s).limit");
+    expect(order).not.toContain("(s).limit.clone()");
+    expect(order).toContain("(s).history.clone()");
+    expect(order).not.toContain("(s.clone()).");
+    const pay = order.split("pub fn pay(")[1].split("\n}")[0];
+    expect(pay).not.toMatch(/\bs\.clone\(\)/);
+    expect(pay).toContain("limit: (s).limit");
+    expect(pay.match(/\(s\)\.history\.clone\(\)/g)).toHaveLength(1);
+    const cancel = order.split("pub fn cancel(")[1].split("\n}")[0];
+    expect(cancel).toContain("history: (s).history.clone()");
+    expect(cancel).not.toMatch(/\bs\.clone\(\)/);
+    const count = order.split("pub fn positive_count(")[1].split("\n}")[0];
+    expect(count).toContain(".count() as i64");
+    expect(count).not.toMatch(/\.clone\(|\.collect/);
+  });
+
   it.concurrent("emits a #![no_std] #![forbid(unsafe_code)] crate passing cargo check, clippy, replay + wire roundtrip, and security/numeric tests", async () => {
     const { root, orderSpec, models, owner, emitted } = await emitOrderFixture("vs-rust-order-", "acme-orders");
 
@@ -322,7 +387,7 @@ use acme_orders_gen::_machine::{
 };
 use acme_orders_gen::order::{
     accept, encode_event_str, encode_state_str, initial, parse_event_str, parse_state_str,
-    trunc_div, trunc_mod, Event, Geo, Role, State, ValidGeo,
+    extended_count, kept_history, positive_count, trunc_div, trunc_mod, Event, Geo, Role, State, ValidGeo,
 };
 use acme_orders_gen::order_conformance::{
     replay_jsonl_trace, Driver, TypedDriverAdapter, TypedStepResult,
@@ -400,6 +465,12 @@ fn semantics_and_capabilities() -> Result<(), String> {
     assert!(ValidGeo::try_from(Geo { lat: 95, lng: 0 }).is_err());
 
     let s0 = initial();
+    assert_eq!(positive_count(&s0), 0);
+    let sample = State { history: vec![-1, 3, 0, 3, 1], ..initial() };
+    assert_eq!(positive_count(&sample), 3);
+    assert_eq!(kept_history(&sample), vec![3, 3, 1]);
+    assert_eq!(extended_count(&sample), 4);
+    assert_eq!(sample.history, vec![-1, 3, 0, 3, 1]);
     let ev = Event::Pay {
         amount: 50,
         note: String::from("ok"),
@@ -553,6 +624,7 @@ fn semantics_and_capabilities() -> Result<(), String> {
     const vaultRs = emitted.files.find((f) => f.path === "src/vault.rs")!.content;
     expect(vaultRs).toContain("pub trait Opaque");
     expect(vaultRs).toContain("<Secret:SecretCard>");
+    expect(vaultRs).not.toContain("#[repr(u8)]");
     expect(vaultRs).not.toContain("impl core::fmt::Display for SecretCard");
     expect(vaultRs).not.toContain("serde::Serialize");
 
@@ -681,7 +753,9 @@ fn secret_redacts_debug_and_uses_opaque() -> Result<(), String> {
     const hash5 = rustTarget.inputFingerprint?.(root, "types", "normal");
     expect(hash5).not.toBe(hash4);
 
-    const kaniRes = await rustTarget.verify?.({
+    expect(resolveKaniTargetInvocations(root)).toHaveLength(1);
+    if (kani) return;
+    const kaniRes = await rustTarget.verify!({
       root,
       ownerDir: root,
       dirPrefix: "",
@@ -692,8 +766,141 @@ fn secret_redacts_debug_and_uses_opaque() -> Result<(), String> {
       models,
       memory: makeMemory(root),
     });
-    expect(kaniRes).toBeDefined();
+    expect(kaniRes?.ok).toBe(false);
+    expect(kaniRes?.summary).toContain("cargo-kani is not installed");
   });
+
+  it.skipIf(!kani && !process.env.CI)("checks the generated Vaultbound counters against wider arithmetic with Kani", async () => {
+    const source = path.resolve(import.meta.dirname, "../../../../../examples/rust-game");
+    const root = makeTempDir("vs-game-proof-");
+    fs.cpSync(path.join(source, "spec"), path.join(root, "spec"), { recursive: true });
+    fs.copyFileSync(path.join(source, "vibestack.json"), path.join(root, "vibestack.json"));
+    execFileSync(process.execPath, [path.resolve(import.meta.dirname, "../../spec.ts"), "gen", root]);
+    const pkg = readRawCargoPackageName(path.join(root, "gen/Cargo.toml"));
+    expect(pkg).toBeTruthy();
+    expect(fs.readFileSync(path.join(root, "gen/src/game.rs"), "utf8")).toContain('#[repr(u8)]\n#[serde(tag = "type")]\npub enum Event');
+    fs.copyFileSync(path.join(source, "test/counters.rs"), path.join(root, "counters.rs"));
+    fs.copyFileSync(path.join(source, "Cargo.lock"), path.join(root, "Cargo.lock"));
+    fs.writeFileSync(path.join(root, "Cargo.toml"), `[package]
+name = "vaultbound-proof"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "counters.rs"
+
+[dependencies]
+examples_rust_game_gen = { package = "${pkg}", path = "gen", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc"] }
+`);
+    const report = await runCargoCmd([
+      "kani", "--output-format", "terse", "--jobs", "2", "-Z", "unstable-options", "--harness-timeout", "180s",
+    ], root);
+    const expected = [
+      "vault_counters", "combat_counters", "surviving_guardian", "surviving_guardian_refused",
+      "pickup_counters", "pickup_accepted", "pickup_refused", "health_and_movement", "reset_and_initial", "submit_once", "submit_again",
+    ];
+    for (const name of expected) {
+      expect(report).toContain(`Checking harness audit::${name}...`);
+    }
+    expect(report).toContain(`Complete - ${expected.length} successfully verified harnesses, 0 failures, ${expected.length} total.`);
+    fs.appendFileSync(path.join(root, "counters.rs"), `
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(8)]
+fn wrong_guard() {
+    use examples_rust_game_gen::game::{initial, prove_step_case, Event, Role};
+    let _ = prove_step_case(&initial(), &Event::ResetGame, Role::Player, true);
+}
+`);
+    const rejected = await runCargoCommand(["kani", "--output-format", "terse", "--exact", "--harness", "wrong_guard"], root);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.output).toContain("Verification failed for - wrong_guard");
+    expect(rejected.output).toContain("assertion failed: enabled(");
+  }, 660_000);
+
+  it.skipIf(!kani && !process.env.CI)("verifies actual generated Rust with Kani, cites counterexamples and refuses partial or empty proof runs", async () => {
+    const root = makeTempDir("vs-rust-kani-");
+    fs.writeFileSync(path.join(root, "Cargo.toml"), '[workspace]\nmembers = ["gen"]\nresolver = "3"\n');
+    const owner = makeRustOwnerConfig({
+      stages: { types: "cargo", tests: "cargo", explore: "skip", verify: "kani" },
+    });
+    const meter = async (limit: number) => {
+      const specs = readSpecs(root, {
+        "spec/meter.md": `# Meter
+
+## Rules
+
+### An operator can only set a valid level
+
+\`\`\`quint
+type Role = Operator | Guest
+type Meter = { level: int }
+const permitted: (int) => bool
+pure val permittedValues = Set(false, true)
+pure val initial: Meter = { level: 0 }
+pure def alwaysInRange(s: Meter): bool = s.level >= 0 and s.level <= 41
+pure def canSetLevel(s: Meter, amount: int, by: Role): bool =
+  by == Operator and amount >= 0 and amount <= ${limit} and permitted(amount)
+pure def setLevel(s: Meter, amount: int, by: Role): Meter = { level: amount }
+\`\`\`
+
+### Integer identity and stable permission lookups
+
+\`\`\`quint
+pure def lawIdentity(x: int): bool = x + 0 == x
+pure def lawStable(x: int): bool = permitted(x) == permitted(x)
+\`\`\`
+`,
+      });
+      const models = await compileSpecs(specs);
+      const emitted = emitRustOwner({ root, ownerDir: root, namespace: "meter", owner, specs, models, needed: ["meter"] });
+      writeEmittedCrate(root, emitted.files);
+      return { root, ownerDir: root, dirPrefix: "", owner, specs, models, frozen: true, memory: makeMemory(root) };
+    };
+    const safe = await meter(41);
+    expect((await rustTarget.verify!(safe))?.summary).toContain("Cargo.lock is missing");
+    await runCargoCmd(["generate-lockfile"], root);
+    const verified = await rustTarget.verify!(safe);
+    expect(verified?.ok, verified?.detail ?? verified?.summary).toBe(true);
+    expect(verified?.summary).toContain("Kani verified 4 harnesses");
+    expect(verified?.summary).toContain("32 distinct inputs");
+    expect(verified?.summary).toContain("empty beyond type depth 3");
+    expect(verified?.summary).toContain("Guards may be unreachable");
+    const partial = await runKaniOrVerusVerify({
+      mode: "kani",
+      req: { ...safe, frozen: false },
+      kept: undefined,
+      allowMissingLocally: false,
+      kaniArgs: ["kani", "-p", "meter_gen", "--harness", "proof_law_identity"],
+    });
+    expect(partial.ok, partial.detail).toBe(false);
+    expect(partial.cacheable).toBe(false);
+    expect(partial.summary).toContain("did not confirm every generated proof");
+    expect(partial.detail).toContain("Missing meter::kani_proofs::proof_set_level_preserves_inv");
+    expect(partial.detail).not.toContain("Missing meter::kani_proofs::proof_law_identity");
+    expect(partial.detail).toContain("Complete - 1 successfully verified harnesses, 0 failures, 1 total.");
+    const failed = await rustTarget.verify!(await meter(42));
+    expect(failed?.ok).toBe(false);
+    expect(failed?.detail).toContain("proof_set_level_preserves_inv");
+    expect(failed?.detail).toContain("VERIFICATION:- FAILED");
+    expect(failed?.detail).toContain("spec/meter.md:");
+    expect(failed?.detail).toContain("An operator can only set a valid level");
+    expect(failed?.detail).toContain("cargo kani --manifest-path gen/Cargo.toml --exact --harness meter::kani_proofs::proof_set_level_preserves_inv");
+
+    const empty = createMinimalWorkspace("vs-kani-empty-", "empty", "#[cfg(kani)]\nmod dormant {}\n");
+    const none = await rustTarget.verify!({ root: empty, ownerDir: empty, dirPrefix: "", owner, specs: [], models: new Map(), memory: makeMemory(empty) });
+    expect(none?.ok).toBe(false);
+    expect(none?.summary).toContain("Kani did not confirm");
+    expect(none?.detail).toContain("#[kani::proof]");
+    expect(none?.cacheable).toBe(false);
+    fs.writeFileSync(path.join(empty, "crates/app/src/lib.rs"), "pub fn ordinary() {}\n");
+    const noHarnesses = await rustTarget.verify!({ root: empty, ownerDir: empty, dirPrefix: "", owner, specs: [], models: new Map(), memory: makeMemory(empty) });
+    expect(noHarnesses?.ok).toBe(false);
+    expect(noHarnesses?.summary).toContain("no Kani harnesses");
+    expect(noHarnesses?.detail).toContain("vibestack gen");
+    expect(noHarnesses?.detail).not.toContain("none");
+  }, 180_000);
 
   it.concurrent("emits _conformance, _machine, _kinds, _emulate, properties, CoreError: Error, step_inv, and enforces policy lint + split clippy + replay cache", async () => {
     const root = makeTempDir("vs-rust-parity-");
@@ -874,6 +1081,8 @@ fn parity_runtime_and_conformance() {
 
     const orderRs = emitted.files.find((f) => f.path === "src/order.rs")!.content;
     expect(orderRs).toContain("fn step_unchecked(");
+    expect(orderRs).toMatch(/pub fn step\([^}]+step_after_guard\(current, event[^}]+enabled\(current, event/);
+    expect(orderRs).toMatch(/#\[cfg\(kani\)\]\npub fn prove_step_case\([^}]+assert!\(enabled\(current, event[^}]+== expected\);\s+step_after_guard\(current, event/);
     expect(orderRs).toContain("crate::_machine::wire_de");
     expect(orderRs).not.toContain("input.clone()");
     const machineRs = emitted.files.find((f) => f.path === "src/order_machine.rs")!.content;
@@ -923,6 +1132,10 @@ fn parity_runtime_and_conformance() {
     expect(clippyToml).toContain("allow-panic-in-tests = true");
     expect(clippyToml).toContain("allow-dbg-in-tests = true");
     expect(clippyToml).toContain("too-many-lines-threshold = 250");
+    const secondOwner = makeTempDir("vs-rust-clippy-owner-");
+    fs.writeFileSync(path.join(secondOwner, "clippy.toml"), "too-many-lines-threshold = 100\n");
+    expect(ensureClippyConfDir(root, secondOwner)).not.toBe(confDir);
+    expect(fs.readFileSync(path.join(confDir!, "clippy.toml"), "utf8")).toBe(clippyToml);
 
     const tcPass = await rustTarget.typecheck({ root, ownerDir: root, dirPrefix: "", owner, memory: makeMemory(root) });
     expect(tcPass?.ok, tcPass?.detail).toBe(true);
@@ -1008,11 +1221,20 @@ fn parity_runtime_and_conformance() {
 
     // Workspace-unified batched replay
     const traces: Step[][] = [[{ state: initialOrderState() }]];
-    const batchOut = await replayRustBatch([
-      { root, ownerDir: root, owner, spec: orderSpec, model: models.get("order")!, traces, wireRoundtrip: true, memory: makeMemory(root) },
+    const replay = (frozen = false) => replayRustBatch([
+      { root, ownerDir: root, owner, spec: orderSpec, model: models.get("order")!, traces, frozen, wireRoundtrip: true, memory: makeMemory(root) },
     ]);
+    const batchOut = await replay();
     expect(batchOut).toHaveLength(1);
     expect(batchOut[0]?.ok, batchOut[0]?.detail).toBe(true);
+    expect((await replay())[0]?.summary).toContain("cached");
+    fs.appendFileSync(path.join(root, "Cargo.lock"), "\n");
+    const [changed] = await replay();
+    expect(changed.ok, changed.detail).toBe(true);
+    expect(changed.summary).not.toContain("cached");
+    fs.rmSync(path.join(root, "Cargo.lock"));
+    expect((await replay(true))[0]?.ok).toBe(false);
+    expect(fs.existsSync(path.join(root, "Cargo.lock"))).toBe(false);
   }, 150_000);
 });
 
@@ -1030,6 +1252,218 @@ function createMinimalWorkspace(prefix: string, pkgName: string, libRs: string):
 }
 
 describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", () => {
+  it("requires positive Rust execution evidence and invalidates it when the test profile changes", async () => {
+    const root = createMinimalWorkspace("vs-rust-count-", "execution", "pub fn plus(x: u8) -> u8 { x + 1 }\n");
+    const owner = makeRustOwnerConfig();
+    const run = () => rustTarget.runTests!({
+      root, ownerDir: root, dirPrefix: "", owner, specs: [], mode: "normal", fresh: false, memory: makeMemory(root),
+    });
+    expect(await run()).toMatchObject({ ok: false, cacheable: false, summary: expect.stringContaining("execution of project tests") });
+    const asset = path.join(root, "crates/app/answer.txt");
+    fs.writeFileSync(asset, "2");
+    fs.appendFileSync(path.join(root, "crates/app/src/lib.rs"), `#[test]
+fn increments() {
+    assert_eq!(plus(1).to_string(), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/answer.txt")));
+}
+`);
+    const real = await run();
+    expect(real?.ok, real?.detail).toBe(true);
+    expect(real?.extraFiles).toContain(asset);
+    expect(real?.summary).toContain("1 passed");
+    const cached = await run();
+    expect(cached?.summary).toContain("cached");
+    expect(cached?.extraFiles).toContain(asset);
+    const fingerprint = (stage: "types" | "tests") => rustTarget.inputFingerprint!(root, stage, "normal");
+    const tests = fingerprint("tests");
+    const types = fingerprint("types");
+    const original = process.env.NEXTEST_PROFILE;
+    try {
+      process.env.NEXTEST_PROFILE = "coverage";
+      expect(fingerprint("tests")).not.toBe(tests);
+      expect(fingerprint("types")).toBe(types);
+    } finally {
+      if (original === undefined) delete process.env.NEXTEST_PROFILE;
+      else process.env.NEXTEST_PROFILE = original;
+    }
+    fs.mkdirSync(path.join(root, ".config"));
+    fs.writeFileSync(path.join(root, ".config/nextest.toml"), '[profile.default]\ndefault-filter = "none()"\n');
+    expect(fingerprint("tests")).not.toBe(tests);
+    expect(fingerprint("types")).toBe(types);
+    if (findBinaryIn("cargo-nextest")) expect((await run())?.ok).toBe(false);
+  }, 90_000);
+
+  it("keeps version probes distinct across shared launchers and Cargo plugin updates", async () => {
+    const root = makeTempDir("vs-rust-probes-");
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
+    const launcher = path.join(bin, "launcher");
+    fs.writeFileSync(launcher, '#!/bin/sh\necho "${0##*/}"\n', { mode: 0o755 });
+    const rustc = path.join(bin, "rustc");
+    const rustfmt = path.join(bin, "rustfmt");
+    fs.symlinkSync(launcher, rustc);
+    fs.symlinkSync(launcher, rustfmt);
+    expect(await probeToolVersion(rustc, ["--version"], root)).toBe("rustc");
+    clearToolVersionCache();
+    expect(await probeToolVersion(rustfmt, ["--version"], root)).toBe("rustfmt");
+
+    const cargo = findBinaryIn("cargo")!;
+    const plugin = path.join(bin, "cargo-meter");
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = `${bin}${path.delimiter}${prevPath}`;
+      const probe = () => probeToolVersion(cargo, ["meter", "--version"], root);
+      fs.writeFileSync(plugin, "#!/bin/sh\necho meter-1\n", { mode: 0o755 });
+      const original = fs.statSync(plugin);
+      expect(await probe()).toBe("meter-1");
+      fs.writeFileSync(plugin, "#!/bin/sh\necho meter-2\n");
+      fs.utimesSync(plugin, original.atime, original.mtime);
+      expect(await probe()).toBe("meter-2");
+      clearToolVersionCache();
+      expect(await probe()).toBe("meter-2");
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  it("reruns Cargo when an inherited external dependency or an environment macro changes", async () => {
+    const root = createMinimalWorkspace("vs-rust-rules-", "policy_app", [
+      "#[test] fn policy_matches() {",
+      '    assert_eq!(rules::policy(), option_env!("VIBESTACK_TEST_POLICY"));',
+      "}",
+    ].join("\n"));
+    const app = path.join(root, "crates/app");
+    const rules = makeTempDir("vs-rust-policy-");
+    fs.mkdirSync(path.join(rules, "src"));
+    fs.writeFileSync(path.join(rules, "Cargo.toml"), '[package]\nname = "rules"\nversion = "0.1.0"\nedition = "2021"\n');
+    const policy = path.join(rules, "src/lib.rs");
+    const permit = `pub fn policy() -> Option<&'static str> { Some("allow") }\n`;
+    fs.writeFileSync(policy, permit);
+    fs.appendFileSync(path.join(root, "Cargo.toml"), `[workspace.dependencies]\nrules = { path = ${JSON.stringify(path.relative(root, rules))} }\n`);
+    fs.appendFileSync(path.join(app, "Cargo.toml"), "[dependencies]\nrules.workspace = true\n");
+    const run = () => rustTarget.runTests!({
+      root, ownerDir: root, dirPrefix: "", owner: makeRustOwnerConfig(), specs: [], mode: "normal", fresh: false, memory: makeMemory(root),
+    });
+    const key = "VIBESTACK_TEST_POLICY";
+    const old = process.env[key];
+    try {
+      process.env[key] = "allow";
+      const first = await run();
+      expect(first, first?.detail).toMatchObject({ ok: true, cacheable: false, summary: expect.stringContaining("environment input") });
+      process.env[key] = "deny";
+      expect((await run())?.ok).toBe(false);
+      fs.writeFileSync(path.join(app, "src/lib.rs"), '#[test] fn policy_matches() { assert_eq!(rules::policy(), Some("allow")); }\n');
+      const external = await run();
+      expect(external, external?.detail).toMatchObject({ ok: true, cacheable: false, summary: expect.stringContaining("external Cargo dependency") });
+      expect((await run())?.summary).not.toContain("(cached");
+      fs.writeFileSync(policy, permit.replace("allow", "deny"));
+      expect((await run())?.ok).toBe(false);
+    } finally {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+  }, 90_000);
+
+  it("keeps internal Cargo paths cacheable and detects transitive escapes, symlinks and build script environment reads", () => {
+    const root = createMinimalWorkspace("vs-rust-transitive-", "paths", [
+      'const VERSION: &str = env!("CARGO_PKG_VERSION");',
+      '// env!("IGNORED")',
+      'const MARKER: &str = r#"option_env!("IGNORED")"#;',
+    ].join("\n"));
+    const app = path.join(root, "crates/app");
+    const child = path.join(root, "rules");
+    const stage = (kind: "types" | "tests" | "driver" = "types") => rustTarget.inputFingerprint!(root, kind, "normal");
+    fs.mkdirSync(child);
+    const manifest = path.join(child, "Cargo.toml");
+    const pkg = '[package]\nname = "rules"\nversion = "0.1.0"\n';
+    fs.writeFileSync(manifest, pkg);
+    fs.appendFileSync(path.join(app, "Cargo.toml"), '[dependencies]\nrules = { path = "../../rules" }\n');
+    expect(stage()).toBeDefined();
+    fs.appendFileSync(manifest, '[target.\'cfg(unix)\'.build-dependencies]\nhelper = { path = "../../other" }\n');
+    for (const kind of ["types", "tests", "driver"] as const) expect(stage(kind)).toBeUndefined();
+    fs.writeFileSync(manifest, pkg);
+    const build = path.join(child, "build.rs");
+    for (const line of [
+      'std::env::var("POLICY");',
+      'println!("cargo:rerun-if-env-changed=POLICY");',
+      'println!("cargo::rerun-if-changed=policy.txt");',
+      'let _ = std::fs::read_to_string("policy.txt");',
+      'mod policy; policy::configure();',
+    ]) {
+      fs.writeFileSync(build, `fn main() { ${line} }`);
+      for (const kind of ["types", "tests", "driver"] as const) expect(stage(kind), line).toBeUndefined();
+    }
+    const policy = path.join(child, "policy.txt");
+    fs.writeFileSync(policy, "allow");
+    fs.writeFileSync(build, 'fn main() { println!("cargo:rustc-cfg={}", include_str!("policy.txt")); }');
+    const allowed = stage("tests");
+    expect(allowed).toBeDefined();
+    fs.writeFileSync(policy, "deny");
+    expect(stage("tests")).not.toBe(allowed);
+    fs.writeFileSync(path.join(child, "codegen.rs"), 'fn main() { let _ = std::env::var("POLICY"); }');
+    fs.writeFileSync(manifest, pkg + 'build = "codegen.rs"\n');
+    for (const kind of ["types", "tests", "driver"] as const) expect(stage(kind)).toBeUndefined();
+    for (const target of ["[lib]", "[[bin]]", "[[test]]"]) {
+      fs.writeFileSync(manifest, pkg + target + '\npath = "../../external.rs"\n');
+      expect(stage("tests")).toBeUndefined();
+    }
+    fs.writeFileSync(manifest, pkg);
+    fs.writeFileSync(build, "fn main() {}");
+    expect(stage()).toBeDefined();
+    const outside = path.join(makeTempDir("vs-rust-link-"), "rules");
+    fs.renameSync(child, outside);
+    fs.symlinkSync(outside, child);
+    expect(stage()).toBeUndefined();
+  });
+
+  it("tracks embedded Rust assets in fast stamps and stage fingerprints", () => {
+    const root = createMinimalWorkspace("vs-rust-assets-", "assets", [
+      'pub const PAGE: &str = include_str!("../page.html");',
+      'pub const DATA: &[u8] = include_bytes!(r#"../data.bin"#);',
+      'const LABEL: &str = r#"include_str!("../ignored.txt")"#;',
+      '/* include_str!("../ignored.txt") */',
+    ].join("\n"));
+    const app = path.join(root, "crates/app");
+    fs.writeFileSync(path.join(app, "page.html"), "First");
+    fs.writeFileSync(path.join(app, "data.bin"), Buffer.from([0, 255]));
+    fs.writeFileSync(path.join(app, "ignored.txt"), "Ignored");
+    const names = rustTarget.fastStamps!(root, root).map(([name]) => name);
+    expect(names).toContain("crates/app/page.html");
+    expect(names).toContain("crates/app/data.bin");
+    expect(names).not.toContain("crates/app/ignored.txt");
+    const stage = (kind: "driver" | "types" | "tests") => rustTarget.inputFingerprint!(root, kind, "normal");
+    const driver = stage("driver");
+    fs.writeFileSync(path.join(app, "page.html"), "Other");
+    expect(stage("driver")).not.toBe(driver);
+    const tests = stage("tests");
+    const types = stage("types");
+    fs.writeFileSync(path.join(app, "data.bin"), Buffer.from([0, 254]));
+    expect(stage("tests")).not.toBe(tests);
+    expect(stage("types")).not.toBe(types);
+    const source = path.join(app, "src/lib.rs");
+    const previous = fs.readFileSync(source, "utf8");
+    fs.appendFileSync(source, '\ninclude!("../fragment.in");');
+    expect(stage("types")).toBeUndefined();
+    fs.writeFileSync(path.join(app, "fragment.in"), 'const EMBED: &str = include_str!("metadata");');
+    expect(stage("tests")).toBeUndefined();
+    const metadata = path.join(app, "metadata");
+    fs.writeFileSync(metadata, "local");
+    const embedded = stage("types");
+    expect(embedded).toBeDefined();
+    fs.writeFileSync(metadata, "updated");
+    expect(stage("types")).not.toBe(embedded);
+    const external = path.join(makeTempDir("vs-rust-external-"), "policy");
+    fs.writeFileSync(external, "external");
+    fs.rmSync(metadata);
+    fs.symlinkSync(external, metadata);
+    expect(stage("types")).toBeUndefined();
+    expect(stage("tests")).toBeUndefined();
+    expect(stage("driver")).toBeUndefined();
+    fs.writeFileSync(source, `${previous}\nconst ASSET: &str = include_str!(${JSON.stringify(external)});`);
+    expect(stage("types")).toBeUndefined();
+    fs.writeFileSync(source, `${previous}\nconst ASSET: &str = include_str!(env!("APP_ASSET"));`);
+    expect(stage("tests")).toBeUndefined();
+  });
+
   it("emits standalone [workspace], enforces --frozen missing/drifted Cargo.lock, and verifies optional vs required cargo audit/deny", async () => {
     const root = createMinimalWorkspace(
       "vs-rust-ws-sec-",
@@ -1094,9 +1528,10 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
     });
     expect(testOk?.ok, testOk?.detail).toBe(true);
 
-    const withGenRoot = makeTempDir("vs-rust-ws-with-gen-");
+    const withGenRoot = createMinimalWorkspace("vs-rust-ws-with-gen-", "consumer", "pub fn answer() -> i32 { 42 }\n");
     fs.writeFileSync(path.join(withGenRoot, "Cargo.toml"), '[workspace]\nmembers = ["gen", "crates/app"]\n', "utf8");
-    const emittedMember = emitRustOwner({
+    fs.appendFileSync(path.join(withGenRoot, "crates", "app", "Cargo.toml"), '\n[dependencies.orders]\npackage = "stable-core"\npath = "../../gen"\n');
+    const emitMember = () => emitRustOwner({
       root: withGenRoot,
       ownerDir: withGenRoot,
       namespace: "ws-member",
@@ -1105,7 +1540,17 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       models,
       needed: ["num", "order"],
     });
+    const emittedMember = emitMember();
     expect(emittedMember.files.find((f) => f.path === "Cargo.toml")!.content).not.toContain("[workspace]");
+    expect(emittedMember.files.find((f) => f.path === "Cargo.toml")!.content).toContain('name = "stable-core"');
+    expect(emittedMember.files.find((f) => f.path === "tests/replay.rs")!.content).toContain("stable_core::order::initial()");
+    writeEmittedCrate(withGenRoot, emittedMember.files);
+    await runCargoCmd(["metadata", "--format-version", "1", "--no-deps"], withGenRoot);
+    const rootManifest = path.join(withGenRoot, "Cargo.toml");
+    fs.appendFileSync(rootManifest, '\n[package]\nname = "starter"\nversion = "1.0.0"\n');
+    expect(resolveUserCargoFmtArgs(withGenRoot, rootManifest)).toEqual(["fmt", "--check", "-p", "consumer", "-p", "starter"]);
+    fs.appendFileSync(path.join(withGenRoot, "Cargo.toml"), '\n[workspace.dependencies]\nwrong = { path = "gen" }\n');
+    expect(emitMember).toThrow("conflicting Cargo package names");
 
     const lockPath = path.join(root, "Cargo.lock");
     expect(fs.existsSync(lockPath)).toBe(true);
@@ -1181,6 +1626,7 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
         memory: makeMemory(root),
       });
       expect(tcAuditOffline?.ok, tcAuditOffline?.detail).toBe(true);
+      expect(tcAuditOffline?.cacheable).toBe(false);
 
       const requiredAuditOwner = makeRustOwnerConfig({
         faces: owner.faces,
@@ -1197,6 +1643,24 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       });
       expect(verifyAuditOffline?.ok).toBe(false);
       expect(verifyAuditOffline?.summary).toContain("cargo audit");
+
+      const advisory = path.join(mockBinDir, "advisory");
+      fs.writeFileSync(fakeAudit, `#!/bin/sh
+if [ "$2" = "--version" ]; then echo "cargo-audit 0.22.2-mock"; exit 0; fi
+if [ -f "${advisory}" ]; then echo "RUSTSEC-2026-1234"; exit 1; fi
+`);
+      const checkAudit = () => rustTarget.verify!({
+        root, ownerDir: root, dirPrefix: "", owner: requiredAuditOwner, specs, models, memory: makeMemory(root),
+      });
+      const checkTypes = () => rustTarget.typecheck({ root, ownerDir: root, dirPrefix: "", owner, memory: makeMemory(root) });
+      const clean = await checkAudit();
+      expect(clean?.ok, clean?.detail).toBe(true);
+      expect(clean?.cacheable).toBe(false);
+      expect((await checkTypes())?.ok).toBe(true);
+      fs.writeFileSync(advisory, "new");
+      expect((await checkAudit())?.detail).toContain("RUSTSEC-2026-1234");
+      expect((await checkTypes())?.detail).toContain("RUSTSEC-2026-1234");
+      fs.rmSync(advisory);
 
       fs.writeFileSync(path.join(root, "deny.toml"), "[advisories]\n", "utf8");
       fs.writeFileSync(
@@ -1237,18 +1701,22 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
     const origPath = process.env.PATH ?? "";
     const origHome = process.env.HOME;
     const origCargoHome = process.env.CARGO_HOME;
+    const caps = ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "RUST_TEST_THREADS"];
+    const originalCaps = caps.map((key) => [key, process.env[key]] as const);
     const origRustupHome = process.env.RUSTUP_HOME;
     const realHome = origHome || os.homedir();
     const realCargo = execFileSync("which", ["cargo"], { encoding: "utf8" }).trim();
     const realRustc = execFileSync("which", ["rustc"], { encoding: "utf8" }).trim();
+    const realClippy = spawnSync("which", ["cargo-clippy"], { encoding: "utf8" });
 
     try {
-      process.env.CARGO_HOME = origCargoHome || path.join(realHome, ".cargo");
+      process.env.CARGO_HOME = path.join(mockHome, ".cargo");
       process.env.RUSTUP_HOME = origRustupHome || path.join(realHome, ".rustup");
       process.env.HOME = mockHome;
 
       fs.symlinkSync(realCargo, path.join(mockBinDir, "cargo"));
       fs.symlinkSync(realRustc, path.join(mockBinDir, "rustc"));
+      if (realClippy.status === 0) fs.symlinkSync(realClippy.stdout.trim(), path.join(mockBinDir, "cargo-clippy"));
       process.env.PATH = `${mockBinDir}${path.delimiter}/usr/bin${path.delimiter}/bin`;
 
       const missingFmt = await rustTarget.typecheck({
@@ -1260,6 +1728,8 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       });
       expect(missingFmt?.ok).toBe(false);
       expect(missingFmt?.summary).toContain("rustfmt is not installed");
+      expect(missingFmt?.detail).toContain("rustup component add rustfmt");
+      expect(missingFmt?.detail).not.toContain("skip");
 
       fs.writeFileSync(path.join(root, "deny.toml"), "[advisories]\n", "utf8");
       const missingDeny = await rustTarget.typecheck({
@@ -1273,7 +1743,9 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
         memory: makeMemory(root),
       });
       expect(missingDeny?.ok).toBe(false);
-      expect(missingDeny?.summary).toContain("cargo-deny is required");
+      expect(missingDeny?.summary, missingDeny?.detail).toContain("cargo-deny is required");
+      expect(missingDeny?.detail).toContain("cargo install --locked cargo-deny");
+      expect(missingDeny?.detail).not.toContain("skip");
       fs.rmSync(path.join(root, "deny.toml"));
 
       const missingRequiredAudit = await rustTarget.verify!({
@@ -1291,31 +1763,60 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       expect(missingRequiredAudit?.ok).toBe(false);
       expect(missingRequiredAudit?.summary).toContain("cargo-audit or cargo-deny is required");
 
-      const fakeVerus = path.join(mockBinDir, "verus");
-      fs.writeFileSync(
-        fakeVerus,
-        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "verus 0.1.0-mock"; exit 0; fi\necho "verus:$*" >> "${logFile}"\nexit 0\n`,
-        { mode: 0o755 },
-      );
-      const verusRes = await rustTarget.verify!({
+      const verify = (mode: "kani" | "verus") => rustTarget.verify!({
         root,
         ownerDir: root,
         dirPrefix: "",
         owner: makeRustOwnerConfig({
           faces: owner.faces,
-          stages: { ...owner.stages, verify: "verus" },
+          stages: { ...owner.stages, verify: mode },
         }),
         specs: [],
         models: new Map(),
         memory: makeMemory(root),
       });
+      const missingKani = await verify("kani");
+      expect(missingKani?.ok).toBe(false);
+      expect(missingKani?.detail).toContain("cargo kani setup");
+      expect(missingKani?.detail).not.toContain("none");
+      const missingVerus = await verify("verus");
+      expect(missingVerus?.ok).toBe(false);
+      expect(missingVerus?.detail).toContain("verus --version");
+      expect(missingVerus?.detail).not.toContain("none");
+      const fakeVerus = path.join(mockBinDir, "verus");
+      fs.writeFileSync(
+        fakeVerus,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "verus 0.1.0-mock"; exit 0; fi\necho "verus:$*" >> "${logFile}"\necho 'verification results:: 0 verified, 0 errors'\n`,
+        { mode: 0o755 },
+      );
+      const vacuous = await verify("verus");
+      expect(vacuous?.ok).toBe(false);
+      expect(vacuous?.cacheable).toBe(false);
+      expect(vacuous?.summary).toContain("did not confirm any verified functions");
+      expect(vacuous?.detail).toContain("verus! block");
+      fs.writeFileSync(fakeVerus, fs.readFileSync(fakeVerus, "utf8").replace("0 verified", "2 verified"));
+      const verusRes = await verify("verus");
       expect(verusRes?.ok, verusRes?.detail).toBe(true);
+      expect(verusRes?.summary).toContain("Verus verified 2 functions");
+      expect(fs.readFileSync(logFile, "utf8")).toContain("--crate-type=lib");
       expect(fs.readFileSync(logFile, "utf8")).toContain(path.join("crates", "app", "src", "lib.rs"));
+      const versioned = fs.readFileSync(fakeVerus, "utf8");
+      fs.writeFileSync(fakeVerus, versioned.replace("exit 0", "exit 1"));
+      const unknownVersion = await verify("verus");
+      expect(unknownVersion).toMatchObject({ ok: true, cacheable: false });
+      expect(unknownVersion?.summary).toContain("tool version unavailable");
+      fs.writeFileSync(fakeVerus, versioned.replace("2 verified", "0 verified").replace("exit 0", "exit 1"));
+      expect((await verify("verus"))?.ok).toBe(false);
+      fs.writeFileSync(fakeVerus, versioned);
+      fs.appendFileSync(path.join(root, "crates/app/src/lib.rs"), '\nconst ASSET: &str = include_str!(env!("APP_ASSET"));');
+      const unresolved = await verify("verus");
+      expect(unresolved).toMatchObject({ ok: true, cacheable: false });
+      expect(unresolved?.summary).toContain("include in crates/app/src/lib.rs");
 
       fs.rmSync(path.join(mockBinDir, "cargo"));
       fs.writeFileSync(
         path.join(mockBinDir, "cargo"),
-        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "cargo 1.88.0-mock"; exit 0; fi\nif [ "$1" = "nextest" ] && [ "$2" = "--version" ]; then echo "cargo-nextest 0.9.0-mock"; exit 0; fi\necho "cargo:$*|PROPTEST_CASES=$PROPTEST_CASES|VIBESTACK_NIGHTLY=$VIBESTACK_NIGHTLY" >> "${logFile}"\nexit 0\n`,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "cargo 1.88.0-mock"; exit 0; fi\nif [ "$1" = "nextest" ] && [ "$2" = "--version" ]; then echo "cargo-nextest 0.9.0-mock"; exit 0; fi\necho "cargo:$*|PROPTEST_CASES=$PROPTEST_CASES|VIBESTACK_NIGHTLY=$VIBESTACK_NIGHTLY" >> "${logFile}"\nif [ "$1" = "nextest" ]; then echo "Summary [ 0.013s] 1 test run: 1 passed, 0 skipped"; else echo "test result: ok. 1 passed; 0 failed;"; fi\n`,
         { mode: 0o755 },
       );
       fs.writeFileSync(
@@ -1323,7 +1824,8 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
         "#!/bin/sh\necho 'cargo-nextest 0.9.0-mock'\n",
         { mode: 0o755 },
       );
-      const nextestRes = await rustTarget.runTests!({
+      for (const key of caps) delete process.env[key];
+      const runTests = (maxWorkers: number) => rustTarget.runTests!({
         root,
         ownerDir: root,
         dirPrefix: "",
@@ -1331,15 +1833,34 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
         specs: [],
         mode: "nightly",
         fresh: true,
-        maxWorkers: 2,
+        maxWorkers,
         memory: makeMemory(root),
       });
+      const nextestRes = await runTests(2);
       expect(nextestRes?.ok, nextestRes?.detail).toBe(true);
       expect(nextestRes?.summary).toContain("nextest + doctests");
+      expect(nextestRes?.summary).toContain("2 passed");
       const logged = fs.readFileSync(logFile, "utf8");
       expect(logged).toContain("cargo:nextest run --no-tests=warn --workspace --build-jobs 2 --test-threads 2|PROPTEST_CASES=512|VIBESTACK_NIGHTLY=1");
       expect(logged).toContain("cargo:test --workspace --doc -j 2 -- --test-threads=2|PROPTEST_CASES=512|VIBESTACK_NIGHTLY=1");
+      process.env.CARGO_BUILD_JOBS = "2";
+      process.env.NEXTEST_TEST_THREADS = "1";
+      process.env.RUST_TEST_THREADS = "9";
+      const capped = await runTests(4);
+      expect(capped?.ok, capped?.detail).toBe(true);
+      const cappedLog = fs.readFileSync(logFile, "utf8").slice(logged.length);
+      expect(cappedLog).toContain("cargo:nextest run --no-tests=warn --workspace --build-jobs 2 --test-threads 1|");
+      expect(cappedLog).toContain("cargo:test --workspace --doc -j 2 -- --test-threads=4|");
+      process.env.CARGO_BUILD_JOBS = String(-os.availableParallelism());
+      process.env.RUST_TEST_THREADS = "1";
+      const relative = await runTests(4);
+      expect(relative?.ok, relative?.detail).toBe(true);
+      expect(fs.readFileSync(logFile, "utf8")).toContain("cargo:test --workspace --doc -j 1 -- --test-threads=1|");
     } finally {
+      for (const [key, value] of originalCaps) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       process.env.PATH = origPath;
       if (origHome === undefined) delete process.env.HOME;
       else process.env.HOME = origHome;
@@ -1520,11 +2041,13 @@ fn emulate_client_roundtrips_control_endpoints() -> Result<(), String> {
 
     const replayTraces: Step[][] = [[
       { state: { balance: 0 } },
+      { evaluated: { name: "canDeposit", picks: { amount: -1 }, result: false } },
       {
         event: { type: "deposit", amount: 25 } as unknown as Step["event"],
         state: { balance: 25 },
         out: [{ tag: "CreditLog", delta: 25 }],
       },
+      { evaluated: { name: "stepAudit", picks: { via: "deposit" }, result: true } },
     ]];
     const ledgerSpec = specs.find((s) => s.name === "ledger")!;
     const replayOk = await rustTarget.replay!({
@@ -1538,6 +2061,26 @@ fn emulate_client_roundtrips_control_endpoints() -> Result<(), String> {
       memory: makeMemory(root),
     });
     expect(replayOk.ok, replayOk.detail).toBe(true);
+
+    const replayMath = (step: Step) => rustTarget.replay!({
+      root, ownerDir: root, owner, spec: specs.find((s) => s.name === "mathlib")!, model: models.get("mathlib")!,
+      traces: [[{}, step]], memory: makeMemory(root),
+    });
+    const helper = { name: "addOne", picks: { x: 8 }, result: 9 };
+    const law = { name: "lawZeroIdentity", args: { a: 4 } };
+    expect((await replayMath({})).ok).toBe(false);
+    expect((await replayMath({ law })).ok).toBe(false);
+    expect((await replayMath({ evaluated: helper })).ok).toBe(true);
+    expect((await replayMath({ law, lawsHold: true })).ok).toBe(true);
+    const wrongResult = await replayMath({ evaluated: { ...helper, result: 8 } });
+    expect(wrongResult.ok).toBe(false);
+    expect(wrongResult.detail).toContain("evaluated addOne disagrees with Quint");
+    const wrongLaw = await replayMath({ law, lawsHold: false });
+    expect(wrongLaw.ok).toBe(false);
+    expect(wrongLaw.detail).toContain("law lawZeroIdentity disagrees with Quint");
+    const unknown = await replayMath({ evaluated: { ...helper, name: "absent" } });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.detail).toContain("unknown evaluated definition");
 
     await runCargoCmd(["test", "--manifest-path", manifest, "--test", "properties", "--test", "emulate_client"], root);
     await runCargoCmd(["check", "--manifest-path", manifest, "--no-default-features"], root);

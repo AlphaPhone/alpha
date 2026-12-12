@@ -108,6 +108,7 @@ const buildPageTask = async () => {
 const buildServerTask = async () => {
   await esbuild({
     entryPoints: [mainEntry],
+    nodePaths: [path.join(packagesDir, "..", "node_modules")],
     bundle: true,
     minify: true,
     keepNames: true,
@@ -121,6 +122,7 @@ const buildServerTask = async () => {
         "#!/usr/bin/env node",
         'import { createRequire as __studioCreateRequire } from "node:module";',
         "const require = __studioCreateRequire(import.meta.url);",
+        "const __filename = import.meta.filename, __dirname = import.meta.dirname;",
       ].join("\n"),
     },
     logLevel: "warning",

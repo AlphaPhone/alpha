@@ -62,7 +62,7 @@ const COMMANDS = [
   ["stories", "gen [--watch] [--check]", "generate component stories"],
   ["tokens", "build|check|apply", "build, check or change design tokens"],
   ["emulate", "audit|status|capture|verify [options]", "audit external services, inspect emulator verification status, capture real API shapes, or verify emulator parity"],
-  ["qa", "plan|run|record|status|clean [options]", "plan and run cached, change-scoped story-driven QA over spec/**/*.md stories"],
+  ["qa", "trace|plan|run|record|status|clean [options]", "plan and run cached, change-scoped story-driven QA over spec/**/*.md stories"],
   ["tasks", "[<task>…]", "run the workspace's tasks through Turborepo and its cache"],
   ["worktrees", "[--json] | add <name> --purpose <text> [--base <ref>] | note <path> <purpose> | hook uninstall", "list this repository's worktrees with their class, size and purpose, add one, record why it exists, or remove the hooks that register them and guard agents' tool calls"],
   ["clean", "[--json] [--apply] [--idle] [--orphans] [--machine] [--days <n>]", "show what stale worktrees and agent leftovers take; --apply removes them"],

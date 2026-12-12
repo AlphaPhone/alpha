@@ -195,7 +195,7 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "",
   "",
   "def _parse_decimal_int(v: object, lo: int | None = None, hi: int | None = None) -> int:",
-  "    if type(v) is not str or not _DECIMAL_RE.match(v):",
+  "    if type(v) is not str or not _DECIMAL_RE.fullmatch(v):",
   '        raise ValueError(f"expected canonical base-10 decimal string, got {v!r}")',
   "    n = int(v)",
   "    if lo is not None and n < lo:",
@@ -1272,7 +1272,10 @@ function emitTypedefCodecs(ctx: PyModuleContext, d: Json): string[] {
     return [
       ...innerCodecs,
       `def _decode_${name}(raw: object, *, exact: bool = True) -> ${name}:`,
-      `    return ${name}(_conceal_secret(${decodeCall}, ${pyStr(d.name)}))`,
+      "    try:",
+      `        return ${name}(_conceal_secret(${decodeCall}, ${pyStr(d.name)}))`,
+      "    except (KeyError, TypeError, ValueError):",
+      `        raise ValueError(${pyStr(`invalid Secret ${d.name}`)}) from None`,
       "",
       `def _encode_${name}(_val: ${name}) -> Any:`,
       `    raise TypeError(${pyStr(`Secret ${d.name} cannot be serialized to wire JSON`)})`,
@@ -1765,8 +1768,12 @@ export function pythonModule(ir: ModuleIR): string {
   const codecsRegistryLines: string[] = [];
   if (codecFnNames.length) {
     ctx.usedFinal.value = true;
+    const codecs = [
+      ...codecFnNames.map((n) => `${pyStr(n)}: ${n}`),
+      ...[...ctx.anonRecs].map(([shape, { name }]) => `${pyStr(shape)}: _decode_${name}`),
+    ];
     codecsRegistryLines.push(
-      `_CODECS: Final[dict[str, object]] = {${codecFnNames.map((n) => `${pyStr(n)}: ${n}`).join(", ")}}`,
+      `_CODECS: Final[dict[str, object]] = {${codecs.join(", ")}}`,
       "",
     );
   }
@@ -1818,6 +1825,12 @@ export function pythonModule(ir: ModuleIR): string {
     ...decoderLines,
     ...emittedBody,
   ].join("\n");
+}
+
+function libraryLaws(ir: ModuleIR) {
+  if (ir.roles.stateType) return [];
+  const callsOpaque = computeOpaqueCallers(ir);
+  return ir.roles.laws.filter((law) => !callsOpaque.has(law.name));
 }
 
 function strategyExpr(ir: ModuleIR, types: Types, t0: Json, modAlias: string): string {
@@ -1915,6 +1928,15 @@ export function pythonStrategies(ir: ModuleIR): string {
       body.push(`    return ${strategyExpr(ir, sealedTypes, ir.roles.sender, modAlias)}`);
       body.push("");
     }
+  }
+
+  for (const law of libraryLaws(ir)) {
+    const args = law.params.map((p) => strategyExpr(ir, sealedTypes, p.type, modAlias));
+    body.push(
+      `def st_args_${pyIdent(law.name)}() -> st.SearchStrategy[Any]:`,
+      `    return st.tuples(${args.join(", ")})`,
+      "",
+    );
   }
 
   const bodyText = body.join("\n");
@@ -2067,7 +2089,8 @@ function replayTypeSchema(types: Types, modName: string, t0: Json): Record<strin
   if (d) {
     return { k: "named", mod: pyIdent(d.module), fn: `_decode_${pyIdent(d.module === modName ? d.name : (d.base ?? d.name))}` };
   }
-  return { k: "raw" };
+  if (t.kind === "rec") return { k: "named", mod: pyIdent(modName), fn: types.shape(t) };
+  return fail(`cannot replay Python type ${t.kind}`);
 }
 
 function modelReplayMetadata(models: readonly Model[]): string {
@@ -2077,31 +2100,41 @@ function modelReplayMetadata(models: readonly Model[]): string {
     const hasSecretInEvents = m.transitions.some((t) =>
       t.params.some((p) => p.name !== SENDER && containsSecretType(sealedTypes, p.type)),
     );
-    const evalMeta = m.evals.map((ev) => ({
-      name: ev.name,
+    const opaqueCallers = computeOpaqueCallers(m.ir);
+    const evalMeta = Object.fromEntries(m.evals.map((ev) => [ev.name, {
       pyName: pyIdent(ev.name),
+      opaque: opaqueCallers.has(ev.name),
+      result: replayTypeSchema(sealedTypes, m.ir.name, ev.result),
       params: ev.params.map((p) => ({
         name: p.name,
         from: p.from,
         ...(p.from === "pick" ? { schema: replayTypeSchema(sealedTypes, m.ir.name, p.type) } : {}),
       })),
-    }));
-    const lawMeta = m.laws.map((l) => ({
-      name: l.name,
+    }]));
+    const lawMeta = Object.fromEntries(m.laws.map((l) => [l.name, {
       pyName: pyIdent(l.name),
+      opaque: opaqueCallers.has(l.name),
       params: l.params.map((p) => ({
         name: p.name,
         schema: replayTypeSchema(sealedTypes, m.ir.name, p.type),
       })),
-    }));
+    }]));
     return [m.name, {
       pyModule: pyIdent(m.name),
       hasState: Boolean(m.stateType),
       hasSender: Boolean(m.sender),
       hasOutput: Boolean(m.output),
+      ...(m.output ? { output: replayTypeSchema(sealedTypes, m.ir.name, m.output.out) } : {}),
       hasOpaques: m.opaques.length > 0,
+      opaques: m.opaques.map((o) => ({
+        name: o.name,
+        pyName: pyIdent(o.name),
+        params: o.params.map((p) => replayTypeSchema(sealedTypes, m.ir.name, p.type)),
+        result: replayTypeSchema(sealedTypes, m.ir.name, o.result),
+      })),
       hasSecretInState,
       hasSecretInEvents,
+      hasSecretInOutput: Boolean(m.output && containsSecretType(sealedTypes, m.output.out)),
       evals: evalMeta,
       laws: lawMeta,
     }] as const;
@@ -2134,11 +2167,12 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "from __future__ import annotations",
     "",
     "import importlib",
-    "import inspect",
     "import json",
     "import os",
+    "from collections.abc import Iterable",
+    "from functools import cache",
     "from pathlib import Path",
-    "from typing import Any, cast",
+    "from typing import Any",
     "",
     "from ._machine import (",
     "    MAX_SAFE_INT,",
@@ -2148,18 +2182,19 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "    _as_list,",
     "    _check_safe_int,",
     "    _parse_decimal_int,",
-    "    to_wire,",
     ")",
     "",
     `_MODELS: dict[str, Any] = json.loads(${pyStr(metaJson)})`,
     "",
     "",
+    "@cache",
     "def _load_mod(spec_name: str) -> Any:",
     "    meta = _MODELS[spec_name]",
     '    pkg = __package__ or "gen"',
     '    return importlib.import_module(f"{pkg}.{meta[\'pyModule\']}")',
     "",
     "",
+    "@cache",
     "def _load_py_mod(py_mod: str) -> Any:",
     '    pkg = __package__ or "gen"',
     '    return importlib.import_module(f"{pkg}.{py_mod}")',
@@ -2184,8 +2219,6 @@ export function pythonReplayTest(models: readonly Model[]): string {
     '        hi_raw = schema.get("hi")',
     "        lo = int(lo_raw) if lo_raw is not None else None",
     "        hi = int(hi_raw) if hi_raw is not None else None",
-    "        if type(raw) is int:",
-    "            raw = str(raw)",
     "        return _parse_decimal_int(raw, lo, hi)",
     '    if kind == "lit":',
     '        allowed: list[str] = list(schema.get("vals", []))',
@@ -2197,62 +2230,53 @@ export function pythonReplayTest(models: readonly Model[]): string {
     '        return tuple(_decode_wire_arg(elem_schema, x) for x in _as_list(raw, "list"))',
     '    if kind == "set":',
     '        elem_schema = schema["elem"]',
-    '        return frozenset(_decode_wire_arg(elem_schema, x) for x in _as_list(raw, "set"))',
+    '        elements = _as_list(raw, "set")',
+    "        result = frozenset(_decode_wire_arg(elem_schema, x) for x in elements)",
+    "        if len(result) != len(elements):",
+    '            raise ValueError("duplicate replay set element")',
+    "        return result",
     '    if kind == "map":',
     '        key_schema: dict[str, Any] = schema["key"]',
     '        val_schema: dict[str, Any] = schema["val"]',
     '        return FrozenMap([(_decode_wire_arg(key_schema, k), _decode_wire_arg(val_schema, v)) for k, v in _as_dict(raw, "map").items()])',
     '    if kind == "named":',
     '        target_mod = _load_py_mod(str(schema["mod"]))',
-    '        decoder: Any = getattr(target_mod, str(schema["fn"]))',
+    "        decoder: Any = target_mod._CODECS[schema[\"fn\"]]",
     "        return decoder(raw, exact=True)",
-    "    return raw",
-    "",
-    "",
-    "def _canonical(val: object) -> Any:",
-    "    if isinstance(val, dict):",
-    '        d = cast("dict[object, object]", val)',
-    "        return {str(k): _canonical(v) for k, v in sorted(d.items(), key=lambda kv: str(kv[0]))}",
-    "    if isinstance(val, list):",
-    '        return [_canonical(x) for x in cast("list[object]", val)]',
-    "    return val",
+    "    raise ValueError(f\"unknown replay schema {kind!r}\")",
     "",
     "",
     "class _TraceOpaque:",
-    "    def __init__(self, tables: dict[str, Any]) -> None:",
-    "        self._tables = tables",
+    "    def __init__(self, specs: list[dict[str, Any]], tables: dict[str, Any]) -> None:",
+    "        self._tables: dict[str, tuple[dict[tuple[Any, ...], Any], Any]] = {}",
+    "        for spec in specs:",
+    "            table = tables[spec[\"name\"]]",
+    "            rows = {",
+    "                tuple(_decode_wire_arg(p, x) for p, x in zip(spec[\"params\"], keys, strict=True)): _decode_wire_arg(spec[\"result\"], value)",
+    "                for keys, value in table[\"rows\"]",
+    "            }",
+    "            if len(rows) != len(table[\"rows\"]):",
+    "                raise ValueError(f\"duplicate argument in opaque table {spec['name']}\")",
+    "            self._tables[spec[\"pyName\"]] = (rows, _decode_wire_arg(spec[\"result\"], table[\"otherwise\"]))",
     "",
     "    def __getattr__(self, name: str) -> Any:",
-    "        if name not in self._tables:",
-    '            raise AttributeError(f"no trace table for opaque {name}")',
-    "        table = self._tables[name]",
-    "        rows = table.get(\"rows\", [])",
-    "        otherwise = table.get(\"otherwise\")",
-    "",
-    "        def _call(*args: Any) -> Any:",
-    "            wire_args = [to_wire(a) for a in args]",
-    "            for k, v in rows:",
-    "                if k == wire_args:",
-    "                    return v",
-    "            return otherwise",
-    "",
-    "        return _call",
-    "",
-    "",
-    "def _takes_opaque(fn: Any) -> bool:",
-    '    return "opaque" in inspect.signature(fn).parameters',
+    "        rows, otherwise = self._tables[name]",
+    "        def lookup(*args: Any) -> Any:",
+    "            return rows.get(args, otherwise)",
+    "        return lookup",
     "",
     "",
     "def _replay_trace(spec_name: str, trace: list[dict[str, Any]], roundtrip: bool) -> None:",
     "    meta = _MODELS[spec_name]",
     "    mod = _load_mod(spec_name)",
-    "    tables = trace[0].get(\"tables\") if trace else None",
-    "    opaque = _TraceOpaque(tables) if tables else None",
+    "    if not __debug__:",
+    "        raise RuntimeError(\"Python replay requires enabled assertions\")",
+    "    if not trace:",
+    "        raise ValueError(f\"{spec_name}: empty trace\")",
+    "    opaque = _TraceOpaque(meta[\"opaques\"], trace[0][\"tables\"]) if meta[\"hasOpaques\"] else None",
     "    s = mod.initial if meta[\"hasState\"] else None",
     "    before = s",
     "    emitted: tuple[Any, ...] = ()",
-    "    evals_by_name = {e[\"name\"]: e for e in meta[\"evals\"]}",
-    "    laws_by_name = {lw[\"name\"]: lw for lw in meta[\"laws\"]}",
     "",
     "    if meta[\"hasState\"]:",
     "        inv_ok = mod.inv(s, opaque) if meta[\"hasOpaques\"] else mod.inv(s)",
@@ -2264,23 +2288,23 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "            carried = dict(event_raw)",
     "            by_raw = carried.pop(\"by\", None) if meta[\"hasSender\"] else None",
     "            ev = mod.parse_event(carried)",
-    '            assert ev is not None, f"{spec_name} step {step_idx}: parse_event rejected {carried!r}"',
+    '            assert ev is not None, f"{spec_name} step {step_idx}: parse_event rejected"',
     "            by_val = mod.parse_sender(by_raw) if meta[\"hasSender\"] else None",
     "            if meta[\"hasSender\"]:",
-    '                assert by_val is not None, f"{spec_name} step {step_idx}: parse_sender rejected {by_raw!r}"',
+    '                assert by_val is not None, f"{spec_name} step {step_idx}: parse_sender rejected"',
     "            call_args: list[Any] = [s, ev]",
     "            if meta[\"hasSender\"]:",
     "                call_args.append(by_val)",
     "            if meta[\"hasOpaques\"]:",
     "                call_args.append(opaque)",
-    '            assert mod.enabled(*call_args), f"{spec_name} step {step_idx}: enabled was False for {event_raw!r}"',
+    '            assert mod.enabled(*call_args), f"{spec_name} step {step_idx}: enabled was False"',
     "            nxt = mod.step(*call_args)",
     "            if meta[\"hasOutput\"]:",
     "                before, s, emitted = s, nxt.state, nxt.out",
-    "                expected_out = step.get(\"out\")",
-    "                if expected_out is not None:",
-    "                    got_out = mod.encode_out(emitted)",
-    '                    assert _canonical(got_out) == _canonical(expected_out), f"{spec_name} step {step_idx}: output mismatch {got_out!r} != {expected_out!r}"',
+    "                expected_out = _decode_wire_arg(meta[\"output\"], step[\"out\"])",
+    "                assert emitted == expected_out, f\"{spec_name} step {step_idx}: output mismatch\"",
+    "                if roundtrip and not meta[\"hasSecretInOutput\"]:",
+    "                    assert _decode_wire_arg(meta[\"output\"], mod.encode_out(emitted)) == emitted, f\"{spec_name} step {step_idx}: output wire roundtrip mismatch\"",
     "            else:",
     "                before, s, emitted = s, nxt, ()",
     "            inv_ok = mod.inv(s, opaque) if meta[\"hasOpaques\"] else mod.inv(s)",
@@ -2301,46 +2325,38 @@ export function pythonReplayTest(models: readonly Model[]): string {
     '                    assert rt_s == s, f"{spec_name} step {step_idx}: state wire roundtrip mismatch"',
     "        elif step.get(\"evaluated\") is not None:",
     "            ev_info = step[\"evaluated\"]",
-    "            em = evals_by_name.get(ev_info[\"name\"])",
-    "            if em is not None:",
-    "                fn = getattr(mod, em[\"pyName\"])",
-    "                picks = ev_info.get(\"picks\", {})",
-    "                fn_args: list[Any] = []",
-    "                for p in em[\"params\"]:",
-    "                    if p[\"from\"] == \"state\":",
-    "                        fn_args.append(s)",
-    "                    elif p[\"from\"] == \"prev\":",
-    "                        fn_args.append(before)",
-    "                    elif p[\"from\"] == \"emitted\":",
-    "                        fn_args.append(emitted)",
-    "                    else:",
-    "                        raw_pick = picks[p[\"name\"]]",
-    "                        pick_schema = p.get(\"schema\")",
-    '                        fn_args.append(_decode_wire_arg(cast("dict[str, Any]", pick_schema), raw_pick) if isinstance(pick_schema, dict) else raw_pick)',
-    "                if _takes_opaque(fn):",
-    "                    fn_args.append(opaque)",
-    "                got = fn(*fn_args)",
-    "                if not meta[\"hasSecretInState\"]:",
-    "                    assert _canonical(to_wire(got)) == _canonical(ev_info[\"result\"])",
+    "            em = meta[\"evals\"][ev_info[\"name\"]]",
+    "            fn = getattr(mod, em[\"pyName\"])",
+    "            picks = ev_info[\"picks\"]",
+    "            fn_args: list[Any] = []",
+    "            for p in em[\"params\"]:",
+    "                if p[\"from\"] == \"state\":",
+    "                    fn_args.append(s)",
+    "                elif p[\"from\"] == \"prev\":",
+    "                    fn_args.append(before)",
+    "                elif p[\"from\"] == \"emitted\":",
+    "                    fn_args.append(emitted)",
+    "                else:",
+    "                    fn_args.append(_decode_wire_arg(p[\"schema\"], picks[p[\"name\"]]))",
+    "            if em[\"opaque\"]:",
+    "                fn_args.append(opaque)",
+    "            got = fn(*fn_args)",
+    "            expected = _decode_wire_arg(em[\"result\"], ev_info[\"result\"])",
+    "            assert type(got) is type(expected) and got == expected, f\"{spec_name} step {step_idx}: {em['pyName']} result mismatch\"",
     "        elif step.get(\"law\") is not None:",
     "            law_info = step[\"law\"]",
-    "            lm = laws_by_name.get(law_info[\"name\"])",
-    "            if lm is not None:",
-    "                fn = getattr(mod, lm[\"pyName\"])",
-    "                law_args: list[Any] = []",
-    "                for lp in lm[\"params\"]:",
-    "                    raw_arg = law_info[\"args\"][lp[\"name\"]]",
-    "                    lp_schema = lp.get(\"schema\")",
-    '                    law_args.append(_decode_wire_arg(cast("dict[str, Any]", lp_schema), raw_arg) if isinstance(lp_schema, dict) else raw_arg)',
-    "                if _takes_opaque(fn):",
-    "                    law_args.append(opaque)",
-    "                assert fn(*law_args) == step.get(\"lawsHold\")",
+    "            lm = meta[\"laws\"][law_info[\"name\"]]",
+    "            fn = getattr(mod, lm[\"pyName\"])",
+    "            law_args = [_decode_wire_arg(p[\"schema\"], law_info[\"args\"][p[\"name\"]]) for p in lm[\"params\"]]",
+    "            if lm[\"opaque\"]:",
+    "                law_args.append(opaque)",
+    "            assert fn(*law_args) is step[\"lawsHold\"], f\"{spec_name} step {step_idx}: {lm['pyName']} result mismatch\"",
     "",
     "        expected_state_raw = step.get(\"state\")",
-    "        if meta[\"hasState\"] and expected_state_raw is not None:",
+    "        if meta[\"hasState\"] and (expected_state_raw is not None or event_raw is not None or step_idx == 0):",
     "            expected_state = mod.parse_state(expected_state_raw, opaque) if meta[\"hasOpaques\"] else mod.parse_state(expected_state_raw)",
-    '            assert expected_state is not None, f"{spec_name} step {step_idx}: parse_state failed on Quint state {expected_state_raw!r}"',
-    '            assert s == expected_state, f"{spec_name} step {step_idx}: state mismatch {s!r} != {expected_state!r}"',
+    '            assert expected_state is not None, f"{spec_name} step {step_idx}: parse_state failed"',
+    '            assert s == expected_state, f"{spec_name} step {step_idx}: state mismatch"',
     "",
     "",
     "def test_initial_invariants() -> None:",
@@ -2350,22 +2366,25 @@ export function pythonReplayTest(models: readonly Model[]): string {
     '            assert mod.inv(mod.initial), f"{spec_name}: initial breaks inv"',
     "",
     "",
-    "def test_replay_traces() -> None:",
-    '    trace_path = os.environ.get("VIBESTACK_REPLAY_TRACES")',
-    "    if not trace_path:",
-    "        return",
-    '    roundtrip = os.environ.get("VIBESTACK_WIRE_ROUNDTRIP") == "1"',
-    "    lines = Path(trace_path).read_text(encoding=\"utf-8\").splitlines()",
+    "def replay_traces(lines: Iterable[str], roundtrip: bool) -> int:",
+    "    seen = 0",
     "    for line in lines:",
     "        if not line.strip():",
     "            continue",
     "        record = json.loads(line)",
-    '        spec_name = record["spec"]',
-    '        if "trace" in record:',
-    '            _replay_trace(spec_name, record["trace"], roundtrip)',
-    '        elif "traces" in record:',
-    '            for trace in record["traces"]:',
-    "                _replay_trace(spec_name, trace, roundtrip)",
+    "        for trace in [record[\"trace\"]] if \"trace\" in record else record[\"traces\"]:",
+    "            _replay_trace(record[\"spec\"], trace, roundtrip)",
+    "            seen += 1",
+    "    if not seen:",
+    "        raise ValueError(\"no Python replay traces\")",
+    "    return seen",
+    "",
+    "",
+    "def test_replay_traces() -> None:",
+    "    trace_path = os.environ.get(\"VIBESTACK_REPLAY_TRACES\")",
+    "    if trace_path:",
+    "        with Path(trace_path).open(encoding=\"utf-8\") as traces_file:",
+    "            replay_traces(traces_file, os.environ.get(\"VIBESTACK_WIRE_ROUNDTRIP\") == \"1\")",
     "",
     "",
     'if __name__ == "__main__":',
@@ -3283,7 +3302,7 @@ function pythonEmulateModule(entries: readonly PyEmulateEntry[]): string {
 }
 
 function pythonPropertiesTest(models: readonly Model[]): string {
-  const stateful = models.filter((m) => m.name !== "num" && m.stateType !== undefined && m.opaques.length === 0);
+  const stateful = models.filter((m) => m.name !== "num" && m.stateType !== undefined);
   const secrets: { mod: string; name: string }[] = [];
   for (const m of models) {
     if (m.name === "num") continue;
@@ -3296,6 +3315,37 @@ function pythonPropertiesTest(models: readonly Model[]): string {
   }
 
   const bodyLines: string[] = [];
+  const settings = "@settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])";
+
+  for (const m of models) {
+    if (m.stateType !== undefined) continue;
+    const modIdent = pyIdent(m.name);
+    const laws = libraryLaws(m.ir);
+    bodyLines.push("", `_mod_${modIdent} = _load_mod(${pyStr(modIdent)})`);
+    if (laws.length) {
+      bodyLines.push(`_strat_${modIdent} = _load_mod(${pyStr(`${modIdent}_strategies`)})`);
+      for (const law of laws) {
+        const name = pyIdent(law.name);
+        bodyLines.push(
+          "",
+          settings,
+          `@given(_strat_${modIdent}.st_args_${name}())`,
+          `def test_${modIdent}_${name}(args: tuple[Any, ...]) -> None:`,
+          `    assert _mod_${modIdent}.${name}(*args) is True`,
+          "",
+        );
+      }
+    } else {
+      const functions = m.ir.funs.map((fn) => pyIdent(fn.name));
+      bodyLines.push(
+        "",
+        `def test_${modIdent}_exports() -> None:`,
+        `    assert _mod_${modIdent}.__name__.endswith(${pyStr(`.${modIdent}`)})`,
+        ...functions.map((name) => `    assert callable(_mod_${modIdent}.${name})`),
+        "",
+      );
+    }
+  }
 
   for (const sec of secrets) {
     bodyLines.push(
@@ -3329,17 +3379,18 @@ function pythonPropertiesTest(models: readonly Model[]): string {
     );
     const hasSender = Boolean(m.sender);
     const hasOutput = Boolean(m.output);
+    const hasOpaques = m.opaques.length > 0;
 
     bodyLines.push(
       "",
       `def test_${modIdent}_initial_and_malformed_wire() -> None:`,
       `    mod = _load_mod(${pyStr(modIdent)})`,
-      "    assert mod.inv(mod.initial)",
+      ...(!hasOpaques ? ["    assert mod.inv(mod.initial)"] : []),
       '    assert mod.parse_event({"type": "__vibestack_unknown_event"}) is None',
       "    assert mod.parse_event(123) is None",
       "    assert mod.parse_state(123) is None",
     );
-    if (!hasSecretInState) {
+    if (!hasSecretInState && !hasOpaques) {
       bodyLines.push(
         "    encoded: object = json.loads(json.dumps(mod.encode_state(mod.initial)))",
         "    assert mod.parse_state(encoded) == mod.initial",
@@ -3360,12 +3411,13 @@ function pythonPropertiesTest(models: readonly Model[]): string {
     }
     bodyLines.push("");
 
+    if (hasOpaques && hasSecretInEvents) continue;
     bodyLines.push(`_mod_${modIdent} = _load_mod(${pyStr(modIdent)})`);
     bodyLines.push(`_strat_${modIdent} = _load_mod(${pyStr(`${modIdent}_strategies`)})`);
     bodyLines.push("");
     if (!hasSecretInEvents) {
       bodyLines.push(
-        "@settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
+        settings,
         `@given(_strat_${modIdent}.st_event())`,
         `def test_${modIdent}_prop_event_roundtrip(ev: Any) -> None:`,
         `    wire = json.loads(json.dumps(_mod_${modIdent}.encode_event(ev)))`,
@@ -3373,6 +3425,7 @@ function pythonPropertiesTest(models: readonly Model[]): string {
         "",
       );
     }
+    if (hasOpaques) continue;
     const stepStrat = hasSender
       ? `st.lists(st.tuples(_strat_${modIdent}.st_event(), _strat_${modIdent}.st_sender()), max_size=8)`
       : `st.lists(_strat_${modIdent}.st_event(), max_size=8)`;
@@ -3382,7 +3435,7 @@ function pythonPropertiesTest(models: readonly Model[]): string {
       ? `_mod_${modIdent}.step_inv(prev, next_state, via=ev.type, out=nxt.out)`
       : `_mod_${modIdent}.step_inv(prev, next_state, via=ev.type)`;
     bodyLines.push(
-      "@settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
+      settings,
       `@given(${stepStrat})`,
       `def test_${modIdent}_prop_invariants_and_refusal_idempotence(steps: list[Any]) -> None:`,
       `    state = _mod_${modIdent}.initial`,
@@ -3404,12 +3457,9 @@ function pythonPropertiesTest(models: readonly Model[]): string {
       "        else:",
       `            unchanged = _mod_${modIdent}.step(${callArgs})`,
       `            assert ${hasOutput ? "unchanged.state" : "unchanged"} == state`,
+      ...(hasOutput ? ["            assert unchanged.out == ()"] : []),
       "",
     );
-  }
-
-  if (!stateful.length && !secrets.length) {
-    bodyLines.push("", "def test_properties_smoke() -> None:", "    assert True", "");
   }
 
   const bodyText = bodyLines.join("\n");
@@ -3422,7 +3472,7 @@ function pythonPropertiesTest(models: readonly Model[]): string {
   if (bodyText.includes("json.")) lines.push("import json");
   if (bodyText.includes("_MAX_EXAMPLES")) lines.push("import os");
   const propTyping: string[] = [];
-  if (/\bAny\b/.test(bodyText)) propTyping.push("Any");
+  if (/\bAny\b/.test(bodyText) || bodyText.includes("_load_mod(")) propTyping.push("Any");
   if (bodyText.includes("cast(")) propTyping.push("cast");
   if (propTyping.length) lines.push(`from typing import ${propTyping.join(", ")}`);
   if (bodyText.includes("pytest.")) lines.push("", "import pytest");
@@ -3436,7 +3486,7 @@ function pythonPropertiesTest(models: readonly Model[]): string {
       "",
       "try:",
       "    from hypothesis import HealthCheck, given, settings",
-      "    from hypothesis import strategies as st",
+      ...(bodyText.includes("st.lists(") ? ["    from hypothesis import strategies as st"] : []),
       "except ImportError as _exc:",
       "    raise ImportError(",
       '        "hypothesis is required to run generated property tests; "',

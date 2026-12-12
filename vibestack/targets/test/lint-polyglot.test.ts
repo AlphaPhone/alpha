@@ -11,7 +11,7 @@ import { parseWorkspaceMemberDirs } from "../../gen/rust.ts";
 import { auditCargoTomlLints, lintPolyglotOwner } from "../../lint-polyglot.ts";
 import { readSpecs } from "../../parse.ts";
 import { buildReplaySteps } from "../../pipeline.ts";
-import { decodeCachedValue, encodeCachedValue } from "../../simulate.ts";
+import { decodeCachedValue, encodeCachedValue } from "../../trace-values.ts";
 import { computeStoryFingerprint, createQaFingerprintMemo, extractDirectImports } from "../../qa/cache.ts";
 import { runQaCommand } from "../../qa/cli.ts";
 import { buildPytestPythonPath, buildSwiftTestFilter, matchAssertionToTestName, parseCargoTestOutput, resolvePolyglotStoryTests } from "../../qa/runners.ts";
@@ -952,9 +952,23 @@ describe("shelled() polyglot detection and conformance missing-driver reporting"
 
     const pyDir = makeProject("vs-shell-py-", {
       "pyproject.toml": '[project]\nname = "demo"\n',
-      "src/service.py": "from gen.model_machine import AsyncMachine\nimport gen.chat\n",
+      "src/service.py": [
+        '"""',
+        "from gen.missing import step",
+        '"""',
+        "from gen.model_machine import AsyncMachine",
+        "import gen.chat",
+        "from gen import (",
+        "    tokenizer as tok,",
+        "    ledger_machine as account,",
+        "    model_conformance,",
+        ")",
+        "import os, gen.sampling as sampler",
+      ].join("\n"),
+      "src/service_test.py": "import gen.only_in_test\n",
+      "src/driver_service.py": "import gen.only_in_driver\n",
     });
-    expect([...shelled(pyDir)].sort()).toEqual(["chat", "model"]);
+    expect([...shelled(pyDir)].sort()).toEqual(["chat", "ledger", "model", "sampling", "tokenizer"]);
 
     const solDir = makeProject("vs-shell-sol-", {
       "src/Vault.sol": "contract Vault is IVault, ReentrancyGuard {}\n",
@@ -1135,7 +1149,7 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
       "crates/shared/src/lib.rs": "pub mod math;\n",
       "crates/shared/src/math.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
       "crates/app/tests/nested/math_test.rs": [
-        `# ${fixtureCitation("spec/index.md", "Story: Add")}`,
+        `// ${fixtureCitation("spec/index.md", "Story: Add")}`,
         "use shared_lib::math::add;",
         "#[test]",
         "fn test_add() { assert_eq!(add(1, 2), 3); }",
@@ -1162,10 +1176,12 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
 
     const sharedPyDir = makeProject("vs-qa-attr-py-", {
       "spec/index.md": "# Demo\n\n## Story: PassCase\n\nPasses.\n\n## Story: FailCase\n\nFails.\n",
+      "src/service.py": "def count(): return 1\n",
       "tests/test_shared.py": [
+        "from src.service import count",
         `# ${fixtureCitation("spec/index.md", "Story: PassCase")}`,
         "def test_pass_case():",
-        "    assert True",
+        "    assert count() == 1",
         "",
         `# ${fixtureCitation("spec/index.md", "Story: FailCase")}`,
         "def test_fail_case():",
@@ -1295,8 +1311,9 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
     expect(lintIssues.map((i) => i.file)).toEqual(["top-crate/Cargo.toml"]);
 
     const kaniTargets = resolveKaniTargetInvocations(ws);
-    expect(kaniTargets).toHaveLength(1);
-    expect(kaniTargets[0]?.label).toBe("app_one, ws_gen");
-    expect(kaniTargets[0]?.args).toEqual(["kani", "-p", "app_one", "-p", "ws_gen"]);
+    expect(kaniTargets).toEqual([
+      { args: ["kani", "-p", "app_one"], label: "app_one" },
+      { args: ["kani", "-p", "ws_gen"], label: "ws_gen" },
+    ]);
   });
 });

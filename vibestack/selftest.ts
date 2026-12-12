@@ -12,6 +12,7 @@ import { stripTypeScriptTypes } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { after, describe, test as nodeTest, type TestContext, type TestOptions } from "node:test";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
@@ -180,6 +181,14 @@ function copySources(from: string, to: string): void {
       && !(name === "template" && path.basename(path.dirname(file)) === "create-vibestack");
   } });
 }
+function linkToolModules(modules: string) {
+  const dependencies = Object.keys(JSON.parse(read("package.json")).dependencies);
+  for (const entry of new Set([...fs.readdirSync(nodeModules), ...dependencies.map((name) => name.split("/")[0])])) {
+    if (entry === ".bin") continue;
+    const source = path.join(nodeModules, entry);
+    fs.symlinkSync(source, path.join(modules, entry), fs.statSync(source).isDirectory() ? "dir" : "file");
+  }
+}
 /** `root` with its own copy of the toolchain, and of node_modules only the packages and the executables `tools`. */
 function toolchain(root: string, ...tools: string[]): string {
   const toolsDir = path.join(root, "vibestack");
@@ -187,8 +196,7 @@ function toolchain(root: string, ...tools: string[]): string {
   fs.writeFileSync(path.join(toolsDir, "package.json"), '{"type":"module"}\n');
   const modules = path.join(root, "node_modules");
   fs.mkdirSync(path.join(modules, ".bin"), { recursive: true });
-  for (const entry of fs.readdirSync(nodeModules).filter((f) => f !== ".bin"))
-    fs.symlinkSync(path.join(nodeModules, entry), path.join(modules, entry), fs.statSync(path.join(nodeModules, entry)).isDirectory() ? "dir" : "file");
+  linkToolModules(modules);
   for (const tool of tools.map((t) => process.platform === "win32" ? `${t}.cmd` : t))
     fs.symlinkSync(path.join(nodeModules, ".bin", tool), path.join(modules, ".bin", tool), "file");
   return root;
@@ -358,6 +366,44 @@ const notInductive = (s: string) => s.replace(/### Drafts and cancelled orders h
 
 
 function eachCheckA() {
+  test("batched dafny audit verifies multiple units in one stdin run, attributes findings to exact file and line, and falls back safely on parse errors", async () => {
+    const root = scratch({ "package.json": '{"name":"batch-audit","private":true}\n' });
+    const memory = { root, fresh: true, used: new Set<string>() };
+    const batch = createBatchAuditor();
+    const auditItem = (file: string, dfy: string, subdir: string) => ({
+      memory,
+      dir: path.join(root, subdir),
+      dfy,
+      file,
+      args: ["audit", "--unicode-char:true", "--cores", "1", file],
+      files: { [file]: { text: dfy, key: dfy } },
+    });
+    const cleanDfy = "lemma Clean()\n  ensures true\n{\n}\n";
+    const axiomDfy = "lemma Ok()\n  ensures true\n{\n}\n\nlemma {:axiom} Sneaky()\n  ensures false\n";
+    const [resClean, resAxiom] = await Promise.all([
+      batch.run(auditItem("clean.dfy", cleanDfy, "u1")),
+      batch.run(auditItem("axiom.dfy", axiomDfy, "u2")),
+    ]);
+    assert.equal(resClean.fromBatch, true, resClean.ran.out);
+    assert.equal(resAxiom.fromBatch, true, resAxiom.ran.out);
+    assert.equal(resClean.ran.ok, true, resClean.ran.out);
+    assert.match(resClean.ran.out, /Dafny auditor completed with 0 findings/);
+    assert.ok(!resClean.ran.out.includes("Sneaky"), resClean.ran.out);
+    assert.match(resAxiom.ran.out, /^axiom\.dfy\(6,\d+\): Warning: .*Sneaky|axiom\.dfy\(6,\d+\): Warning:/m, resAxiom.ran.out);
+    assert.match(resAxiom.ran.out, /axiom/);
+
+    const brokenDfy = "lemma Broken(\n";
+    const [fallbackClean, fallbackBroken] = await Promise.all([
+      batch.run(auditItem("clean.dfy", cleanDfy, "f1")),
+      batch.run(auditItem("broken.dfy", brokenDfy, "f2")),
+    ]);
+    assert.equal(fallbackClean.fromBatch, false, fallbackClean.ran.out);
+    assert.equal(fallbackClean.ran.ok, true, fallbackClean.ran.out);
+    assert.match(fallbackClean.ran.out, /Dafny auditor completed with 0 findings/);
+    assert.equal(fallbackBroken.fromBatch, false);
+    assert.equal(fallbackBroken.ran.ok, false);
+  });
+
   test("rules too strict to ever reach a goal are caught by a `sometimes` rule", async () => {
     const { failed, said, text } = await run(fixtures(["lamp"], (f) => { f["spec/lamp.md"] = f["spec/lamp.md"].replace("l.mode == On\n", "l.mode == On and l.flips == 0\n"); }));
     assert.ok(failed.includes("sometimes"), text);
@@ -571,11 +617,29 @@ it.effect("a till", effect () => {
     const lines = checkedJson.stdout.trimEnd().split("\n").map((line) => JSON.parse(line));
     assert.deepEqual(Object.keys(lines.at(-1)), ["ok", "results", "next", "wrote"]);
     assert.deepEqual(lines.slice(0, -1), lines.at(-1).results);
+    const badArgs = await runCli(script, root, "check", "--json", "--only");
+    assert.equal(badArgs.status, 2);
+    const diagnostic = badArgs.stdout.trimEnd().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(diagnostic.slice(0, -1), diagnostic.at(-1).results);
+    assert.equal(diagnostic.at(-1).ok, false);
+    assert.match(diagnostic.at(-1).next, /--help/);
+    for (const [args, status] of [[["--install", "--install-dafny"], 2], [["not-a-project"], 1]] as const) {
+      const doctor = await runCli(script, root, "doctor", "--json", ...args);
+      const report = JSON.parse(doctor.stdout);
+      assert.deepEqual([doctor.status, report.ok, report.checks[0].status], [status, false, "fail"]);
+      assert.match(report.next, /rerun doctor/);
+    }
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { check: "tsc" } }));
+    const filtered = await runCli(script, root, "check", "--only", "unknown", "--json", "--frozen");
+    assert.equal(filtered.status, 1);
+    assert.match(answer(filtered.stdout).next, /pnpm exec vibestack check --frozen/);
     // A manifest that is not JSON is a result like any other, not an exception on the way to the scripts it names.
     fs.writeFileSync(path.join(root, "package.json"), "{");
     const broken = await runCli(script, root, "check", "--json");
     assert.equal(broken.status, 1, broken.stderr);
     assert.match(answer(broken.stdout).results[0].summary, /package\.json: /);
+    const blocked = await runCli(script, root, "check", "--json", "--nightly", "--frozen");
+    assert.match(answer(blocked.stdout).next, /check --frozen --nightly/);
     assert.deepEqual(fs.readdirSync(path.join(root, "gen")).filter((f) => f.startsWith("run-")), []);
     fs.rmSync(path.join(root, "package.json"));
     const generatedFile = path.join(root, "gen/value.ts");
@@ -1475,6 +1539,10 @@ function eachCheckD() {
     const shared1 = path.join(root1, "gen", "proof", ".shared");
     const doos1 = fs.existsSync(shared1) ? fs.readdirSync(shared1).filter((f) => /^proof-lib-.*\.doo$/.test(f)) : [];
     assert.equal(doos1.length, 1, `expected materialized proof-lib .doo in ${shared1}`);
+    const archive = fs.readFileSync(path.join(shared1, doos1[0]));
+    const central = archive.readUInt32LE(archive.length - 6);
+    assert.equal(archive.readUInt32LE(10), 0x00210000, "a cold proof library must not key verification on the ZIP build time");
+    assert.equal(archive.readUInt32LE(central + 12), 0x00210000, "the ZIP directory must also be reproducible");
     const verifyFile1 = path.join(root1, "gen", "proof", "src-one", "verify", "src-one.dfy");
     assert.ok(fs.existsSync(verifyFile1), `expected verified proof file at ${verifyFile1}`);
     assert.ok(!fs.readFileSync(verifyFile1, "utf8").includes("module ProofLib {"), "verified file must link ProofLib via --library .doo instead of inlining it");
@@ -2567,9 +2635,13 @@ pure def selected(which: bool): Set[Field] = {
     const shown = pending(root, index()).filter((p) => p.cited).map(showPending);
     const line = read("spec/index.md", root).split("\n").indexOf("### No more can be removed than the order holds") + 1;
     const citedLine = read("test/app.test.vibe", root).split("\n").findIndex((entry) => entry.includes("No more can be removed than the order holds")) + 1;
-    assert.deepEqual(shown, [`spec/index.md:${line}  Story: Change my mind / No more can be removed than the order holds\n      prose changed: update the model to match, or confirm it already does\n      cited by test/app.test.vibe:${citedLine}: read them again against it`]);
+    const parent = (file: string) => read(file, root).split("\n").findIndex((entry) => entry.includes("Story: Change my mind")) + 1;
+    const routeLine = parent("src/routes.vibe");
+    const journeyLine = parent("test/app.test.vibe");
+    assert.ok(routeLine > 0 && journeyLine > 0);
+    assert.deepEqual(shown, [`spec/index.md:${line}  Story: Change my mind / No more can be removed than the order holds\n      prose changed: update the model to match, or confirm it already does\n      cited by test/app.test.vibe:${citedLine}, src/routes.vibe:${routeLine}, test/app.test.vibe:${journeyLine}: read them again against it`]);
     fs.writeFileSync(path.join(root, "test/app.test.vibe"), "\n" + read("test/app.test.vibe", root));
-    assert.deepEqual(pending(root, index()).flatMap((p) => p.cited ?? []), [`test/app.test.vibe:${citedLine + 1}`]);
+    assert.deepEqual(pending(root, index()).flatMap((p) => p.cited ?? []), [`test/app.test.vibe:${citedLine + 1}`, `src/routes.vibe:${routeLine}`, `test/app.test.vibe:${journeyLine + 1}`]);
   });
 
   test("nested spec paths refuse missing links, escaped targets, duplicate modules, cycles and symlinks", () => {
@@ -2856,23 +2928,6 @@ function eachCheckB() {
     // A rule whose meaning moved names the tests that cite it, in whichever package they are.
     const moved = copied("spec/app/index.md", read("spec/app/index.md", root).replace("### Count to the limit\n", "### Count to the limit\n\nNever past it.\n"));
     assert.deepEqual(pending(moved, parseSpec(moved, "spec/app/index.md")).map((p) => p.cited), [["apps/app/test/app.test.ts:1"]]);
-  });
-
-  test("a `leadsTo` rule is broken by a fair run that stops or loops, until the events it waits on are fair; std/net is imported, simulated and proved beside the spec", async () => {
-    const ping = (edit: (s: string) => string = (s) => s) => fixtures(["ping"], (f) => { f["spec/ping.md"] = edit(f["spec/ping.md"]); });
-    const [ok, weak, unfair] = await Promise.all([
-      run(ping()),
-      // A copy lost and sent again for ever is a fair loop unless delivery is strongly fair.
-      run(ping((s) => s.replace('fair_deliver = "strong"', 'fair_deliver = "weak"'))),
-      // With nothing fair, a run may stop as soon as the question is asked.
-      run(ping((s) => s.replace(/pure val fair_\w+ = "\w+"\n/g, ""))),
-    ]);
-    assert.deepEqual(ok.failed, ["review"], ok.text);
-    assert.ok(ok.said("always", /no fair run that stops or loops in \d+ of them breaks a `leadsTo` rule \([1-9]\d* loops found\)/), ok.text);
-    assert.ok(ok.said("proof", /^net\.ts: all \d+ obligations proved/), ok.text);
-    assert.ok(!ok.said("review", /^std\/net\.md:/), ok.text);
-    assert.ok(weak.said("always", /a fair run breaks "Story: Ask until answered \/ A question asked is answered".*may repeat its loop for ever[\s\S]*the run goes round from here/), weak.text);
-    assert.ok(unfair.said("always", /a fair run breaks .*may stop at the last state, since no fair event is possible there/), unfair.text);
   });
 
   test("a concrete witness uses the original guards and rules and supplies its steps to replay", async () => {
@@ -3552,6 +3607,9 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const frozen = await run(root, "frozen");
     assert.deepEqual([frozen.failed, ledger(root), frozen.said("review", /^spec\/index\.md: 1 item\(s\) to reconcile, which a check with --frozen does not record: run `pnpm check` and commit spec\/lock\.json\n[\s\S]*Each unit has one price/)?.ok, /without --frozen/.test(frozen.next)],
       [["review"], before, false, true], frozen.text + frozen.next);
+    const skipped = await check(root, false, undefined, "normal", { skipTests: true });
+    assert.deepEqual([skipped.ok, ledger(root), skipped.wrote.size], [false, before, 0]);
+    assert.match(skipped.next, /pnpm check.*all stages/);
     const recorded = await run(root);
     assert.deepEqual(recorded.failed, [], recorded.text);
     assert.match(recorded.said("review", /^spec\/index\.md: recorded as reconciled: /)?.detail ?? "", /recorded: prose changed\n[\s\S]*Each unit has one price/, recorded.text);
@@ -3782,178 +3840,6 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const dfyB = genB.files["b.dfy.gen"];
     assert.ok(dfyB?.includes("lemma dec_ensures"), genB.out);
     assert.ok(!dfyB.includes("inc_ensures"), "pooled ts-morph project must not leak previous unit declarations");
-  });
-
-  test("proof and task cache identity follows verifier and compiler bytes rather than installation directories, read again only once they change", { skip: process.platform === "win32" }, async () => {
-    const credentials = { apiUrl: "https://trusted-cache.example", writeToken: "test-only-publisher" };
-    const trusted = { TURBO_API: credentials.apiUrl, TURBO_TOKEN: credentials.writeToken };
-    const cases: [NodeJS.ProcessEnv, string[], string | undefined, NodeJS.ProcessEnv][] = [
-      [{}, [], credentials.apiUrl, trusted],
-      [{}, [], undefined, {}],
-      [{}, [], "https://other-cache.example", {}],
-      [{ TURBO_API: "https://other-cache.example" }, [], credentials.apiUrl, { TURBO_API: "https://other-cache.example" }],
-      [{ TURBO_API: credentials.apiUrl }, [], "https://other-cache.example", trusted],
-      [{ TURBO_TOKEN: "explicit" }, [], credentials.apiUrl, { TURBO_TOKEN: "explicit" }],
-      [{ TURBO_TOKEN: "" }, [], credentials.apiUrl, { TURBO_TOKEN: "" }],
-      [{}, ["--token", "explicit"], credentials.apiUrl, {}],
-      [{}, ["--token=explicit"], credentials.apiUrl, {}],
-      [{}, ["--api", "https://other-cache.example"], credentials.apiUrl, {}],
-      [{}, ["--api=https://other-cache.example"], credentials.apiUrl, {}],
-      [{ TURBO_API: "https://other-cache.example" }, ["--api", credentials.apiUrl], undefined, trusted],
-      [{}, ["--api=https://other-cache.example", `--api=${credentials.apiUrl}`], undefined, trusted],
-      [{}, [`--api=${credentials.apiUrl}`, "--api=https://other-cache.example"], undefined, {}],
-      [{}, ["--", "--api=https://other-cache.example"], credentials.apiUrl, trusted],
-    ];
-    for (const [env, args, declared, expected] of cases) assert.deepEqual(cacheCredentials(env, args, declared, credentials), expected, JSON.stringify({ env, args, declared }));
-    const boxCopy = { apiUrl: credentials.apiUrl, boxToken: "test-only-box" };
-    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, boxCopy), { TURBO_API: credentials.apiUrl, TURBO_TOKEN: boxCopy.boxToken }, "a box's copy of the credentials holds a box token and no write token");
-    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { ...credentials, ...boxCopy }), trusted, "the machine that holds the write token publishes with it");
-    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { apiUrl: credentials.apiUrl }), {}, "credentials without a token supply none");
-    const root = scratch({});
-    const fixtureEnv = { ...process.env, HOME: root, XDG_CACHE_HOME: path.join(root, "cache") };
-    const names = ["first", "moved", "changed", "assemblies"];
-    for (const name of names) {
-      const directory = path.join(root, name);
-      fs.mkdirSync(directory);
-      fs.writeFileSync(path.join(directory, "dafny"), "#!/bin/sh\necho >> \"$(dirname \"$0\").asked\"\nprintf '4.11.0\\n'\n", { mode: 0o755 });
-      fs.writeFileSync(path.join(directory, "z3"), `#!/bin/sh\n${name === "changed" ? "# a different solver build\n" : ""}printf 'Z3 version 4.12.1\\n'\n`, { mode: 0o755 });
-      fs.writeFileSync(path.join(directory, "Dafny.dll"), name === "assemblies" ? "another verifier" : "the verifier");
-      fs.writeFileSync(path.join(directory, "System.Private.CoreLib.dll"), "the self-contained runtime");
-      fs.writeFileSync(path.join(directory, "Support.dll"), "a supporting assembly");
-    }
-    const script = `const fs = await import("node:fs"); const { entry } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))}); const { toolchainFingerprint } = await import(${JSON.stringify(path.join(project, "vibestack/toolchain.ts"))}); const proof = async () => (await entry(".", "prove", "same obligation", { key: "same obligation" })).name; const tests = (await entry(".", "tests", "same", { key: "same" })).name; const before = await proof(); const unchanged = await proof(); const file = process.env.REINSTALL; const original = file && fs.existsSync(file) ? fs.readFileSync(file) : undefined; if (file) fs.writeFileSync(file, "the verifier, reinstalled"); const task = await toolchainFingerprint(); const reinstalled = await proof(); if (file) { if (original) fs.writeFileSync(file, original); else fs.rmSync(file); } console.log(JSON.stringify({ proof: before, unchanged, tests, task, reinstalled, restored: await proof() }));`;
-    const said = path.join(root, "cache/vibestack/toolchain.json");
-    const keyed = async (name: string, reinstall?: string) => {
-      const result = await exec(process.execPath, ["--input-type=module", "--eval", script], root,
-        { ...fixtureEnv, PATH: `${path.join(root, name)}${path.delimiter}${process.env.PATH ?? ""}`, ...reinstall ? { REINSTALL: reinstall } : {} });
-      assert.equal(result.status, 0, result.stderr);
-      return JSON.parse(result.stdout);
-    };
-    const keys = [];
-    for (const name of names) keys.push(await keyed(name));
-    assert.deepEqual(keys[0], keys[1], "moving the same tools preserves proof and task results");
-    const unavailable = await exec(process.execPath, ["--input-type=module", "--eval", [
-      `const { entry } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))});`,
-      `const { toolchainFingerprint } = await import(${JSON.stringify(path.join(project, "vibestack/toolchain.ts"))});`,
-      'const task = await toolchainFingerprint();',
-      'const proof = await entry(".", "prove", "same obligation", { key: "same obligation" }).then(() => "accepted", (error) => error.message);',
-      'console.log(JSON.stringify({ task, proof }));',
-    ].join("\n")], root, { ...fixtureEnv, PATH: path.join(root, "without-verifiers") });
-    assert.equal(unavailable.status, 0, unavailable.stderr);
-    const omitted = JSON.parse(unavailable.stdout);
-    assert.equal(omitted.task.dafny, null);
-    assert.equal(omitted.task.z3, null);
-    assert.notDeepEqual(omitted.task, keys[0].task);
-    assert.match(omitted.proof, /Dafny is not on PATH|the proof stage needs a Z3 solver/);
-    for (const other of keys.slice(2)) {
-      assert.notEqual(keys[0].proof, other.proof, "different verifier bytes invalidate a proof even at the same version");
-      assert.notEqual(keys[0].tests, other.tests, "and tests, which may run proofs");
-      assert.notDeepEqual(keys[0].task, other.task, "different verifier bytes invalidate a task even at the same version");
-    }
-    const asked = () => read("first.asked", root).length;
-    const remembered = JSON.parse(fs.readFileSync(said, "utf8"));
-    const solver = Object.keys(remembered).find((key) => key.startsWith("sha256 ") && key.endsWith(`${path.sep}first${path.sep}z3`))!;
-    fs.writeFileSync(said, JSON.stringify({ ...remembered, [solver]: { ...remembered[solver], value: "f".repeat(64) } }));
-    const before = asked();
-    const warm = await keyed("first");
-    assert.equal(warm.task.z3.digest, "f".repeat(64), "a later process reuses what an earlier one read of an unchanged installation");
-    assert.equal(asked(), before, "and does not ask Dafny its version again");
-    fs.writeFileSync(path.join(root, "first/Dafny.dll"), "the verifieR");
-    fs.writeFileSync(path.join(root, "first/z3"), read("first/z3", root).replace("printf", "printf "));
-    const rewritten = await keyed("first");
-    assert.notEqual(rewritten.proof, keys[0].proof, "a verifier rewritten in place, at the same size, is read again");
-    assert.notEqual(rewritten.task.z3.digest, "f".repeat(64), "and so is a solver");
-    assert.equal(asked(), before + 1, "and Dafny is asked its version again");
-    assert.match(keys[0].task.node.digest, /^[a-f0-9]{64}$/);
-    assert.match(keys[0].task.vibelang.digest, /^[a-f0-9]{64}$/);
-    assert.equal(keys[0].reinstalled, keys[0].proof);
-    for (const file of ["Dafny.dll", "System.Private.CoreLib.dll", "Support.dll", "Added.dll"]) {
-      const watched = await keyed("first", path.join(root, "first", file));
-      assert.equal(watched.unchanged, watched.proof, "an unchanged installation keeps the proof key within one process");
-      assert.notEqual(watched.reinstalled, watched.proof, `a process that outlives a change to ${file}, as watch does, keys by the Dafny installed now`);
-      assert.equal(watched.restored, watched.proof, `restoring ${file}, or removing it when it was added, restores the original proof key`);
-    }
-    const audit = path.join(root, "audit");
-    fs.cpSync(path.join(root, "first"), audit, { recursive: true });
-    const decoy = path.join(root, "decoy");
-    fs.mkdirSync(decoy);
-    fs.writeFileSync(path.join(decoy, "z3"), "#!/bin/sh\nprintf 'Z3 version 9.9.9\\n'\n", { mode: 0o755 });
-    fs.writeFileSync(path.join(audit, "dafny"), "#!/bin/sh\nif [ \"$1\" = audit ]; then\n  [ -n \"$REWRITE\" ] && printf x >> \"$(dirname \"$0\")/Dafny.dll\"\n  echo 'Dafny auditor completed'\nelse printf '4.11.0\\n'; fi\n", { mode: 0o755 });
-    const checked = await exec(process.execPath, ["--input-type=module", "--eval", [
-      'const fs = await import("node:fs");',
-      `const { act } = await import(${JSON.stringify(path.join(project, "vibestack/action.ts"))});`,
-      `const { entry, steady, solver, store } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))});`,
-      'const memory = { root: ".", fresh: false, used: new Set() };',
-      'const proof = async () => (await entry(".", "prove", "same obligation", { key: "same obligation" })).name;',
-      'const outcome = (work) => steady(work).then(() => "certified", (error) => error.message);',
-      'const audit = () => act(memory, "dafny", ["audit", "a.dfy"], "audited", { "a.dfy": { text: "", key: "a" } });',
-      'const kept = async () => { const result = await outcome(audit); return [result, fs.existsSync(".spec-cache") ? fs.readdirSync(".spec-cache").filter((f) => f.startsWith("action-")).length : 0]; };',
-      'let within; const changedDuring = await outcome(async () => { const before = await proof(); fs.writeFileSync("audit/Support.dll", "installed again during the check"); within = [before, await proof()]; });',
-      'const after = await proof();',
-      'process.env.REWRITE = "1";',
-      'const rewritten = await kept();',
-      'delete process.env.REWRITE;',
-      'const keptAfter = await kept();',
-      'const restored = await outcome(async () => { await audit(); const file = "audit/z3"; const original = fs.readFileSync(file); fs.appendFileSync(file, " "); fs.writeFileSync(file, original); });',
-      'const warm = await outcome(async () => { await audit(); fs.appendFileSync("audit/Support.dll", " changed after a warm hit"); });',
-      'const published = await steady(async () => { await proof(); const entries = await Promise.all(Array.from({length: 256}, (_, i) => entry(".", "action", "batch", { key: String(i) }))); for (const e of entries) store(memory, e, "verified", "dafny"); return entries.filter(e => fs.existsSync(e.file)).length; });',
-      'const choose = () => steady(async () => [(await solver()).version, await proof()]);',
-      'const bundled = "libexec/z3/bin/z3-4.12.1"; fs.mkdirSync("libexec/z3/bin", { recursive: true });',
-      'const install = (v) => { fs.writeFileSync(bundled + ".next", ["#!/bin/sh", "echo Z3 version " + v, ""].join(String.fromCharCode(10)), { mode: 0o755 }); fs.renameSync(bundled + ".next", bundled); };',
-      'const fallback = await choose(); install("4.12.0"); const preferred = await choose(); install("4.12.2"); const replaced = await choose(); fs.unlinkSync(bundled);',
-      'const removed = await choose(); fs.renameSync("audit/z3", "audit/z3.away"); const onPath = await choose(); fs.renameSync("audit/z3.away", "audit/z3");',
-      'console.log(JSON.stringify({ within, after, changedDuring, restored, warm, published, kept: [rewritten, keptAfter], selected: [fallback, preferred, replaced, removed, onPath] }));',
-    ].join("\n")], root, { ...fixtureEnv, PATH: [decoy, audit, process.env.PATH ?? ""].join(path.delimiter) });
-    assert.equal(checked.status, 0, checked.stderr);
-    const steadily = JSON.parse(checked.stdout);
-    assert.equal(steadily.within[1], steadily.within[0], "a check reads Dafny's installation once");
-    assert.notEqual(steadily.after, steadily.within[0], "and the next reads it again");
-    assert.equal(steadily.published, 256, "certified native actions are published in bounded batches");
-    for (const changed of [steadily.changedDuring, steadily.restored, steadily.warm]) assert.match(changed, /tool installation changed/);
-    assert.deepEqual(steadily.kept, [["a tool installation changed during this check; run the check again", 0], ["certified", 1]], "a run of Dafny during which it was installed again is not remembered, though its check read the installation before");
-    const selected: [string, string][] = steadily.selected;
-    assert.deepEqual(selected.map(([version]) => version), ["4.12.1", "4.12.0", "4.12.2", "4.12.1", "9.9.9"],
-      "a preferred bundled solver is discovered, updated, and removed between checks, and otherwise the one beside Dafny is taken before the one the PATH finds first, which is taken only when Dafny has none");
-    assert.equal(new Set(selected.map(([, proof]) => proof)).size, 4, "each installed solver has its own proof identity");
-    assert.deepEqual(selected[0], selected[3], "removing the preferred solver restores the previous proof identity");
-  });
-
-  test("batched dafny audit verifies multiple units in one stdin run, attributes findings to exact file and line, and falls back safely on parse errors", async () => {
-    const root = scratch({ "package.json": '{"name":"batch-audit","private":true}\n' });
-    const memory = { root, fresh: true, used: new Set<string>() };
-    const batch = createBatchAuditor();
-    const auditItem = (file: string, dfy: string, subdir: string) => ({
-      memory,
-      dir: path.join(root, subdir),
-      dfy,
-      file,
-      args: ["audit", "--unicode-char:true", "--cores", "1", file],
-      files: { [file]: { text: dfy, key: dfy } },
-    });
-    const cleanDfy = "lemma Clean()\n  ensures true\n{\n}\n";
-    const axiomDfy = "lemma Ok()\n  ensures true\n{\n}\n\nlemma {:axiom} Sneaky()\n  ensures false\n";
-    const [resClean, resAxiom] = await Promise.all([
-      batch.run(auditItem("clean.dfy", cleanDfy, "u1")),
-      batch.run(auditItem("axiom.dfy", axiomDfy, "u2")),
-    ]);
-    assert.equal(resClean.fromBatch, true, resClean.ran.out);
-    assert.equal(resAxiom.fromBatch, true, resAxiom.ran.out);
-    assert.equal(resClean.ran.ok, true, resClean.ran.out);
-    assert.match(resClean.ran.out, /Dafny auditor completed with 0 findings/);
-    assert.ok(!resClean.ran.out.includes("Sneaky"), resClean.ran.out);
-    assert.match(resAxiom.ran.out, /^axiom\.dfy\(6,\d+\): Warning: .*Sneaky|axiom\.dfy\(6,\d+\): Warning:/m, resAxiom.ran.out);
-    assert.match(resAxiom.ran.out, /axiom/);
-
-    const brokenDfy = "lemma Broken(\n";
-    const [fallbackClean, fallbackBroken] = await Promise.all([
-      batch.run(auditItem("clean.dfy", cleanDfy, "f1")),
-      batch.run(auditItem("broken.dfy", brokenDfy, "f2")),
-    ]);
-    assert.equal(fallbackClean.fromBatch, false, fallbackClean.ran.out);
-    assert.equal(fallbackClean.ran.ok, true, fallbackClean.ran.out);
-    assert.match(fallbackClean.ran.out, /Dafny auditor completed with 0 findings/);
-    assert.equal(fallbackBroken.fromBatch, false);
-    assert.equal(fallbackBroken.ran.ok, false);
   });
 
   test("a check remembers its results under the code of the tools it loaded, not their comments, a run of a tool under the version of what it holds, and nothing when they changed as it loaded them", async () => {
@@ -4397,6 +4283,29 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
   test("a rule with no formal half is flagged", async () => {
     const failed = await failedStages("spec/index.md", (s) => s + "\n### Refunds arrive within three days\n\nNot yet modelled.\n");
     assert.deepEqual(failed, ["review"]);
+  });
+
+  test("prototype links bind an exact story to its own Quint, implementation and active journeys even after a cached check", async () => {
+    const root = await copyOfProject();
+    const page = path.join(root, "prototype/index.html");
+    fs.mkdirSync(path.dirname(page));
+    const id = ['spec/index.md', '"Story: Check out"'].join(", ");
+    const button = (story: string, action: string) => "<button data-story='" + story + "' data-quint='" + action + "'>Pay</button>";
+    fs.writeFileSync(page, button(id, "pay"));
+    const linked = await run(root);
+    assert.deepEqual(linked.failed, [], linked.text);
+    assert.equal(linked.said("prototype", /story links checked/)?.ok, true);
+    for (const [html, why] of [
+      [button(id, "addItem"), /data-quint.*addItem/],
+      [button(id.replace("Check out", "Gone"), "pay"), /Unknown link/],
+      ["<!-- " + button(id, "pay") + " -->", /add data-story/],
+    ] as const) {
+      fs.writeFileSync(page, html);
+      const broken = await run(root);
+      assert.deepEqual(broken.failed, ["prototype"], broken.text);
+      assert.match(broken.said("prototype", /broken story link/)?.detail ?? "", why);
+      assert.match(broken.next, /vibestack qa trace/);
+    }
   });
 
   test("check fails while notes a person left on the prototype in Studio wait in prototype/.notes.json, says to apply and remove them, and names a notes file Studio cannot read", async () => {
@@ -4895,6 +4804,13 @@ function eachCheckC() {
     assert.equal(fast.status, 0, fast.stdout + fast.stderr);
     assert.match(fast.stdout, /\n  manifest\s+/, `expected manifest fast-path hit:\n${fast.stdout}`);
 
+    const frozen = await runCli(specCli, root, "check", "--frozen", "--timings");
+    assert.equal(frozen.status, 0, frozen.stdout + frozen.stderr);
+    assert.doesNotMatch(frozen.stdout, /\n  manifest\s+/, "a normal check cannot certify a frozen run");
+    const sameProfile = await runCli(specCli, root, "check", "--frozen", "--timings");
+    assert.equal(sameProfile.status, 0, sameProfile.stdout + sameProfile.stderr);
+    assert.match(sameProfile.stdout, /\n  manifest\s+/, "a repeated frozen check reuses the frozen manifest");
+
     fs.writeFileSync(path.join(root, "spec/index.md"), counterSpec.replace("n <= 2", "n <= 1"));
     await pause();
     const afterSpecEdit = await runCli(specCli, root, "check", "--timings");
@@ -5128,16 +5044,20 @@ export const driver = {
       const checkDriver = async (source: string) => {
         fs.writeFileSync(file, source);
         const kept: boolean[] = [];
-        const [result] = await checkTraces(root, machines, {}, async (_, run, keep) => {
+        const keys: string[] = [];
+        const [result] = await checkTraces(root, machines, {}, async (key, run, keep) => {
+          keys.push(key);
           const value = await run();
           kept.push(keep(value));
           return value;
         }, new Map());
-        return { result, kept };
+        return { result, kept, keys };
       };
       const passed = await checkDriver(driver);
       assert.ok(passed.result[0] && passed.result[2].includes("1 walks of seed 1") && passed.result[2].includes("1/1 transitions accepted, 1/1 refused"), passed.result.join("\n"));
       assert.deepEqual(passed.kept, [true]);
+      machines.set("counter", { domain, model, found: structuredClone(found) });
+      assert.deepEqual((await checkDriver(driver)).keys, passed.keys);
       const stopped = await checkDriver(`${driver}\nprocess.on("exit", () => process.kill(process.pid, "SIGKILL"));`);
       assert.equal(stopped.result[0], false, stopped.result.join("\n"));
       assert.match(stopped.result[3] ?? "", /did not finish: node was killed by SIGKILL[\s\S]*"summary":"1 model path, 1 walks of seed 1 \(1\/1 transitions accepted, 1\/1 refused\)"/);
@@ -5840,6 +5760,23 @@ pure def add(a: int, b: int): int = a + b`);
 }
 
 function eachCheckF() {
+  test("a `leadsTo` rule is broken by a fair run that stops or loops, until the events it waits on are fair; std/net is imported, simulated and proved beside the spec", async () => {
+    const ping = (edit: (s: string) => string = (s) => s) => fixtures(["ping"], (f) => { f["spec/ping.md"] = edit(f["spec/ping.md"]); });
+    const [ok, weak, unfair] = await Promise.all([
+      run(ping()),
+      // A copy lost and sent again for ever is a fair loop unless delivery is strongly fair.
+      run(ping((s) => s.replace('fair_deliver = "strong"', 'fair_deliver = "weak"'))),
+      // With nothing fair, a run may stop as soon as the question is asked.
+      run(ping((s) => s.replace(/pure val fair_\w+ = "\w+"\n/g, ""))),
+    ]);
+    assert.deepEqual(ok.failed, ["review"], ok.text);
+    assert.ok(ok.said("always", /no fair run that stops or loops in \d+ of them breaks a `leadsTo` rule \([1-9]\d* loops found\)/), ok.text);
+    assert.ok(ok.said("proof", /^net\.ts: all \d+ obligations proved/), ok.text);
+    assert.ok(!ok.said("review", /^std\/net\.md:/), ok.text);
+    assert.ok(weak.said("always", /a fair run breaks "Story: Ask until answered \/ A question asked is answered".*may repeat its loop for ever[\s\S]*the run goes round from here/), weak.text);
+    assert.ok(unfair.said("always", /a fair run breaks .*may stop at the last state, since no fair event is possible there/), unfair.text);
+  });
+
   test("a transition and its guard bind a second state-shaped parameter identically during replay", async () => {
     const root = oneRule("copy", "Copy", "pure val initial: int = 0\npure def canCopy(n: int, source: int): bool = n <= source\npure def copy(n: int, source: int): int = source\npure def alwaysNonnegative(n: int): bool = n >= 0");
     const { failed, text } = await run(root);
@@ -7725,16 +7662,51 @@ function eachCheck() {
     assert.equal(studioManifest.dependencies, undefined, "vibestack-studio has zero runtime dependencies");
     assert.ok(fs.existsSync(path.join(studioUnpacked, "dist/server.mjs")));
     assert.ok(fs.existsSync(path.join(studioUnpacked, "dist/page/index.html")));
+    const door = scratch({
+      "spec/door.md": read("vibestack/fixtures/door.md"),
+      "package.json": '{"name":"door"}',
+      "tsconfig.json": "{}",
+      "src/door.ts": "export const open = () => true;",
+      "test/door.test.ts": 'import { it, expect } from "vitest"; import { open } from "../src/door.ts";\n// spec/door.md, "Story: Use the door"\nit("opens", () => expect(open()).toBe(true));',
+      "test/disabled.test.ts": 'import { it } from "vitest";\n// spec/door.md, "Story: Use the door"\nit.skip("later", () => open());',
+    });
+    const server = spawn(process.execPath, [path.join(studioUnpacked, "dist/server.mjs"), "--port", "0"], {
+      cwd: door, stdio: ["ignore", "pipe", "inherit"], timeout: 60_000,
+    });
+    const closed = once(server, "close");
+    try {
+      let address: string | undefined;
+      for await (const line of createInterface({ input: server.stdout })) {
+        if (line.startsWith("studio: ")) {
+          address = line.slice("studio: ".length);
+          break;
+        }
+      }
+      assert.ok(address, "the packed Studio must start without a workspace install");
+      const endpoint = new URL("/api/project", address);
+      endpoint.hostname = "127.0.0.1";
+      const response = await fetch(endpoint);
+      assert.equal(response.status, 200);
+      type ProjectGraphs = { graphs: Record<string, { stories: Record<string, { tests: string[] }> }> };
+      const snapshot = await response.json() as ProjectGraphs;
+      assert.deepEqual(Object.values(snapshot.graphs["spec/door.md"].stories).flatMap((story) => story.tests), ["test/door.test.ts"]);
+    } finally {
+      server.kill();
+      await closed;
+    }
 
     if (hasCreate) {
       assert.ok(fs.existsSync(path.join(createUnpacked, "dist/cli.js")));
       assert.ok(fs.existsSync(path.join(createUnpacked, "template/package.json")));
       assert.ok(fs.existsSync(path.join(createUnpacked, "template/packages/cli/src/main.ts")));
+      for (const file of ["src/echo.vibe", "public/echo/0.json"]) {
+        const relative = path.join("template/apps/app", file);
+        assert.deepEqual(fs.readFileSync(path.join(createUnpacked, relative)), fs.readFileSync(path.join(project, relative)));
+      }
     }
 
     fs.mkdirSync(path.join(installed, "node_modules"));
-    for (const entry of fs.readdirSync(nodeModules).filter((name) => name !== ".bin"))
-      fs.symlinkSync(path.join(nodeModules, entry), path.join(installed, "node_modules", entry), fs.statSync(path.join(nodeModules, entry)).isDirectory() ? "dir" : "file");
+    linkToolModules(path.join(installed, "node_modules"));
     const driverImport = await exec(process.execPath, ["--input-type=module", "-e",
       'import assert from "node:assert/strict"; import { effectDriver } from "vibestack/testing/conformance"; assert.equal(typeof effectDriver, "function");'], consumer);
     assert.equal(driverImport.status, 0, driverImport.stderr);
@@ -7880,7 +7852,9 @@ function eachCheck() {
       const checked = answer((await cli(parent, "check", "a project", "--json")).stdout);
       assert.deepEqual([...new Set(checked.results.filter((r: Result) => !r.ok).map((r: Result) => r.stage))], ["review"], JSON.stringify(checked, null, 2));
       for (const stage of ["model", "always", "sometimes", "replay", "proof"]) assert.ok(checked.results.some((r: Result) => r.stage === stage && r.ok), stage);
-      assert.match(checked.next, /pnpm accept/);
+      assert.match(checked.next, /vibestack accept.*explicit user request/);
+      assert.match(checked.next, /Run commands from "a project"/);
+      assert.doesNotMatch(checked.next, /pnpm accept/, "the bare project has no package scripts");
       assert.ok(fs.existsSync(path.join(root, "gen/tally.ts")));
       assert.ok(!fs.existsSync(path.join(parent, "gen")));
       const accepted = await cli(parent, "accept", root);
@@ -7898,6 +7872,10 @@ function eachCheck() {
       const blocked = await cli(parent, "gen", root);
       assert.equal(blocked.status, 1);
       assert.match(blocked.stderr, /another check or accept is running/);
+      const waiting = await cli(parent, "check", root, "--json");
+      assert.equal(waiting.status, 1);
+      assert.match(answer(waiting.stdout).next, /wait for the running check.*retry/);
+      assert.equal(fs.readFileSync(lock, "utf8"), `${process.pid}\n`);
       fs.rmSync(lock);
       fs.appendFileSync(path.join(root, "spec/tally/index.md"), `\n### Broken\n\n${F}quint\npure def\n${F}\n`);
       const [lenient, failParent, failOwn, invalidMissing, invalidFile, tooMany] = await Promise.all([
@@ -7968,6 +7946,140 @@ function eachCheck() {
 }
 
 function theCommandLine() {
+  test("proof and task cache identity follows verifier and compiler bytes rather than installation directories, read again only once they change", { skip: process.platform === "win32" }, async () => {
+    const credentials = { apiUrl: "https://trusted-cache.example", writeToken: "test-only-publisher" };
+    const trusted = { TURBO_API: credentials.apiUrl, TURBO_TOKEN: credentials.writeToken };
+    const cases: [NodeJS.ProcessEnv, string[], string | undefined, NodeJS.ProcessEnv][] = [
+      [{}, [], credentials.apiUrl, trusted],
+      [{}, [], undefined, {}],
+      [{}, [], "https://other-cache.example", {}],
+      [{ TURBO_API: "https://other-cache.example" }, [], credentials.apiUrl, { TURBO_API: "https://other-cache.example" }],
+      [{ TURBO_API: credentials.apiUrl }, [], "https://other-cache.example", trusted],
+      [{ TURBO_TOKEN: "explicit" }, [], credentials.apiUrl, { TURBO_TOKEN: "explicit" }],
+      [{ TURBO_TOKEN: "" }, [], credentials.apiUrl, { TURBO_TOKEN: "" }],
+      [{}, ["--token", "explicit"], credentials.apiUrl, {}],
+      [{}, ["--token=explicit"], credentials.apiUrl, {}],
+      [{}, ["--api", "https://other-cache.example"], credentials.apiUrl, {}],
+      [{}, ["--api=https://other-cache.example"], credentials.apiUrl, {}],
+      [{ TURBO_API: "https://other-cache.example" }, ["--api", credentials.apiUrl], undefined, trusted],
+      [{}, ["--api=https://other-cache.example", `--api=${credentials.apiUrl}`], undefined, trusted],
+      [{}, [`--api=${credentials.apiUrl}`, "--api=https://other-cache.example"], undefined, {}],
+      [{}, ["--", "--api=https://other-cache.example"], credentials.apiUrl, trusted],
+    ];
+    for (const [env, args, declared, expected] of cases) assert.deepEqual(cacheCredentials(env, args, declared, credentials), expected, JSON.stringify({ env, args, declared }));
+    const boxCopy = { apiUrl: credentials.apiUrl, boxToken: "test-only-box" };
+    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, boxCopy), { TURBO_API: credentials.apiUrl, TURBO_TOKEN: boxCopy.boxToken }, "a box's copy of the credentials holds a box token and no write token");
+    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { ...credentials, ...boxCopy }), trusted, "the machine that holds the write token publishes with it");
+    assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { apiUrl: credentials.apiUrl }), {}, "credentials without a token supply none");
+    const root = scratch({});
+    const fixtureEnv = { ...process.env, HOME: root, XDG_CACHE_HOME: path.join(root, "cache") };
+    const names = ["first", "moved", "changed", "assemblies"];
+    for (const name of names) {
+      const directory = path.join(root, name);
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, "dafny"), "#!/bin/sh\necho >> \"$(dirname \"$0\").asked\"\nprintf '4.11.0\\n'\n", { mode: 0o755 });
+      fs.writeFileSync(path.join(directory, "z3"), `#!/bin/sh\n${name === "changed" ? "# a different solver build\n" : ""}printf 'Z3 version 4.12.1\\n'\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(directory, "Dafny.dll"), name === "assemblies" ? "another verifier" : "the verifier");
+      fs.writeFileSync(path.join(directory, "System.Private.CoreLib.dll"), "the self-contained runtime");
+      fs.writeFileSync(path.join(directory, "Support.dll"), "a supporting assembly");
+    }
+    const script = `const fs = await import("node:fs"); const { entry } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))}); const { toolchainFingerprint } = await import(${JSON.stringify(path.join(project, "vibestack/toolchain.ts"))}); const proof = async () => (await entry(".", "prove", "same obligation", { key: "same obligation" })).name; const tests = (await entry(".", "tests", "same", { key: "same" })).name; const before = await proof(); const unchanged = await proof(); const file = process.env.REINSTALL; const original = file && fs.existsSync(file) ? fs.readFileSync(file) : undefined; if (file) fs.writeFileSync(file, "the verifier, reinstalled"); const task = await toolchainFingerprint(); const reinstalled = await proof(); if (file) { if (original) fs.writeFileSync(file, original); else fs.rmSync(file); } console.log(JSON.stringify({ proof: before, unchanged, tests, task, reinstalled, restored: await proof() }));`;
+    const said = path.join(root, "cache/vibestack/toolchain.json");
+    const keyed = async (name: string, reinstall?: string) => {
+      const result = await exec(process.execPath, ["--input-type=module", "--eval", script], root,
+        { ...fixtureEnv, PATH: `${path.join(root, name)}${path.delimiter}${process.env.PATH ?? ""}`, ...reinstall ? { REINSTALL: reinstall } : {} });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const keys = [];
+    for (const name of names) keys.push(await keyed(name));
+    assert.deepEqual(keys[0], keys[1], "moving the same tools preserves proof and task results");
+    const unavailable = await exec(process.execPath, ["--input-type=module", "--eval", [
+      `const { entry } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))});`,
+      `const { toolchainFingerprint } = await import(${JSON.stringify(path.join(project, "vibestack/toolchain.ts"))});`,
+      'const task = await toolchainFingerprint();',
+      'const proof = await entry(".", "prove", "same obligation", { key: "same obligation" }).then(() => "accepted", (error) => error.message);',
+      'console.log(JSON.stringify({ task, proof }));',
+    ].join("\n")], root, { ...fixtureEnv, PATH: path.join(root, "without-verifiers") });
+    assert.equal(unavailable.status, 0, unavailable.stderr);
+    const omitted = JSON.parse(unavailable.stdout);
+    assert.equal(omitted.task.dafny, null);
+    assert.equal(omitted.task.z3, null);
+    assert.notDeepEqual(omitted.task, keys[0].task);
+    assert.match(omitted.proof, /Dafny is not on PATH|the proof stage needs a Z3 solver/);
+    for (const other of keys.slice(2)) {
+      assert.notEqual(keys[0].proof, other.proof, "different verifier bytes invalidate a proof even at the same version");
+      assert.notEqual(keys[0].tests, other.tests, "and tests, which may run proofs");
+      assert.notDeepEqual(keys[0].task, other.task, "different verifier bytes invalidate a task even at the same version");
+    }
+    const asked = () => read("first.asked", root).length;
+    const remembered = JSON.parse(fs.readFileSync(said, "utf8"));
+    const solver = Object.keys(remembered).find((key) => key.startsWith("sha256 ") && key.endsWith(`${path.sep}first${path.sep}z3`))!;
+    fs.writeFileSync(said, JSON.stringify({ ...remembered, [solver]: { ...remembered[solver], value: "f".repeat(64) } }));
+    const before = asked();
+    const warm = await keyed("first");
+    assert.equal(warm.task.z3.digest, "f".repeat(64), "a later process reuses what an earlier one read of an unchanged installation");
+    assert.equal(asked(), before, "and does not ask Dafny its version again");
+    fs.writeFileSync(path.join(root, "first/Dafny.dll"), "the verifieR");
+    fs.writeFileSync(path.join(root, "first/z3"), read("first/z3", root).replace("printf", "printf "));
+    const rewritten = await keyed("first");
+    assert.notEqual(rewritten.proof, keys[0].proof, "a verifier rewritten in place, at the same size, is read again");
+    assert.notEqual(rewritten.task.z3.digest, "f".repeat(64), "and so is a solver");
+    assert.equal(asked(), before + 1, "and Dafny is asked its version again");
+    assert.match(keys[0].task.node.digest, /^[a-f0-9]{64}$/);
+    assert.match(keys[0].task.vibelang.digest, /^[a-f0-9]{64}$/);
+    assert.equal(keys[0].reinstalled, keys[0].proof);
+    for (const file of ["Dafny.dll", "System.Private.CoreLib.dll", "Support.dll", "Added.dll"]) {
+      const watched = await keyed("first", path.join(root, "first", file));
+      assert.equal(watched.unchanged, watched.proof, "an unchanged installation keeps the proof key within one process");
+      assert.notEqual(watched.reinstalled, watched.proof, `a process that outlives a change to ${file}, as watch does, keys by the Dafny installed now`);
+      assert.equal(watched.restored, watched.proof, `restoring ${file}, or removing it when it was added, restores the original proof key`);
+    }
+    const audit = path.join(root, "audit");
+    fs.cpSync(path.join(root, "first"), audit, { recursive: true });
+    const decoy = path.join(root, "decoy");
+    fs.mkdirSync(decoy);
+    fs.writeFileSync(path.join(decoy, "z3"), "#!/bin/sh\nprintf 'Z3 version 9.9.9\\n'\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(audit, "dafny"), "#!/bin/sh\nif [ \"$1\" = audit ]; then\n  [ -n \"$REWRITE\" ] && printf x >> \"$(dirname \"$0\")/Dafny.dll\"\n  echo 'Dafny auditor completed'\nelse printf '4.11.0\\n'; fi\n", { mode: 0o755 });
+    const checked = await exec(process.execPath, ["--input-type=module", "--eval", [
+      'const fs = await import("node:fs");',
+      `const { act } = await import(${JSON.stringify(path.join(project, "vibestack/action.ts"))});`,
+      `const { entry, steady, solver, store } = await import(${JSON.stringify(path.join(project, "vibestack/cache.ts"))});`,
+      'const memory = { root: ".", fresh: false, used: new Set() };',
+      'const proof = async () => (await entry(".", "prove", "same obligation", { key: "same obligation" })).name;',
+      'const outcome = (work) => steady(work).then(() => "certified", (error) => error.message);',
+      'const audit = () => act(memory, "dafny", ["audit", "a.dfy"], "audited", { "a.dfy": { text: "", key: "a" } });',
+      'const kept = async () => { const result = await outcome(audit); return [result, fs.existsSync(".spec-cache") ? fs.readdirSync(".spec-cache").filter((f) => f.startsWith("action-")).length : 0]; };',
+      'let within; const changedDuring = await outcome(async () => { const before = await proof(); fs.writeFileSync("audit/Support.dll", "installed again during the check"); within = [before, await proof()]; });',
+      'const after = await proof();',
+      'process.env.REWRITE = "1";',
+      'const rewritten = await kept();',
+      'delete process.env.REWRITE;',
+      'const keptAfter = await kept();',
+      'const restored = await outcome(async () => { await audit(); const file = "audit/z3"; const original = fs.readFileSync(file); fs.appendFileSync(file, " "); fs.writeFileSync(file, original); });',
+      'const warm = await outcome(async () => { await audit(); fs.appendFileSync("audit/Support.dll", " changed after a warm hit"); });',
+      'const published = await steady(async () => { await proof(); const entries = await Promise.all(Array.from({length: 256}, (_, i) => entry(".", "action", "batch", { key: String(i) }))); for (const e of entries) store(memory, e, "verified", "dafny"); return entries.filter(e => fs.existsSync(e.file)).length; });',
+      'const choose = () => steady(async () => [(await solver()).version, await proof()]);',
+      'const bundled = "libexec/z3/bin/z3-4.12.1"; fs.mkdirSync("libexec/z3/bin", { recursive: true });',
+      'const install = (v) => { fs.writeFileSync(bundled + ".next", ["#!/bin/sh", "echo Z3 version " + v, ""].join(String.fromCharCode(10)), { mode: 0o755 }); fs.renameSync(bundled + ".next", bundled); };',
+      'const fallback = await choose(); install("4.12.0"); const preferred = await choose(); install("4.12.2"); const replaced = await choose(); fs.unlinkSync(bundled);',
+      'const removed = await choose(); fs.renameSync("audit/z3", "audit/z3.away"); const onPath = await choose(); fs.renameSync("audit/z3.away", "audit/z3");',
+      'console.log(JSON.stringify({ within, after, changedDuring, restored, warm, published, kept: [rewritten, keptAfter], selected: [fallback, preferred, replaced, removed, onPath] }));',
+    ].join("\n")], root, { ...fixtureEnv, PATH: [decoy, audit, process.env.PATH ?? ""].join(path.delimiter) });
+    assert.equal(checked.status, 0, checked.stderr);
+    const steadily = JSON.parse(checked.stdout);
+    assert.equal(steadily.within[1], steadily.within[0], "a check reads Dafny's installation once");
+    assert.notEqual(steadily.after, steadily.within[0], "and the next reads it again");
+    assert.equal(steadily.published, 256, "certified native actions are published in bounded batches");
+    for (const changed of [steadily.changedDuring, steadily.restored, steadily.warm]) assert.match(changed, /tool installation changed/);
+    assert.deepEqual(steadily.kept, [["a tool installation changed during this check; run the check again", 0], ["certified", 1]], "a run of Dafny during which it was installed again is not remembered, though its check read the installation before");
+    const selected: [string, string][] = steadily.selected;
+    assert.deepEqual(selected.map(([version]) => version), ["4.12.1", "4.12.0", "4.12.2", "4.12.1", "9.9.9"],
+      "a preferred bundled solver is discovered, updated, and removed between checks, and otherwise the one beside Dafny is taken before the one the PATH finds first, which is taken only when Dafny has none");
+    assert.equal(new Set(selected.map(([, proof]) => proof)).size, 4, "each installed solver has its own proof identity");
+    assert.deepEqual(selected[0], selected[3], "removing the preferred solver restores the previous proof identity");
+  });
+
   test("init gives a directory without a manifest one", () => {
     const root = scratch({});
     init(root);

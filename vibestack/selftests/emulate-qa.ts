@@ -70,11 +70,20 @@ export async function verifyEmulateAndQaCli() {
         `// ${cite("spec/index.md", "Story: Ask the assistant")}`,
         'export const endpoint = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1/responses";',
         "export const apiKey = process.env.OPENAI_API_KEY;",
+        "export async function ask(input: string, url = endpoint) {",
+        '  const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input }) });',
+        "  if (!response.ok) throw new Error(response.statusText);",
+        "  return (await response.json()).output_text;",
+        "}",
         "",
       ].join("\n"),
       "test/assistant.test.ts": [
-        `// ${cite("spec/index.md", "Story: Ask the assistant")}`,
-        "export const ok = true;",
+        'import { expect, it } from "vitest";',
+        'import { ask } from "../src/openai.ts";',
+        'it("receives the reply to a prompt", async () => {',
+        `  // ${cite("spec/index.md", "Story: Ask the assistant")}`,
+        `  expect(await ask("hi", "${localEmulator.origin}/v1/responses")).toBe("hello from emulator");`,
+        "});",
         "",
       ].join("\n"),
       "emulators/openai.ts": "export const version = 1;\n",
@@ -168,14 +177,24 @@ export async function verifyEmulateAndQaCli() {
 
     const qaPlan = await runCli(root, "qa", "plan", "--all", "--json");
     assert.equal(qaPlan.status, 0, qaPlan.stdout + qaPlan.stderr);
-    const planJson = JSON.parse(qaPlan.stdout) as { ok: boolean; summary: { total: number; new: number }; stories: { id: string; status: string }[] };
+    const planJson = JSON.parse(qaPlan.stdout) as { ok: boolean; summary: { total: number; new: number }; stories: { id: string; status: string; journeyFiles: string[] }[] };
     assert.equal(planJson.ok, true);
     assert.equal(planJson.summary.total, 1);
     assert.equal(planJson.stories[0]?.id, cite("spec/index.md", "Story: Ask the assistant"));
     assert.equal(planJson.stories[0]?.status, "new");
+    assert.deepEqual(planJson.stories[0]?.journeyFiles, ["test/assistant.test.ts"]);
 
     const qaRecord = await runCli(root, "qa", "record", "--story", "Ask the assistant", "--status", "pass", "--note", "verified in selftest", "--json");
     assert.equal(qaRecord.status, 0, qaRecord.stdout + qaRecord.stderr);
+    assert.equal((JSON.parse(qaRecord.stdout) as { receipt: { manual: boolean } }).receipt.manual, true);
+
+    const before = localEmulator.getState().calls;
+    const qaRun = await runCli(root, "qa", "run", "--all", "--json");
+    assert.equal(qaRun.status, 0, qaRun.stdout + qaRun.stderr);
+    const ran = JSON.parse(qaRun.stdout) as { ranTestFiles: string[]; recorded: { storyId: string; status: string }[] };
+    assert.deepEqual(ran.ranTestFiles, ["test/assistant.test.ts"]);
+    assert.deepEqual(ran.recorded.map((r) => [r.storyId, r.status]), [[planJson.stories[0]?.id, "pass"]]);
+    assert.equal(localEmulator.getState().calls, before + 1);
 
     const qaCached = await runCli(root, "qa", "status", "--json");
     assert.equal(qaCached.status, 0, qaCached.stdout + qaCached.stderr);

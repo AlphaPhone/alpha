@@ -812,7 +812,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     const tridentLog = path.join(root, "trident-ran.txt");
     fs.writeFileSync(
       path.join(fakeBin, "cargo-kani"),
-      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\nexit 0\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\necho "Complete - 1 successfully verified harnesses, 0 failures, 1 total."\n',
       { mode: 0o755 },
     );
     fs.writeFileSync(
