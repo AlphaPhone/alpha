@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeapp.common.canonicalPhoneDigits
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.Manifest
 import android.content.ContentUris
@@ -57,15 +58,7 @@ data class ContactPhotoQuery(
 
 object ContactPhotoLookupKeys {
     fun canonicalPhoneKey(phoneNumber: String?): String? {
-        val trimmed = phoneNumber?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        val digits = trimmed.filter(Char::isDigit)
-        if (digits.length < 3) return null
-        return when {
-            digits.length >= 10 -> digits.takeLast(10)
-            digits.length >= 7 -> digits.takeLast(7)
-            else -> digits
-        }
+        return phoneNumber?.let(::canonicalPhoneDigits)?.takeIf { it.length >= 3 }
     }
 
     fun canonicalCacheKey(query: ContactPhotoQuery): String? {

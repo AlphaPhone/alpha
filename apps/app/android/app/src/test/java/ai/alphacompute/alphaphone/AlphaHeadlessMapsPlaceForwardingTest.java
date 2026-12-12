@@ -112,6 +112,43 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         assertEquals("coffee near me", payload.getString("query"));
     }
 
+    @Test public void mapsPlaceKeepsTheNamedAnchorSeparateFromSearchResults() throws Exception {
+        JSONObject card = new JSONObject().put("kind", "places").put("query", "coffee")
+            .put("near", new JSONObject().put("name", "Ferry Building")
+                .put("latitude", 37.7955).put("longitude", -122.3937))
+            .put("places", new JSONArray().put(new JSONObject().put("name", "Cafe")
+                .put("latitude", 37.8).put("longitude", -122.4)));
+        JSONArray actions = new JSONArray().put(new JSONObject()
+            .put("action", "MAPS_PLACE")
+            .put("data", new JSONObject().put("query", "coffee").put("card", card)));
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff handoff =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn");
+        assertNotNull(handoff);
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff restored =
+            AlphaHeadlessViewOpenHandler.PreparedMapsHandoff.deserialize(handoff.serialize());
+        assertNotNull(restored);
+        assertEquals("alpha://maps/search?q=coffee&lat=37.7955&lng=-122.3937", restored.buildAlphaUri());
+        JSONObject payload = new JSONObject(restored.toPayloadJson());
+        assertEquals("coffee", payload.getString("query"));
+        assertEquals(37.7955, payload.getDouble("lat"), 0.0);
+        assertEquals(-122.3937, payload.getDouble("lng"), 0.0);
+
+        card.put("near", new JSONObject().put("latitude", 91.0).put("longitude", 0.0));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn"));
+        card.put("near", new JSONObject().put("name", "SoMa").put("latitude", "bad"));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn"));
+        card.put("near", new JSONObject().put("name", "SoMa"));
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff namedNear =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn");
+        assertNotNull(namedNear);
+        assertEquals("alpha://maps/search?q=coffee", namedNear.buildAlphaUri());
+        card.remove("near");
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff nearby =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn");
+        assertNotNull(nearby);
+        assertEquals("alpha://maps/search?q=coffee", nearby.buildAlphaUri());
+    }
+
     @Test public void bareMapsPlaceWithoutViewsMapsStaysInSheet() throws Exception {
         String clientId = "client-maps-2";
         JSONArray actionResults = new JSONArray()

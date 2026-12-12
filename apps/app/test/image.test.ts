@@ -176,7 +176,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
-      patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
+      patches: [{ name: "soong-app-native" }, { name: "recovery-postinstall-snapshots" },
+        { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
         { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
   });
@@ -496,8 +497,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
-    const pilotUpdater = (enabled: boolean) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
-      '<manifest package="ai.eliza.systemupdater"/>', {
+    const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
+      `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${versionCode}"/>`, {
         "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
         os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
         os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
@@ -512,6 +513,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
         "import sys",
         "out, dest = map(Path, sys.argv[1:])",
         "with ZipFile(dest, 'w') as archive:",
+        " archive.writestr('SYSTEM/build.prop', 'ro.build.date.utc=1796985458\\n')",
         " for file in (out/'product').rglob('*'):",
         "  if file.is_file(): archive.write(file, 'PRODUCT/' + file.relative_to(out/'product').as_posix())",
       ].join("\n"), out, pilotTargets]);
@@ -519,6 +521,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
+    pilotUpdater(true, 37);
+    expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("package version differs") });
     pilotUpdater(false);
     const disabledPilot = await checkPilot();
     expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");

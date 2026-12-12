@@ -53,6 +53,7 @@ class TelegramWave3MediaAndProfileTest {
     ) : BinderBrokerProbe {
         val calls = mutableListOf<Pair<String, JsonObject?>>()
         var rawBinaryForMedia = false
+        var contactLookup: suspend (String) -> String = { """{"chats":[]}""" }
         private var meFirstName = "Nubs"
         private var meLastName = "Carson"
         private var meAbout = "Building Alpha"
@@ -71,7 +72,11 @@ class TelegramWave3MediaAndProfileTest {
             val basePath = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             calls.add(frame.path to body)
+            if (basePath == "/api/telegram/account/chats" && "query=" in frame.path) {
+                return BrokerResponseFrame(frame.callId, 200, contactLookup(frame.path))
+            }
             return when (basePath) {
+                "/api/telegram/account/search" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[],"messages":[]}""")
                 "/api/telegram/account/status" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -172,6 +177,46 @@ class TelegramWave3MediaAndProfileTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Missing"}}""")
             }
         }
+    }
+
+    @Test
+    fun savedMessagesSurvivesEmptyContactResultsAndLateRepliesAfterChangingTheQuery() = runTest {
+        val probe = Wave3TelegramProbe(sampleJpegBytes, samplePngBytes)
+        val client = BinderResidentAgentClient(probe, clientTag = "tg-search")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        val original = store.uiState.value.chats
+        val saved = original.single { it.chat == "user:1001" }
+        store.updateSearchQuery("saved messages")
+        store.runSearch()
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(original, store.uiState.value.chats)
+        assertEquals(listOf(saved), store.uiState.value.displayedChats)
+
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        probe.contactLookup = { path ->
+            if ("query=Ada" in path) {
+                waiting.complete(Unit)
+                release.await()
+                """{"chats":[{"chat":"user:80","title":"Ada remote"}]}"""
+            } else {
+                """{"chats":[{"chat":"user:1001","title":"Duplicate"},{"chat":"user:90","title":"Saved team"}]}"""
+            }
+        }
+        store.updateSearchQuery("Ada")
+        val late = launch { store.refreshChats(isBackgroundPoll = true) }
+        waiting.await()
+        store.updateSearchQuery("Saved")
+        store.runSearch()
+        store.refreshChats(isBackgroundPoll = true)
+        release.complete(Unit)
+        late.join()
+        assertEquals(listOf("user:1001", "user:90"), store.uiState.value.displayedChats.map { it.chat })
+        assertEquals(saved, store.uiState.value.displayedChats.first())
+        store.updateSearchQuery("")
+        assertEquals(original, store.uiState.value.displayedChats)
     }
 
     @Test

@@ -18,6 +18,7 @@ class SignalWave2ParityTest {
 
     private class RecordingSignalProbe : BinderBrokerProbe {
         val requests = mutableListOf<Pair<String, JsonObject?>>()
+        var beforeEditResponse: () -> Unit = {}
         var failReadWith502 = false
         var failReplyWithReason: String? = null
 
@@ -95,6 +96,7 @@ class SignalWave2ParityTest {
                     )
                 }
                 "/api/signal/account/edit" -> {
+                    beforeEditResponse()
                     val msgId = body?.longOrNull("message") ?: 102L
                     val text = body?.stringOrNull("text").orEmpty()
                     BrokerResponseFrame(
@@ -203,12 +205,24 @@ class SignalWave2ParityTest {
 
         store.startEdit(ownMsg)
         store.updateComposer("Sounds even better")
+        probe.beforeEditResponse = { store.updateComposer("One more correction") }
         assertTrue(store.sendMessage(userInitiatedTap = true))
         val editReq = probe.requests.lastOrNull { it.first == "/api/signal/account/edit" }
         assertNotNull(editReq)
         assertEquals(102L, editReq?.second?.longOrNull("message"))
         assertEquals("Sounds even better", editReq?.second?.stringOrNull("text"))
         assertEquals("Sounds even better", store.uiState.value.messages.first { it.id == "102" }.text)
+
+        assertEquals("One more correction", store.uiState.value.composerText)
+        assertEquals(store.uiState.value.messages.single { it.id == "102" }, store.uiState.value.editingMessage)
+        probe.beforeEditResponse = {}
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        val edits = probe.requests.filter { it.first == "/api/signal/account/edit" }
+        assertEquals(listOf(102L, 102L), edits.map { it.second?.longOrNull("message") })
+        assertEquals("One more correction", edits.last().second?.stringOrNull("text"))
+        assertFalse(probe.requests.any { it.first == "/api/signal/account/send" })
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("", store.uiState.value.composerText)
 
         store.requestDeleteMessage(ownMsg)
         assertTrue(store.confirmDeleteMessage(forEveryone = true))

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.canonicalPhoneDigits
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -306,10 +307,9 @@ object ContactsOrganizer {
     }
 
     fun resolveContactByNumber(phoneNumber: String, contacts: List<ContactEntry>): ContactEntry? {
-        val target = T9DialMatcher.digitsOnly(phoneNumber)
+        val target = canonicalPhoneDigits(phoneNumber)
         if (target.length < 7) return null
-        val suffix = target.takeLast(7)
-        return contacts.firstOrNull { T9DialMatcher.digitsOnly(it.phoneNumber).endsWith(suffix) }
+        return contacts.firstOrNull { canonicalPhoneDigits(it.phoneNumber) == target }
     }
 }
 
