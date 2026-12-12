@@ -78,11 +78,16 @@ describe("Signal voice messages", () => {
     expect(rec.stopped).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a mislabeled chunk and ignores all remaining callbacks", async () => {
+  async function startRecording() {
     const rec = capture();
     const failure = vi.fn();
     const active = await beginSignalVoiceRecording(undefined, failure);
     if (!active.ok) throw new Error(active.error);
+    return { rec, failure, active };
+  }
+
+  it("rejects a mislabeled chunk and ignores all remaining callbacks", async () => {
+    const { rec, failure, active } = await startRecording();
     rec.data("a");
     rec.data("b", "audio/webm;codecs=opus");
     rec.data("c");
@@ -93,10 +98,7 @@ describe("Signal voice messages", () => {
   });
 
   it("enforces the cumulative limit before keeping any bytes over the maximum", async () => {
-    const rec = capture();
-    const failure = vi.fn();
-    const active = await beginSignalVoiceRecording(undefined, failure);
-    if (!active.ok) throw new Error(active.error);
+    const { rec, failure, active } = await startRecording();
     rec.data(new Uint8Array(SIGNAL_MAX_ATTACHMENT_BYTES));
     expect(rec.stopped).not.toHaveBeenCalled();
     rec.data("x");
@@ -114,10 +116,7 @@ describe("Signal voice messages", () => {
   });
 
   it.each(["error", "stop"] as const)("recovers from an unexpected %s without auto-sending", async (event) => {
-    const rec = capture();
-    const failure = vi.fn();
-    const active = await beginSignalVoiceRecording(undefined, failure);
-    if (!active.ok) throw new Error(active.error);
+    const { rec, failure, active } = await startRecording();
     rec.data("a");
     rec.emit(event);
     expect(rec.stopped).toHaveBeenCalledTimes(1);

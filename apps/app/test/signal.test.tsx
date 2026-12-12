@@ -1118,13 +1118,17 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(boundedMessagingContext(alpha.runtime.runSync(MessagingBridge).contextOf("Signal"))?.authenticated).toBe(true);
   });
 
-  it("releases a late Signal microphone grant when Back has already closed that thread", async () => {
-    const now = 1_700_000_380_000;
-    const state = createFakeSignalState(now, true, "PrimaryDevice");
+  async function openVoiceThread(state: FakeSignalState, now: number) {
     await openSignalApp(state, now);
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
     await press(/Maya Chen/);
     await vi.waitFor(() => expect(button("Talk")).toBeDefined());
+  }
+
+  it("releases a late Signal microphone grant when Back has already closed that thread", async () => {
+    const now = 1_700_000_380_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    await openVoiceThread(state, now);
 
     const grant = Promise.withResolvers<MediaStream>();
     const getUserMedia = vi.fn(() => grant.promise);
@@ -1155,10 +1159,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     const state = createFakeSignalState(now, true, "PrimaryDevice");
     const gate = Promise.withResolvers<void>();
     state.holdSend = gate.promise;
-    await openSignalApp(state, now);
-    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
-    await press(/Maya Chen/);
-    await vi.waitFor(() => expect(button("Talk")).toBeDefined());
+    await openVoiceThread(state, now);
     const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Signal message"]')?.value;
     try {
       await fill("Signal message", "First draft");
