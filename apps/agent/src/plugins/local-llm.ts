@@ -942,6 +942,7 @@ const readWords = new Set((
 function asksAboutVisibleControls(request: string): boolean {
   const words = request.toLowerCase().replace(/['’]s\b/gu, " is").replace(/[?.!]$/u, "").split(/[, ]+/u);
   return /^(?:what|which|where|name|list|describe|identify|tell)$/u.test(words[0] === "please" ? words[1] : words[0])
+    && !/\b(?:and|or) (?:please )?open\b/iu.test(request)
     && words.some((word) => screenNoun.test(word)) && words.every((word) => readWords.has(word) || screenNoun.test(word));
 }
 
@@ -991,6 +992,7 @@ async function localScreenRead(
     || message.content.inReplyTo !== undefined || params.attachments?.length) return undefined;
   const turn = deviceTurnFor(runtime, message);
   if (turn === undefined || turn.ownerText !== request || screen === undefined || observation?.sensitive !== false) return answer();
+  if (params.maxTokens !== undefined && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) return answer();
   const snapshot = JSON.stringify(screen);
   const matches = (source: DeviceTurn["message"]) => {
     const context = readTurnContext(source);
@@ -1007,10 +1009,8 @@ async function localScreenRead(
     "Output only the matching numbers separated by commas. Use 0 if unknown.",
   ].join("\n");
   recordExactScreenTurn(tracker, message.id, request);
-  const result = await select(prompt).catch(() => {
-    params.signal?.throwIfAborted();
-    return undefined;
-  });
+  const result = await select(prompt).catch(() => undefined);
+  params.signal?.throwIfAborted();
   if (result === undefined || result.toolCalls.length > 0) return answer();
   const selected = selectedFacts(result.text, facts);
   if (selected === undefined) return answer();
@@ -1593,9 +1593,9 @@ export class AlphaLocalLlmController {
           }
           if (event === "done" || !streamed) {
             if (purpose === "screen-facts") {
-              const valid = frame.id === reqId && frame.finishReason === "stop" && typeof frame.text === "string"
+              const valid = frame.id === reqId && frame.ok === true && frame.finishReason === "stop"
                 && (frame.toolCalls === undefined || (Array.isArray(frame.toolCalls) && frame.toolCalls.length === 0));
-              const text = valid ? String(frame.text) : "";
+              const text = valid && typeof frame.text === "string" ? frame.text : "";
               finish(() => resolve({ text, toolCalls: [], finishReason: "stop", usage: parseUsageRecord(frame.usage) }));
               return;
             }

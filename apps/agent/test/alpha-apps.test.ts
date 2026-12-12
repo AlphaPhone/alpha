@@ -2223,7 +2223,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
-        for (const rejected of [{ text: "" }, { text: "4" }, { text: "I closed the panel" },
+        for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
           { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
           selection = () => rejected;
           expect(await ask(fields, city)).toMatchObject(unavailable);
