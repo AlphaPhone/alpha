@@ -560,7 +560,7 @@ over proliferating handlers.
   harness can prevent Vitest from importing a journey.
 
   ```sh
-  node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build @repo/ui#gen --concurrency=2 --log-order=stream
+  pnpm exec node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build @repo/ui#gen --concurrency=2 --log-order=stream
   ```
 
 - Run `pnpm qa plan --changed --json`, then `pnpm qa run --changed --json`.
