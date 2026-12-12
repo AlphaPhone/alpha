@@ -554,12 +554,15 @@ public final class AlphaLocalLlmTest {
         assertEquals(1, resetStreams.get());
         assertEquals(0, closeStreams.get());
 
+        var completedTurn = host.lastGenerationMetrics();
         Thread.currentThread().interrupt();
         try {
             AlphaLocalChatTemplate.ParsedCompletion interrupted = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
             assertEquals("", interrupted.text());
+            assertEquals(completedTurn, host.lastGenerationMetrics());
             assertEquals(1, openStreams.get());
-            assertEquals(2, resetStreams.get());
+            assertEquals(1, resetStreams.get());
+            assertEquals(0, closeStreams.get());
         } finally {
             assertTrue(Thread.interrupted());
         }
@@ -569,7 +572,7 @@ public final class AlphaLocalLlmTest {
         assertEquals("Turn 3 ok", fallback.text());
         assertTrue(host.lastGenerationMetrics().coldLoad());
         assertEquals(2, openStreams.get());
-        assertEquals(3, resetStreams.get());
+        assertEquals(2, resetStreams.get());
         assertEquals(1, closeStreams.get());
 
         allowReset.set(true);

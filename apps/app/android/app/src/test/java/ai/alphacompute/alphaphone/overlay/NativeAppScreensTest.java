@@ -91,6 +91,8 @@ public final class NativeAppScreensTest {
             if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
             if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
         } else if ("browser-find".equals(layer)) {
+            if (!"Find in page".equals(control.label())) actions.add(action(view, layer, field("Find in page")));
+            if (!"Close find in page".equals(control.label())) actions.add(action(view, layer, button("Close find in page")));
             if ("Previous match".equals(control.label())) actions.add(action(view, layer, button("Next match")));
             if ("Next match".equals(control.label())) actions.add(action(view, layer, button("Previous match")));
         } else if ("browser-library".equals(layer) && "Retry".equals(control.label())) {
@@ -344,9 +346,13 @@ public final class NativeAppScreensTest {
         var previous = button("Previous match");
         var next = button("Next match");
         var find = field("Find in page");
-        assertNull(parse("browser", "browser-find", find, previous));
-        assertNull(parse("browser", "browser-find", find, next));
-        assertNotNull(parse("browser", "browser-find", find, next, previous));
+        var close = button("Close find in page");
+        assertNull(parse("browser", "browser-find", find, close, previous));
+        assertNull(parse("browser", "browser-find", find, close, next));
+        assertNull(parse("browser", "browser-find", find, next, previous));
+        assertNull(parse("browser", "browser-find", close, next, previous));
+        assertNotNull(parse("browser", "browser-find", find, close));
+        assertNotNull(parse("browser", "browser-find", find, close, next, previous));
         assertNull(parse("browser", "browser-menu", find));
         assertNotNull(parse("browser", "browser-menu", button("Find in page")));
         var retry = button("Retry");

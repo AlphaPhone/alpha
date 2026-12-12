@@ -345,9 +345,11 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertNull(AlphaNativeScreen.Offer.parse(app, List.of(unsafe), 4));
         }
         var field = nativeAction("browser", "browser-find", "field", "Find in page");
-        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 5));
+        var close = nativeAction("browser", "browser-find", "button", "Close find in page");
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 5));
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(field, close), 5));
         field.getExtras().putString("query", "Hidden search");
-        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 6));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field, close), 6));
         assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "private-tab", "button", "Menu")), 7));
         assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "browser-menu", "field", "Library")), 8));
     }
