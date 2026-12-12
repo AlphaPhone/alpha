@@ -1369,6 +1369,10 @@ else:
         items=[state["reservation"]] if "event=push" in a[1] else state["runs"]
         emit(dict(total_count=len(items),workflow_runs=items))
     elif endpoint.startswith("git/matching-refs/"): emit(state["tags"])
+    elif endpoint=="commits":
+        from urllib.parse import parse_qs
+        assert parse_qs(query)==dict(sha=["main"],path=["apps/app/aosp/pixel10a-enrollment.json"],per_page=["1"])
+        emit(state["enrollmentHistory"])
     elif endpoint.startswith("commits/"): emit(dict(sha=state["tagSha"]))
     elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
     elif endpoint=="releases/77": emit(next(r for r in state["releases"] if r["id"]==77))
@@ -1551,9 +1555,16 @@ else:
     const uploadLog = (attempt: number, id = 89) => `2026-12-04T23:16:08.4539078Z SHA256 digest of uploaded artifact zip is ${archiveDigest}\n2026-12-04T23:16:08.8076665Z Artifact pixel-launcher-${attempt}.zip successfully finalized. Artifact ID ${id}`;
     const publishedArtifact = { ...prepared.artifact, id: 89, name: "pixel-launcher-1", size_in_bytes: statSync(publicationArchive).size, digest: `sha256:${archiveDigest}` };
     const publication = run(40, "release", "workflow_dispatch");
-    save({ ...signed, publication, publicationJobs: [publishJob], publishedArtifact, uploadLogs: { 71: uploadLog(1) }, pixelRuns: [], pixel,
+    const ready = { ...signed, publication, publicationJobs: [publishJob], publishedArtifact, uploadLogs: { 71: uploadLog(1) }, pixelRuns: [], pixel,
       pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, { ...pixel, status: null }, pixel],
-      admission: { name: "admit", conclusion: "success" } });
+      admission: { name: "admit", conclusion: "success" } };
+    save({ ...ready, enrollmentHistory: [] });
+    invoke("launcher-queue-pixel");
+    expect(read().dispatched).toEqual(signed.dispatched);
+    save({ ...ready, enrollmentHistory: null });
+    expect(queue).toThrow(/Invalid Pixel enrollment history/);
+    expect(read().dispatched).toEqual(signed.dispatched);
+    save({ ...ready, enrollmentHistory: [{ sha }] });
     queue();
     const retried = { ...read(), publication: { ...publication, run_attempt: 2 },
       publicationJobs: [publishJob, { ...publishJob, id: 72, run_attempt: 2 }], uploadLogs: { 71: uploadLog(1), 72: uploadLog(1) } };
@@ -1579,7 +1590,7 @@ else:
       expect(queue).toThrow(reason);
       expect(read().dispatched).toEqual(queued.dispatched);
     }
-    save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
+    save({ ...read(), enrollmentHistory: [], pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });

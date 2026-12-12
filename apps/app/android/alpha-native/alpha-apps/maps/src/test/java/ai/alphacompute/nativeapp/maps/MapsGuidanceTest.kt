@@ -1,8 +1,10 @@
 package ai.alphacompute.nativeapp.maps
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -51,6 +53,107 @@ class MapsGuidanceTest {
         assertTrue(MapsAgentOpenHandler.apply(store, navigate))
         assertEquals(response, state.activeRoute)
         assertFalse(state.isNavigating)
+    }
+
+    private fun owner(letter: Char, epoch: Long = 1) = requireNotNull(ResidentSession.read(
+        """{"state":"running","ownerScope":"${letter.toString().repeat(64)}","epoch":$epoch}""",
+    ))
+
+    @Test
+    fun rotationPreservesGuidanceButAnotherOwnerClearsTheWholeVisitAndKeepsDevicePins() = runTest {
+        var session = owner('a')
+        val visits = MapsVisits({ session }, { null })
+        val first = visits.current.value
+        store.setMapStyle(MapTileStyle.DARK)
+        store.dropPin(start, "Device favorite")
+        val pin = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        store.updateSearchQuery("Old destination")
+        preview()
+        assertTrue(store.startNavigation())
+        val navigating = state
+        assertFalse(visits.refresh(store) { error("rotation must not retire the same visit") })
+        assertTrue(state === navigating)
+        assertTrue(visits.accepts(first))
+        session = owner('b')
+        assertFalse(visits.accepts(first))
+        var retired = false
+        assertTrue(visits.refresh(store) { retired = true })
+        assertTrue(retired)
+        assertEquals(MapsUiState(savedPlaces = listOf(pin), mapStyle = MapTileStyle.DARK), state)
+        assertFalse(store.startNavigation(navigating.activeRoute))
+        assertFalse(visits.accepts(first))
+        assertTrue(visits.accepts(visits.current.value))
+    }
+
+    @Test
+    fun unchangedMapCannotRetainAnEarlierOwnersDirectAction() = runTest {
+        var session = owner('a')
+        val visits = MapsVisits({ session }, { null })
+        val frames = MapsScreenFrames()
+        val buttons = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.ZOOM_IN to Any())
+        fun frame() = requireNotNull(frames.capture(state, MapTileStyle.LIGHT, null, buttons, visits.current.value))
+        val caller = Any()
+        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> true } }
+        val shown = frame()
+        val zoom = requireNotNull(actions.offer(caller, shown)).targets.single()
+        assertTrue(shown === frame())
+        session = owner('b')
+        assertTrue(visits.refresh(store) {})
+        assertFalse(shown === frame())
+        assertFalse(actions.perform(caller, frame(), zoom.id, ScreenInput.Press) == true)
+        assertEquals(MapsUiState(), state)
+    }
+
+    @Test
+    fun changingOwnerWhileResidentIsStoppedRetiresTheManualPreviewAndAnonymousReturnsForgetSearch() = runTest {
+        var scope: String? = owner('a').ownerScope
+        val visits = MapsVisits({ null }, { scope })
+        store.dropPin(end)
+        assertEquals(route, store.requestDirectionsToSelected(explicitOrigin = start))
+        store.setLocationPermissionGranted(false)
+        assertEquals(route, state.activeRoute)
+        scope = owner('b').ownerScope
+        assertTrue(visits.refresh(store) {})
+        assertEquals(MapsUiState(), state)
+        scope = null
+        assertTrue(visits.refresh(store) {})
+        val guest = visits.current.value
+        store.updateSearchQuery("Offline")
+        assertFalse(visits.refresh(store) {})
+        assertEquals("Offline", state.searchQuery)
+        assertTrue(visits.refresh(store, leaving = true) {})
+        assertFalse(visits.accepts(guest))
+        assertEquals(MapsUiState(), state)
+    }
+
+    @Test
+    fun disconnectAndSameOwnerRebindRejectLateLocationAndRouteWork() = runTest {
+        var session: ResidentSession? = owner('a')
+        val visits = MapsVisits({ session }, { null })
+        val old = visits.current.value
+        val location = CompletableDeferred<GeoPoint?>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            MapsAgentOpenHandler.apply(store, navigate) { location.await() }
+        }
+        session = null
+        assertTrue(visits.refresh(store) {})
+        session = owner('a')
+        assertTrue(visits.refresh(store) {})
+        assertFalse(visits.accepts(old))
+        location.complete(start)
+        assertFalse(pending.await())
+        assertEquals(0, requests)
+        store.dropPin(end)
+        val gate = CompletableDeferred<Unit>()
+        delay = gate
+        val previous = async(start = CoroutineStart.UNDISPATCHED) { store.requestDirectionsToSelected(explicitOrigin = start) }
+        assertTrue(state.isLoadingRoute)
+        session = owner('a', 2)
+        assertTrue(visits.refresh(store) {})
+        store.updateSearchQuery("New visit")
+        gate.complete(Unit)
+        assertNull(previous.await())
+        assertEquals(MapsUiState(searchQuery = "New visit"), state)
     }
 
     @Test

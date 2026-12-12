@@ -9,6 +9,7 @@ import {
   isDriveRevisionConflict,
 } from "@elizaos/plugin-drive-client"
 import * as AccountAccess from "../../gen/app__account__access.effect.vibe"
+import type { Actor } from "../../gen/app__approvals__operation.ts"
 import * as Drive from "../../gen/app__drive.effect.vibe"
 import * as AgentDrive from "../../gen/app__drive__agent.effect.vibe"
 import type { DriveAction, Effect as Out, Event } from "../../gen/app__drive__agent.effect.vibe"
@@ -21,7 +22,6 @@ import { ownerDriveScope as scopeOf } from "./sharing-shell.vibe"
 import { DriveStore, driveStoreFor, type StagedAgentAction } from "./store.vibe"
 
 error MissingAgentTarget { readonly detail: string }
-type AgentActor = "Owner" | "Agent"
 type AgentPorts = Cloud | DriveStore | Drive.Machine | Viewer.Machine | AgentDrive.Machine | Prefs.Machine
 
 effect function resolveAgentCtx(accountNum: number, targetItem: number, act: DriveAction, write: boolean) {
@@ -209,7 +209,7 @@ export effect function proposeDriveAgentAction(
     drive.id === resolvedDriveId && drive.capabilities?.canDeleteChildren === true)
   const afterPropose = try machine.get()
   if (afterPropose.act !== staged.act || afterPropose.targetItem !== targetItem || afterPropose.account !== state.account
-    || !store.isCurrent() || !AgentDrive.canCardPrepared(afterPropose)) return false
+    || !store.isCurrent() || !AgentDrive.canCardPrepared(afterPropose, "Phone")) return false
   try store.update((now) => ({
     ...now,
     agentLastFramed: null,
@@ -226,17 +226,15 @@ export effect function proposeDriveAgentAction(
       approvalDigest: computedDigest,
     },
   }))
-  if (AgentDrive.canCardPrepared(afterPropose)) {
-    try contained(machine.send({
-      type: "cardPrepared",
-      verifiedComplete,
-      targetSharedDrive,
-      targetCanDeleteChildren,
-      publicLink: phonePublicLink,
-      externalRecipient: phoneExternal,
-    }, From.owner), "phone verify drive agent card")
-  }
-  return true
+  const prepared = try contained(machine.send({
+    type: "cardPrepared",
+    verifiedComplete,
+    targetSharedDrive,
+    targetCanDeleteChildren,
+    publicLink: phonePublicLink,
+    externalRecipient: phoneExternal,
+  }, From.phone), "phone verify drive agent card")
+  return prepared && store.isCurrent() && (try machine.get()).card.showing
 }
 
 effect function runAgentReadEffect(
@@ -496,7 +494,7 @@ effect function runAgentReadBackEffect(ticket: number, accountNum: number, act: 
   return { type: "readBackAnswered", ticket, verified: current() && Result.isSuccess(checked) && checked.success }
 }
 
-function carryAgent(fx: Out): Job<Event, AgentPorts, SentBy<AgentActor>> {
+function carryAgent(fx: Out): Job<Event, AgentPorts, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ShowInDrive", let targetItem }: run("drive-agent-show", effect {
       const store = try DriveStore

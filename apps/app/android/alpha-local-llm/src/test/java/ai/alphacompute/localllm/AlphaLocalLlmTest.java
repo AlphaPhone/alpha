@@ -94,9 +94,18 @@ public final class AlphaLocalLlmTest {
         );
 
         String gemmaPrompt = AlphaLocalChatTemplate.formatPrompt("gemma4", messages, tools);
-        assertTrue(gemmaPrompt.contains("<start_of_turn>system"));
+        assertTrue(gemmaPrompt.contains("<|turn>system"));
         assertTrue(gemmaPrompt.contains("declaration:DEVICE_CONTROL"));
-        assertTrue(gemmaPrompt.endsWith("<start_of_turn>model\n"));
+        assertTrue(gemmaPrompt.endsWith("<|turn>model\n"));
+
+        assertEquals("<|turn>user\nWhich fields are visible<turn|>\n<|turn>model\n",
+            AlphaLocalChatTemplate.formatPrompt("gemma4", List.of(
+                AlphaLocalChatTemplate.ChatMessage.of("user", "Which fields are visible")), List.of()));
+        var fields = AlphaLocalChatTemplate.parseOutput("gemma4",
+            "<|channel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|><channel|>1,2<turn|>3", 68, 5);
+        assertEquals("1,2", fields.text());
+        assertTrue(fields.toolCalls().isEmpty());
+        assertEquals("", AlphaLocalChatTemplate.parseOutput("gemma4", "<|channel>thought\n1,2", 68, 5).text());
 
         String gemmaRaw = "<|thought>Plan the tap<thought|>"
             + "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|><end_of_turn>";
@@ -249,10 +258,12 @@ public final class AlphaLocalLlmTest {
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
             private final List<String> pieces = List.of(
-                "Opening ",
+                "<|chan",
+                "nel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|>",
+                "<channel|>Opening ",
                 "Firefox ",
                 "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|>",
-                "<end_of_turn>"
+                "<turn|>discard"
             );
 
             @Override public boolean isAvailable() { return true; }
@@ -312,6 +323,10 @@ public final class AlphaLocalLlmTest {
                 assertNotNull(done);
                 assertTrue(done.getBoolean("ok"));
                 assertFalse(deltas.isEmpty());
+                String visible = String.join("", deltas);
+                assertTrue(visible.startsWith("Opening Firefox "));
+                assertFalse(visible.contains("channel"));
+                assertFalse(visible.contains("discard"));
                 assertEquals("tool_calls", done.getString("finishReason"));
                 assertEquals(1, done.getJSONArray("toolCalls").length());
                 assertEquals("DEVICE_CONTROL", done.getJSONArray("toolCalls").getJSONObject(0).getString("name"));
