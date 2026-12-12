@@ -671,6 +671,14 @@ class NotesLogicTest {
             NotesScreenControl.ChecklistField(checklist[1].id),
             unchecked,
         )
+        val checklistControls = placed
+        val beforeCover = requireNotNull(offer())
+        placed = setOf(NotesScreenControl.BACK)
+        assertFalse(perform(beforeCover.id("Check item 2"), ScreenInput.Press))
+        assertFalse(perform(beforeCover.id("Checklist item 2"), ScreenInput.Fill("Covered")))
+        assertEquals(listOf("Back"), requireNotNull(offer()).targets.map { it.label })
+        assertEquals(checklist, persistence.loadAll().single { it.id == noteId }.checklist)
+        placed = checklistControls
         val drawnChecklist = requireNotNull(offer())
         assertEquals(
             setOf("Back" to "button", "Checklist item 2" to "field", "Check item 2" to "button"),
