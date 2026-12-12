@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import android.Manifest
 import android.app.Application
 import android.app.KeyguardManager
@@ -335,9 +336,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             val observed = agentClient.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaCommsTheme {
-                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
-                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
-                    }
+                    AlphaCoreWaitingScreen(onRetry = agentClient::connect)
                 }
                 return@setContent
             }
