@@ -2,7 +2,7 @@
 module node {
   import { Effect } from "effect"
   import type { AgentPlugin } from "@elizaos/agent-host"
-  import { disclosureGateFailure, hasRoleAccess, readSubaction, serviceOf, type ActionResult, type Memory } from "@elizaos/core"
+  import { disclosureGateFailure, hasRoleAccess, listSubactionsFromParameters, readSubaction, serviceOf, type ActionResult, type Memory } from "@elizaos/core"
   import {
     calendarActionName, calendarAsk, calendarServiceKey, eventVersion, runCalendarAction,
     type CalendarAccount, type CalendarFound, type CalendarHost,
@@ -63,11 +63,18 @@ module node {
     if (action.name !== calendarActionName || configured.has(action)) return
     configured.add(action)
     const original = action.handler
+    const allowed = listSubactionsFromParameters(action.parameters)
+    action.description = action.description.replace(/Built-in delete .*$/u,
+      "Delete one occurrence only after asking. Re-call with the eventId on the owner's first reply. Never infer approval.")
+    action.parameters = action.parameters?.map((field) => field.name === "ownerAnswer"
+      ? { ...field, description: "Ignored for delete. Only the owner's actual reply can confirm." } : field)
     action.handler = async (runtime, message, state, options, callback, responses) => {
       const nested = options?.parameters
-      const input = asRecord(typeof nested === "object" && nested !== null && !Array.isArray(nested) ? nested : options)
-      if (readSubaction(input, { allowed: ["delete_event"] }) !== "delete_event") {
-        return original(runtime, message, state, options, callback, responses)
+      const input = { ...asRecord(typeof nested === "object" && nested !== null && !Array.isArray(nested) ? nested : options) }
+      const operation = readSubaction(input, { allowed })
+      if (!operation) return reply("I couldn't identify that Calendar action. Nothing was changed.")
+      if (operation !== "delete_event") {
+        return original(runtime, message, state, { ...options, parameters: { ...input, action: operation } }, callback, responses)
       }
       const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined
       const service = () => serviceOf(runtime, calendarServiceKey)?.currentHost()
