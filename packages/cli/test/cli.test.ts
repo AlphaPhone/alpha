@@ -995,6 +995,10 @@ sys.exit(2)
         return { code, message: captured.err() + captured.out() };
       },
       readGithub, writeGithub, storeGcs,
+      latestTag: () => {
+        const state = readGithub();
+        return state.releases.find(release => release.id === state.latest)?.tag_name;
+      },
       editBundle(version: number, change: (index: Record<string, unknown>, pixel: object, updater: object) => void) {
         const state = readGithub();
         const asset = state.releases.find(r => r.tag_name === "alpha-v" + version)?.assets.find(a => a.name === "alpha-release-bundle.json");
@@ -1027,9 +1031,9 @@ sys.exit(2)
     };
   };
 
-  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
-    const harness = createStableOtaHarness([1009, 1010, 1008, 11000]);
-    const { dir, digest, readGithub, buildCandidate, runAppTool } = harness;
+  test('Refuses unqualified production receipts before reserving or publishing a stable Pixel update (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009]);
+    const { dir, readGithub, buildCandidate, runAppTool } = harness;
     try {
       const first = buildCandidate(1009, "77", 1796400001);
       const beforePolicyAdmission = readGithub();
@@ -1073,14 +1077,20 @@ sys.exit(2)
         await expect(stableRollout(dir, templateRoot, incoming, first.localOta, { otaAssetName: first.assetName, runAppTool })).rejects.toThrow(/Pixel.*policy/);
         expect(readGithub()).toEqual(beforePolicyAdmission);
       }
+    } finally {
+      harness.cleanup();
+    }
+  }, 180_000);
+
+  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009, 1010]);
+    const { dir, digest, latestTag, readGithub, buildCandidate, runAppTool } = harness;
+    try {
+      const first = buildCandidate(1009, "77", 1796400001);
       const manifest1Out = path.join(dir, "published-1.json");
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: manifest1Out, runAppTool });
       const written1 = JSON.parse(fs.readFileSync(manifest1Out, "utf8")) as { url: string; sha256: string };
       expect(written1.url).toBe("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1009/alpha-os-77-1.zip");
-      const latestTag = () => {
-        const state = readGithub();
-        return state.releases.find(release => release.id === state.latest)?.tag_name;
-      };
       expect(latestTag()).toBe("alpha-v1009");
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
       const completedWrites = readGithub().writes;
@@ -1151,8 +1161,19 @@ sys.exit(2)
         expect(body.length, url).toBe(expectedBytes);
         expect(digest(body), url).toBe(expectedSha);
       }
-      const late = buildCandidate(1008, "84", 1796400004);
-      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+    } finally {
+      harness.cleanup();
+    }
+  }, 180_000);
+
+  test('Revalidates and repairs the newest qualified Pixel download on stable channel readback (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1010, 1008, 11000]);
+    const { dir, latestTag, readGithub, buildCandidate, runAppTool } = harness;
+    try {
+      const selected = buildCandidate(1010, "78", 1796400002);
+      await stableRollout(dir, templateRoot, selected.publication, selected.localOta, { otaAssetName: selected.assetName, runAppTool });
+      const olderLauncher = buildCandidate(1008, "84", 1796400004);
+      await stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
       const latestIndex = readGithub().releases.find(r => r.tag_name === "alpha-v1010")?.assets.find(a => a.name === "alpha-release-bundle.json");
       if (!latestIndex) throw new Error("Missing selected Latest index");
@@ -1164,7 +1185,7 @@ sys.exit(2)
           else if (field === "missing") delete index.systemUpdater;
           else Object.assign(updater, { versionCode: 123457 });
         });
-        await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool }))
+        await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool }))
           .rejects.toThrow("differs from its protected stable publication");
         expect(readGithub().writes).toEqual(healthy.writes);
         fs.writeFileSync(path.join(dir, String(latestIndex.id)), indexBytes);
@@ -1173,16 +1194,16 @@ sys.exit(2)
       const drift = readGithub();
       drift.latest = drift.releases.find(r => r.tag_name === "os-stable")?.id;
       const damaged = { ...drift, releases: drift.releases.map(r => r.tag_name !== "alpha-v1010" ? r :
-        { ...r, assets: r.assets.filter(asset => asset.name !== second.assetName) }) };
+        { ...r, assets: r.assets.filter(asset => asset.name !== selected.assetName) }) };
       fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(damaged));
-      await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool })).rejects.toThrow("Incomplete public release");
+      await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool })).rejects.toThrow("Incomplete public release");
       expect(latestTag()).toBe("os-stable");
       fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(drift));
-      second.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
-      await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool })).rejects.toThrow(/object digest differs|Truncated release file/);
+      selected.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool })).rejects.toThrow(/object digest differs|Truncated release file/);
       expect(latestTag()).toBe("os-stable");
-      second.enrollmentFor(fleetReceipt);
-      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+      selected.enrollmentFor(fleetReceipt);
+      await stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
       expect(readGithub().writes.slice(drift.writes.length)).toEqual(["latest:alpha-v1010"]);
     } finally {

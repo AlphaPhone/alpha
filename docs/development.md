@@ -572,6 +572,35 @@ the operator's bake log and reviewed Terraform plan. In the main-only GitHub
 compiler image changes keep using this signer. A change to the signer's trusted workflow,
 software or hardware policy requires a new owner bake and a reviewed identity binding.
 
+**Retire runs from before the mandatory OS updater.** GitHub assigns a run number
+within each workflow and keeps it when a run or individual job is retried. Both
+direct and reusable jobs receive the original caller’s number in their signed
+identity. The [Pixel module](../infra/pixel-release/main.tf) records the last
+ineligible number for each controller. Subsequent OS versions reuse those
+workflows and floors. [GitHub Actions contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
+
+For the one-time switch, pause the Pixel producer, direct host bake, standalone
+OS signer and OS publisher by workflow ID. Confirm each reports
+`disabled_manually`. Check waiting, queued and running attempts as well as
+workers holding a Pixel guest service account. Cancel outstanding OS jobs,
+finish worker cleanup and allow existing credentials to expire. Record the
+latest run number across **all** refs for each ID and match it to
+`last_legacy_run` in the reviewed plan. A new run since review requires an
+updated floor. The launcher release can continue throughout. [GitHub rerun rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
+The plan's `legacy_pilot_cutoff` output contains the current and proposed
+conditions for the separately administered app release provider. Compare its
+live condition to `current`, apply `required` to that provider alone, then
+read back exact equality. The additional predicate covers the standalone OS
+signer. The three app and launcher workflow paths keep their existing access.
+Apply the reviewed Pixel provider conditions and new signer binding, and verify
+the owner-baked signer image and ID. Keep the OS workflows paused until each
+readback matches. A fresh historical-pair request uses the same enrolled signer
+with its two original archives. A fresh regular request must pass compiled
+updater verification. After confirming the reviewed controllers are on main,
+resume those four workflows and use fresh runs. Previous successful attempts
+remain available for verifying receipts.
+
 **Recover an interrupted image bake.** Compiler workers use `alpha-pixel-bake-RUN-ATTEMPT`. Owner signer workers use
 `alpha-owner-signer-bake-RUN-ATTEMPT`. Both remove the VM and input disk when the bake ends.
 If its runner is lost, the VM expires after 12 hours. Compute Engine retains a
