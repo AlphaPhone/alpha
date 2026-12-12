@@ -281,10 +281,11 @@ ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run 
 ```
 
 For a split Android debug build, use the same checkout for Core and the
-native suite. Both commands create or reuse the debug key in
-`apps/app/android/.android-user`, in either order. The example leaves out
-Telegram credentials. For direct Gradle diagnostics in the generated
-Core project, set `ANDROID_USER_HOME` to that same absolute directory.
+native suite. Whichever command runs first creates the `.android-user`
+directory under `apps/app/android` if needed. Both builds use the same
+debug key there. The example leaves out Telegram credentials. For direct
+Gradle diagnostics in the generated Core project, set `ANDROID_USER_HOME`
+to that same absolute directory.
 A different signer prevents signature-protected communication with Core.
 
 ```sh
