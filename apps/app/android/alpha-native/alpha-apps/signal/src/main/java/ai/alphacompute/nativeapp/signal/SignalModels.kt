@@ -77,6 +77,7 @@ data class SignalStatus(
     val accountMode: String? = null,
     val transferMethod: String? = null,
     val transferSasCode: String? = null,
+    val transferTicket: Long? = null,
     val transferUri: String? = null,
     val resendAt: Long = 0L,
     val pinTriesLeft: Int = 0,
@@ -367,6 +368,15 @@ data class SignalSendProposal(
     val opKind: String = "SendText",
     val targetMsg: Long = 0L,
 ) {
+    val canEditDraft: Boolean
+        get() = opKind == "SendText" || opKind == "SendMessage"
+
+    val approveLabel: String
+        get() = when (opKind) {
+            "SendText", "SendMessage", "ReplyText", "ReplyMessage" -> "Approve & Send"
+            else -> "Approve"
+        }
+
     val displayActionHeading: String
         get() = when (opKind) {
             "SendText", "SendMessage" -> "Suggested message"

@@ -944,6 +944,14 @@ public final class AlphaSignalBridge {
             if (contentType.isEmpty() || contentType.length() > MAX_CONTENT_TYPE_CHARS || containsControlChar(contentType)) {
                 throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment contentType");
             }
+            Object voice = item.opt("voiceNote");
+            if (item.has("voiceNote") && !(voice instanceof Boolean)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Expected a boolean voiceNote");
+            }
+            boolean voiceNote = Boolean.TRUE.equals(voice);
+            if (voiceNote && !SignalClientEngine.isAudioType(contentType)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "A voice message requires audio");
+            }
             String fileName = item.isNull("fileName") ? null : item.optString("fileName", "").trim();
             if (fileName != null && (fileName.length() > MAX_FILENAME_CHARS || containsControlChar(fileName))) {
                 throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment fileName");
@@ -976,7 +984,7 @@ public final class AlphaSignalBridge {
             }
             int width = Math.max(0, item.optInt("width", 0));
             int height = Math.max(0, item.optInt("height", 0));
-            out.add(new SignalClientEngine.OutboundAttachment(contentType, fileName, decoded, width, height, caption));
+            out.add(new SignalClientEngine.OutboundAttachment(contentType, fileName, decoded, width, height, caption, voiceNote));
         }
         return out;
     }

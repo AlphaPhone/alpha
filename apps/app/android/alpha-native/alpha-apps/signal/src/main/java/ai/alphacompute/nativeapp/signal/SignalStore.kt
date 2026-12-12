@@ -85,6 +85,13 @@ data class SignalUiState(
     val isLinkingFlow: Boolean
         get() = !isLinked && (status?.isLinking == true || activeProvisioningUri != null)
 
+    val pollIntervalMs: Long?
+        get() = when {
+            isLinkingFlow -> 2_000L
+            isLinked || notOffered || unreachable || status?.configured == false -> 5_000L
+            else -> null
+        }
+
     val isQrExpired: Boolean
         get() {
             val s = status
@@ -134,6 +141,7 @@ private fun SignalStatus.withoutLinkSession(): SignalStatus =
         provisioningUri = null,
         authStage = null,
         transferSasCode = null,
+        transferTicket = null,
         transferUri = null,
         error = null,
         troubleCode = null,
@@ -156,6 +164,9 @@ class SignalStore(
     private var creatingChat = false
     private var proposalRequest = 0L
     private var listRequest = 0L
+    private var searchRevision = 0L
+    private var requestedSearch = -1L
+    private var threadSearchRevision = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
     private var initialComposerRevision = 0L
@@ -189,6 +200,7 @@ class SignalStore(
 
     private suspend fun clearAccount(): Boolean {
         accountRevision++
+        searchRevision++
         onboardingRequest++
         safetyRequest++
         settingsRequest++
@@ -267,10 +279,17 @@ class SignalStore(
                 if (verified != accountRevision) return
                 if (status.isLinked) {
                     refreshChats(isBackgroundPoll = isBackgroundPoll)
+                    if (verified != accountRevision) return
                     refreshProposal()
-                    val openChat = _uiState.value.activeChatId
-                    if (openChat != null) {
-                        presence.renew()
+                    if (verified != accountRevision || !foreground) return
+                    val active = _uiState.value
+                    val openChat = active.activeChatId ?: return
+                    val visit = chatVisit
+                    presence.renew()
+                    if (visit != chatVisit || !foreground) return
+                    val newest = active.messages.lastOrNull()?.timestamp ?: 0L
+                    val listed = active.activeChat?.lastMessageAt ?: 0L
+                    if (!isBackgroundPoll || (!active.loadingMessages && listed > newest)) {
                         loadHistory(openChat, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
@@ -422,14 +441,30 @@ class SignalStore(
         return runOnboardingStatusOp { api.migrateVerifyPin(pin) }
     }
 
-    suspend fun confirmTransferSas(matched: Boolean, displayed: String? = _uiState.value.status?.transferSasCode): Boolean {
+    suspend fun confirmTransferSas(
+        matched: Boolean,
+        displayed: String? = _uiState.value.status?.transferSasCode,
+        ticket: Long? = _uiState.value.status?.transferTicket,
+    ): Boolean {
         val current = _uiState.value.status
         if (current?.parsedStage != SignalAuthStage.MIGRATE_DEVICE_TRANSFER) return false
-        if (matched && (displayed.isNullOrBlank() || displayed != current.transferSasCode)) {
+        if (matched && (displayed.isNullOrBlank() || displayed != current.transferSasCode || ticket != current.transferTicket)) {
             reportError("Check the current transfer code before continuing.")
             return false
         }
-        return runOnboardingStatusOp { api.migrateConfirmSas(matched) }
+        return runOnboardingStatusOp {
+            if (matched) {
+                val request = onboardingRequest
+                val fresh = (api.getStatus() as? SignalApiResult.Ok)?.value
+                if (request != onboardingRequest || !foreground ||
+                    fresh?.parsedStage != SignalAuthStage.MIGRATE_DEVICE_TRANSFER ||
+                    fresh.transferSasCode != displayed || fresh.transferTicket != ticket
+                ) {
+                    return@runOnboardingStatusOp SignalApiResult.Error("Refresh and check the transfer code again.")
+                }
+            }
+            api.migrateConfirmSas(matched)
+        }
     }
 
     suspend fun importEncryptedBackup(): Boolean {
@@ -660,41 +695,25 @@ class SignalStore(
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { state ->
-            state.copy(
-                searchQuery = query,
-                searchResults = if (query.isBlank()) emptyList() else state.searchResults,
-            )
-        }
+        if (query == _uiState.value.searchQuery) return
+        searchRevision++
+        _uiState.update { it.copy(searchQuery = query, searchResults = emptyList()) }
     }
 
     suspend fun runSearch() {
+        if (!isActiveAccount() || requestedSearch == searchRevision) return
+        val revision = searchRevision
+        requestedSearch = revision
         val query = _uiState.value.searchQuery.trim()
         if (query.isEmpty()) {
-            _uiState.update { it.copy(searchResults = emptyList()) }
             refreshChats()
             return
         }
-        val account = accountRevision
         val res = api.searchMessages(query)
-        if (accountRevision != account) return
-        when (res) {
-            is SignalApiResult.Ok -> {
-                if (_uiState.value.searchQuery.trim() != query) return
-                _uiState.update { it.copy(searchResults = res.value, errorBanner = null) }
-            }
-            is SignalApiResult.Error -> {
-                if (_uiState.value.searchQuery.trim() == query) {
-                    _uiState.update { it.copy(errorBanner = res.message) }
-                }
-            }
-            is SignalApiResult.Unreachable -> {
-                if (_uiState.value.searchQuery.trim() == query) {
-                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                }
-            }
-            SignalApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
-        }
+        if (revision != searchRevision) return
+        val rows = res.valueOrReport()
+        if (rows == null) requestedSearch = -1L
+        else _uiState.update { it.copy(searchResults = rows, errorBanner = null) }
     }
 
     suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
@@ -705,7 +724,7 @@ class SignalStore(
         }
         val request = ++listRequest
         val account = accountRevision
-        val res = api.listChats(query = state.searchQuery, filter = state.filter)
+        val res = api.listChats(filter = state.filter)
         if (request != listRequest || account != accountRevision) return
         when (res) {
             is SignalApiResult.Ok -> {
@@ -1548,6 +1567,7 @@ class SignalStore(
     // ---- In-chat search & Proposals ----
 
     fun setInChatSearchOpen(open: Boolean) {
+        threadSearchRevision++
         _uiState.update {
             it.copy(
                 inChatSearchOpen = open,
@@ -1558,7 +1578,8 @@ class SignalStore(
     }
 
     fun updateInChatSearchQuery(query: String) {
-        _uiState.update { it.copy(inChatSearchQuery = query) }
+        threadSearchRevision++
+        _uiState.update { it.copy(inChatSearchQuery = query, inChatSearchResults = emptyList()) }
     }
 
     suspend fun runInChatSearch() {
@@ -1569,19 +1590,11 @@ class SignalStore(
             return
         }
         val visit = chatVisit
+        val revision = ++threadSearchRevision
         val res = api.searchMessages(query, chatId = chatId)
-        if (chatVisit != visit || _uiState.value.inChatSearchQuery.trim() != query) return
-        when (res) {
-            is SignalApiResult.Ok -> {
-                val now = _uiState.value
-                if (now.activeChatId == chatId && now.inChatSearchQuery.trim() == query) {
-                    _uiState.update { it.copy(inChatSearchResults = res.value) }
-                }
-            }
-            is SignalApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is SignalApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-            SignalApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
-        }
+        if (visit != chatVisit || revision != threadSearchRevision) return
+        val rows = res.valueOrReport() ?: return
+        _uiState.update { it.copy(inChatSearchResults = rows.filter { result -> result.chatId == chatId }) }
     }
 
     suspend fun refreshProposal() {
@@ -1594,10 +1607,33 @@ class SignalStore(
         if (res is SignalApiResult.Ok) _uiState.update { it.copy(pendingProposal = res.value) }
     }
 
+    suspend fun editProposal(expected: SignalSendProposal?): Boolean {
+        val state = _uiState.value
+        val proposal = state.pendingProposal ?: return false
+        if (!isActiveAccount() || proposal !== expected || !proposal.canEditDraft || state.proposalBusy) return false
+        if (!canReplaceConversation(allowUntouchedPrefill = false, editingProposal = true)) {
+            reportError("Finish your current draft before editing this suggestion.")
+            return false
+        }
+        val chat = state.chatsById[proposal.chatId] ?: return false
+        if (!chat.canWrite) return false
+        if (state.activeChatId != chat.id) {
+            val expectedVisit = chatVisit + 1
+            openChat(chat.id, fallbackTitle = chat.title)
+            if (chatVisit != expectedVisit) return false
+        }
+        val latest = _uiState.value
+        if (!isActiveAccount() || latest.pendingProposal !== expected || latest.activeChatId != chat.id ||
+            !canReplaceConversation(allowUntouchedPrefill = false, editingProposal = true)
+        ) return false
+        updateComposer(proposal.text)
+        return true
+    }
+
     suspend fun decideProposal(expected: SignalSendProposal?, approve: Boolean): Boolean {
         val state = _uiState.value
         val proposal = state.pendingProposal ?: return false
-        if (!state.isLinked || state.proposalBusy || proposal !== expected) return false
+        if (!isActiveAccount() || state.proposalBusy || proposal !== expected) return false
         val account = accountRevision
         val visit = chatVisit
         if (!_uiState.compareAndSet(state, state.copy(proposalBusy = true))) return false
@@ -1635,9 +1671,14 @@ class SignalStore(
         }
     }
 
-    internal fun canReplaceConversation(allowUntouchedPrefill: Boolean): Boolean {
+    internal fun canReplaceConversation(allowUntouchedPrefill: Boolean, editingProposal: Boolean = false): Boolean {
         val state = _uiState.value
-        return !state.reviewingAction && !state.sendingMessage && !state.draftingReply &&
+        if (editingProposal) {
+            if (state.unlinkConfirmOpen || state.pendingDeleteMessage != null || state.settingsOpen ||
+                state.safetyNumberSheet != null || state.proposalBusy
+            ) return false
+        } else if (state.reviewingAction) return false
+        return !state.sendingMessage && !state.draftingReply &&
             state.mutatingMessageId == null && state.editingMessage == null && state.replyingToMessage == null &&
             state.pendingAttachments.isEmpty() && (state.composerText.isBlank() ||
                 (allowUntouchedPrefill && composerRevision == initialComposerRevision))
@@ -1863,7 +1904,14 @@ object SignalAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         val search = target.queryOrPayload("search", "q", "query")
-        val toList = firstLower == "list" || firstLower == "inbox"
+        val toList = firstLower == null || firstLower in setOf("list", "inbox", "chats")
+        val current = store.uiState.value
+        if (!chatId.isNullOrBlank() && chatId == current.activeChatId && draft == null &&
+            current.isLinked && !current.checkingIdentity
+        ) {
+            verified.reply(true, """{"view":"signal","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
+            return true
+        }
         if ((!chatId.isNullOrBlank() || !search.isNullOrBlank() || toList) &&
             !store.canReplaceConversation(allowUntouchedPrefill = true)
         ) {
@@ -1875,7 +1923,23 @@ object SignalAgentOpenHandler {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 return false
             }
-            store.openChat(chatId, prefillDraft = draft)
+            val listed = store.uiState.value.chats.singleOrNull { it.id == chatId }
+            if (listed == null) {
+                if (draft != null) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                store.closeChat()
+                store.updateSearchQuery("")
+                verified.reply(true, """{"view":"signal"}""", null)
+                return true
+            }
+            val expectedVisit = store.chatVisit + 1
+            store.openChat(chatId, prefillDraft = draft, fallbackTitle = listed.title)
+            if (expectedVisit != store.chatVisit || store.uiState.value.activeChatId != chatId) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             verified.reply(true, """{"view":"signal","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
@@ -1889,6 +1953,7 @@ object SignalAgentOpenHandler {
             store.runSearch()
         } else if (store.uiState.value.isLinked && toList) {
             store.closeChat()
+            store.updateSearchQuery("")
         }
         verified.reply(true, """{"view":"signal"}""", null)
         return true

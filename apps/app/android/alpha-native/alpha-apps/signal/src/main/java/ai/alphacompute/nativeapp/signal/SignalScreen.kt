@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.chatkit.ChatTimeFormatter
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
+import ai.alphacompute.nativeapp.chatkit.QrCodeCanvas
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
@@ -210,6 +211,7 @@ internal fun SignalScreen(
     onOpenSettings: (Boolean) -> Unit = {},
     onUnlinkCompanionDevice: (Int) -> Unit = {},
     onUpdatePolicy: (SignalAgentPolicy) -> Unit = {},
+    onEditProposal: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onUnlinkConfirmChange: (Boolean) -> Unit,
@@ -301,6 +303,7 @@ internal fun SignalScreen(
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
                 onRunInChatSearch = onRunInChatSearch,
+                onEditProposal = onEditProposal,
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
                 onDismissBanner = onDismissBanner,
@@ -318,6 +321,7 @@ internal fun SignalScreen(
                 onCreateGroup = onCreateGroup,
                 onRefresh = onRetryStatus,
                 onOpenSettings = { onOpenSettings(true) },
+                onEditProposal = onEditProposal,
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
                 onDismissBanner = onDismissBanner,
@@ -1022,6 +1026,10 @@ private fun SignalMigrateCard(
                 SignalAuthStage.MIGRATE_DEVICE_TRANSFER -> {
                     Text("Verify transfer code", style = MaterialTheme.typography.titleLarge)
                     val sas = uiState.status?.transferSasCode.orEmpty()
+                    uiState.status?.transferUri?.takeIf { it.startsWith("sgnl://transfer?") }?.let { uri ->
+                        Text("Scan this code from your previous phone.")
+                        QrCodeCanvas(payload = uri, modifier = Modifier.size(200.dp).align(Alignment.CenterHorizontally))
+                    }
                     if (sas.isNotBlank()) {
                         Text(
                             text = sas,
@@ -1135,6 +1143,7 @@ private fun SignalChatsListScreen(
     onCreateGroup: (String, List<String>) -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onEditProposal: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -1145,7 +1154,8 @@ private fun SignalChatsListScreen(
     var newChatDialogOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.searchQuery) {
-        delay(250L)
+        if (uiState.searchQuery.isBlank()) return@LaunchedEffect
+        delay(300L)
         onRunSearch()
     }
 
@@ -1256,6 +1266,8 @@ private fun SignalChatsListScreen(
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
+                        onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
+                        approveLabel = proposal.approveLabel,
                         onApprove = onApproveProposal,
                         onDecline = onDeclineProposal,
                     )
@@ -1477,6 +1489,7 @@ private fun SignalConversationScreen(
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: () -> Unit,
+    onEditProposal: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -1495,8 +1508,8 @@ private fun SignalConversationScreen(
     }
 
     LaunchedEffect(uiState.inChatSearchOpen, uiState.inChatSearchQuery) {
-        if (!uiState.inChatSearchOpen) return@LaunchedEffect
-        delay(250L)
+        if (!uiState.inChatSearchOpen || uiState.inChatSearchQuery.isBlank()) return@LaunchedEffect
+        delay(300L)
         onRunInChatSearch()
     }
 
@@ -1844,6 +1857,8 @@ private fun SignalConversationScreen(
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
+                        onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
+                        approveLabel = proposal.approveLabel,
                         onApprove = onApproveProposal,
                         onDecline = onDeclineProposal,
                     )

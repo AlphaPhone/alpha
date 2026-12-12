@@ -331,6 +331,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             val renderedProposal = uiState.pendingProposal
             val displayedNumber = uiState.safetyNumberSheet
             val displayedCode = uiState.status?.transferSasCode
+            val displayedTicket = uiState.status?.transferTicket
             val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
             SideEffect {
                 if (contextSnapshot.sensitive || uiState.checkingIdentity) {
@@ -359,13 +360,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isLinkingFlow, uiState.isLinked) {
+            LaunchedEffect(isActivityResumed, connectionState.mode, uiState.pollIntervalMs) {
                 if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
-                val intervalMs = when {
-                    uiState.isLinkingFlow -> 2_000L
-                    uiState.isLinked -> 5_000L
-                    else -> return@LaunchedEffect
-                }
+                val intervalMs = uiState.pollIntervalMs ?: return@LaunchedEffect
                 while (isActive) {
                     delay(intervalMs)
                     store.refreshStatusAndData(isBackgroundPoll = true)
@@ -432,12 +429,17 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onStartMigration = { method -> submit { startMigration(method) } },
                     onMigratePinChange = store::updateMigratePin,
                     onVerifyMigrationPin = { submit { verifyMigrationPin() } },
-                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched, displayedCode) } },
+                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched, displayedCode, displayedTicket) } },
                     onMigratePassphraseChange = store::updateMigratePassphrase,
                     onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
                     onImportBackup = { submit { importEncryptedBackup() } },
                     onFilterChange = { filter -> submit { setFilter(filter) } },
-                    onSearchChange = store::updateSearchQuery,
+                    onSearchChange = { query ->
+                        if (sameVisit()) {
+                            store.updateSearchQuery(query)
+                            if (query.isBlank()) submit { runSearch() }
+                        }
+                    },
                     onRunSearch = { submit { runSearch() } },
                     onOpenChat = { chatId, title -> submit { openChat(chatId, fallbackTitle = title) } },
                     onCloseChat = { submit { closeChat() } },
@@ -490,6 +492,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onUpdatePolicy = { policy ->
                         if (store.uiState.value.agentPolicy === uiState.agentPolicy) submit { updatePolicy(policy) }
                     },
+                    onEditProposal = { submit { editProposal(renderedProposal) } },
                     onApproveProposal = { submit { decideProposal(renderedProposal, approve = true) } },
                     onDeclineProposal = { submit { decideProposal(renderedProposal, approve = false) } },
                     onUnlinkConfirmChange = store::setUnlinkConfirmOpen,

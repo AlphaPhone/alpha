@@ -186,6 +186,10 @@ class TelegramStore(
                 }
             }
             is TelegramApiResult.Error -> {
+                if (result.code == TelegramApiClient.MALFORMED_STATUS) {
+                    clearAccount()
+                    presence.clear()
+                }
                 _uiState.update {
                     it.copy(
                         loadingStatus = false,
@@ -229,7 +233,7 @@ class TelegramStore(
 
     suspend fun submitPhone(): Boolean {
         val state = _uiState.value
-        if (state.status?.configured == false) {
+        if (state.status?.configured != true) {
             _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
             return false
         }
@@ -274,7 +278,7 @@ class TelegramStore(
     }
 
     suspend fun startQrSignIn(): Boolean {
-        if (_uiState.value.status?.configured == false) {
+        if (_uiState.value.status?.configured != true) {
             _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
             return false
         }
@@ -380,7 +384,7 @@ class TelegramStore(
                 loadingMessages = false,
                 activeChatId = chatId,
                 openedFromChat = existing ?: state.openedFromChat?.takeIf { it.chat == chatId }
-                    ?: TelegramChat(chat = chatId, title = chatId),
+                    ?: TelegramChat(chat = chatId, title = chatId, canPost = false),
                 messages = emptyList(),
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",

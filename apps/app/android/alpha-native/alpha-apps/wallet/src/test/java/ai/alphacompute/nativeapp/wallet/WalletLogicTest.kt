@@ -331,6 +331,47 @@ class WalletLogicTest {
     }
 
     @Test
+    fun failedRefreshNeverPresentsOldFundsAsSpendableOrUnknownBalancesAsZero() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+        assertTrue(store.openTransferReview(42L))
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) BrokerResponseFrame(frame.callId, 503, "{}") else null
+        }
+        store.refresh()
+        val unavailable = store.uiState.value
+        assertEquals("Balance unavailable", unavailable.primaryHeroBalanceText)
+        assertTrue(unavailable.accounts.all { it.family in unavailable.unreadFamilies })
+        assertFalse(unavailable.canSend)
+        assertTrue(unavailable.sendableHoldings.isEmpty())
+        assertNull(unavailable.activeReview)
+        assertFalse(store.approveActiveReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+
+        probe.intercept = { null }
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.WALLET) BrokerResponseFrame(frame.callId, 403, "{}") else null
+        }
+        store.refresh()
+        val refused = store.uiState.value
+        assertFalse(refused.canSend || refused.canReceive)
+        assertTrue(refused.accounts.isEmpty())
+        assertEquals("Balance unavailable", refused.primaryHeroBalanceText)
+        assertNotNull(refused.errorMessage)
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) {
+                BrokerResponseFrame(frame.callId, 200, """{"holdings":[],"unread":[]}""")
+            } else null
+        }
+        store.refresh()
+        assertEquals("0 ETH", store.uiState.value.primaryHeroBalanceText)
+    }
+
+    @Test
     fun switchWalletOffOnDeclineAndSendValidationWorkWithoutLeakingRequests() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready")
         val store = WalletStore(

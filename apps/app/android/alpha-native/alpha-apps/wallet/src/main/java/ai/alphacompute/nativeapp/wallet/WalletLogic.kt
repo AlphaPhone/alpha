@@ -70,7 +70,7 @@ data class WalletUiState(
     val selectedPass: WalletPassRecord?
         get() = selectedPassId?.let { id -> passes.firstOrNull { it.id == id } }
     val canSend: Boolean
-        get() = custody == WalletCustody.READY && !isMutatingCustody && sendableHoldings.isNotEmpty()
+        get() = custody == WalletCustody.READY && !isLoading && !isMutatingCustody && sendableHoldings.isNotEmpty()
 
     val canReceive: Boolean
         get() = (custody == WalletCustody.READY || custody == WalletCustody.UNAVAILABLE) && accounts.isNotEmpty()
@@ -87,8 +87,17 @@ data class WalletUiState(
                 } == 1
         }
 
+    val balanceNotice: String?
+        get() = when {
+            holdings.isNotEmpty() -> null
+            isLoading -> "Checking balance…"
+            unreadFamilies.isNotEmpty() -> "Balance unavailable"
+            else -> null
+        }
+
     val primaryHeroBalanceText: String
         get() {
+            balanceNotice?.let { return it }
             if (holdings.isEmpty()) {
                 val primarySymbol = accounts.firstOrNull()?.nativeSymbol ?: "ETH"
                 return "0 $primarySymbol"
@@ -164,26 +173,26 @@ class WalletStore(
 
         try {
             when (val statusResult = apiClient.getStatus()) {
-                is WalletApiResult.Unavailable -> {
+                is WalletApiResult.Unavailable, is WalletApiResult.Refused -> {
                     if (generation != refreshGeneration) return
+                    sheetGeneration++
+                    val linked = apiClient.isAgentLinked
                     _uiState.update { state ->
-                        val nextCustody = if (!apiClient.isAgentLinked) WalletCustody.UNLINKED else state.custody
-                        val suppressUninitializedError =
-                            nextCustody == WalletCustody.UNLINKED || nextCustody == WalletCustody.NONE
-                        state.copy(
-                            isLoading = false,
-                            custody = nextCustody,
-                            errorMessage = if (suppressUninitializedError) null else statusResult.message,
-                        )
-                    }
-                    return
-                }
-                is WalletApiResult.Refused -> {
-                    if (generation != refreshGeneration) return
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = statusResult.message,
+                        val custody = if (linked) state.custody else WalletCustody.UNLINKED
+                        val hasWallet = custody == WalletCustody.READY || custody == WalletCustody.UNAVAILABLE
+                        val message = when (statusResult) {
+                            is WalletApiResult.Refused -> statusResult.message
+                            is WalletApiResult.Unavailable -> statusResult.message.takeUnless {
+                                custody == WalletCustody.UNLINKED || custody == WalletCustody.NONE
+                            }
+                            else -> null
+                        }
+                        // Keep the current tab and passes. The old account, approvals and
+                        // spendable balances no longer have a verified status.
+                        state.resetCrypto().copy(
+                            custody = custody,
+                            unreadFamilies = if (hasWallet) WalletFamily.entries else emptyList(),
+                            errorMessage = message,
                         )
                     }
                     return
@@ -244,32 +253,30 @@ class WalletStore(
         val approvalsRes = apiClient.getPendingAgentApprovals()
         if (expectedGeneration != null && expectedGeneration != refreshGeneration) return
 
-        _uiState.update { state ->
-            var nextError: String? = null
-            val nextHoldings = when (holdingsRes) {
-                is WalletApiResult.Ok -> holdingsRes.data.holdings
-                is WalletApiResult.Unavailable -> {
-                    nextError = holdingsRes.message
-                    state.holdings
-                }
-                is WalletApiResult.Refused -> {
-                    nextError = holdingsRes.message
-                    state.holdings
-                }
+        val failure = listOf(holdingsRes, requestsRes, activityRes, approvalsRes).firstNotNullOfOrNull { result ->
+            when (result) {
+                is WalletApiResult.Ok -> null
+                is WalletApiResult.Unavailable -> result.message
+                is WalletApiResult.Refused -> result.message
             }
-            val nextUnread = if (holdingsRes is WalletApiResult.Ok) holdingsRes.data.unreadFamilies else state.unreadFamilies
-            val nextRequests = if (requestsRes is WalletApiResult.Ok) requestsRes.data else state.pendingRequests
-            val nextOps = if (activityRes is WalletApiResult.Ok) activityRes.data else state.operations
-            val nextApprovals = if (approvalsRes is WalletApiResult.Ok) approvalsRes.data else state.pendingAgentApprovals
-
+        }
+        val balances = (holdingsRes as? WalletApiResult.Ok)?.data
+        val unread = balances?.unreadFamilies ?: WalletFamily.entries
+        val closeReview = _uiState.value.activeSheet == WalletSheet.REVIEW_TRANSFER &&
+            (balances == null || requestsRes !is WalletApiResult.Ok || _uiState.value.activeReview?.family in unread)
+        if (closeReview) sheetGeneration++
+        _uiState.update { state ->
             state.copy(
                 isLoading = false,
-                holdings = nextHoldings,
-                unreadFamilies = nextUnread,
-                pendingRequests = nextRequests,
-                operations = nextOps,
-                pendingAgentApprovals = nextApprovals,
-                errorMessage = nextError,
+                holdings = balances?.holdings.orEmpty().filterNot { it.family in unread },
+                unreadFamilies = unread,
+                pendingRequests = (requestsRes as? WalletApiResult.Ok)?.data.orEmpty(),
+                operations = (activityRes as? WalletApiResult.Ok)?.data.orEmpty(),
+                pendingAgentApprovals = (approvalsRes as? WalletApiResult.Ok)?.data.orEmpty(),
+                activeReview = if (closeReview) null else state.activeReview,
+                activeSheet = if (closeReview) WalletSheet.NONE else state.activeSheet,
+                isReviewLoading = !closeReview && state.isReviewLoading,
+                errorMessage = failure,
             )
         }
     }
@@ -281,8 +288,10 @@ class WalletStore(
         try {
             when (val res = apiClient.createWallet()) {
                 is WalletApiResult.Ok -> {
+                    if (generation != refreshGeneration) return
                     _uiState.update {
                         it.resetCrypto().copy(
+                            isLoading = res.data.custody == WalletCustody.READY,
                             custody = res.data.custody,
                             canHold = res.data.canHold,
                             accounts = res.data.accounts,
@@ -314,8 +323,10 @@ class WalletStore(
         try {
             when (val res = apiClient.switchWallet(on)) {
                 is WalletApiResult.Ok -> {
+                    if (generation != refreshGeneration) return
                     _uiState.update {
                         it.resetCrypto().copy(
+                            isLoading = res.data.custody == WalletCustody.READY,
                             custody = res.data.custody,
                             canHold = res.data.canHold,
                             accounts = res.data.accounts,
@@ -512,10 +523,11 @@ class WalletStore(
             (expected.account == null || sameAddress(family, account, expected.account)) &&
             WalletUnits.parseHumanAmountToAtomic(expected.amount, decimals) == atomicUnits
 
-    private fun WalletUiState.accepts(terms: WalletReviewTerms) = custody == WalletCustody.READY && accounts.any {
-        it.family == terms.family && it.chainId == terms.chainId && it.connected && it.canSend &&
-            sameAddress(terms.family, it.address, terms.account)
-    }
+    private fun WalletUiState.accepts(terms: WalletReviewTerms) =
+        custody == WalletCustody.READY && !isLoading && terms.family !in unreadFamilies && accounts.any {
+            it.family == terms.family && it.chainId == terms.chainId && it.connected && it.canSend &&
+                sameAddress(terms.family, it.address, terms.account)
+        }
 
     private suspend fun confirmApproval(title: String, subtitle: String): Boolean {
         if (_uiState.value.isDeciding) return false

@@ -443,6 +443,8 @@ class SignalAppTest {
     fun registrationAndMigrationUseCanonicalFieldsAndNeverConfirmAnUnseenCode() = runTest {
         val fake = FakeSignalProbe()
         var code = ""
+        var ticket = 7L
+        var pending = true
         var confirmed = 0
         var resend = 0
         fake.intercept = { frame ->
@@ -453,7 +455,8 @@ class SignalAppTest {
                     """{"auth":{"stage":"RegisterVerify"}}"""
                 }
                 "/api/signal/account/onboarding/cancel" -> """{"auth":{"stage":"SignedOut"}}"""
-                "/api/signal/account/migrate/start" -> """{"auth":{"stage":"MigrateDeviceTransfer"},"sasCode":"$code"}"""
+                "/api/signal/account/status", "/api/signal/account/migrate/start" ->
+                    """{"auth":{"stage":"MigrateDeviceTransfer","ticket":$ticket,"sasPending":$pending},"sasCode":"$code"}"""
                 "/api/signal/account/migrate/verify" -> {
                     confirmed++
                     """{"auth":{"stage":"Authenticated","deviceId":1}}"""
@@ -473,17 +476,172 @@ class SignalAppTest {
         store.cancelOnboarding()
         assertEquals("", store.uiState.value.registerPhoneInput)
         assertEquals("", store.uiState.value.registerCodeInput)
+        for (candidate in listOf("", "1234", "48ab10", "123 45 6", "1234567")) {
+            code = candidate
+            assertTrue(store.startMigration("DirectDeviceTransfer"))
+            assertNull(store.uiState.value.status?.transferSasCode)
+            assertFalse(store.confirmTransferSas(true))
+        }
+        code = "482 910"
         assertTrue(store.startMigration("DirectDeviceTransfer"))
-        assertFalse(store.confirmTransferSas(true))
-        code = "482910"
-        assertTrue(store.startMigration("DirectDeviceTransfer"))
-        assertEquals(code, store.uiState.value.status?.transferSasCode)
+        assertEquals("482910", store.uiState.value.status?.transferSasCode)
         assertFalse(store.confirmTransferSas(true, "777777"))
+        ticket++
+        assertFalse(store.confirmTransferSas(true, "482910"))
+        ticket--
+        pending = false
+        assertFalse(store.confirmTransferSas(true, "482910"))
+        pending = true
+        code = "482911"
+        assertFalse(store.confirmTransferSas(true, "482910"))
+        code = "482910"
         assertEquals(0, confirmed)
         assertTrue(store.confirmTransferSas(true, code))
         assertEquals(1, confirmed)
         assertTrue(store.uiState.value.isLinked)
         assertFalse(store.startDeviceLinking())
+    }
+
+    @Test
+    fun pollingRetriesUnavailableAccountsAndReloadsHistoryOnlyWhenMessagesAdvance() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(fake, "poll-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        fake.intercept = { frame -> BrokerResponseFrame(frame.callId, 404, "{}") }
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.notOffered)
+        assertEquals(5_000L, store.uiState.value.pollIntervalMs)
+        fake.intercept = { null }
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertTrue(store.uiState.value.isLinked)
+        store.openChat("aci:maya")
+        fun historyCalls() = fake.recordedTimeouts.count { it.first.endsWith("/history") }
+        assertEquals(1, historyCalls())
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(1, historyCalls())
+        fake.intercept = { frame ->
+            when {
+                frame.path.substringBefore('?').endsWith("/chats") -> BrokerResponseFrame(
+                    frame.callId, 200, """{"chats":[{"id":"aci:maya","title":"Maya","lastMessageAt":1764750001000}]}""",
+                )
+                frame.path.endsWith("/request") -> BrokerResponseFrame(frame.callId, 200, """{"outcome":"unknown"}""")
+                else -> null
+            }
+        }
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(2, historyCalls())
+        assertFalse(store.respondToRequest("aci:maya", "delete"))
+        assertEquals("aci:maya", store.uiState.value.activeChatId)
+    }
+
+    @Test
+    fun editingSuggestionsCopiesOnlyTheDisplayedSendIntoAnEmptyDraft() = runTest {
+        val fake = FakeSignalProbe().apply {
+            state = "connected"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(fake, "proposal-edit-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val old = requireNotNull(store.uiState.value.pendingProposal)
+        fake.proposalRevision++
+        store.refreshProposal()
+        assertFalse(store.editProposal(old))
+        val shown = requireNotNull(store.uiState.value.pendingProposal)
+        assertFalse(shown.copy(opKind = "ReplyText").canEditDraft)
+        assertFalse(shown.copy(opKind = "DeleteMsg").canEditDraft)
+        assertEquals("Approve", shown.copy(opKind = "DeleteMsg").approveLabel)
+        assertEquals("Approve & Send", shown.approveLabel)
+        assertTrue(store.editProposal(shown))
+        assertEquals("On my way now", store.uiState.value.composerText)
+        assertEquals("aci:maya", store.uiState.value.activeChatId)
+        assertTrue(shown === store.uiState.value.pendingProposal)
+        store.updateComposer("Edited")
+        assertFalse(store.editProposal(shown))
+        assertEquals("Edited", store.uiState.value.composerText)
+        assertEquals(0, fake.approvalCount)
+        assertTrue(fake.sentMessages.isEmpty())
+    }
+
+    @Test
+    fun reopeningSameConversationDuringSuggestionLoadInvalidatesTheEdit() = runTest {
+        val fake = FakeSignalProbe().apply {
+            state = "connected"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(fake, "proposal-visit-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val gate = CompletableDeferred<Unit>()
+        fake.historyGate = gate
+        val edit = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.editProposal(store.uiState.value.pendingProposal)
+        }
+        assertEquals("aci:maya", store.uiState.value.activeChatId)
+        fake.historyGate = null
+        store.closeChat()
+        store.openChat("aci:maya")
+        gate.complete(Unit)
+        assertFalse(edit.await())
+        assertEquals("", store.uiState.value.composerText)
+    }
+
+    @Test
+    fun noticeRoutesRequireListedChatsAndPreserveCurrentDrafts() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(fake, "notice-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        suspend fun route(uri: String) = SignalAgentOpenHandler.apply(
+            store,
+            VerifiedAgentOpen(
+                uri = uri,
+                claimId = "signal",
+                ticket = 1,
+                nonce = "notice",
+                payload = null,
+                replySink = AgentOpenReplySink { _, _, _, _ -> },
+            ),
+        )
+        assertTrue(route("alpha://signal/chats/aci:maya"))
+        store.updateComposer("Unsent")
+        assertTrue(route("alpha://signal/chats/aci:maya"))
+        assertEquals("Unsent", store.uiState.value.composerText)
+        assertFalse(route("alpha://signal/chats/aci:other"))
+        store.updateComposer("")
+        assertFalse(route("alpha://signal/chat/aci:other?draft=Private"))
+        assertTrue(route("alpha://signal/chats/aci:other"))
+        assertNull(store.uiState.value.activeChatId)
+        assertEquals(1, fake.recordedTimeouts.count { it.first.endsWith("/history") })
+    }
+
+    @Test
+    fun repeatedSearchTextNeverAcceptsAResponseFromBeforeClearingTheQuery() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(fake, "search-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val gate = CompletableDeferred<Unit>()
+        fake.intercept = { frame ->
+            gate.await()
+            BrokerResponseFrame(frame.callId, 200, """{"results":[{"chatId":"aci:maya","messageId":"old","text":"Earlier"}]}""")
+        }
+        store.updateSearchQuery("studio")
+        val first = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.runSearch() }
+        store.updateSearchQuery("")
+        store.updateSearchQuery("studio")
+        fake.intercept = { null }
+        store.runSearch()
+        gate.complete(Unit)
+        first.await()
+        store.runSearch()
+        assertEquals("m2", store.uiState.value.searchResults.single().messageId)
+        assertEquals(1, fake.searchCalls.size)
     }
 
     @Test

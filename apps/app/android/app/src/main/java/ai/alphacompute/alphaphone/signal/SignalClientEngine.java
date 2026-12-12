@@ -104,8 +104,13 @@ public final class SignalClientEngine {
         byte[] data,
         int width,
         int height,
-        String caption
+        String caption,
+        boolean voiceNote
     ) {}
+
+    static boolean isAudioType(String contentType) {
+        return contentType != null && contentType.length() > 6 && contentType.regionMatches(true, 0, "audio/", 0, 6);
+    }
 
     /** Pluggable backend interface powering {@link AlphaSignalBridge}'s loopback endpoints. */
     public interface SignalBackend {
@@ -250,6 +255,8 @@ public final class SignalClientEngine {
 
         private volatile Network network;
         private volatile ProvisioningConnection provisioningConnection;
+        private Object linkAttempt;
+        private boolean unlinking;
         private volatile AuthenticatedChatConnection authConnection;
         private volatile ScheduledFuture<?> reconnectFuture;
         private volatile String state = "disconnected";
@@ -321,16 +328,40 @@ public final class SignalClientEngine {
                 .put("error", lastError != null ? lastError : JSONObject.NULL);
         }
 
-        @Override public synchronized JSONObject startLinking(String deviceName, int timeoutMs) throws BridgeException, JSONException {
-            String resolvedName = (deviceName == null || deviceName.isBlank()) ? DEFAULT_DEVICE_NAME : deviceName.trim();
-            int waitMs = timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : DEFAULT_LINK_TIMEOUT_MS;
-            closeProvisioningQuietly();
+        // The first network wait happens before libsignal returns a connection. Fence that
+        // gap too, so an old attempt cannot install a connection after a successful unlink.
+        Object beginLinkAttempt() throws BridgeException {
+            ProvisioningConnection prior;
+            Object attempt = new Object();
             synchronized (stateLock) {
+                if (unlinking || scheduler.isShutdown()) throw retiredLink();
                 if (store.account() != null) {
                     throw new BridgeException(409, "Conflict", "ALREADY_LINKED",
                         "Disconnect and clear the existing Signal link before linking another account");
                 }
+                prior = provisioningConnection;
+                provisioningConnection = null;
+                linkAttempt = attempt;
+                activeProvisioningUri = null;
             }
+            disconnectProvisioning(prior);
+            return attempt;
+        }
+
+        boolean currentLinkAttempt(Object attempt) {
+            synchronized (stateLock) {
+                return attempt != null && attempt == linkAttempt && !unlinking && !scheduler.isShutdown();
+            }
+        }
+
+        private static BridgeException retiredLink() {
+            return new BridgeException(409, "Conflict", "LINK_RETIRED", "Signal link retired");
+        }
+
+        @Override public synchronized JSONObject startLinking(String deviceName, int timeoutMs) throws BridgeException, JSONException {
+            String resolvedName = (deviceName == null || deviceName.isBlank()) ? DEFAULT_DEVICE_NAME : deviceName.trim();
+            int waitMs = timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : DEFAULT_LINK_TIMEOUT_MS;
+            Object attempt = beginLinkAttempt();
 
             ECKeyPair ephemeralKeyPair;
             Network net;
@@ -338,8 +369,12 @@ public final class SignalClientEngine {
                 net = ensureNetwork();
                 ephemeralKeyPair = ECKeyPair.generate();
             } catch (LinkageError | RuntimeException unavailable) {
-                lastError = "Signal native library unavailable: " + unavailable.getMessage();
-                state = "error";
+                synchronized (stateLock) {
+                    if (!currentLinkAttempt(attempt)) throw retiredLink();
+                    lastError = "Signal native library unavailable: " + unavailable.getMessage();
+                    state = "error";
+                    linkAttempt = null;
+                }
                 throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", lastError);
             }
 
@@ -394,16 +429,21 @@ public final class SignalClientEngine {
             ProvisioningConnection conn;
             try {
                 conn = net.connectProvisioning(listener).get(waitMs, TimeUnit.MILLISECONDS);
-                provisioningConnection = conn;
-                if (scheduler.isShutdown()) throw new IllegalStateException("Signal link retired");
+                boolean accepted;
+                synchronized (stateLock) {
+                    accepted = currentLinkAttempt(attempt);
+                    if (accepted) provisioningConnection = conn;
+                }
+                if (!accepted) {
+                    disconnectProvisioning(conn);
+                    throw retiredLink();
+                }
                 conn.start();
                 String uuid = addressFuture.get(waitMs, TimeUnit.MILLISECONDS);
                 String uri = SignalProtoWire.buildProvisioningUri(uuid, ephemeralKeyPair.getPublicKey().serialize());
                 long expiresAt = System.currentTimeMillis() + LINK_EXPIRY_MS;
                 synchronized (stateLock) {
-                    if (scheduler.isShutdown() || conn != provisioningConnection) {
-                        throw new BridgeException(409, "Conflict", "LINK_RETIRED", "Signal link retired");
-                    }
+                    if (!currentLinkAttempt(attempt) || conn != provisioningConnection) throw retiredLink();
                     state = "linking";
                     activeProvisioningUri = uri;
                     activeDeviceName = resolvedName;
@@ -421,12 +461,15 @@ public final class SignalClientEngine {
                 closeProvisioningQuietly();
                 throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", "Signal provisioning interrupted");
             } catch (ExecutionException | TimeoutException | RuntimeException failed) {
-                closeProvisioningQuietly();
                 String msg = failed.getCause() != null && failed.getCause().getMessage() != null
                     ? failed.getCause().getMessage()
                     : (failed.getMessage() == null ? "Signal provisioning failed" : failed.getMessage());
-                lastError = msg;
-                state = "error";
+                synchronized (stateLock) {
+                    if (!currentLinkAttempt(attempt)) throw retiredLink();
+                    lastError = msg;
+                    state = "error";
+                }
+                closeProvisioningQuietly();
                 throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", msg);
             }
         }
@@ -559,7 +602,7 @@ public final class SignalClientEngine {
                     activeDeviceName = deviceName;
                     lastError = null;
                 }
-                closeProvisioningQuietly();
+                closeProvisioningQuietly(source);
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
             } catch (Exception failed) {
@@ -570,7 +613,7 @@ public final class SignalClientEngine {
                     activeProvisioningUri = null;
                     lastError = failed.getMessage() == null ? "Signal device link failed" : failed.getMessage();
                 }
-                closeProvisioningQuietly();
+                closeProvisioningQuietly(source);
             } finally {
                 if (unauth != null) {
                     try {
@@ -978,27 +1021,33 @@ public final class SignalClientEngine {
                 SignalProtoWire.AttachmentPointer ptr = pointers.get(i);
                 if (ptr == null) continue;
                 String attId = buildDeterministicAttachmentId(msgId, i, ptr);
-                records.add(
-                    new SignalEncryptedStore.AttachmentRecord(
-                        attId,
-                        ptr.contentType() == null || ptr.contentType().isBlank()
-                            ? "application/octet-stream"
-                            : ptr.contentType().trim(),
-                        sanitizeOptionalFileName(ptr.fileName()),
-                        Math.max(0, ptr.size()),
-                        Math.max(0, ptr.width()),
-                        Math.max(0, ptr.height()),
-                        ptr.caption() == null || ptr.caption().isBlank() ? null : ptr.caption(),
-                        ptr.cdnNumber(),
-                        ptr.cdnKey(),
-                        ptr.cdnId(),
-                        ptr.key() != null && ptr.key().length > 0 ? Base64.getEncoder().encodeToString(ptr.key()) : null,
-                        ptr.digest() != null && ptr.digest().length > 0 ? Base64.getEncoder().encodeToString(ptr.digest()) : null,
-                        ptr.uploadTimestamp()
-                    )
-                );
+                records.add(attachmentRecord(attId, ptr));
             }
             return records;
+        }
+
+        private static SignalEncryptedStore.AttachmentRecord attachmentRecord(
+            String attId, SignalProtoWire.AttachmentPointer ptr
+        ) {
+            String type = ptr.contentType() == null || ptr.contentType().isBlank()
+                ? "application/octet-stream"
+                : ptr.contentType().trim();
+            return new SignalEncryptedStore.AttachmentRecord(
+                attId,
+                type,
+                sanitizeOptionalFileName(ptr.fileName()),
+                Math.max(0, ptr.size()),
+                Math.max(0, ptr.width()),
+                Math.max(0, ptr.height()),
+                ptr.caption() == null || ptr.caption().isBlank() ? null : ptr.caption(),
+                ptr.cdnNumber(),
+                ptr.cdnKey(),
+                ptr.cdnId(),
+                ptr.key() != null && ptr.key().length > 0 ? Base64.getEncoder().encodeToString(ptr.key()) : null,
+                ptr.digest() != null && ptr.digest().length > 0 ? Base64.getEncoder().encodeToString(ptr.digest()) : null,
+                ptr.uploadTimestamp(),
+                (ptr.flags() & SignalProtoWire.ATTACHMENT_FLAG_VOICE_MESSAGE) != 0 && isAudioType(type)
+            );
         }
 
         private static String buildDeterministicAttachmentId(
@@ -1209,30 +1258,15 @@ public final class SignalClientEngine {
                     encrypted.plaintextSize(),
                     encrypted.digest(),
                     safeName,
-                    0,
+                    item.voiceNote() ? SignalProtoWire.ATTACHMENT_FLAG_VOICE_MESSAGE : 0,
                     Math.max(0, item.width()),
                     Math.max(0, item.height()),
                     safeCaption,
                     uploaded.uploadTimestamp()
                 );
                 String attId = "att_" + UUID.randomUUID().toString().replace("-", "");
-                SignalEncryptedStore.AttachmentRecord record = new SignalEncryptedStore.AttachmentRecord(
-                    attId,
-                    contentType,
-                    safeName,
-                    encrypted.plaintextSize(),
-                    Math.max(0, item.width()),
-                    Math.max(0, item.height()),
-                    safeCaption,
-                    uploaded.cdnNumber(),
-                    uploaded.cdnKey(),
-                    uploaded.cdnId(),
-                    Base64.getEncoder().encodeToString(encrypted.key()),
-                    Base64.getEncoder().encodeToString(encrypted.digest()),
-                    uploaded.uploadTimestamp()
-                );
                 pointers.add(pointer);
-                records.add(record);
+                records.add(attachmentRecord(attId, pointer));
                 plaintextById.put(attId, item.data());
             }
             return new UploadedAttachmentBundle(pointers, records, plaintextById);
@@ -2085,17 +2119,27 @@ public final class SignalClientEngine {
         }
 
         @Override public JSONObject disconnect(boolean wipe) throws JSONException {
-            cancelReconnect();
-            closeProvisioningQuietly();
-            closeAuthConnectionQuietly();
             synchronized (stateLock) {
-                state = "disconnected";
-                activeProvisioningUri = null;
-                activeDeviceName = null;
-                websocketConnected = false;
-                lastError = null;
-                pendingSafetyReview = null;
-                if (wipe) store.wipe();
+                if (unlinking) throw new IllegalStateException("Signal disconnect in progress");
+                unlinking = true;
+                cancelReconnect();
+            }
+            try {
+                closeProvisioningQuietly();
+                closeAuthConnectionQuietly();
+                synchronized (stateLock) {
+                    state = "disconnected";
+                    activeProvisioningUri = null;
+                    activeDeviceName = null;
+                    websocketConnected = false;
+                    lastError = null;
+                    pendingSafetyReview = null;
+                    if (wipe) store.wipe();
+                }
+            } finally {
+                synchronized (stateLock) {
+                    unlinking = false;
+                }
             }
             return new JSONObject()
                 .put("ok", true)
@@ -2124,8 +2168,21 @@ public final class SignalClientEngine {
         }
 
         private void closeProvisioningQuietly() {
-            ProvisioningConnection conn = provisioningConnection;
-            provisioningConnection = null;
+            closeProvisioningQuietly(null);
+        }
+
+        private void closeProvisioningQuietly(ProvisioningConnection expected) {
+            ProvisioningConnection conn;
+            synchronized (stateLock) {
+                if (expected != null && expected != provisioningConnection) return;
+                linkAttempt = null;
+                conn = provisioningConnection;
+                provisioningConnection = null;
+            }
+            disconnectProvisioning(conn);
+        }
+
+        private void disconnectProvisioning(ProvisioningConnection conn) {
             if (conn != null) {
                 try {
                     var done = conn.disconnect();

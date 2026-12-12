@@ -685,7 +685,10 @@ private fun WalletReadyContent(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 val primaryHolding = uiState.holdings.firstOrNull()
-                if (primaryHolding != null) {
+                val balanceNotice = uiState.balanceNotice
+                if (balanceNotice != null) {
+                    Text(text = balanceNotice, color = palette.muted, fontSize = 22.sp)
+                } else if (primaryHolding != null) {
                     WalletOgAmount(
                         amount = primaryHolding.formattedAmount,
                         symbol = primaryHolding.symbol,
@@ -814,7 +817,7 @@ private fun WalletReadyContent(
             WalletOgListGroup(heading = "Holdings", palette = palette) {
                 if (uiState.accounts.isEmpty() && uiState.holdings.isEmpty()) {
                     Text(
-                        text = "Nothing held yet",
+                        text = uiState.balanceNotice ?: "Nothing held yet",
                         color = palette.muted,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),

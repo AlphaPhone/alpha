@@ -33,10 +33,7 @@ class TelegramApiClient(
 ) {
     suspend fun getStatus(): TelegramApiResult<TelegramAccountStatus> =
         when (val res = agent.get("$ROOT/status")) {
-            is AgentHttpResult.Success -> {
-                val json = res.json ?: return TelegramApiResult.Error("Malformed Telegram status response.")
-                TelegramApiResult.Ok(parseStatus(json))
-            }
+            is AgentHttpResult.Success -> validatedStatus(res.json)
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404) TelegramApiResult.NotOffered
                 else TelegramApiResult.Error(res.message, res.code)
@@ -62,8 +59,15 @@ class TelegramApiClient(
     suspend fun backToPhone(): TelegramApiResult<TelegramAccountStatus> =
         postStatus("$ROOT/sign-in/back", "{}")
 
-    suspend fun signOut(): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-out", "{}")
+    suspend fun signOut(): TelegramApiResult<TelegramAccountStatus> {
+        val result = postStatus("$ROOT/sign-out", "{}")
+        if (result is TelegramApiResult.Ok &&
+            (result.value.stage != TelegramAuthStage.SIGNED_OUT || result.value.work != "Idle")
+        ) {
+            return TelegramApiResult.Error("Telegram did not confirm sign-out.")
+        }
+        return result
+    }
 
     suspend fun listChats(
         filter: TelegramChatFilter = TelegramChatFilter.ALL,
@@ -560,10 +564,7 @@ class TelegramApiClient(
         timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
     ): TelegramApiResult<TelegramAccountStatus> =
         when (val res = agent.post(path, bodyJson, timeoutMs)) {
-            is AgentHttpResult.Success -> {
-                val json = res.json ?: return TelegramApiResult.Error("Malformed Telegram auth response.")
-                TelegramApiResult.Ok(parseStatus(json))
-            }
+            is AgentHttpResult.Success -> validatedStatus(res.json)
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404) TelegramApiResult.NotOffered
                 else TelegramApiResult.Error(res.message, res.code)
@@ -575,6 +576,16 @@ class TelegramApiClient(
         const val ROOT = "/api/telegram/account"
         const val SIGN_IN_TIMEOUT_MS = 20_000L
         const val MEDIA_TIMEOUT_MS = 30_000L
+
+        internal const val MALFORMED_STATUS = "MALFORMED_TELEGRAM_STATUS"
+
+        private fun validatedStatus(json: JsonObject?): TelegramApiResult<TelegramAccountStatus> {
+            val status = json?.let(::parseStatus)
+            if (status == null || status.stage == TelegramAuthStage.UNKNOWN) {
+                return TelegramApiResult.Error("Telegram could not verify this account. Refresh and try again.", MALFORMED_STATUS)
+            }
+            return TelegramApiResult.Ok(status)
+        }
 
         internal fun parseStatus(json: JsonObject): TelegramAccountStatus {
             val authObj = json.objectOrNull("auth")
@@ -593,10 +604,11 @@ class TelegramApiClient(
                     phone = it.stringOrNull("phone").orEmpty(),
                 )
             }
-            val owner = json.objectOrNull("user")?.let(::parseUser)?.takeIf { it.id > 0 }
+            val configured = json.boolOrNull("configured")
+            val owner = json.objectOrNull("user")?.let(::parseUser)?.takeIf { configured == true && stage.isSignedIn && it.id > 0 }
             return TelegramAccountStatus(
-                configured = json.boolOrNull("configured") ?: true,
-                stage = if (stage.isSignedIn && owner == null) TelegramAuthStage.UNKNOWN else stage,
+                configured = configured == true,
+                stage = if (configured == null || (stage.isSignedIn && owner == null)) TelegramAuthStage.UNKNOWN else stage,
                 trouble = trouble,
                 work = work,
                 user = owner,
@@ -677,7 +689,7 @@ class TelegramApiClient(
                 pinned = json.boolOrNull("pinned") ?: false,
                 archived = json.boolOrNull("archived") ?: false,
                 muteUntil = json.longOrNull("muteUntil") ?: 0L,
-                canPost = json.boolOrNull("canPost") ?: true,
+                canPost = json.boolOrNull("canPost") == true,
                 lastMessage = json.objectOrNull("lastMessage")?.let(::parseMessage),
                 readOutboxMaxId = json.longOrNull("readOutboxMaxId")
                     ?: json.longOrNull("read_outbox_max_id")

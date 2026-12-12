@@ -222,7 +222,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         long cdnId,
         String keyBase64,
         String digestBase64,
-        long uploadTimestamp
+        long uploadTimestamp,
+        boolean voiceNote
     ) {
         /** Public JSON exposed across bridge and agent APIs; never exposes raw E2EE key or CDN secrets. */
         public JSONObject toPublicJson(boolean cached) throws JSONException {
@@ -234,6 +235,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("width", Math.max(0, width))
                 .put("height", Math.max(0, height))
                 .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("voiceNote", voiceNote)
                 .put("cdnNumber", cdnNumber)
                 .put("cached", cached);
         }
@@ -247,6 +249,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("width", Math.max(0, width))
                 .put("height", Math.max(0, height))
                 .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("voiceNote", voiceNote)
                 .put("cdnNumber", cdnNumber)
                 .put("cdnKey", cdnKey == null ? JSONObject.NULL : cdnKey)
                 .put("cdnId", cdnId)
@@ -272,7 +275,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 obj.optLong("cdnId", 0L),
                 optNullableString(obj, "keyBase64"),
                 optNullableString(obj, "digestBase64"),
-                obj.optLong("uploadTimestamp", 0L)
+                obj.optLong("uploadTimestamp", 0L),
+                Boolean.TRUE.equals(obj.opt("voiceNote"))
             );
         }
     }
@@ -1412,6 +1416,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             return "";
         }
         AttachmentRecord first = record.attachments().get(0);
+        if (first.voiceNote()) return "[Voice message]";
         String ct = first.contentType() == null ? "" : first.contentType().toLowerCase(Locale.ROOT);
         if (ct.startsWith("image/")) {
             return record.attachments().size() > 1 ? "[Photos]" : "[Photo]";

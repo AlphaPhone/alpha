@@ -43,6 +43,7 @@ class TelegramAppTest {
         var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var readReceipt = """{"chat":"user:2","unread":0,"readUpTo":20}"""
         var sendReceipt: String? = null
+        var statusOverride: String? = null
         var trouble = "Fine"
         var passwordRequired = true
         var qrUrl: String? = null
@@ -67,6 +68,7 @@ class TelegramAppTest {
         override fun unbind() {}
 
         private fun statusBody(): String {
+            statusOverride?.let { return it }
             val userPart = if (stage == "Authenticated") {
                 ""","user":{"id":$userId,"firstName":"Nubs","username":"nubs"}"""
             } else {
@@ -245,6 +247,40 @@ class TelegramAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
             }
         }
+    }
+
+    @Test
+    fun malformedConfigurationAndMissingPostingPermissionNeverGrantAccess() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "configuration")))
+        store.refreshStatusAndData()
+        store.openChat("user:2")
+        assertTrue(store.uiState.value.isSignedIn)
+        probe.statusOverride = """{"auth":{"stage":"Authenticated"},"user":{"id":7}}"""
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertFalse(store.uiState.value.isSignedIn)
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertFalse(store.startQrSignIn())
+        assertFalse(probe.requestTimeouts.any { it.first.endsWith("/sign-in/qr") })
+        val malformed = requireNotNull(JsonParser.parseObjectOrNull(
+            """{"configured":"true","auth":{"stage":"Authenticated"},"user":{"id":7}}""",
+        ))
+        assertFalse(TelegramApiClient.parseStatus(malformed).configured)
+        assertFalse(TelegramApiClient.parseStatus(malformed).isSignedIn)
+
+        val missing = requireNotNull(JsonParser.parseObjectOrNull("""{"chat":"user:2"}"""))
+        val wrongType = requireNotNull(JsonParser.parseObjectOrNull("""{"chat":"user:2","canPost":"true"}"""))
+        val granted = requireNotNull(JsonParser.parseObjectOrNull("""{"chat":"user:2","canPost":true}"""))
+        assertFalse(requireNotNull(TelegramApiClient.parseChat(missing)).canPost)
+        assertFalse(requireNotNull(TelegramApiClient.parseChat(wrongType)).canPost)
+        assertTrue(requireNotNull(TelegramApiClient.parseChat(granted)).canPost)
+
+        probe.statusOverride = null
+        store.refreshStatusAndData()
+        probe.statusOverride = """{"configured":true,"auth":{"stage":"Authenticated","work":"Idle"},"user":{"id":7}}"""
+        assertFalse(store.signOut())
+        assertTrue(store.uiState.value.isSignedIn)
     }
 
     @Test

@@ -282,6 +282,25 @@ public final class AlphaSignalBridgeTest {
     }
 
     @Test
+    public void lateProvisioningConnectionsCannotOutliveDisconnectReplacementOrRetirement() throws Exception {
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        Object initial = engine.beginLinkAttempt();
+        assertTrue(engine.currentLinkAttempt(initial));
+        Object replacement = engine.beginLinkAttempt();
+        assertFalse(engine.currentLinkAttempt(initial));
+        assertTrue(engine.currentLinkAttempt(replacement));
+        assertTrue(engine.disconnect(true).getBoolean("wiped"));
+        assertFalse(engine.currentLinkAttempt(replacement));
+        Object fresh = engine.beginLinkAttempt();
+        assertTrue(engine.currentLinkAttempt(fresh));
+        assertFalse(engine.currentLinkAttempt(replacement));
+        engine.close();
+        assertFalse(engine.currentLinkAttempt(fresh));
+        assertThrows(SignalClientEngine.BridgeException.class, engine::beginLinkAttempt);
+    }
+
+    @Test
     public void refusesRelinkAndUnverifiedSafetyNumbersThroughTheProductionBridge() throws Exception {
         fakeBackend.completeFakeLink("owner-aci", "+14155550199");
         store.recordMessage("alice", "direct", "Alice", null, "alice", "m-1", "alice",
