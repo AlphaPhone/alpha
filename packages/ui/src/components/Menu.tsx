@@ -69,9 +69,9 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
         }}
       >
         {companion === undefined ? children : <>
-          <div role="menu" aria-label={props["aria-label"] ?? "Actions"} data-alpha-menu-actions="" className="flex flex-col"
+          <div role="menu" aria-label={props["aria-label"] ?? "Actions"} data-alpha-menu-actions="" className="flex min-h-11 flex-col overflow-y-auto overscroll-contain"
             onKeyDown={(event) => { if (event.key === "Tab") event.stopPropagation(); }}>{children}</div>
-          <div ref={attach} data-alpha-menu-dock="" onKeyDown={(event) => event.stopPropagation()} />
+          <div ref={attach} data-alpha-menu-dock="" className="shrink-0" onKeyDown={(event) => event.stopPropagation()} />
         </>}
       </MenuPrimitive.Content>
     </MenuPrimitive.Portal>

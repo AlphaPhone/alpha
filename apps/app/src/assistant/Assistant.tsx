@@ -614,7 +614,7 @@ export function Assistant({ runtime, inferenceNotice, messageActions, speech, ca
         barDrag={shell.state && !inLayer ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact || stowed ? "pill" : "bar",
           onLift: () => { void dock.send({ type: "press", detent: assistantDetent, now: untimed }).then(() => dock.send({ type: "lift", now: untimed })); } } : undefined}
         className={inLayer ? "relative min-h-0 w-full rounded-panel shadow-none" : onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : stowed ? "pointer-events-none relative w-full" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact || stowed ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
-        style={inLayer ? (open ? { height: "min(26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
+        style={inLayer ? (open ? { height: "clamp(10rem, 26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
         header={{
           title: seen.titles.get(shown.chosen) ?? "Ask Alpha",
           context: { view, sensitive: talking.context.sensitive },

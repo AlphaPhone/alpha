@@ -5,6 +5,7 @@ import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
@@ -738,17 +739,30 @@ async function build(
   if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
   await verifyPixelInputPackages(targetFiles, productOut);
   if (nativeStage) verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
-  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
   const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
     path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
   );
   const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
+  const sourceFile = "payload_consumer/postinstall_runner_action.cc";
+  const postinstallSource = path.join(aospRoot, "system/update_engine", sourceFile);
+  if (run.purpose === "qualification") {
+    if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
+      throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+    }
+    const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
+    const patch = await readJson(manifest, "reviewed recovery patch");
+    const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
+    const matched = files.filter(file => file.path === sourceFile);
+    if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
+      throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+    }
+  }
+  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const body: BuildReceipt = {
     ...(symbols === undefined ? {} : { recoveryEvidence: {
       symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-      postinstallSource: await upload(path.join(aospRoot, "system/update_engine/payload_consumer/postinstall_runner_action.cc"),
-        run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+      postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
     } }),
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,

@@ -21,7 +21,8 @@ tells Alpha when it starts, comes back or opens Settings, and the agent
 changes only the appearance and the text size, as a step the owner asked it
 for. A text size of zero is one the phone has not reported.
 Beside the device preferences they hold what Alpha last told the phone the
-agent may change in Gmail, Calendar and Drive.
+agent may change in Gmail, Calendar and Drive and whether the phone verified
+those switches for the current account.
 
 ```quint
 import read as R from "../../kit/read"
@@ -39,7 +40,7 @@ type Preferences = {
   size: int, sizing: T::Timed, changing: bool,
   document: T::Timed, askFirst: bool, images: bool, shares: List[Share],
   saving: T::Timed, nextAskFirst: bool, nextImages: bool, nextShares: List[Share],
-  recovering: T::Timed, notice: Notice, agentGoogle: AgentGoogle,
+  recovering: T::Timed, notice: Notice, accountReviewed: bool, agentGoogle: AgentGoogle,
 }
 
 type Effect =
@@ -56,7 +57,7 @@ pure val initial: Preferences = {
   size: 0, sizing: T::unasked, changing: false,
   document: T::unasked, askFirst: true, images: false, shares: List(),
   saving: T::unasked, nextAskFirst: true, nextImages: false, nextShares: List(),
-  recovering: T::unasked, notice: Quiet, agentGoogle: Unsaid,
+  recovering: T::unasked, notice: Quiet, accountReviewed: false, agentGoogle: Unsaid,
 }
 
 pure val limit = 10000
@@ -406,7 +407,8 @@ pure def lawANewPhoneOffersEveryDeviceChoice(share: Share): bool = newPhone.shar
 
 ### What the phone could not read is taken as asking first, loading no images and sharing nothing
 
-The phone reports the document readable, with its values, or not.
+The phone reports the document readable, with its values, or not. It marks
+the Google switches reviewed only after reading them for the current credential.
 
 ```quint
 pure val docReadValues = Set(1, 2, 3)
@@ -416,13 +418,13 @@ pure val sharesValues = Set(
   List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, DriveChanges, TelegramContext, SlackContext, SignalContext))
 pure val shareValues = Set(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, DriveChanges, TelegramContext, SlackContext, SignalContext)
 
-pure def safe(document: T::Timed, s: Preferences): Preferences = { ...s, document: document, askFirst: true, images: false, shares: List() }
+pure def safe(document: T::Timed, s: Preferences): Preferences = { ...s, document: document, askFirst: true, images: false, shares: List(), accountReviewed: false }
 
-pure def canDocumentRead(s: Preferences, docRead: int, readable: bool, askFirst: bool, images: bool, shares: List[Share], by: Sender): bool =
+pure def canDocumentRead(s: Preferences, docRead: int, readable: bool, accountReviewed: bool, askFirst: bool, images: bool, shares: List[Share], by: Sender): bool =
   answers(by) and T::canAnswer(s.document, docRead)
 
-pure def documentRead(s: Preferences, docRead: int, readable: bool, askFirst: bool, images: bool, shares: List[Share], by: Sender): Preferences =
-  if (readable) { ...s, document: T::answer(s.document, true), askFirst: askFirst, images: images, shares: shares, agentGoogle: consentOf(shares) }
+pure def documentRead(s: Preferences, docRead: int, readable: bool, accountReviewed: bool, askFirst: bool, images: bool, shares: List[Share], by: Sender): Preferences =
+  if (readable) { ...s, document: T::answer(s.document, true), askFirst: askFirst, images: images, shares: shares, accountReviewed: accountReviewed, agentGoogle: accountConsent(readable, accountReviewed, shares) }
   else { ...safe(T::answer(s.document, false), s), agentGoogle: consentOf(List()) }
 
 pure def canGiveUpOnDocument(s: Preferences, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.document, now)
@@ -461,7 +463,9 @@ start reads what the phone kept. A private tab, a sign-in page, or any
 Telegram, Slack or Signal authentication or OAuth consent screen is never shared.
 
 ```quint
-pure def allows(s: Preferences, share: Share): bool = s.document.read.status == R::Loaded and s.shares.includes(share)
+pure def googleChange(share: Share): bool = Set(GmailChanges, CalendarEdits, DriveChanges).contains(share)
+pure def allows(s: Preferences, share: Share): bool =
+  s.document.read.status == R::Loaded and s.shares.includes(share) and (not(googleChange(share)) or s.accountReviewed)
 
 pure def lawAnUnreadDocumentSharesNothing(share: Share): bool = not(allows(initial, share))
 ```
@@ -504,18 +508,21 @@ pure def lawDeviceDefaultsAloneGrantNoAccountChanges(verified: bool): bool =
   accountConsent(verified, false, newPhone.shares) == consentOf(List())
     and accountConsent(false, verified, newPhone.shares) == consentOf(List())
 
-pure def consentChanged(was: List[Share], shares: List[Share]): AgentGoogle =
-  if (consentOf(shares) == consentOf(was)) Unsaid else consentOf(shares)
+pure def consentChanged(accountReviewed: bool, was: List[Share], shares: List[Share]): AgentGoogle =
+  if (consentOf(shares) == consentOf(was)) Unsaid else accountConsent(true, accountReviewed, shares)
 
 pure def lawASaveCarriesTheConsentItChanges(on: bool): bool =
-  consentChanged(List(AgentLocation, CalendarEdits), List(AgentLocation, CalendarEdits, BrowserPage)) == Unsaid
-    and consentChanged(List(AgentLocation, CalendarEdits), if (on) List(AgentLocation, CalendarEdits, GmailChanges) else List(AgentLocation))
+  consentChanged(true, List(AgentLocation, CalendarEdits), List(AgentLocation, CalendarEdits, BrowserPage)) == Unsaid
+    and consentChanged(true, List(AgentLocation, CalendarEdits), if (on) List(AgentLocation, CalendarEdits, GmailChanges) else List(AgentLocation))
       == Consents({ gmailChanges: on, calendarEdits: on, driveChanges: false })
-    and consentChanged(List(CalendarEdits, DriveChanges), List(CalendarEdits))
+    and consentChanged(true, List(CalendarEdits, DriveChanges), List(CalendarEdits))
       == Consents({ gmailChanges: false, calendarEdits: true, driveChanges: false })
+    and consentChanged(false, List(), newPhone.shares) == consentOf(List())
 
 pure def alwaysTheAgentIsAllowedWhatThePhoneLastReadOrSaved(s: Preferences): bool =
-  (s.document.read.status == R::Loaded implies s.agentGoogle == consentOf(s.shares))
+  (s.document.read.status == R::Loaded implies s.agentGoogle == Consents({
+    gmailChanges: allows(s, GmailChanges), calendarEdits: allows(s, CalendarEdits), driveChanges: allows(s, DriveChanges),
+  }))
     and (s.document.read.status == R::Failed implies s.agentGoogle == consentOf(List()))
 
 pure def stepTheAgentIsToldOnlyWhatThePhoneAnswered(before: Preferences, via: str, after: Preferences): bool =
@@ -533,7 +540,7 @@ pure def saveDocument(at: int, askFirst: bool, images: bool, shares: List[Share]
   val asking = T::ask(s.saving, at, limit)
   {
     state: { ...s, saving: asking, nextAskFirst: askFirst, nextImages: images, nextShares: shares, notice: Quiet },
-    out: List(SaveDocument({ save: asking.read.ticket, saveAskFirst: askFirst, saveImages: images, saveShares: shares, saveConsent: consentChanged(s.shares, shares) })),
+    out: List(SaveDocument({ save: asking.read.ticket, saveAskFirst: askFirst, saveImages: images, saveShares: shares, saveConsent: consentChanged(s.accountReviewed, s.shares, shares) })),
   }
 
 pure def canSetAskFirst(s: Preferences, askFirst: bool, at: int, by: Sender): bool = editable(s, by) and askFirst != s.askFirst
@@ -561,7 +568,7 @@ pure val saveValues = Set(1, 2)
 pure def canDocumentSaved(s: Preferences, save: int, ok: bool, by: Sender): bool = answers(by) and T::canAnswer(s.saving, save)
 
 pure def documentSaved(s: Preferences, save: int, ok: bool, by: Sender): Preferences =
-  if (ok) { ...s, saving: T::answer(s.saving, true), askFirst: s.nextAskFirst, images: s.nextImages, shares: s.nextShares, agentGoogle: consentOf(s.nextShares) }
+  if (ok) { ...s, saving: T::answer(s.saving, true), askFirst: s.nextAskFirst, images: s.nextImages, shares: s.nextShares, agentGoogle: accountConsent(ok, s.accountReviewed, s.nextShares) }
   else { ...s, saving: T::answer(s.saving, false), notice: NotSaved }
 
 pure def canGiveUpOnSaving(s: Preferences, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.saving, now)
