@@ -35,6 +35,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -240,6 +241,36 @@ public final class AlphaUnifiedVoiceBargeInTest {
   checking.set(true);
   assertThrows(SecurityException.class, () -> bridge.start(next, 1L, () -> true));
   assertEquals(2L, owner.get());
+ }
+
+ @Test public void destroyDrainsQueuedStopAfterTheSessionWasDetached() throws Exception {
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost("http://127.0.0.1:1", "expired", 0L, events, null, null, null));
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("last", "staging", "cred-1", "voice-a", false, false, false));
+  Field field = AlphaUnifiedVoiceBridge.class.getDeclaredField("retireExecutor");
+  field.setAccessible(true);
+  ExecutorService retire = (ExecutorService) field.get(bridge);
+  CountDownLatch blocked = new CountDownLatch(1);
+  CountDownLatch release = new CountDownLatch(1);
+  retire.execute(() -> {
+   blocked.countDown();
+   try {
+    release.await(5, TimeUnit.SECONDS);
+   } catch (InterruptedException interrupted) {
+    Thread.currentThread().interrupt();
+   }
+  });
+  try {
+   assertTrue("Retirement worker occupied", blocked.await(5, TimeUnit.SECONDS));
+   bridge.stop("last");
+   bridge.destroy();
+   bridge = null;
+  } finally {
+   release.countDown();
+  }
+  assertTrue("Pending retirement completed", retire.awaitTermination(5, TimeUnit.SECONDS));
+  assertEquals(1L, events.stream().filter(event ->
+   "ended".equals(event.optString("type")) && "last".equals(event.optString("sessionId"))).count());
  }
 
  @Test public void oldCaptureLosingAuthorityDuringReplacementCannotRetireTheNewSession() throws Exception {
