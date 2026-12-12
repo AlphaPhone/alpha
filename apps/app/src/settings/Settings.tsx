@@ -59,7 +59,7 @@ import { useMachine as useFacts } from "../../gen/app__settings__facts.react.ts"
 import type { Machine as FactsMachine } from "../../gen/app__settings__facts.effect.vibe";
 import type * as PrefsGen from "../../gen/app__settings__preferences.ts";
 import { useMachine as usePrefs } from "../../gen/app__settings__preferences.react.ts";
-import type { Machine as PrefsMachine } from "../../gen/app__settings__preferences.effect.vibe";
+import { canSetAskFirst, Machine as PrefsMachine } from "../../gen/app__settings__preferences.effect.vibe";
 import type * as ResetGen from "../../gen/app__settings__reset.ts";
 import { useMachine as useReset } from "../../gen/app__settings__reset.react.ts";
 import type { Machine as ResetMachine } from "../../gen/app__settings__reset.effect.vibe";
@@ -73,9 +73,10 @@ import { useMachine as useDeveloper } from "../../gen/app__settings__developer.r
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindPreferenceReview } from "../assistant/screen-control.vibe";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
-import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
+import { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { isIOS, type Device, type SystemSettings } from "../platform/index.vibe";
@@ -272,17 +273,17 @@ function deviceRead(prefs: PrefsGen.Preferences): SettingsDeviceRead {
 /** Manage a Settings ConfirmDialog's open state, shell DialogLayer registration, and Back handler. */
 export function useConfirmDialogLayer(alpha: Alpha, layerId: string) {
   const asking = useLayersValue(alpha.runtime, useCallback((layers: LayersState | undefined) => layers !== undefined && listed(layers, layerId), [layerId]));
-  const closeDialog = () => {
+  const closeDialog = useCallback(() => {
     alpha.taking(`layer:${layerId}`, () => Promise.resolve(false));
     void alpha.runtime.runPromiseExit(closeLayer(layerId));
-  };
-  const openDialog = () => {
+  }, [alpha, layerId]);
+  const openDialog = useCallback(() => {
     alpha.taking(`layer:${layerId}`, () => {
       closeDialog();
       return Promise.resolve(true);
     });
-    void alpha.runtime.runPromiseExit(openLayer(layerId, "DialogLayer", true));
-  };
+    return alpha.runtime.runPromiseExit(openLayer(layerId, "DialogLayer", true));
+  }, [alpha, layerId, closeDialog]);
   return { asking, openDialog, closeDialog };
 }
 
@@ -297,6 +298,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
   };
   const recover = { type: "recover", at: untimed } as const;
   return {
+    preferences: state,
     read,
     askFirst: read !== "loaded" || state.askFirst,
     images: read === "loaded" && state.images,
@@ -437,22 +439,73 @@ function Display({ runtime, common }: PageProps) {
   );
 }
 
+// spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
+function useAskFirstReview(alpha: Alpha, runtime: SettingsRuntime, prefs: PrefsGen.Preferences | undefined) {
+  const enabled = prefs?.askFirst === false;
+  const direction = enabled ? "on" : "off";
+  const layerId = `settings-ask-first-${direction}`;
+  const { asking, openDialog, closeDialog } = useConfirmDialogLayer(alpha, layerId);
+  const read = prefs?.document.read.ticket;
+  const save = prefs?.saving.read.ticket;
+  const current = useCallback((state: PrefsGen.Preferences) =>
+    state.document.read.ticket === read && state.saving.read.ticket === save && canSetAskFirst(state, enabled, untimed, "Owner"), [read, save, enabled]);
+  const allowed = prefs !== undefined && current(prefs);
+  const bind = useCallback((root: HTMLDivElement | null) => {
+    if (!root || !allowed) return;
+    let attached = true;
+    const unbind = bindPreferenceReview(root, async (requested) => {
+      if (!attached || requested !== enabled || !root.isConnected || root.closest("[inert]:not([data-screen-lowers]), [hidden]")) return false;
+      const layers = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
+      if (layers._tag === "Failure" || pageInert(layers.value)) return false;
+      const opened = await openDialog();
+      const now = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
+      const latest = runtime.runSyncExit(PrefsMachine.use((machine) => machine.get()));
+      if (attached && opened._tag === "Success" && now._tag === "Success" && top(now.value).id === layerId
+        && latest._tag === "Success" && current(latest.value)) return true;
+      closeDialog();
+      return false;
+    });
+    return () => {
+      attached = false;
+      unbind();
+      closeDialog();
+    };
+  }, [alpha, runtime, allowed, enabled, current, layerId, openDialog, closeDialog]);
+  const confirm = () => {
+    const layers = alpha.runtime.runSyncExit(LayersMachine.use((machine) => machine.get()));
+    if (!allowed || layers._tag === "Failure" || top(layers.value).id !== layerId) return;
+    closeDialog();
+    void runtime.runPromiseExit(PrefsMachine.use((machine) => machine.send({ type: "setAskFirst", askFirst: enabled, at: untimed }, From.owner, current)));
+  };
+  return {
+    bind,
+    dialog: <ConfirmDialog screen="withheld" open={allowed && asking} title={`Turn ${direction} “Ask before Alpha acts”?`}
+      confirmLabel={`Turn ${direction}`} onCancel={closeDialog} onConfirm={confirm}>
+      <span data-ask-first-review={direction}>{enabled
+        ? "Alpha will ask before taking actions such as opening a web page or a file."
+        : "Alpha can open web pages and files you request without asking first."}</span>
+    </ConfirmDialog>,
+  };
+}
+
 // spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"; spec/app/settings/preferences.md, "When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again"; spec/app/settings/index.md, "Set up Alpha access opens all permissions in review"; spec/app/settings/index.md, "Each page links to what another area owns there"
 function Privacy({ runtime, alpha, common }: PageProps) {
   const device = useDevice(runtime, alpha);
+  const review = useAskFirstReview(alpha, runtime, common.onBack ? device?.preferences : undefined);
   const phone = usePagesValue(runtime, phoneOf) ?? false;
   const { state: reviewable, send } = usePages(runtime, mayReviewAll);
   if (!device) return null;
-  const { recovery, ...shown } = device;
+  const { recovery, preferences: _preferences, ...shown } = device;
   return (
-    <>
+    <div ref={review.bind} data-ask-first-settings="" className="contents">
+      {review.dialog}
       {recovery}
       <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}
         backLayer={common.privacyBack ? "settings-top" : undefined} backRef={common.privacyBack} permissionsRef={common.permissionsOpen}>
         {alpha.slot("settings/voice")}
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
-    </>
+    </div>
   );
 }
 

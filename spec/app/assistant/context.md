@@ -1220,6 +1220,12 @@ must have a valid recipient, no unfinished address or unsaved edit, and
 no prior or uncertain send. Only the owner can confirm in Inbox. Neither
 the request nor a repeat can press a Send control or approve that review.
 
+On Settings' Privacy page, asking to turn **Ask before Alpha acts** on
+or off opens a local owner review only for the same visible, enabled
+switch in the opposite state. The request itself changes no preference.
+The review stays private. If the page, switch or permission changes,
+Alpha cannot report a change or act on a different setting.
+
 A question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1

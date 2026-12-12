@@ -7,6 +7,8 @@ import { Switch } from "../Switch.tsx";
 export type SettingsSwitchRowProps = {
   /** What the switch decides, in a few words. */
   title: string;
+  /** The public name of a switch whose supporting text is separate from its name in Ask Alpha. */
+  screenLabel?: string;
   /** A second line that says what it covers. */
   detail?: ReactNode;
   /** An icon for the row; decorative. */
@@ -26,7 +28,7 @@ export type SettingsSwitchRowProps = {
 };
 
 /** A row whose whole surface operates one switch, for a preference the owner changes and the phone keeps. */
-export function SettingsSwitchRow({ title, detail, icon, checked, onCheckedChange, reading = false, saving = false, locked = false, consequence }: SettingsSwitchRowProps) {
+export function SettingsSwitchRow({ title, screenLabel, detail, icon, checked, onCheckedChange, reading = false, saving = false, locked = false, consequence }: SettingsSwitchRowProps) {
   const id = useId();
   return (
     <ListRow
@@ -39,7 +41,7 @@ export function SettingsSwitchRow({ title, detail, icon, checked, onCheckedChang
         <>
           {saving ? <Spinner size="sm" label="Saving" /> : null}
           {locked ? <Lock role="img" aria-label="Locked" className="size-5" /> : null}
-          <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={reading || saving || locked || !onCheckedChange} aria-busy={reading || saving || undefined} data-consequence={consequence} />
+          <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={reading || saving || locked || !onCheckedChange} aria-busy={reading || saving || undefined} data-screen-label={screenLabel} data-consequence={consequence} />
         </>
       }
     >
