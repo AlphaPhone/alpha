@@ -220,7 +220,7 @@ const revisiting = started(effect {
   })
 }, "settings access review lifecycle")
 
-// spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting"
+// spec/app/image/index.md, "Story: Start a fresh phone with nothing to allow"; spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting"
 const progressing = started(effect {
   try (try AccessStart).ready()
   const access = try Access.Machine

@@ -1200,12 +1200,21 @@ describe("Settings", () => {
   it('Opens Android voicemail settings from Settings -> Phone and falls back to Mobile network when unavailable (spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image")', async () => {
     const unconfigured = { ...scene(), phone: true, image: true };
     unconfigured.telephony.carrier = "unconfigured";
+    unconfigured.telephony.dialer = false;
     await settingsOpen(unconfigured);
     await press("General");
     await press("Phone");
     await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
     expect(titled("Voicemail settings")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
+    // spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
+    expect(titled("Set as default SMS app")).toBeUndefined();
+    await tap("Set as default phone app");
+    await vi.waitFor(() => {
+      expect(unconfigured.telephony.dialer).toBe(true);
+      expect(titled("Set as default phone app")).toBeUndefined();
+      expect(titled("Set up voicemail")).toBeDefined();
+    });
     await tap("Set up voicemail");
     await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
     await tap("Mobile network");

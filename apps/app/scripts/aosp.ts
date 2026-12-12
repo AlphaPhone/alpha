@@ -552,6 +552,7 @@ export function stageRequest(argv: readonly string[]) {
 interface Launcher { readonly moduleName: string; readonly packageName: string }
 
 const launcherOf = (target: Target) => attempt(() => (json(PRODUCTS[target]) as { readonly launcher: Launcher }).launcher);
+// spec/app/image/index.md, "Story: Start a fresh phone with nothing to allow"
 const alphaPermissions = { defaultPermissions: firstBootGrants, privilegedPermissions: alphaPrivileged };
 
 /** The descriptor a stage installs: the reviewed one, or one described from a development APK, held to Alpha's first-boot grants and privileges. */

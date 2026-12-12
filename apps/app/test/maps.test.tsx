@@ -16,7 +16,7 @@ import assistant from "../src/assistant/index.tsx";
 import { screenShown } from "../src/assistant/screen-control.vibe";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
-import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
+import { coordinateOf, measured, meters, pointIn, pointOf, toLine } from "../src/maps/geometry.ts";
 import { handToMaps } from "../src/maps/handoff.ts";
 import maps from "../src/maps/index.tsx";
 import { handedOver, tile, tileAhead } from "../src/maps/maps.vibe";
@@ -990,9 +990,26 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.turn === 1);
     expect(document.body.textContent).toMatch(/(?:400 m|0\.2 mi)/);
 
+    // spec/app/maps/navigation.md, "Story: Reroute"
+    const plans = () => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
+    const original = plans().length;
+    const reroute = () => drawn(async () => {
+      expect(await runtime.runPromise(navigated({ kind: "reroute" }))).toEqual({ status: { state: "navigating" } });
+    });
+    await later(alpha, 60_000);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now - 60_000);
     await until(alpha, runtime, Screen, (s) => s.imprecise);
     expect(document.body.textContent).toContain("Precise location needed");
+    await reroute();
+    await until(alpha, runtime, Screen, (s) => s.guideNotice === "RerouteKept" && s.trip.turn === 1);
+    expect(plans()).toHaveLength(original);
+    move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => !s.imprecise);
+    world.maps.routes = [cloudRoute("replacement", stepOne, harbour.coordinate, 500, 2)];
+    await reroute();
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && !s.trip.rerouting && plans().length > original);
+    expect(plans().at(-1)?.body).toMatchObject({ from: coordinateOf(pointOf(stepOne)), to: harbour.coordinate });
+    expect(plans()).toHaveLength(original + 1);
   });
 
   it(`Strips provider details from saved storage, enforces legacy 200-place limit, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {

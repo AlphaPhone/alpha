@@ -150,6 +150,9 @@ describe("startup", () => {
     // spec/app/startup/index.md, "The assistant-only surface shows chat and close, and mock mode's banner, and nothing of Home"
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).not.toBeNull());
     expect((await assistant.alpha.runtime.runPromise(Access.use((access) => access.get()))).begun).toBe(false);
+    // spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/index.md, "Close asks for the assistant surface to end, which Recovery ends once"
+    await press("Close");
+    await until(assistant.alpha, startupArea.runtime(assistant.alpha), Recovery, (state) => state.assistant.closed);
   });
 
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/startup/access.md, "Story: Be asked when Alpha is ready for it"

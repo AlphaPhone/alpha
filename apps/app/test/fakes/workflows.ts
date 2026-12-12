@@ -239,6 +239,7 @@ export interface WorkflowsScene {
   executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
   deviceReceipt?: Promise<void>;
+  stopReply?: Promise<Response>;
   receiptReads: number;
   approvalTitle: string;
   failingPrompts: boolean;
@@ -486,6 +487,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ receipt });
         });
       }
+      if (url.pathname === `${executionPath}/cancel`) return world.stopReply;
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {
         return readJsonBody(request).then(async (body) => {
           if (world.stage !== "Waiting" || body.expectedVersionId !== record.versionId || body.requestDigest !== approvalDigest || typeof body.approved !== "boolean") {
