@@ -1888,7 +1888,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     let planner: Hook | undefined;
     const runtime = {
       registerPipelineHook: (hook: Hook) => { if (hook.phase === "pre_model") planner = hook; },
-      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["clock", "notes"] } : null,
+      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["home", "clock", "notes"] } : null,
       agentId, character: { name: "Alpha" }, adapter: {},
       getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
     } as unknown as AgentRuntime;
@@ -2431,6 +2431,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
         expect(await ask("Open Calendar", linked)).toMatchObject(inference);
+        const timers = {
+          ...linked, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "Timers" },
+          displayed: [{ role: "button", label: "Back" }, { role: "tab", label: "Timers", value: "selected" }],
+        } as const;
+        expect(await ask("Go home", timers)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "home" } }],
+        });
+        expect(await ask("Go home.", { ...timers, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["home"] } } } }],
+        });
+        expect(await ask("Go home", { ...timers, renderer: false })).toMatchObject(inference);
+        expect(await ask("Go home", { ...timers, displayed: [{ role: "button", label: "Home" }] })).toMatchObject(inference);
+        expect(await ask("Go home and start a timer", timers)).toMatchObject(inference);
+        expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
         const before = emitted.length;
         selection = () => ({ text: "1,2" });

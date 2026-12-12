@@ -822,7 +822,8 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], signal?: AbortSignal, roomId?: string,
 ): Promise<ScreenTarget | UnavailableControl | undefined> {
-  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1];
+  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
+    ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   if (!opening && !exactScreenRequest(request)) return undefined;
   const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
