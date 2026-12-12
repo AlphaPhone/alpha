@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import android.os.SystemClock
 import android.Manifest
 import android.content.Intent
@@ -91,6 +92,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var requestingMic = false
     private var pendingAgentOpen: Intent? = null
     private var screenOff: AutoCloseable? = null
+    private lateinit var voiceAccess: NativeVoiceAccess
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
@@ -113,7 +115,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (!requestingMic || !isCurrentOwner()) return@registerForActivityResult
+        if (!requestingMic || !voiceAccess.allowed()) {
+            requestingMic = false
+            return@registerForActivityResult
+        }
         requestingMic = false
         if (granted) {
             voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
@@ -202,21 +207,24 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         transport = AlphaAgentTransportFactory.create(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
-        speechOutput = AndroidTextToSpeechOutput(applicationContext)
+        voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
+            voiceEntry.retire()
+            requestingMic = false
+            store.retireVoice()
+        }
+        speechOutput = AndroidTextToSpeechOutput(applicationContext, voiceAccess::allowed)
         store = AssistantStore(
             transport = transport,
             voiceBridge = voiceBridge,
             speechOutput = speechOutput,
+            voiceAllowed = voiceAccess::allowed,
         )
         lifecycleScope.launch { transport.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             discardAgentOpen()
-            voiceEntry.retire()
-            requestingMic = false
             cancelAttachmentRead()
             picker.begin(null)
             camera.finish(false)
-            store.retireVoice()
             screenVisit.foreground(false)
         }
         if (savedInstanceState == null) {
@@ -374,7 +382,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.stopReadAloud()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
             isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen && voiceBridge.hasMicPermission() &&
-                AlphaCrossAppIntents.isUnlocked(this),
+                voiceAccess.allowed(),
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
@@ -395,7 +403,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun handOffVoice(heard: String, finalWords: VoiceFinalizer.Ticket? = null) {
         val session = owner
         if (session == null || !isCurrentOwner() || !voiceBridge.hasMicPermission() ||
-            !AlphaCrossAppIntents.isUnlocked(this) || !AlphaCrossAppIntents.hasTrustedCore(this)
+            !voiceAccess.allowed() || !AlphaCrossAppIntents.hasTrustedCore(this)
         ) {
             finalWords?.close()
             return
@@ -427,6 +435,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onDestroy() {
         discardAgentOpen()
+        if (::voiceAccess.isInitialized) voiceAccess.close()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         cancelAttachmentRead()
@@ -498,7 +507,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!requireOwner() || !canStartScreenThread() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        if (!requireOwner() || !canStartScreenThread() || !voiceAccess.allowed()) return
         if (!voiceBridge.hasMicPermission()) {
             requestingMic = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

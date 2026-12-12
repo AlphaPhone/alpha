@@ -2,11 +2,59 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.AlphaVoiceContinuation
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import java.util.function.Consumer
+
+/** Only the same unlocked foreground owner may use speech. An app switch alone does not retire voice. */
+class NativeVoiceAccess(
+    context: Context,
+    private val currentOwner: () -> Boolean,
+    private val interrupt: () -> Unit,
+) : AutoCloseable {
+    private val app = context.applicationContext
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private var closed = false
+    private val privacy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!closed && (intent.action == Intent.ACTION_USER_BACKGROUND || intent.action == Intent.ACTION_SCREEN_OFF)) {
+                interrupt()
+            }
+        }
+    }
+    private val calls = if (Build.VERSION.SDK_INT >= 31 && audio != null) {
+        val listener = AudioManager.OnModeChangedListener { mode ->
+            if (!closed && mode != AudioManager.MODE_NORMAL) interrupt()
+        }
+        runCatching {
+            audio.addOnModeChangedListener(app.mainExecutor, listener)
+            AutoCloseable { audio.removeOnModeChangedListener(listener) }
+        }.getOrNull()
+    } else null
+
+    init {
+        val actions = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_BACKGROUND) }
+        ContextCompat.registerReceiver(app, privacy, actions, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    fun allowed(): Boolean = !closed && currentOwner() && AlphaCrossAppIntents.isUnlocked(app) &&
+        (Build.VERSION.SDK_INT < 31 || calls != null) && runCatching { audio?.mode == AudioManager.MODE_NORMAL }.getOrDefault(false)
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        app.unregisterReceiver(privacy)
+        runCatching { calls?.close() }
+    }
+}
 
 class VoiceFinalizer internal constructor(
     listener: RecognitionListener,
