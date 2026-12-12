@@ -1362,6 +1362,7 @@ private fun PowerYourAiStepContent(
                                 }
                             }
 
+                            accountState.checkoutNotice?.let { WizardNoticeCard(text = it, isError = false) }
                             val plan = accountState.plan
                             if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
                                 accountState.offers.take(3).forEach { offer ->
@@ -1399,7 +1400,8 @@ private fun PowerYourAiStepContent(
                             if (accountState.hasBillingCustomer) {
                                 OutlinedButton(
                                     onClick = onOpenBillingPortal,
-                                    enabled = accountState.busyAction == null && !accountState.loading && !accountState.awaitingBillingPageReturn,
+                                    enabled = accountState.busyAction == null && !accountState.loading &&
+                                        !accountState.awaitingBillingPageReturn && accountState.checkoutPendingUntil == null,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text("Manage billing")

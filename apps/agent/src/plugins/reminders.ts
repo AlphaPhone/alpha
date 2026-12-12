@@ -813,21 +813,24 @@ export function remindersProvider(store: AlphaAppsStore, timeZone: string): Agen
   };
 }
 
-function createListRoute(store: AlphaAppsStore): AgentRoute {
+function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
   return {
     method: "POST",
-    path: "/api/alpha/reminders/lists",
-    handler: (input) => {
-      const body = asRecord(input.body);
-      const name = readString(body, "name");
-      if (name === undefined) return { status: 400, body: { error: "invalid_list_name" } };
-      const list = store.createList({
-        id: readString(body, "id"),
-        name,
-        color: normalizeListColor(body.color),
-        icon: normalizeListIcon(body.icon),
-      });
-      return { status: 201, body: { list, snapshot: store.getReminders() } };
+    path: "/api/alpha/reminders/items/{id}/complete",
+    handler: async (input) => {
+      const id = input.parameters.get("id") ?? "";
+      const before = itemNamed(store, id);
+      const expectedRevision = expectedRevisionOf(asRecord(input.body));
+      if (expectedRevision === null) return { status: 400, body: { error: "invalid_reminder_revision" } };
+      if (expectedRevision !== undefined) {
+        if (before === undefined) return { status: 404, body: { error: "reminder_not_found" } };
+        if (before.revision !== expectedRevision || before.completed) return { status: 409, body: { error: "reminder_revision_changed" } };
+      }
+      const result = store.completeItem(id, timeZone);
+      if (result === undefined) return { status: 404, body: { error: "reminder_not_found" } };
+      const followed = await followTask(store, runtime, before, result.item, timeZone);
+      if (!followed.followed) return taskAnswer(store, followed);
+      return { status: 200, body: { item: followed.item, nextItem: result.nextItem === null ? null : followed.item, snapshot: store.getReminders() } };
     },
   };
 }
@@ -843,7 +846,22 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: store.getReminders() };
       },
     },
-    createListRoute(store),
+    {
+      method: "POST",
+      path: "/api/alpha/reminders/lists",
+      handler: (input) => {
+        const body = asRecord(input.body);
+        const name = readString(body, "name");
+        if (name === undefined) return { status: 400, body: { error: "invalid_list_name" } };
+        const list = store.createList({
+          id: readString(body, "id"),
+          name,
+          color: normalizeListColor(body.color),
+          icon: normalizeListIcon(body.icon),
+        });
+        return { status: 201, body: { list, snapshot: store.getReminders() } };
+      },
+    },
     {
       method: "PATCH",
       path: "/api/alpha/reminders/lists/{id}",
@@ -975,25 +993,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: { item: store.deleteItem(target.id), snapshot: store.getReminders() } };
       },
     },
-    {
-      method: "POST",
-      path: "/api/alpha/reminders/items/{id}/complete",
-      handler: async (input) => {
-        const id = input.parameters.get("id") ?? "";
-        const before = itemNamed(store, id);
-        const expectedRevision = expectedRevisionOf(asRecord(input.body));
-        if (expectedRevision === null) return { status: 400, body: { error: "invalid_reminder_revision" } };
-        if (expectedRevision !== undefined) {
-          if (before === undefined) return { status: 404, body: { error: "reminder_not_found" } };
-          if (before.revision !== expectedRevision || before.completed) return { status: 409, body: { error: "reminder_revision_changed" } };
-        }
-        const result = store.completeItem(id, timeZone);
-        if (result === undefined) return { status: 404, body: { error: "reminder_not_found" } };
-        const followed = await followTask(store, runtime, before, result.item, timeZone);
-        if (!followed.followed) return taskAnswer(store, followed);
-        return { status: 200, body: { item: followed.item, nextItem: result.nextItem === null ? null : followed.item, snapshot: store.getReminders() } };
-      },
-    },
+    completeReminderRoute(store, runtime, timeZone),
     {
       method: "POST",
       path: "/api/alpha/reminders/items/{id}/reopen",

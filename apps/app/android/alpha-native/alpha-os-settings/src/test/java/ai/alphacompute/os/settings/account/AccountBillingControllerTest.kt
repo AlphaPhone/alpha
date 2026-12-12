@@ -1739,6 +1739,165 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun settingsAndWelcomeShareAnUnknownCheckoutEvenAfterRestart() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var disk = emptyMap<String, String>()
+        fun store() = CheckoutReservations(read = { disk }, write = { disk = it; true })
+        val shared = store()
+        var now = 1000L
+        val bridge = freeAccountBridge()
+        val cloud = bridge.cloudHandler
+        val answer = CompletableDeferred<Unit>()
+        var starts = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT -> {
+                    assertEquals(1, disk.size)
+                    starts++
+                    answer.await()
+                    SettingsBrokerReply(errorCode = "timeout")
+                }
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT_CONFIRM -> error("No receipt to confirm")
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        fun screen(storage: CheckoutReservations) = AccountBillingController(
+            bridge, dispatcher, clockMs = { now }, reservations = storage,
+        ).also { it.start() }
+        val settings = screen(shared)
+        val welcome = screen(shared)
+        advanceUntilIdle()
+        val stale = welcome.state.value
+        settings.chooseBillingPlan("pro_monthly")
+        welcome.chooseBillingPlan("plus_monthly")
+        runCurrent()
+        assertEquals(1, starts)
+        assertFalse(welcome.state.value.canChoosePlan(stale.offers.first()))
+        settings.onActivityResumed()
+        welcome.openBillingPortal(stale)
+        runCurrent()
+        assertTrue(bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_PORTAL })
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(settings.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        welcome.chooseBillingPlan("plus_monthly", stale)
+        advanceUntilIdle()
+        assertEquals(1, starts)
+        settings.close()
+        welcome.close()
+        assertTrue(disk.keys.single().matches(Regex("[a-f0-9]{64}")))
+        assertTrue(disk.values.single().matches(Regex("[a-f0-9-]{36}:86401000")))
+        val restarted = screen(store())
+        advanceUntilIdle()
+        assertNotNull(restarted.state.value.checkoutNotice)
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_old"}""")
+        restarted.chooseBillingPlan("plus_monthly", stale)
+        advanceUntilIdle()
+        assertEquals(1, starts)
+        assertTrue(bridge.openedUrls.isEmpty())
+        now += 86_400_000L
+        restarted.onActivityResumed()
+        advanceUntilIdle()
+        assertNull(restarted.state.value.checkoutNotice)
+        restarted.chooseBillingPlan("plus_monthly")
+        advanceUntilIdle()
+        assertEquals(2, starts)
+        restarted.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun closingSettingsDuringCheckoutReleasesOnlyAReservationNotYetDispatched() = runTest {
+        for (beforeDispatch in listOf(true, false)) {
+            val bridge = freeAccountBridge()
+            val cloud = bridge.cloudHandler
+            val finish = CompletableDeferred<Unit>()
+            var disk = emptyMap<String, String>()
+            val store = CheckoutReservations(write = {
+                disk = it
+                if (beforeDispatch) finish.await()
+                true
+            })
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                if (path == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT) finish.await()
+                cloud(method, path, query, headers, body)
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), reservations = store)
+            controller.start()
+            advanceUntilIdle()
+            controller.chooseBillingPlan("pro_monthly")
+            runCurrent()
+            assertEquals(1, disk.size)
+            controller.close()
+            finish.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(beforeDispatch, disk.isEmpty())
+            assertEquals(beforeDispatch, bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
+        }
+    }
+
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun aSignInDuringCheckoutReleaseCannotRestoreTheEarlierOwner() = runTest {
+        val bridge = freeAccountBridge()
+        val cloud = bridge.cloudHandler
+        val store = CheckoutReservations(write = {
+            if (it.isEmpty()) bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+            true
+        })
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT) {
+                SettingsBrokerReply(status = 200, body = """{"status":"completed","commandId":"cmd"}""")
+            } else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), reservations = store)
+        controller.start()
+        advanceUntilIdle()
+        controller.chooseBillingPlan("pro_monthly")
+        advanceUntilIdle()
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertNull(controller.state.value.checkoutNotice)
+        assertTrue(bridge.openedUrls.isEmpty())
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun aFailedSaveOrAChangedOwnerCannotDispatchAndAnOldAnswerCannotReleaseANewerCheckout() = runTest {
+        val bridge = freeAccountBridge()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var writeOk = false
+        var changeOwner = false
+        val shared = CheckoutReservations(write = {
+            if (changeOwner) bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+            writeOk
+        })
+        val controller = AccountBillingController(bridge, dispatcher, clockMs = { 1000L }, reservations = shared)
+        controller.start()
+        advanceUntilIdle()
+        val original = controller.state.value.signIn
+        controller.chooseBillingPlan("pro_monthly")
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.billingManagementNotice)
+        writeOk = true
+        changeOwner = true
+        controller.chooseBillingPlan("plus_monthly")
+        advanceUntilIdle()
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertTrue(bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
+        assertNull(shared.active(original, 1000L))
+        controller.close()
+
+        val first = requireNotNull(shared.reserve(original, 1000L, 2000L))
+        val another = original.copy(credentialId = "different")
+        assertNull(shared.active(another, 1000L))
+        val next = requireNotNull(shared.reserve(original, 2000L, 3000L))
+        assertFalse(shared.update(first))
+        assertEquals(next, shared.active(original, 2000L))
+    }
+
     // spec/app/account/billing.md, "Story: Pay in the browser"
     @Test
     fun leavingBeforeAHostedCheckoutAnswersCannotLaunchOrReplayIt() = runTest {
