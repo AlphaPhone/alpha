@@ -67,6 +67,8 @@ data class SignalUiState(
     val safetyNumberSheet: SignalSafetyNumber? = null,
     val safetyBusy: Boolean = false,
     val settingsOpen: Boolean = false,
+    val policyReady: Boolean = false,
+    val settingsBusy: Boolean = false,
     val linkedDevices: List<SignalLinkedDevice> = emptyList(),
     val agentPolicy: SignalAgentPolicy = SignalAgentPolicy(),
     val unlinkConfirmOpen: Boolean = false,
@@ -111,7 +113,8 @@ data class SignalUiState(
             (pendingProposal != null && (activeChatId == null || pendingProposal.chatId == activeChatId))
 
     val canSendMessage: Boolean
-        get() = composerText.isNotBlank() && !sendingMessage && (editingMessage == null || mutatingMessageId == null)
+        get() = activeChat?.canWrite == true && composerText.isNotBlank() && !sendingMessage &&
+            (editingMessage == null || mutatingMessageId == null)
 }
 
 data class PendingSignalExport(
@@ -129,6 +132,8 @@ private fun SignalStatus.withoutLinkSession(): SignalStatus =
         linking = false,
         provisioningUri = null,
         authStage = null,
+        transferSasCode = null,
+        transferUri = null,
         error = null,
         troubleCode = null,
     )
@@ -142,6 +147,10 @@ class SignalStore(
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
     private var accountRevision = 0L
     private var statusRequest = 0L
+    private var onboardingRequest = 0L
+    private var safetyRequest = 0L
+    private var settingsRequest = 0L
+    private var creatingChat = false
     private var proposalRequest = 0L
     private var listRequest = 0L
     private var historyRequest = 0L
@@ -158,13 +167,29 @@ class SignalStore(
         if (!resumed) {
             statusRequest++
             historyRequest++
-            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isLinked) }
+            safetyRequest++
+            settingsRequest++
+            _uiState.update {
+                it.copy(
+                    loadingMessages = false,
+                    checkingIdentity = it.isLinked,
+                    safetyNumberSheet = null,
+                    safetyBusy = false,
+                    settingsOpen = false,
+                    settingsBusy = false,
+                    policyReady = false,
+                )
+            }
             presence.setResumed(false)
         }
     }
 
     private suspend fun clearAccount(): Boolean {
         accountRevision++
+        onboardingRequest++
+        safetyRequest++
+        settingsRequest++
+        creatingChat = false
         val revision = ++statusRequest
         chatVisit++
         pendingExport = null
@@ -189,6 +214,7 @@ class SignalStore(
     }
 
     suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
+        if (_uiState.value.linkingBusy) return
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingStatus = true) }
         }
@@ -200,7 +226,8 @@ class SignalStore(
                 val previous = _uiState.value.status
                 val next = res.value
                 if (previous?.isLinked == true) {
-                    val identityChanged = (previous.aci ?: previous.number) != (next.aci ?: next.number)
+                    val identityChanged = (previous.aci ?: previous.number) != (next.aci ?: next.number) ||
+                        previous.deviceId != next.deviceId || previous.credentialRevision != next.credentialRevision
                     if ((!next.isLinked || identityChanged) && !clearAccount()) return
                 }
                 _uiState.update { current ->
@@ -216,7 +243,8 @@ class SignalStore(
                         isBackgroundPoll && status.isLinked && !current.unreachable -> current.errorBanner
                         else -> null
                     }
-                    current.copy(
+                    val retained = if (status.isLinked && !current.isLinked) SignalUiState() else current
+                    retained.copy(
                         status = status,
                         checkingIdentity = !foreground && status.isLinked,
                         activeLink = nextLink,
@@ -321,6 +349,9 @@ class SignalStore(
     }
 
     suspend fun startRegistration(transport: String = "Sms"): Boolean {
+        if (_uiState.value.status?.parsedStage == SignalAuthStage.REGISTER_VERIFY) {
+            return runOnboardingStatusOp { api.resendCode(transport) }
+        }
         val phone = _uiState.value.registerPhoneInput.trim()
         if (phone.isEmpty()) {
             _uiState.update { it.copy(errorBanner = "Enter your phone number with country code.") }
@@ -377,8 +408,15 @@ class SignalStore(
         return runOnboardingStatusOp { api.migrateVerifyPin(pin) }
     }
 
-    suspend fun confirmTransferSas(matched: Boolean): Boolean =
-        runOnboardingStatusOp { api.migrateConfirmSas(matched) }
+    suspend fun confirmTransferSas(matched: Boolean, displayed: String? = _uiState.value.status?.transferSasCode): Boolean {
+        val current = _uiState.value.status
+        if (current?.parsedStage != SignalAuthStage.MIGRATE_DEVICE_TRANSFER) return false
+        if (matched && (displayed.isNullOrBlank() || displayed != current.transferSasCode)) {
+            reportError("Check the current transfer code before continuing.")
+            return false
+        }
+        return runOnboardingStatusOp { api.migrateConfirmSas(matched) }
+    }
 
     suspend fun importEncryptedBackup(): Boolean {
         val state = _uiState.value
@@ -392,15 +430,26 @@ class SignalStore(
     }
 
     private suspend fun runOnboardingStatusOp(op: suspend () -> SignalApiResult<SignalStatus>): Boolean {
-        if (_uiState.value.linkingBusy) return false
-        _uiState.update { it.copy(linkingBusy = true, errorBanner = null, statusMessage = null) }
-        return when (val res = op()) {
+        if (_uiState.value.linkingBusy || _uiState.value.isLinked || !foreground) return false
+        val request = ++onboardingRequest
+        statusRequest++
+        _uiState.update { it.copy(linkingBusy = true, loadingStatus = false, errorBanner = null, statusMessage = null) }
+        val res = op()
+        if (request != onboardingRequest) return false
+        return when (res) {
             is SignalApiResult.Ok -> {
                 val next = res.value
                 _uiState.update { current ->
-                    current.copy(
+                    val retained = if (next.isLinked) SignalUiState() else current
+                    retained.copy(
                         status = next,
                         activeLink = if (next.isLinked) null else current.activeLink,
+                        registerCaptchaInput = "",
+                        registerCodeInput = "",
+                        registerPinInput = "",
+                        migratePinInput = "",
+                        migratePassphraseInput = "",
+                        migrateBackupPayloadInput = "",
                         checkingIdentity = !foreground && next.isLinked,
                         onboardingChoice = inferOnboardingChoice(next, current.onboardingChoice),
                         linkingBusy = false,
@@ -430,13 +479,16 @@ class SignalStore(
     }
 
     suspend fun startDeviceLinking(): Boolean {
-        if (_uiState.value.linkingBusy) return false
+        if (_uiState.value.linkingBusy || _uiState.value.isLinked || !foreground) return false
         if (_uiState.value.status?.configured == false) {
             _uiState.update { it.copy(errorBanner = "Signal is not set up on this phone.") }
             return false
         }
+        val request = ++onboardingRequest
+        statusRequest++
         _uiState.update {
             it.copy(
+                loadingStatus = false,
                 onboardingChoice = SignalOnboardingChoice.LINK,
                 linkingBusy = true,
                 linkDismissed = false,
@@ -445,7 +497,9 @@ class SignalStore(
             )
         }
         val deviceName = _uiState.value.deviceNameInput.trim().ifEmpty { SignalApiClient.DEFAULT_DEVICE_NAME }
-        return when (val res = api.startQrLink(deviceName)) {
+        val res = api.startQrLink(deviceName)
+        if (request != onboardingRequest) return false
+        return when (res) {
             is SignalApiResult.Ok -> {
                 val started = res.value
                 _uiState.update { current ->
@@ -496,10 +550,21 @@ class SignalStore(
         return _uiState.value.isLinked
     }
 
+    suspend fun cancelOnboarding() {
+        val state = _uiState.value
+        if (state.isLinked || state.linkingBusy) return
+        val pending = state.status?.isLinking == true || state.activeLink != null
+        cancelDeviceLinking()
+        if (pending) runOnboardingStatusOp { api.cancelOnboarding() }
+    }
+
     fun cancelDeviceLinking() {
+        if (_uiState.value.isLinked) return
+        onboardingRequest++
+        statusRequest++
         _uiState.update { current ->
             val resetStatus = current.status?.takeIf { !it.isLinked }?.withoutLinkSession()
-            current.copy(
+            SignalUiState(
                 status = resetStatus ?: current.status,
                 activeLink = null,
                 linkDismissed = resetStatus != null,
@@ -517,8 +582,10 @@ class SignalStore(
     }
 
     suspend fun unlinkDevice(): Boolean {
+        if (!isActiveAccount()) return false
+        settingsRequest++
         statusRequest++
-        _uiState.update { it.copy(unlinkConfirmOpen = false, settingsOpen = false, linkingBusy = true) }
+        _uiState.update { it.copy(unlinkConfirmOpen = false, settingsOpen = false, linkingBusy = true, loadingStatus = false) }
         return when (val res = api.signOut()) {
             is SignalApiResult.Ok -> {
                 if (!clearAccount()) return true
@@ -637,32 +704,7 @@ class SignalStore(
             _uiState.update { it.copy(errorBanner = "Enter a phone number or username.") }
             return false
         }
-        return when (val res = api.createChat(cleanRecipient, title)) {
-            is SignalApiResult.Ok -> {
-                val created = res.value
-                _uiState.update { current ->
-                    current.copy(
-                        chatsById = current.chatsById + (created.id to created),
-                        chats = sortChats((current.chats.filterNot { it.id == created.id }) + created),
-                        errorBanner = null,
-                    )
-                }
-                openChat(created.id, fallbackTitle = created.title)
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
-                false
-            }
-        }
+        return createConversation { api.createChat(cleanRecipient, title) }
     }
 
     suspend fun createGroup(title: String, members: List<String>): Boolean {
@@ -671,31 +713,42 @@ class SignalStore(
             _uiState.update { it.copy(errorBanner = "Enter a group name.") }
             return false
         }
-        return when (val res = api.createGroup(cleanTitle, members)) {
-            is SignalApiResult.Ok -> {
-                val created = res.value
-                _uiState.update { current ->
-                    current.copy(
-                        chatsById = current.chatsById + (created.id to created),
-                        chats = sortChats((current.chats.filterNot { it.id == created.id }) + created),
-                        errorBanner = null,
-                    )
-                }
-                openChat(created.id, fallbackTitle = created.title)
-                true
+        return createConversation { api.createGroup(cleanTitle, members) }
+    }
+
+    private fun isActiveAccount(): Boolean =
+        foreground && _uiState.value.run { isLinked && !checkingIdentity && !linkingBusy }
+
+    private fun <T : Any> SignalApiResult<T>.valueOrReport(): T? {
+        when (this) {
+            is SignalApiResult.Ok -> return value
+            is SignalApiResult.Error -> reportError(message)
+            is SignalApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = message) }
+            SignalApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
+        }
+        return null
+    }
+
+    private suspend fun createConversation(op: suspend () -> SignalApiResult<SignalChat>): Boolean {
+        if (!isActiveAccount() || creatingChat || _uiState.value.activeChatId != null) return false
+        val visit = chatVisit
+        val account = accountRevision
+        creatingChat = true
+        try {
+            val result = op()
+            if (visit != chatVisit || !isActiveAccount()) return false
+            val created = result.valueOrReport() ?: return false
+            _uiState.update { current ->
+                current.copy(
+                    chatsById = current.chatsById + (created.id to created),
+                    chats = sortChats((current.chats.filterNot { it.id == created.id }) + created),
+                    errorBanner = null,
+                )
             }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
-                false
-            }
+            openChat(created.id, fallbackTitle = created.title)
+            return accountRevision == account && _uiState.value.activeChatId == created.id
+        } finally {
+            if (accountRevision == account) creatingChat = false
         }
     }
 
@@ -727,25 +780,14 @@ class SignalStore(
         return ok
     }
 
-    private suspend fun runChatMutation(op: suspend () -> SignalApiResult<Unit>): Boolean =
-        when (val res = op()) {
-            is SignalApiResult.Ok -> {
-                refreshChats()
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
-                false
-            }
-        }
+    private suspend fun runChatMutation(op: suspend () -> SignalApiResult<Unit>): Boolean {
+        if (!isActiveAccount()) return false
+        val visit = chatVisit
+        val result = op()
+        if (visit != chatVisit || !isActiveAccount() || result.valueOrReport() == null) return false
+        refreshChats()
+        return visit == chatVisit && isActiveAccount()
+    }
 
     // ---- Conversation ----
 
@@ -772,6 +814,7 @@ class SignalStore(
             )
         val visit = ++chatVisit
         pendingExport = null
+        closeSafetyNumber()
         initialComposerRevision = composerRevision
         _uiState.update {
             it.copy(
@@ -806,6 +849,7 @@ class SignalStore(
     suspend fun closeChat() {
         chatVisit++
         pendingExport = null
+        closeSafetyNumber()
         _uiState.update {
             it.copy(
                 draftingReply = false,
@@ -826,7 +870,6 @@ class SignalStore(
                 attachmentPayloads = emptyMap(),
                 loadingAttachmentIds = emptySet(),
                 attachmentErrors = emptyMap(),
-                safetyNumberSheet = null,
                 statusMessage = null,
             )
         }
@@ -1028,14 +1071,18 @@ class SignalStore(
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
+        if (!state.canSendMessage || !isActiveAccount()) return false
         if (state.editingMessage != null) {
             return saveEditedMessage()
         }
         val chatId = state.activeChatId ?: return false
         val text = state.composerText.trim()
         val attachments = state.pendingAttachments
-        if (text.isEmpty() || state.sendingMessage) return false
         val replyTarget = state.replyingToMessage
+        if (replyTarget != null && currentMessage(replyTarget)?.text != replyTarget.text) {
+            reportError("Message changed. Review your reply again.")
+            return false
+        }
         val replyId = replyTarget?.numericId
         if (replyTarget != null && replyId == null) {
             _uiState.update { it.copy(errorBanner = "Cannot reply to this message on the current Signal bridge.") }
@@ -1125,6 +1172,7 @@ class SignalStore(
     suspend fun saveEditedMessage(): Boolean {
         val state = _uiState.value
         val chatId = state.activeChatId ?: return false
+        if (!state.canSendMessage || !isActiveAccount()) return false
         val target = state.editingMessage ?: return false
         if (currentMessage(target)?.text != target.text) {
             reportError("Message changed. Cancel this edit and review it again.")
@@ -1342,116 +1390,125 @@ class SignalStore(
 
     // ---- Safety Number, Settings, Devices & Policy ----
 
-    suspend fun openSafetyNumber(chatId: String): Boolean {
-        _uiState.update { it.copy(safetyBusy = true, errorBanner = null) }
-        return when (val res = api.getSafetyNumber(chatId)) {
-            is SignalApiResult.Ok -> {
-                _uiState.update { it.copy(safetyNumberSheet = res.value, safetyBusy = false) }
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(safetyBusy = false, errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(safetyBusy = false, unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(safetyBusy = false, notOffered = true) }
-                false
-            }
-        }
+    suspend fun openSafetyNumber(chatId: String): Boolean =
+        requestSafetyNumber(chatId, null)
+
+    suspend fun verifySafetyNumber(
+        chatId: String,
+        displayed: SignalSafetyNumber? = _uiState.value.safetyNumberSheet,
+    ): Boolean {
+        if (displayed == null || displayed.state == "Verified" || displayed.chatId != chatId) return false
+        return requestSafetyNumber(chatId, displayed)
     }
 
-    suspend fun verifySafetyNumber(chatId: String): Boolean {
+    private suspend fun requestSafetyNumber(chatId: String, expected: SignalSafetyNumber?): Boolean {
+        val state = _uiState.value
+        if (!isActiveAccount() || state.activeChatId != chatId || state.safetyBusy ||
+            state.safetyNumberSheet !== expected
+        ) return false
+        val request = ++safetyRequest
+        val visit = chatVisit
+        fun current() = safetyRequest == request && chatVisit == visit && isActiveAccount() &&
+            _uiState.value.safetyNumberSheet === expected
         _uiState.update { it.copy(safetyBusy = true, errorBanner = null) }
-        return when (val res = api.verifySafetyNumber(chatId)) {
-            is SignalApiResult.Ok -> {
-                _uiState.update { it.copy(safetyNumberSheet = res.value, safetyBusy = false) }
-                refreshChats()
-                true
+        try {
+            val result = api.getSafetyNumber(chatId)
+            if (!current()) return false
+            val number = result.valueOrReport() ?: return false
+            if (expected == null) {
+                _uiState.update { it.copy(safetyNumberSheet = number) }
+                return true
             }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(safetyBusy = false, errorBanner = res.message) }
-                false
+            if (number != expected) {
+                reportError("The safety number changed. Compare the new number before verifying.")
+                return false
             }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(safetyBusy = false, unreachable = true, errorBanner = res.message) }
-                false
+            val receipt = api.verifySafetyNumber(chatId)
+            if (!current()) return false
+            val verified = receipt.valueOrReport() ?: return false
+            if (verified.state != "Verified" || verified.digits != expected.digits ||
+                verified.fingerprint != expected.fingerprint
+            ) {
+                reportError("Signal did not confirm the safety number you reviewed.")
+                return false
             }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(safetyBusy = false, notOffered = true) }
-                false
+            _uiState.update { it.copy(safetyNumberSheet = verified) }
+            refreshChats()
+            return safetyRequest == request && chatVisit == visit
+        } finally {
+            if (request == safetyRequest) {
+                _uiState.update {
+                    it.copy(safetyBusy = false, safetyNumberSheet = it.safetyNumberSheet.takeUnless { sheet -> sheet === expected })
+                }
             }
         }
     }
 
     fun closeSafetyNumber() {
-        _uiState.update { it.copy(safetyNumberSheet = null) }
+        safetyRequest++
+        _uiState.update { it.copy(safetyNumberSheet = null, safetyBusy = false) }
     }
 
     suspend fun setSettingsOpen(open: Boolean) {
-        _uiState.update { it.copy(settingsOpen = open) }
-        if (open && _uiState.value.isLinked) {
-            loadDevices()
-            loadPolicy()
+        if (open && !isActiveAccount()) return
+        val request = ++settingsRequest
+        _uiState.update {
+            it.copy(settingsOpen = open, settingsBusy = false, linkedDevices = emptyList(), policyReady = false)
+        }
+        if (!open) return
+        loadDevices(request)
+        if (!settingsCurrent(request)) return
+        val policy = api.getPolicy()
+        if (!settingsCurrent(request)) return
+        val parsed = policy.valueOrReport() ?: return
+        _uiState.update { it.copy(agentPolicy = parsed, policyReady = true) }
+    }
+
+    private fun settingsCurrent(request: Long): Boolean =
+        request == settingsRequest && _uiState.value.settingsOpen && isActiveAccount()
+
+    private suspend fun loadDevices(request: Long) {
+        val result = api.listDevices()
+        if (!settingsCurrent(request)) return
+        val devices = result.valueOrReport() ?: return
+        _uiState.update { state ->
+            state.copy(linkedDevices = devices.map { device ->
+                if (device.id == state.status?.deviceId) device.copy(isCurrent = true) else device
+            })
         }
     }
 
-    suspend fun loadDevices() {
-        when (val res = api.listDevices()) {
-            is SignalApiResult.Ok -> _uiState.update { it.copy(linkedDevices = res.value) }
-            else -> {}
+    suspend fun unlinkCompanionDevice(deviceId: Int): Boolean {
+        val state = _uiState.value
+        val device = state.linkedDevices.singleOrNull { it.id == deviceId } ?: return false
+        if (device.isPrimary || device.isCurrent || deviceId == state.status?.deviceId) return false
+        return changeSettings { request ->
+            val receipt = api.unlinkDevice(deviceId)
+            if (!settingsCurrent(request) || receipt.valueOrReport() == null) return@changeSettings false
+            loadDevices(request)
+            settingsCurrent(request) && _uiState.value.linkedDevices.none { it.id == deviceId }
         }
     }
 
-    suspend fun unlinkCompanionDevice(deviceId: Int): Boolean =
-        when (val res = api.unlinkDevice(deviceId)) {
-            is SignalApiResult.Ok -> {
-                loadDevices()
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
-                false
-            }
-        }
-
-    suspend fun loadPolicy() {
-        when (val res = api.getPolicy()) {
-            is SignalApiResult.Ok -> _uiState.update { it.copy(agentPolicy = res.value) }
-            else -> {}
-        }
+    suspend fun updatePolicy(policy: SignalAgentPolicy): Boolean = changeSettings { request ->
+        if (!_uiState.value.policyReady) return@changeSettings false
+        val result = api.updatePolicy(policy)
+        if (!settingsCurrent(request)) return@changeSettings false
+        val applied = result.valueOrReport() ?: return@changeSettings false
+        _uiState.update { it.copy(agentPolicy = applied, errorBanner = null) }
+        true
     }
 
-    suspend fun updatePolicy(policy: SignalAgentPolicy): Boolean =
-        when (val res = api.updatePolicy(policy)) {
-            is SignalApiResult.Ok -> {
-                _uiState.update { it.copy(agentPolicy = res.value, errorBanner = null) }
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
-                false
-            }
+    private suspend fun changeSettings(action: suspend (Long) -> Boolean): Boolean {
+        val request = settingsRequest
+        if (!settingsCurrent(request) || _uiState.value.settingsBusy) return false
+        _uiState.update { it.copy(settingsBusy = true) }
+        return try {
+            action(request)
+        } finally {
+            if (request == settingsRequest) _uiState.update { it.copy(settingsBusy = false) }
         }
+    }
 
     // ---- In-chat search & Proposals ----
 

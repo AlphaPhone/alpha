@@ -203,7 +203,7 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
             PendingSignalAttachment(
                 localId = "local-${UUID.randomUUID()}",
                 contentType = rawMime,
-                fileName = fileName.take(180),
+                fileName = fileName.take(128),
                 bytes = bytes,
                 width = width,
                 height = height,
@@ -325,6 +325,8 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val connectionState by agentClient.connectionState.collectAsState()
             val renderedProposal = uiState.pendingProposal
+            val displayedNumber = uiState.safetyNumberSheet
+            val displayedCode = uiState.status?.transferSasCode
             val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
             SideEffect {
                 if (contextSnapshot.sensitive || uiState.checkingIdentity) {
@@ -388,6 +390,10 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 if (sameVisit()) sessions.submit(store) { if (chatVisit == visit) action() }
             }
 
+            BackHandler(enabled = !uiState.isLinked && uiState.onboardingChoice != SignalOnboardingChoice.HUB) {
+                submit { cancelOnboarding() }
+            }
+
             BackHandler(enabled = uiState.activeChatId != null) {
                 when {
                     uiState.editingMessage != null -> store.cancelEdit()
@@ -404,7 +410,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { submit { startDeviceLinking() } },
-                    onCancelLink = store::cancelDeviceLinking,
+                    onCancelLink = { submit { cancelOnboarding() } },
                     onConfirmLink = { submit { confirmDeviceLink() } },
                     onPollLinkStatus = { submit { pollLinkStatus() } },
                     onRegisterPhoneChange = store::updateRegisterPhone,
@@ -422,7 +428,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onStartMigration = { method -> submit { startMigration(method) } },
                     onMigratePinChange = store::updateMigratePin,
                     onVerifyMigrationPin = { submit { verifyMigrationPin() } },
-                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched) } },
+                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched, displayedCode) } },
                     onMigratePassphraseChange = store::updateMigratePassphrase,
                     onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
                     onImportBackup = { submit { importEncryptedBackup() } },
@@ -469,11 +475,17 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
                     onRunInChatSearch = { submit { runInChatSearch() } },
                     onOpenSafetyNumber = { chatId -> submit { openSafetyNumber(chatId) } },
-                    onVerifySafetyNumber = { chatId -> submit { verifySafetyNumber(chatId) } },
+                    onVerifySafetyNumber = { chatId -> submit { verifySafetyNumber(chatId, displayedNumber) } },
                     onCloseSafetyNumber = store::closeSafetyNumber,
                     onOpenSettings = { open -> submit { setSettingsOpen(open) } },
-                    onUnlinkCompanionDevice = { deviceId -> submit { unlinkCompanionDevice(deviceId) } },
-                    onUpdatePolicy = { policy -> submit { updatePolicy(policy) } },
+                    onUnlinkCompanionDevice = { deviceId ->
+                        if (store.uiState.value.linkedDevices === uiState.linkedDevices) {
+                            submit { unlinkCompanionDevice(deviceId) }
+                        }
+                    },
+                    onUpdatePolicy = { policy ->
+                        if (store.uiState.value.agentPolicy === uiState.agentPolicy) submit { updatePolicy(policy) }
+                    },
                     onApproveProposal = { submit { decideProposal(renderedProposal, approve = true) } },
                     onDeclineProposal = { submit { decideProposal(renderedProposal, approve = false) } },
                     onUnlinkConfirmChange = store::setUnlinkConfirmOpen,

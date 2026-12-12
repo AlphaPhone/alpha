@@ -58,6 +58,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Reply
@@ -130,6 +131,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -526,7 +529,7 @@ private fun SignalOnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (uiState.onboardingChoice != SignalOnboardingChoice.HUB) {
-                    IconButton(onClick = { onSelectChoice(SignalOnboardingChoice.HUB) }) {
+                    IconButton(onClick = onCancelLink, enabled = !uiState.linkingBusy) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
@@ -848,6 +851,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerCaptchaInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onCaptchaChange,
                         label = { Text("CAPTCHA token") },
                         singleLine = true,
@@ -871,6 +876,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerCodeInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         onValueChange = onCodeChange,
                         label = { Text("6-digit code") },
                         singleLine = true,
@@ -901,6 +908,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerPinInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPinChange,
                         label = { Text("Signal PIN") },
                         singleLine = true,
@@ -985,6 +994,8 @@ private fun SignalMigrateCard(
                     Text("Enter your Signal PIN", style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(
                         value = uiState.migratePinInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPinChange,
                         label = { Text("Signal PIN") },
                         singleLine = true,
@@ -1012,14 +1023,14 @@ private fun SignalMigrateCard(
                         )
                     }
                     Text(
-                        "Confirm that this code matches your other phone.",
+                        if (sas.isBlank()) "Waiting for a transfer code." else "Confirm that this code matches your other phone.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onConfirmSas(true) },
-                            enabled = !uiState.linkingBusy,
+                            enabled = sas.isNotBlank() && !uiState.linkingBusy,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AlphaBrandBlue, contentColor = Color.White),
                         ) {
@@ -1034,6 +1045,8 @@ private fun SignalMigrateCard(
                     Text("Restore from backup", style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(
                         value = uiState.migratePassphraseInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPassphraseChange,
                         label = { Text("30-digit passphrase") },
                         singleLine = true,
@@ -1041,6 +1054,8 @@ private fun SignalMigrateCard(
                     )
                     OutlinedTextField(
                         value = uiState.migrateBackupPayloadInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onBackupPayloadChange,
                         label = { Text("Backup data") },
                         maxLines = 4,
@@ -1735,7 +1750,7 @@ private fun SignalConversationScreen(
                     onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
                     isDraftLoading = uiState.draftingReply,
                     isSending = uiState.sendingMessage,
-                    sendEnabled = uiState.canSendMessage && !chat.isSafetyChanged && !chat.blocked,
+                    sendEnabled = uiState.canSendMessage,
                     aiDraftLabel = SIGNAL_AI_DRAFT_LABEL,
                 )
             }
@@ -2057,7 +2072,7 @@ private fun SignalDisappearingTimerDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val options = listOf(0 to "Off", 30 to "30 seconds", 300 to "5 minutes", 3600 to "1 hour", 86400 to "1 day", 604800 to "1 week")
+    val options = listOf(0 to "Off", 30 to "30 seconds", 300 to "5 minutes", 3600 to "1 hour", 86400 to "1 day", 604800 to "1 week", 2419200 to "4 weeks")
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2139,6 +2154,27 @@ private fun SignalSettingsDialog(
     onDismiss: () -> Unit,
 ) {
     val policy = uiState.agentPolicy
+    var unlink by remember(uiState.linkedDevices) { mutableStateOf<SignalLinkedDevice?>(null) }
+    unlink?.let { device ->
+        AlertDialog(
+            onDismissRequest = { unlink = null },
+            title = { Text("Unlink this companion?") },
+            text = { Text(device.name) },
+            confirmButton = {
+                TextButton(
+                    enabled = !uiState.settingsBusy,
+                    onClick = {
+                        unlink = null
+                        onUnlinkCompanionDevice(device.id)
+                    },
+                ) {
+                    Text("Unlink")
+                }
+            },
+            dismissButton = { TextButton(onClick = { unlink = null }) { Text("Cancel") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2152,6 +2188,7 @@ private fun SignalSettingsDialog(
                     Text(phone, style = MaterialTheme.typography.bodyMedium)
                 }
                 HorizontalDivider()
+                uiState.errorBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text("Ask Alpha", style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2163,6 +2200,7 @@ private fun SignalSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Switch(
+                        enabled = uiState.policyReady && !uiState.settingsBusy,
                         checked = policy.mode == "AutoReplyAllowlist",
                         onCheckedChange = { auto ->
                             onUpdatePolicy(policy.copy(mode = if (auto) "AutoReplyAllowlist" else "ProposalOnly"))
@@ -2184,7 +2222,7 @@ private fun SignalSettingsDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             if (!dev.isPrimary && !dev.isCurrent) {
-                                TextButton(onClick = { onUnlinkCompanionDevice(dev.id) }) {
+                                TextButton(enabled = !uiState.settingsBusy, onClick = { unlink = dev }) {
                                     Text("Unlink", color = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -2192,7 +2230,7 @@ private fun SignalSettingsDialog(
                     }
                 }
                 HorizontalDivider()
-                TextButton(onClick = onUnlinkThisDevice, modifier = Modifier.fillMaxWidth()) {
+                TextButton(enabled = !uiState.settingsBusy, onClick = onUnlinkThisDevice, modifier = Modifier.fillMaxWidth()) {
                     Text("Unlink this device", color = MaterialTheme.colorScheme.error)
                 }
             }

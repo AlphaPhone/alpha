@@ -85,6 +85,7 @@ data class SignalStatus(
     val qrExpiresAt: Long = 0L,
     val serverNowMs: Long = 0L,
     val troubleCode: String? = null,
+    val credentialRevision: Long? = null,
 ) {
     val parsedStage: SignalAuthStage?
         get() = SignalAuthStage.fromWire(authStage)
@@ -137,6 +138,9 @@ data class SignalChat(
 
     val isPendingRequest: Boolean
         get() = requestState.equals("PendingRequest", ignoreCase = true) || requestState.equals("pending", ignoreCase = true)
+
+    val canWrite: Boolean
+        get() = !blocked && requestState == "Accepted" && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
 
     val isSafetyChanged: Boolean
         get() = safetyState.equals("Changed", ignoreCase = true)
@@ -281,7 +285,7 @@ data class SignalMessage(
 
     val previewLabel: String
         get() {
-            if (deletedForEveryone) {
+            if (isDeleted) {
                 return if (isOutbound) "You deleted this message." else "This message was deleted."
             }
             if (text.isNotBlank()) return text
@@ -329,6 +333,7 @@ data class SignalSafetyNumber(
     val digits: String,
     val state: String,
     val verifiedAt: Long = 0L,
+    val fingerprint: String? = null,
 ) {
     val digitGroups: List<String>
         get() {

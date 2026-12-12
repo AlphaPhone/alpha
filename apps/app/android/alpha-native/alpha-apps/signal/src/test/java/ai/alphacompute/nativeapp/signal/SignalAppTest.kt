@@ -40,6 +40,7 @@ class SignalAppTest {
     }
 
     private class FakeSignalProbe : VerifiedProbe {
+        var intercept: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null }
         val frontChats = mutableListOf<String>()
         val reads: Int get() = readCalls.size
         var inboundId = "m2"
@@ -105,6 +106,7 @@ class SignalAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            intercept(frame)?.let { return it }
             recordedTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
@@ -268,6 +270,159 @@ class SignalAppTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun safetyNumberRequiresTheSameVisitDigitsFingerprintAndVerifiedReceipt() = runTest {
+        val digits = List(12) { "12345" }.joinToString(" ")
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        var fingerprint = "first"
+        var chat = "aci:maya"
+        var supplied = digits
+        var verified = false
+        var posts = 0
+        var wait: CompletableDeferred<Unit>? = null
+        fake.intercept = { frame ->
+            if ("/safety-number/" !in frame.path) null else {
+                val post = frame.method == "POST"
+                if (post) posts++ else wait?.await()
+                val state = if (post && verified) "Verified" else "Unverified"
+                BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"chat":"$chat","digits60":"$supplied","fingerprint":"$fingerprint","state":"$state"}""",
+                )
+            }
+        }
+        val client = BinderResidentAgentClient(fake, "safety-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat(chat)
+        supplied = "12345"
+        assertFalse(store.openSafetyNumber(chat))
+        supplied = digits
+        chat = "aci:other"
+        assertFalse(store.openSafetyNumber("aci:maya"))
+        chat = "aci:maya"
+        assertTrue(store.openSafetyNumber(chat))
+        val first = requireNotNull(store.uiState.value.safetyNumberSheet)
+        assertEquals(12, first.digitGroups.size)
+        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        fingerprint = "second"
+        assertFalse(store.verifySafetyNumber(chat, first))
+        assertNull(store.uiState.value.safetyNumberSheet)
+        assertTrue(store.openSafetyNumber(chat))
+        assertFalse(store.verifySafetyNumber(chat, first))
+        wait = CompletableDeferred()
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.verifySafetyNumber(chat) }
+        store.closeChat()
+        store.openChat(chat)
+        wait!!.complete(Unit)
+        assertFalse(pending.await())
+        assertEquals(0, posts)
+        assertNull(store.uiState.value.safetyNumberSheet)
+        assertTrue(store.openSafetyNumber(chat))
+        assertFalse(store.verifySafetyNumber(chat))
+        assertEquals(1, posts)
+        verified = true
+        assertTrue(store.openSafetyNumber(chat))
+        assertTrue(store.verifySafetyNumber(chat))
+        assertFalse(store.verifySafetyNumber(chat))
+        assertEquals(2, posts)
+        assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
+    }
+
+    @Test
+    fun credentialRotationInvalidatesDelayedConversationCreationSettingsAndExports() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        var revision = 1
+        var creations = 0
+        val gate = CompletableDeferred<Unit>()
+        fake.intercept = { frame ->
+            val json = when (frame.path) {
+                "/api/signal/account/status" ->
+                    """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:test"}}"""
+                "/api/signal/account/chats/new" -> {
+                    creations++
+                    gate.await()
+                    """{"chat":"aci:first","title":"Earlier owner"}"""
+                }
+                "/api/signal/account/devices" -> {
+                    gate.await()
+                    """{"devices":[{"deviceId":2,"name":"Earlier device","lastSeenAt":10}]}"""
+                }
+                else -> null
+            }
+            json?.let { BrokerResponseFrame(frame.callId, 200, it) }
+        }
+        val client = BinderResidentAgentClient(fake, "ownership-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val create = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.createNewChat("private") }
+        assertFalse(store.createNewChat("second"))
+        assertEquals(1, creations)
+        val settings = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.setSettingsOpen(true) }
+        assertTrue(store.uiState.value.settingsOpen)
+        store.stagePendingExport(SignalAttachment("private", "text/plain"), byteArrayOf(1))
+        revision++
+        store.refreshStatusAndData()
+        gate.complete(Unit)
+        settings.await()
+        assertFalse(create.await())
+        assertFalse(store.uiState.value.settingsOpen)
+        assertTrue(store.uiState.value.linkedDevices.isEmpty())
+        assertNull(store.uiState.value.activeChatId)
+        assertNull(store.consumePendingExport())
+        assertFalse(store.uiState.value.chatsById.containsKey("aci:first"))
+    }
+
+    @Test
+    fun registrationAndMigrationUseCanonicalFieldsAndNeverConfirmAnUnseenCode() = runTest {
+        val fake = FakeSignalProbe()
+        var code = ""
+        var confirmed = 0
+        var resend = 0
+        fake.intercept = { frame ->
+            val json = when (frame.path) {
+                "/api/signal/account/register/start" -> """{"auth":{"stage":"RegisterVerify"}}"""
+                "/api/signal/account/register/resend" -> {
+                    resend++
+                    """{"auth":{"stage":"RegisterVerify"}}"""
+                }
+                "/api/signal/account/onboarding/cancel" -> """{"auth":{"stage":"SignedOut"}}"""
+                "/api/signal/account/migrate/start" -> """{"auth":{"stage":"MigrateDeviceTransfer"},"sasCode":"$code"}"""
+                "/api/signal/account/migrate/verify" -> {
+                    confirmed++
+                    """{"auth":{"stage":"Authenticated","deviceId":1}}"""
+                }
+                else -> null
+            }
+            json?.let { BrokerResponseFrame(frame.callId, 200, it) }
+        }
+        val client = BinderResidentAgentClient(fake, "transfer-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.updateRegisterPhone("+14155550123")
+        assertTrue(store.startRegistration("Sms"))
+        assertTrue(store.startRegistration("Voice"))
+        assertEquals(1, resend)
+        store.updateRegisterCode("123456")
+        store.cancelOnboarding()
+        assertEquals("", store.uiState.value.registerPhoneInput)
+        assertEquals("", store.uiState.value.registerCodeInput)
+        assertTrue(store.startMigration("DirectDeviceTransfer"))
+        assertFalse(store.confirmTransferSas(true))
+        code = "482910"
+        assertTrue(store.startMigration("DirectDeviceTransfer"))
+        assertEquals(code, store.uiState.value.status?.transferSasCode)
+        assertFalse(store.confirmTransferSas(true, "777777"))
+        assertEquals(0, confirmed)
+        assertTrue(store.confirmTransferSas(true, code))
+        assertEquals(1, confirmed)
+        assertTrue(store.uiState.value.isLinked)
+        assertFalse(store.startDeviceLinking())
     }
 
     @Test
@@ -1296,7 +1451,7 @@ class SignalAppTest {
         var deleteCalled = false
         var safetyVerified = false
         var stage = "SignedOut"
-        val fullProbe = object : BinderBrokerProbe {
+        val fullProbe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")

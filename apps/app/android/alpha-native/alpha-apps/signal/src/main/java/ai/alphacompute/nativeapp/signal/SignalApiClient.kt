@@ -57,6 +57,12 @@ class SignalApiClient(
         return postStatus("$ROOT/register/start", body, LINK_START_TIMEOUT_MS)
     }
 
+    suspend fun resendCode(transport: String): SignalApiResult<SignalStatus> =
+        postStatus("$ROOT/register/resend", JsonWriter.obj { put("transport", transport) }, LINK_START_TIMEOUT_MS)
+
+    suspend fun cancelOnboarding(): SignalApiResult<SignalStatus> =
+        postStatus("$ROOT/onboarding/cancel", "{}", LINK_START_TIMEOUT_MS)
+
     suspend fun registerCaptcha(token: String): SignalApiResult<SignalStatus> {
         val body = JsonWriter.obj { put("token", token.trim()) }
         return postStatus("$ROOT/register/captcha", body, LINK_START_TIMEOUT_MS)
@@ -159,7 +165,17 @@ class SignalApiClient(
 
     suspend fun signOut(): SignalApiResult<SignalStatus?> {
         return when (val res = agent.post("$ROOT/sign-out", "{}")) {
-            is AgentHttpResult.Success -> SignalApiResult.Ok(res.json?.let(::parseStatus))
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                val stage = json?.objectOrNull("auth")?.stringOrNull("stage")
+                val knownStage = stage == "SignedOut" || stage == "ModeChoice"
+                if (json == null || (!knownStage && json.stringOrNull("state") != "disconnected")) {
+                    return SignalApiResult.Error("Signal did not confirm unlinking this device.")
+                }
+                val status = parseStatus(json)
+                if (status.isLinked) return SignalApiResult.Error("This device is still linked.")
+                SignalApiResult.Ok(status)
+            }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
@@ -516,7 +532,7 @@ class SignalApiClient(
         val body = JsonWriter.obj {
             put("mime", item.contentType)
             put("base64", Base64.getEncoder().encodeToString(item.bytes))
-            put("fileName", item.fileName)
+            put("fileName", item.fileName.take(128))
         }
         return when (val res = agent.post("$ROOT/attachments", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> res.json?.nonBlankStringOrNull("id")?.let { SignalApiResult.Ok(it) }
@@ -638,7 +654,9 @@ class SignalApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed safety number response.")
-                SignalApiResult.Ok(parseSafetyNumber(json, chatId))
+                val number = parseSafetyNumber(json, chatId)
+                    ?: return SignalApiResult.Error("Signal did not return a valid safety number for this chat.")
+                SignalApiResult.Ok(number)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -650,7 +668,9 @@ class SignalApiClient(
         return when (val res = agent.post(path, "{}")) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed safety verification response.")
-                SignalApiResult.Ok(parseSafetyNumber(json, chatId))
+                val number = parseSafetyNumber(json, chatId)
+                    ?: return SignalApiResult.Error("Signal did not return a valid safety number for this chat.")
+                SignalApiResult.Ok(number)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -686,8 +706,9 @@ class SignalApiClient(
     suspend fun getPolicy(): SignalApiResult<SignalAgentPolicy> =
         when (val res = agent.get("$ROOT/policy")) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SignalApiResult.Error("Malformed policy response.")
-                SignalApiResult.Ok(parsePolicy(json))
+                val parsed = res.json?.let(::parsePolicy)
+                    ?: return SignalApiResult.Error("Malformed policy response.")
+                SignalApiResult.Ok(parsed)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -702,7 +723,8 @@ class SignalApiClient(
         }
         return when (val res = agent.patch("$ROOT/policy", body)) {
             is AgentHttpResult.Success -> {
-                val parsed = res.json?.let(::parsePolicy) ?: policy
+                val parsed = res.json?.let(::parsePolicy)
+                if (parsed == null || parsed != policy) return SignalApiResult.Error("Signal did not confirm this policy.")
                 SignalApiResult.Ok(parsed)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
@@ -868,7 +890,9 @@ class SignalApiClient(
                     authStage = stage,
                     accountMode = auth.nonBlankStringOrNull("mode") ?: profile?.nonBlankStringOrNull("mode"),
                     transferMethod = auth.nonBlankStringOrNull("transferMethod"),
-                    transferSasCode = json.nonBlankStringOrNull("transferSasCode") ?: json.nonBlankStringOrNull("sas"),
+                    credentialRevision = auth.longOrNull("credentialRev"),
+                    transferSasCode = json.nonBlankStringOrNull("sasCode")
+                        ?: json.nonBlankStringOrNull("transferSasCode") ?: json.nonBlankStringOrNull("sas"),
                     transferUri = json.nonBlankStringOrNull("transferUri"),
                     resendAt = auth.longOrNull("resendAt") ?: 0L,
                     pinTriesLeft = (auth.intOrNull("pinTriesLeft") ?: 0).coerceAtLeast(0),
@@ -928,7 +952,9 @@ class SignalApiClient(
             }
             val lastMessageAt = lastMessageObj?.longOrNull("timestamp")?.takeIf { it > 0L }
                 ?: json.longOrNull("lastMessageAt")
-            val membersList = json.arrayOrNull("members")?.strings().orEmpty()
+            val members = json.arrayOrNull("members")
+            val membersList = members?.objects()?.mapNotNull { it.nonBlankStringOrNull("aci") }
+                .orEmpty().ifEmpty { members?.strings().orEmpty() }
             val memberCount = (json.intOrNull("memberCount") ?: membersList.size).coerceAtLeast(0)
             return SignalChat(
                 id = id,
@@ -1047,17 +1073,22 @@ class SignalApiClient(
             )
         }
 
-        internal fun parseSafetyNumber(json: JsonObject, fallbackChatId: String): SignalSafetyNumber =
-            SignalSafetyNumber(
-                chatId = json.nonBlankStringOrNull("chat")
-                    ?: json.nonBlankStringOrNull("chatId")
-                    ?: fallbackChatId,
-                digits = json.nonBlankStringOrNull("digits")
-                    ?: json.nonBlankStringOrNull("safetyNumber")
-                    ?: "",
-                state = json.nonBlankStringOrNull("state") ?: "Unverified",
+        internal fun parseSafetyNumber(json: JsonObject, chatId: String): SignalSafetyNumber? {
+            val owner = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
+            if (owner != chatId) return null
+            val digits = (json.stringOrNull("digits60") ?: json.stringOrNull("digits")
+                ?: json.stringOrNull("safetyNumber"))?.filterNot(Char::isWhitespace) ?: return null
+            if (digits.length != 60 || digits.any { it !in '0'..'9' }) return null
+            val state = json.stringOrNull("state") ?: return null
+            if (state != "Verified" && state != "Changed" && state != "Unverified") return null
+            return SignalSafetyNumber(
+                chatId = chatId,
+                digits = digits,
+                state = state,
                 verifiedAt = (json.longOrNull("verifiedAt") ?: 0L).coerceAtLeast(0L),
+                fingerprint = json.nonBlankStringOrNull("fingerprint"),
             )
+        }
 
         internal fun parseLinkedDevice(json: JsonObject): SignalLinkedDevice? {
             val id = json.intOrNull("id") ?: json.intOrNull("deviceId") ?: return null
@@ -1067,19 +1098,24 @@ class SignalApiClient(
             return SignalLinkedDevice(
                 id = id,
                 name = name,
-                lastSeen = (json.longOrNull("lastSeen") ?: 0L).coerceAtLeast(0L),
+                lastSeen = (json.longOrNull("lastSeenAt") ?: json.longOrNull("lastSeen") ?: 0L).coerceAtLeast(0L),
                 isCurrent = json.boolOrNull("isCurrent") ?: json.boolOrNull("current") ?: false,
                 isPrimary = json.boolOrNull("isPrimary") ?: (id == 1),
             )
         }
 
-        internal fun parsePolicy(json: JsonObject): SignalAgentPolicy {
+        internal fun parsePolicy(json: JsonObject): SignalAgentPolicy? {
             val target = json.objectOrNull("policy") ?: json
+            val mode = target.nonBlankStringOrNull("mode") ?: return null
+            if (mode != "AutoReplyAllowlist" && mode != "ProposalOnly") return null
+            val autoChats = target.arrayOrNull("autoChats") ?: return null
+            val ids = autoChats.strings()
+            if (ids.size != autoChats.items.size || ids.any { it.isBlank() }) return null
             return SignalAgentPolicy(
-                mode = target.nonBlankStringOrNull("mode") ?: "ProposalOnly",
-                autoChats = target.arrayOrNull("autoChats")?.strings().orEmpty(),
-                allowAutoReact = target.boolOrNull("allowAutoReact") ?: false,
-                undoWindowMs = (target.intOrNull("undoWindowMs") ?: 5_000).coerceAtLeast(0),
+                mode = mode,
+                autoChats = ids,
+                allowAutoReact = target.boolOrNull("allowAutoReact") ?: return null,
+                undoWindowMs = target.intOrNull("undoWindowMs")?.takeIf { it >= 0 } ?: return null,
             )
         }
 
