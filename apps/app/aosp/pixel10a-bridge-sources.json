@@ -68,5 +68,6 @@
       "bytes": 3915663063,
       "sha256": "00aab78851f6dba56cb559e7f2fdec3850dd275f8b56b91f3d702be28a5ade9f"
     }
-  }
+  },
+  "fieldTargets": []
 }

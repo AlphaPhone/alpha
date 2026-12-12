@@ -52,10 +52,23 @@ locals {
   ota_objects          = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
   bridge_registry      = jsondecode(file("${path.module}/../../apps/app/aosp/pixel10a-bridge-sources.json"))
   bridge_root          = "${local.object_path}/private/pixel-bridges"
-  bridge_source_paths  = [for source in local.bridge_registry.sources : "resource.name.startsWith('${local.bridge_root}/${source.targetFiles.sha256}/')"]
   retained_bridge_path = "${local.bridge_root}/${local.bridge_registry.retainedPair.source}/${local.bridge_registry.retainedPair.target}/"
-  bridge_files         = join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"])
-  bridge_outputs       = "(${join(" || ", local.bridge_source_paths)}) && (${local.bridge_files})"
+  bridge_leaves        = ["incremental.zip", "incremental.json", "verification.json"]
+  bridge_files         = join(" || ", [for file in local.bridge_leaves : "resource.name.endsWith('/${file}')"])
+  bridge_sources       = { for release in local.bridge_registry.sources : release.targetFiles.sha256 => release.targetFiles }
+  field_bridge_pairs = { for pair in flatten([for target in local.bridge_registry.fieldTargets : [
+    for source in target.sources : { source = local.bridge_sources[source].sha256, target = target.targetFiles.sha256 }
+  ]]) : "${pair.source}/${pair.target}" => pair }
+  bridge_pairs = merge(local.field_bridge_pairs, { historical = {
+    source = local.bridge_sources[local.bridge_registry.retainedPair.source].sha256
+    target = local.bridge_sources[local.bridge_registry.retainedPair.target].sha256
+  } })
+  bridge_outputs = { for key, pair in local.bridge_pairs : key => join(" && ", [
+    "resource.type == 'storage.googleapis.com/Object'",
+    "resource.name.startsWith('${local.bridge_root}/${pair.source}/${pair.target}/')",
+    "resource.name.extract('/${pair.source}/${pair.target}/{attempt}/') != ''",
+    "(${join(" || ", [for file in local.bridge_leaves : "resource.name.extract('/${pair.source}/${pair.target}/{tail}').extract('/{file}') == '${file}'"])})",
+  ]) }
   updater_outputs = {
     sign = {
       bucket    = data.google_storage_bucket.artifacts.name
@@ -456,41 +469,45 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
   }
 }
 
-resource "google_storage_bucket_iam_member" "sign_read_bridge" {
-  bucket = data.google_storage_bucket.artifacts.name
-  role   = google_project_iam_custom_role.read_object.name
-  member = google_service_account.guest["sign"].member
-
-  condition {
-    title       = "alpha_pixel_sign_read_bridge"
-    description = "Read the named field update ZIP and receipts from reviewed source builds."
-    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs}) && !resource.name.startsWith('${local.retained_bridge_path}')"
-  }
-}
-
 resource "google_storage_bucket_iam_member" "sign_create_bridge" {
+  for_each = local.bridge_outputs
+
   bucket = data.google_storage_bucket.artifacts.name
   role   = google_project_iam_custom_role.create_object.name
   member = google_service_account.guest["sign"].member
 
   condition {
-    title       = "alpha_pixel_sign_create_bridge"
-    description = "Create the named ZIP and receipts of a private source-specific Pixel update."
-    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs})"
+    title       = "alpha_pixel_sign_create_bridge_${substr(sha256(each.key), 0, 16)}"
+    description = "Create the signed incremental and its two receipts for the reviewed release pair."
+    expression  = each.value
+  }
+}
+
+resource "google_storage_bucket_iam_member" "sign_read_bridge" {
+  for_each = local.field_bridge_pairs
+
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title       = "alpha_pixel_sign_read_field_bridge_${substr(sha256(each.key), 0, 16)}"
+    description = "Read the signed incremental and its two receipts for the reviewed field release pair."
+    expression  = local.bridge_outputs[each.key]
   }
 }
 
 resource "google_storage_bucket_iam_member" "qa_read_bridge" {
-  for_each = var.qa_readers
+  for_each = { for entry in setproduct(var.qa_readers, keys(local.bridge_outputs)) : "${entry[0]}/${entry[1]}" => entry }
 
   bucket = data.google_storage_bucket.artifacts.name
   role   = google_project_iam_custom_role.read_object.name
-  member = each.value
+  member = each.value[0]
 
   condition {
-    title       = "alpha_pixel_qa_read_bridge"
-    description = "Read the named ZIP and receipts of a private source-specific Pixel update."
-    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs})"
+    title       = "alpha_pixel_qa_read_bridge_${substr(sha256(each.value[1]), 0, 16)}"
+    description = "Read the signed incremental and its two receipts for the reviewed release pair."
+    expression  = local.bridge_outputs[each.value[1]]
   }
 }
 
