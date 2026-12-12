@@ -800,7 +800,7 @@ const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No ci
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
 type Matches = (ui: LiveWindow) => boolean;
-type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly review?: DraftReview };
+type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly shownPrompt?: string; readonly review?: DraftReview };
 type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveInstruction[] };
 
@@ -855,7 +855,7 @@ const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description 
   && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
 
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
-export function stableReply({ prompt, reply, privateDraft, review }: LiveStep) {
+export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
   let previous: string | undefined;
   return {
@@ -876,7 +876,8 @@ export function stableReply({ prompt, reply, privateDraft, review }: LiveStep) {
       const start = ui.labels.lastIndexOf("Ask Alpha messages");
       const end = ui.labels.lastIndexOf("Add attachment");
       if (start < 0 || end <= start + 1) return undefined;
-      if (!privateDraft && !review && (ui.labels[end - 2] !== prompt || ui.labels.indexOf(prompt) !== end - 2)) return undefined;
+      const ownerText = shownPrompt ?? (privateDraft || review ? undefined : prompt);
+      if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) return undefined;
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
       if (!text || !reply.test(text) || !minimize) return undefined;
@@ -889,7 +890,7 @@ export function stableReply({ prompt, reply, privateDraft, review }: LiveStep) {
 
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
-  const recordTyping = !(app in unlinked);
+  let recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
@@ -941,10 +942,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     };
     let send = await visibleSend(draft);
     if (!send) return fail("The focused draft and Send must be above a visible keyboard with gesture navigation.");
-    if ((privateDraft || step.review) && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
+    if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
+      ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
     }
-    if (recordTyping && !privateDraft && !step.review) {
+    if (privateDraft || step.review) recordTyping = false;
+    if (recordTyping) {
       const file = await shot(phone, id + "-typing" + (index === 0 ? "" : "-" + (index + 1)));
       send = await visibleSend(await focusedDraft(prompt));
       if (!send) {
@@ -1008,6 +1011,10 @@ const practiceStep = ({ selectedDate }: LiveWindow): LiveStep => {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
+  && has("Menu") && !has("Back to page") && !has("Close menu");
+const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
+  && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
 const reminderOverview: Matches = ({ field, has, labels }) => field?.text === "" && has("This device") && has("New reminder")
   && has("Today") && has("Scheduled") && has("All") && has("Reminders") && labels.filter((label) => label === "17").length === 2;
 const reminderMatches: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear") && has("17 matches")
@@ -1188,9 +1195,24 @@ export const liveJourneys: readonly LiveJourney[] = [
       has("Place call") && has("*") && has("#") && !has("No recent calls") && fields.every(({ text }) => text === "") }],
   },
   {
+    id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
+    initial: (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open"),
+    steps: [
+      { prompt: "What controls are visible", after: blankBrowser,
+        reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
+      { prompt: "Press Edit address", after: addressDraft(""), reply: /^Done\.$/u },
+      { prompt: "Fill Address with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
+        after: addressDraft("orchid.invalid"), reply: /^Done\.$/u },
+      { prompt: "What controls are available", after: addressDraft("orchid.invalid"),
+        reply: /^Edit address\s+Visible controls include (?=.*Address)(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
+      { prompt: "Press Clear address", reply: /^Done\.$/u, after: addressDraft("") },
+      { prompt: "Press Cancel editing", reply: /^Done\.$/u,
+        after: (ui) => blankBrowser(ui) && ui.has("Tabs, 1 open") && ui.has("Search or address") && !ui.exposes("orchid.invalid") },
+    ],
+  },
+  {
     id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
-    initial: ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
-      && has("Menu") && !has("Back to page") && !has("Close menu"),
+    initial: blankBrowser,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>

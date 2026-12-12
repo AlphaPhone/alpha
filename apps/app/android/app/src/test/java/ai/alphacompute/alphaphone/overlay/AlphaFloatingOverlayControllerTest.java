@@ -1297,6 +1297,11 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", false));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", true));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Read the address", false));
         var browser = new ComponentName("ai.alphacompute.native.browser", "ai.alphacompute.nativeapp.browser.BrowserActivity");
         String searchLabel = "Search Google or type a URL";
         var search = nativeAction("browser", "browser-home", "field", searchLabel);
@@ -1328,6 +1333,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(editor);
         JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, editor));
         assertFalse(observation.toString().contains("example.test"));
+        assertTrue(editor.summary().startsWith("Edit address\n\nVisible controls include "));
+        assertFalse(editor.summary().contains("example.test"));
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(address, menu), 2));
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(address,
             nativeAction("browser", "browser-address", "button", "Go")), 2));
@@ -1840,6 +1847,31 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-filters", "button", label)), 1));
         }
         assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-list", "button", "Active")), 1));
+        var routine = nativeAction("workflows", "workflows-list", "button", "Open routine in position 2");
+        var routineList = AlphaNativeScreen.Offer.parse(workflows, List.of(
+            nativeAction("workflows", "workflows-list", "button", "Filter workflows"), routine), 2);
+        assertNotNull(routineList);
+        assertTrue(routineList.summary().contains("Open routine in position 2"));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(routine,
+            nativeAction("workflows", "workflows-list", "button", "Open routine in position 2")), 2));
+        for (String label : List.of("Open routine in position 0", "Open routine in position 02", "Open routine in position 2: private")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(
+                nativeAction("workflows", "workflows-list", "button", label)), 2));
+        }
+        for (String layer : List.of("workflows-filters", "workflows-add", "workflows-detail", "workflows-editor")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(
+                nativeAction("workflows", layer, "button", "Open routine in position 2")), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(
+            nativeAction("workflows", "workflows-list", "field", "Open routine in position 2")), 2));
+        routine.getExtras().putString("routineId", "private-routine");
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(routine), 2));
+        var back = nativeAction("workflows", "workflows-detail", "button", "Back");
+        assertNotNull(AlphaNativeScreen.Offer.parse(workflows, List.of(back), 2));
+        for (String label : List.of("Run now", "Approve", "Stop execution", "Edit schedule", "Delete")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(back,
+                nativeAction("workflows", "workflows-detail", "button", label)), 2));
+        }
         var instructions = nativeAction("workflows", "workflows-editor", "field", "Instructions");
         var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions,
             nativeAction("workflows", "workflows-editor", "field", "Date (YYYY-MM-DD)"),

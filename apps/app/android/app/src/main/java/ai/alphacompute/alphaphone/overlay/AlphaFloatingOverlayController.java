@@ -7632,7 +7632,10 @@ public final class AlphaFloatingOverlayController implements
         var assist = coreAssistVisit;
         if (assist == null || !assist.localBrowser()) return false;
         var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(text));
-        if (command == null) return false;
+        var source = capturedScreen;
+        boolean read = AlphaNativeScreen.BrowserCommand.readsControls(text,
+            source != null && source.browserPage != null && source.canShare());
+        if (!read && command == null) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!currentComposer(visit, speakReply)) return true;
         if (!quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
@@ -7640,16 +7643,26 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         visit.field().setText("");
-        appendMessageBubble(true, command.summary());
+        appendMessageBubble(true, read ? text.trim() : command.summary());
         ChatOrigin origin = chatOrigin();
         if (!seeScreenEnabled || origin.binding() == null) {
             showLocalAssistantReply("Check See screen and the active account before using Browser controls.", speakReply);
             return true;
         }
-        assist.browserControl(command,
-            () -> currentComposer(visit, speakReply) && seeScreenEnabled && !controlActive && !protectedForeground
-                && origin.equals(chatOrigin()),
-            reply -> showLocalAssistantReply(reply, speakReply));
+        long revision = composerRevision;
+        BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && seeScreenEnabled
+            && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
+        if (read) {
+            assist.describe(shown -> {
+                if (!live.getAsBoolean()) return;
+                var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
+                boolean available = observation != null && "browser".equals(observation.optString("view"))
+                    && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                showLocalAssistantReply(available ? shown.summary() : "Browser controls aren’t available on this screen.", speakReply);
+            });
+        } else {
+            assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
+        }
         return true;
     }
 
