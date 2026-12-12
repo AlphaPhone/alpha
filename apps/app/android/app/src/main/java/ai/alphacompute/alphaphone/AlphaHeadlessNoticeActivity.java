@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.eliza.plugins.notifications.MailNoticePoster;
+import ai.eliza.plugins.notifications.NativeNotificationRoute;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -241,8 +242,8 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         List<String> segments = splitSegments(parsed.getPath());
 
         return switch (normalizedHost) {
-            case "slack" -> resolveSlackTarget(segments);
-            case "telegram" -> resolveTelegramTarget(segments);
+            case "slack" -> resolveSlackTarget(parsed);
+            case "telegram" -> resolveTelegramTarget(parsed);
             case "signal" -> resolveSignalTarget(segments);
             case "chat", "assistant" -> resolveAssistantTarget(parsed.getRawQuery());
             case "reminders" -> new NativeNoticeTarget("reminders", "alpha://reminders/");
@@ -252,37 +253,23 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         };
     }
 
-    private static NativeNoticeTarget resolveSlackTarget(List<String> segments) {
-        if (segments.size() >= 3 && "conversations".equalsIgnoreCase(segments.get(0))) {
-            String channelId = safeSegment(segments.get(2));
-            if (channelId != null) {
-                String uri = "alpha://slack/channel/" + encodePathSegment(channelId);
-                if (segments.size() >= 4) {
-                    String threadTs = safeSegment(segments.get(3));
-                    if (threadTs != null) {
-                        uri += "?thread=" + encodeQueryValue(threadTs);
-                    }
-                }
-                return new NativeNoticeTarget("slack", uri);
-            }
+    private static NativeNoticeTarget resolveSlackTarget(java.net.URI parsed) {
+        if (!"slack".equals(parsed.getRawAuthority()) || parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
+            return null;
         }
-        if (segments.size() >= 2 && "channel".equalsIgnoreCase(segments.get(0))) {
-            String channelId = safeSegment(segments.get(1));
-            if (channelId != null) {
-                return new NativeNoticeTarget("slack", "alpha://slack/channel/" + encodePathSegment(channelId));
-            }
-        }
-        return new NativeNoticeTarget("slack", "alpha://slack/");
+        String view = NativeNotificationRoute.view("/slack" + parsed.getRawPath());
+        if (view == null) return null;
+        return new NativeNoticeTarget("slack", view.startsWith("slack/drafts/") ? "alpha://slack/list" : "alpha://" + view);
     }
 
-    private static NativeNoticeTarget resolveTelegramTarget(List<String> segments) {
-        if (segments.size() >= 2 && ("chats".equalsIgnoreCase(segments.get(0)) || "chat".equalsIgnoreCase(segments.get(0)))) {
-            String chatId = safeSegment(segments.get(1));
-            if (chatId != null) {
-                return new NativeNoticeTarget("telegram", "alpha://telegram/chats/" + encodePathSegment(chatId));
-            }
+    private static NativeNoticeTarget resolveTelegramTarget(java.net.URI parsed) {
+        if (!"telegram".equals(parsed.getRawAuthority()) || parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
+            return null;
         }
-        return new NativeNoticeTarget("telegram", "alpha://telegram/");
+        String view = NativeNotificationRoute.view("/telegram" + parsed.getRawPath());
+        if (view == null) return null;
+        String chat = view.startsWith("telegram/chats/") ? view.substring("telegram/chats".length()) : "";
+        return new NativeNoticeTarget("telegram", "alpha://telegram/notice" + chat);
     }
 
     private static NativeNoticeTarget resolveSignalTarget(List<String> segments) {
@@ -338,9 +325,5 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
 
     private static String encodePathSegment(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20").replace("%3A", ":");
-    }
-
-    private static String encodeQueryValue(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 }

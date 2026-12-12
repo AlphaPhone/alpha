@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.telegram
 import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -144,7 +145,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             LaunchedEffect(connectionState.mode, isActivityResumed) {
                 if (connectionState.mode == TransportMode.BINDER_LIVE && isActivityResumed && store === residentStore) {
                     store.setResumed(true)
-                    store.refreshStatusAndData()
+                    store.refreshStatusAndData(refreshOpenChat = pendingIntent?.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN)
                     binderReadyForQueuedIntents = true
                 } else {
                     binderReadyForQueuedIntents = false
