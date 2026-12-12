@@ -436,4 +436,81 @@ class InboxLogicTest {
             MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
         )
     }
+
+    @Test
+    fun secondComposePreservesUnsavedDraftUntilConfirmed() {
+        val store = InboxStore(InboxCloudClient(FakeCloudProbe { CloudResponseFrame(it.callId, 200, "{}") }), InMemoryInboxCachePersistence())
+
+        var firstReply: String? = null
+        val firstOpen = VerifiedAgentOpen(
+            uri = "alpha://inbox/compose?to=alice%40example.com&subject=Dinner&body=At+7pm",
+            claimId = "c-10",
+            ticket = 10,
+            nonce = "n-10",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, body, _ ->
+                assertTrue(switched)
+                firstReply = body
+            },
+        )
+        assertTrue(InboxAgentOpenHandler.apply(store, firstOpen) {})
+        assertEquals("""{"screen":"inbox-compose"}""", firstReply)
+        store.updateComposeDraft { it.copy(bodyText = "At 7pm sharp at the cafe") }
+
+        var secondReply: String? = null
+        val secondOpen = VerifiedAgentOpen(
+            uri = "alpha://inbox/compose?to=bob%40example.com&subject=Standup&body=Tomorrow",
+            claimId = "c-11",
+            ticket = 11,
+            nonce = "n-11",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, body, _ ->
+                assertTrue(switched)
+                secondReply = body
+            },
+        )
+        assertTrue(InboxAgentOpenHandler.apply(store, secondOpen) {})
+        assertEquals("""{"screen":"inbox-compose","preservedDraft":true}""", secondReply)
+
+        val preserved = requireNotNull(store.uiState.value.composeDraft)
+        assertEquals("alice@example.com", preserved.toText)
+        assertEquals("Dinner", preserved.subject)
+        assertEquals("At 7pm sharp at the cafe", preserved.bodyText)
+
+        val pending = requireNotNull(store.uiState.value.pendingComposeDraft)
+        assertEquals("bob@example.com", pending.toText)
+        assertEquals("Standup", pending.subject)
+        assertEquals("Tomorrow", pending.bodyText)
+        assertNotNull(store.uiState.value.statusNotice)
+
+        store.dismissPendingComposeDraft()
+        assertNull(store.uiState.value.pendingComposeDraft)
+        assertEquals("alice@example.com", store.uiState.value.composeDraft?.toText)
+
+        assertFalse(store.openCompose())
+        assertEquals("alice@example.com", store.uiState.value.composeDraft?.toText)
+        assertNull(store.uiState.value.pendingComposeDraft)
+
+        assertFalse(store.openCompose(pending))
+        assertEquals(pending, store.uiState.value.pendingComposeDraft)
+        assertTrue(store.confirmReplaceComposeDraft())
+        assertEquals("bob@example.com", store.uiState.value.composeDraft?.toText)
+        assertEquals("Standup", store.uiState.value.composeDraft?.subject)
+        assertNull(store.uiState.value.pendingComposeDraft)
+
+        store.closeCompose()
+        assertTrue(store.openCompose())
+        assertTrue(
+            store.openCompose(
+                ComposeDraft(
+                    mode = ComposeMode.COMPOSE,
+                    toText = "carol@example.com",
+                    subject = "Notes",
+                    bodyText = "Attached",
+                ),
+            ),
+        )
+        assertEquals("carol@example.com", store.uiState.value.composeDraft?.toText)
+        assertNull(store.uiState.value.pendingComposeDraft)
+    }
 }

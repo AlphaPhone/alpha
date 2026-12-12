@@ -130,6 +130,7 @@ private fun SignalStatus.withoutLinkSession(): SignalStatus =
         authStage = null,
         error = null,
         troubleCode = null,
+        qrExpiresAt = 0L,
     )
 
 class SignalStore(
@@ -437,7 +438,13 @@ class SignalStore(
                         linking = true,
                         deviceName = started.deviceName,
                         provisioningUri = started.provisioningUri,
+                        authStage = SignalAuthStage.LINK_SECONDARY_QR.wireValue,
                         error = null,
+                        troubleCode = null,
+                        qrExpiresAt = started.expiresAt,
+                        serverNowMs = current.status?.serverNowMs
+                            ?.takeIf { started.expiresAt <= 0L || it < started.expiresAt }
+                            ?: 0L,
                     )
                     current.copy(
                         status = nextStatus,
