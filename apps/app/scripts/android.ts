@@ -324,6 +324,44 @@ async function workflowWorker() {
   return { dir: runtimeDir, executable };
 }
 
+const nodeLock = () => record(readJson(join(prepared().root, "packages/os/aosp/runtime/node.lock.json")));
+
+/** Cache only complete archives from the pinned GETs. The SDK checks both the archive and the extracted library. */
+export function runtimeArchiveFetch(entries: unknown, cache: string, download = globalThis.fetch): typeof globalThis.fetch {
+  const pins = new Map<string, string>();
+  for (const entry of Array.isArray(entries) ? entries.map(record) : []) {
+    const { url, archiveSha256 } = entry;
+    if (typeof url === "string" && typeof archiveSha256 === "string" && /^[a-f0-9]{64}$/.test(archiveSha256)) {
+      pins.set(url, archiveSha256);
+    }
+  }
+  return async (input, init) => {
+    const digest = init?.method === "GET" ? pins.get(String(input)) : undefined;
+    if (!digest) return download(input, init);
+    init?.signal?.throwIfAborted();
+    const target = join(cache, digest);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isFile()) {
+      const saved = readFileSync(target);
+      if (sha256(saved) === digest) return new Response(saved);
+    }
+    const response = await download(input, init);
+    if (response.status !== 200) return response;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (sha256(bytes) === digest) {
+      mkdirSync(cache, { recursive: true });
+      const temporary = mkdtempSync(join(cache, ".partial-"));
+      try {
+        const pending = join(temporary, "archive");
+        writeFileSync(pending, bytes);
+        renameSync(pending, target);
+      } finally {
+        rmSync(temporary, { recursive: true, force: true });
+      }
+    }
+    return new Response(bytes);
+  };
+}
+
 /** The staged runtime payload: libeliza_node.so per ABI, agent.mjs, its manifest and inventory, for the bundle the pack built. */
 export async function stageRuntime(): Promise<string> {
   const bundle = packBundle();
@@ -351,7 +389,9 @@ export async function stageRuntime(): Promise<string> {
   if (!existsSync(join(output, "android/app/src/main/assets/agent/inventory.json"))) {
     rmSync(output, { recursive: true, force: true });
     try {
-      await runEffect(stageRuntimePayload({ abi: [...abis], bundleDir: bundle, workflowWorker: worker, output }));
+      const archives = runtimeArchiveFetch(nodeLock().entries, join(android, ".cache", "node-archives"));
+      const payload = stageRuntimePayload({ abi: [...abis], bundleDir: bundle, workflowWorker: worker, output });
+      await runEffect(Effect.provideService(payload, FetchHttpClient.Fetch, archives));
     } catch (cause) {
       const failure = record(cause);
       if (failure._tag !== "PayloadRefused" || typeof failure.reason !== "string") throw cause;
@@ -697,7 +737,7 @@ function recordedRuntimeNotices({ entries, listed, packagedAbis }: {
 }): boolean {
   const notices = listed.filter((row) => row.path === nodeLicence);
   if (notices.length !== 1 || entries.filter((entry) => entry === nodeLicence).length !== 1) return false;
-  const lock = record(readJson(join(prepared().root, "packages/os/aosp/runtime/node.lock.json")));
+  const lock = nodeLock();
   const expected = typeof lock.sourceSha256 === "string" ? nodeLicenceBySource.get(lock.sourceSha256) : undefined;
   if (expected === undefined || notices[0]?.sha256 !== expected || !Array.isArray(lock.entries)) return false;
   const pinned = lock.entries.map(record);
