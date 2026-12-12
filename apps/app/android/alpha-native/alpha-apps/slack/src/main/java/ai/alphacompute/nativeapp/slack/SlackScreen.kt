@@ -50,6 +50,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -100,10 +102,18 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 @Composable
@@ -142,6 +152,8 @@ internal fun SlackScreen(
     onNewDmDialogChange: (Boolean) -> Unit,
     onNewDmQueryChange: (String) -> Unit,
     onSelectDmUser: (String) -> Unit,
+    onMemberProfile: (SlackUser?) -> Unit,
+    onMessageProfile: (SlackUser) -> Unit,
     onApproveDraft: (SlackDraft) -> Unit,
     onDeclineDraft: (SlackDraft) -> Unit,
     onSignOutConfirmChange: (Boolean) -> Unit,
@@ -209,6 +221,7 @@ internal fun SlackScreen(
         uiState.activeConversation != null -> {
             SlackConversationScreen(
                 mounts = mounts,
+                onMemberProfile = onMemberProfile,
                 conversation = uiState.activeConversation!!,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
@@ -233,6 +246,7 @@ internal fun SlackScreen(
         else -> {
             SlackChannelsListScreen(
                 mounts = mounts,
+                onMemberProfile = onMemberProfile,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
                 onSelectWorkspace = onSelectWorkspace,
@@ -293,7 +307,9 @@ internal fun SlackScreen(
                                     )
                                 },
                                 headlineContent = { Text(user.displayName) },
-                                supportingContent = { Text("@${user.name}") },
+                                supportingContent = {
+                                    SlackTextFormatter.memberLabel(user.id, user.name)?.let { Text("@$it") }
+                                },
                                 modifier = Modifier.clickable { onSelectDmUser(user.id) },
                             )
                         }
@@ -301,6 +317,23 @@ internal fun SlackScreen(
                 }
             }
         }
+    }
+
+    uiState.memberProfile?.let { person ->
+        val avatar = rememberSlackAvatar(avatarLoader, SlackAvatarResolver.forUser(person))
+        val handle = SlackTextFormatter.memberLabel(person.id, person.name)
+        AlertDialog(
+            onDismissRequest = { onMemberProfile(null) },
+            icon = { CircularAvatarImage(name = person.displayName, avatarBitmap = avatar, size = 64.dp) },
+            title = { Text(person.displayName) },
+            text = { if (handle != null) Text("@$handle") },
+            dismissButton = { TextButton(onClick = { onMemberProfile(null) }) { Text("Close") } },
+            confirmButton = {
+                if (uiState.canMessageProfile(person)) {
+                    TextButton(onClick = { onMessageProfile(person) }) { Text("Message") }
+                }
+            },
+        )
     }
 
     if (uiState.pendingDeleteMessage != null) {
@@ -507,6 +540,7 @@ private fun SlackOnboardingScreen(
 @Composable
 private fun SlackChannelsListScreen(
     mounts: SlackMounts,
+    onMemberProfile: (SlackUser) -> Unit,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onSelectWorkspace: (String) -> Unit,
@@ -750,7 +784,7 @@ private fun SlackChannelsListScreen(
                 PendingProposalCard(
                     heading = "Draft for ${draft.teamName}",
                     recipientLabel = SlackTextFormatter.knownSystemUserName(draft.destination) ?: draft.destination,
-                    messageText = SlackTextFormatter.formatMessageText(draft.text, uiState.directory),
+                    messageText = SlackTextFormatter.formatMessageText(draft.text, uiState.directory, uiState.unknownMembers),
                     busy = uiState.draftBusy,
                     onApprove = { onApproveDraft(draft) },
                     onDecline = { onDeclineDraft(draft) },
@@ -778,7 +812,18 @@ private fun SlackChannelsListScreen(
                             directory = uiState.directory,
                             activeAccount = activeAccount,
                         ),
-                        preview = "${match.userName}: ${SlackTextFormatter.formatMessageText(match.text, uiState.directory)}",
+                        preview = "",
+                        previewContent = { modifier ->
+                            SlackMessageText(
+                                raw = match.text,
+                                directory = uiState.directory,
+                                unknown = uiState.unknownMembers,
+                                avatarLoader = avatarLoader,
+                                onMemberProfile = onMemberProfile,
+                                sender = SlackTextFormatter.senderName(match.user, match.userName, uiState.directory),
+                                modifier = modifier,
+                            )
+                        },
                         timeLabel = ChatTimeFormatter.formatListTimestamp(match.epochMs),
                         unreadCount = 0,
                         avatarBitmap = matchAvatar,
@@ -1134,6 +1179,7 @@ private fun SlackAvatarBadge(
 @Composable
 private fun SlackConversationScreen(
     mounts: SlackMounts,
+    onMemberProfile: (SlackUser) -> Unit,
     conversation: SlackConversation,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
@@ -1293,7 +1339,7 @@ private fun SlackConversationScreen(
                 uiState.editingMessage?.let { editing ->
                     SlackComposerContextBanner(
                         title = "Editing message",
-                        detail = SlackTextFormatter.formatMessageText(editing.text, uiState.directory),
+                        detail = SlackTextFormatter.formatMessageText(editing.text, uiState.directory, uiState.unknownMembers),
                         busy = uiState.sendingMessage,
                         onClear = onCancelEditMessage,
                     )
@@ -1362,15 +1408,21 @@ private fun SlackConversationScreen(
                         )
                     }
                 }
+                val edit = if (uiState.editingMessage != null) {
+                    remember(uiState.composerText, uiState.directory, uiState.unknownMembers) {
+                        SlackMentionEdit(uiState.composerText, uiState.directory, uiState.unknownMembers)
+                    }
+                } else null
                 ChatComposerBar(
-                    value = uiState.composerText,
+                    value = edit?.text ?: uiState.composerText,
+                    fieldModifier = Modifier.screenPlacement(mounts.controls, panel, SLACK_MESSAGE_FIELD_LABEL),
                     placeholder = when {
                         uiState.editingMessage != null -> "Edit message"
                         uiState.pendingUpload != null -> "Add a comment (optional)"
                         isThread -> "Reply in thread"
                         else -> "Message $conversationTitle"
                     },
-                    onValueChange = onComposerChange,
+                    onValueChange = { onComposerChange(edit?.edited(it) ?: it) },
                     onSend = onSendMessage,
                     onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
                     isDraftLoading = uiState.draftingReply,
@@ -1428,6 +1480,8 @@ private fun SlackConversationScreen(
                         SlackMessageRow(
                             message = threadPresentation.parent,
                             directory = uiState.directory,
+                            unknown = uiState.unknownMembers,
+                            onMemberProfile = onMemberProfile,
                             avatarLoader = avatarLoader,
                             groupedWithPrev = false,
                             isThread = true,
@@ -1479,6 +1533,8 @@ private fun SlackConversationScreen(
                 SlackMessageRow(
                     message = msg,
                     directory = uiState.directory,
+                    unknown = uiState.unknownMembers,
+                    onMemberProfile = onMemberProfile,
                     avatarLoader = avatarLoader,
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
@@ -1494,7 +1550,7 @@ private fun SlackConversationScreen(
     }
 
     uiState.messageActionTarget?.let { target ->
-        val formatted = SlackTextFormatter.formatMessageText(target.text, uiState.directory)
+        val formatted = SlackTextFormatter.formatMessageText(target.text, uiState.directory, uiState.unknownMembers)
         val quickReactions = listOf("+1", "heart", "tada", "eyes", "fire", "rocket")
         ModalBottomSheet(
             onDismissRequest = { onMessageActionTargetChange(null) },
@@ -1677,11 +1733,61 @@ private fun SlackDateDivider(label: String) {
     }
 }
 
+@Composable
+private fun SlackMessageText(
+    raw: String,
+    directory: Map<String, SlackUser>,
+    unknown: Set<String>,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>?,
+    onMemberProfile: (SlackUser) -> Unit,
+    sender: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val link = TextLinkStyles(style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    val avatars = mutableMapOf<String, InlineTextContent>()
+    val text = buildAnnotatedString {
+        if (sender != null) append("$sender: ")
+        var pos = 0
+        for (token in SlackTextFormatter.memberTokens(raw)) {
+            append(SlackTextFormatter.formatMessageText(raw.substring(pos, token.range.first), directory, unknown))
+            val id = token.groupValues[1]
+            val name = SlackTextFormatter.mentionName(id, token.groupValues[2], directory, unknown)
+            val member = SlackTextFormatter.namedMember(id, directory)
+            if (member == null) {
+                append(name)
+            } else {
+                val key = "member-${token.range.first}"
+                avatars[key] = InlineTextContent(Placeholder(1.2.em, 1.2.em, PlaceholderVerticalAlign.Center)) {
+                    val avatar = rememberSlackAvatar(avatarLoader, SlackAvatarResolver.forUser(member))
+                    CircularAvatarImage(name = member.displayName, avatarBitmap = avatar, size = 18.dp)
+                }
+                pushLink(LinkAnnotation.Clickable(tag = key, styles = link, linkInteractionListener = { onMemberProfile(member) }))
+                appendInlineContent(key, " ")
+                append(name)
+                pop()
+            }
+            pos = token.range.last + 1
+        }
+        append(SlackTextFormatter.formatMessageText(raw.substring(pos), directory, unknown))
+    }
+    Text(
+        text = text,
+        modifier = modifier,
+        inlineContent = avatars,
+        style = if (sender == null) MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp) else MaterialTheme.typography.bodyMedium,
+        color = if (sender == null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = if (sender == null) Int.MAX_VALUE else 1,
+        overflow = if (sender == null) TextOverflow.Clip else TextOverflow.Ellipsis,
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SlackMessageRow(
     message: SlackMessage,
     directory: Map<String, SlackUser>,
+    unknown: Set<String>,
+    onMemberProfile: (SlackUser) -> Unit,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     groupedWithPrev: Boolean,
     isThread: Boolean,
@@ -1691,8 +1797,7 @@ private fun SlackMessageRow(
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val senderName = directory[message.user]?.displayName
-        ?: message.userName.ifBlank { "Member" }
+    val senderName = SlackTextFormatter.senderName(message.user, message.userName, directory)
     val senderAvatar = if (!groupedWithPrev) {
         rememberSlackAvatar(
             avatarLoader = avatarLoader,
@@ -1701,7 +1806,6 @@ private fun SlackMessageRow(
     } else {
         null
     }
-    val formattedText = SlackTextFormatter.formatMessageText(message.text, directory)
     val timeLabel = ChatTimeFormatter.formatBubbleTime(message.epochMs)
 
     Row(
@@ -1786,13 +1890,8 @@ private fun SlackMessageRow(
                 }
             }
 
-            if (formattedText.isNotBlank()) {
-                Text(
-                    text = formattedText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    lineHeight = 22.sp,
-                )
+            if (message.text.isNotBlank()) {
+                SlackMessageText(message.text, directory, unknown, avatarLoader, onMemberProfile)
             }
 
             if (message.files.isNotEmpty()) {

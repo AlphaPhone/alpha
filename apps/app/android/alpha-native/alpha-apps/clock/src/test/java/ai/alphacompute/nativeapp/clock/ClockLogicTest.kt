@@ -30,12 +30,80 @@ class ClockLogicTest {
         assertTrue(ClockAlarmReceiver.shouldFireAlarm(reboot(alarm), now))
         assertEquals(alarm, ClockAlarmReceiver.restoreAlarm(alarm, now, ZoneOffset.UTC, true, null))
         val stale = alarm.copy(nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS - 1)
-        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L), reboot(stale))
+        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L, missed = true), reboot(stale))
         val repeating = reboot(stale.copy(daysMask = 127))
         assertTrue(repeating.enabled && !repeating.isRinging && repeating.nextTriggerEpochMs > now)
         assertEquals(alarm.nextTriggerEpochMs, reboot(alarm.copy(isRinging = false)).nextTriggerEpochMs)
     }
 
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun restoreDoesNotSkipDueAlarmsOrResurrectMissedOneShots() {
+        val now = 1_800_000_000_000L
+        val due = AlarmRecord("morning", 7, 30, nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS + 1)
+        val stale = due.copy(nextTriggerEpochMs = due.nextTriggerEpochMs - 1)
+        for (reboot in listOf(true, false)) {
+            for (clockChanged in listOf(true, false)) {
+                fun restore(value: AlarmRecord, snooze: Long? = null) =
+                    ClockAlarmReceiver.restoreAlarm(value, now, ZoneOffset.UTC, clockChanged, snooze, reboot)
+                assertEquals(due, restore(due))
+                assertEquals(due, restore(due, due.nextTriggerEpochMs))
+                assertTrue(ClockAlarmReceiver.shouldFireAlarm(restore(due), now))
+                assertFalse(ClockAlarmReceiver.shouldFireAlarm(stale, now))
+                assertEquals(stale.copy(enabled = false, nextTriggerEpochMs = 0L, missed = true), restore(stale))
+                val next = restore(stale.copy(daysMask = 127))
+                assertTrue(next.enabled && !next.isRinging && next.nextTriggerEpochMs > now)
+                assertEquals(next, restore(next))
+            }
+        }
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun gapPreservesWallMinutesAndFallOverlapCanUseTheSecondOccurrence() {
+        val zone = ZoneId.of("America/New_York")
+        val spring = LocalDateTime.of(2026, 3, 8, 0, 0).atZone(zone)
+        val fall = LocalDateTime.of(2026, 11, 1, 1, 30).atZone(zone)
+        fun trigger(hour: Int, from: Long) = AlarmScheduleCalculator.computeNextTriggerEpochMs(hour, 30, 0, from, zone)
+        assertEquals(spring.withHour(3).withMinute(30).toInstant().toEpochMilli(), trigger(2, spring.toInstant().toEpochMilli()))
+        assertEquals(fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(), trigger(1, fall.toInstant().toEpochMilli()))
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun missedAlarmSurvivesReopeningAndOnlyItsOwnNoticeCanBeCleared() {
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val start = 1_800_000_000_000L
+        var now = start
+        val alarm = AlarmRecord("wake", 8, 15, isRinging = true, nextTriggerEpochMs = start)
+        val request = ClockAlarmAudioRequest("wake", RingingAlert.Kind.ALARM, "Alarm", "", null, true, start)
+        persistence.upsertAlarm(alarm)
+        fun open() = ClockStore(persistence, scheduler, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
+        val initial = open()
+        assertEquals(ClockStore.MAX_RINGING_AGE_MS, request.silenceAfter(start - 1))
+        assertNull(request.copy(kind = RingingAlert.Kind.TIMER).silenceAfter(start))
+        now += ClockStore.MAX_RINGING_AGE_MS - 1
+        initial.tick()
+        assertEquals("wake", initial.uiState.value.ringingAlert?.id)
+        assertEquals(1L, request.silenceAfter(now))
+        now++
+        initial.tick()
+        assertNull(initial.uiState.value.ringingAlert)
+        assertEquals(0L, request.silenceAfter(now))
+        assertTrue("wake" in scheduler.canceledAlarmIds)
+        val reopened = open()
+        val missed = reopened.uiState.value.alarms.single()
+        assertTrue(missed.missed)
+        assertFalse(missed.enabled)
+        val body = ClockJsonCodec.encodeSyncSnapshotBody(1, listOf(missed), emptyList(), null,
+            emptyList(), emptyList(), emptyMap(), emptyMap(), now)
+        assertTrue(body.contains(""""missed":true"""))
+        assertFalse(reopened.acknowledgeMissedAlarm(missed.copy(label = "different")))
+        assertTrue(reopened.acknowledgeMissedAlarm(missed))
+        assertFalse(reopened.acknowledgeMissedAlarm(missed))
+        assertEquals(missed.copy(missed = false), open().uiState.value.alarms.single())
+    }
 
     private class RecordingScheduler : ClockAlertScheduler {
         val scheduledAlarms = mutableListOf<AlarmRecord>()
@@ -1011,8 +1079,9 @@ class ClockLogicTest {
         }
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
-    fun stalePersistedTimersAndAlarmsDoNotTriggerRingingOnOpen() {
+    fun reopeningRestoresExpiredAndRingingTimersWhileSettlingOldAlarms() {
         val nowMs = LocalDateTime.of(2026, 12, 9, 15, 43).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
         val morningMs = nowMs - 5 * 3_600_000L
         val persistence = InMemoryClockPersistence()
@@ -1035,7 +1104,7 @@ class ClockLogicTest {
                 label = "Old pasta",
                 durationMs = 300_000L,
                 remainingMs = 10_000L,
-                endEpochMs = nowMs - ClockStore.STALE_EXPIRED_TIMER_GRACE_MS - 60_000L,
+                endEpochMs = morningMs + 300_000L,
                 status = TimerStatus.RUNNING,
                 createdAtMs = morningMs,
             ),
@@ -1076,21 +1145,69 @@ class ClockLogicTest {
             zoneProvider = { ZoneOffset.UTC },
         )
 
-        assertNull(store.uiState.value.ringingAlert)
-        assertTrue(store.uiState.value.timers.all { it.status == TimerStatus.IDLE })
-        assertTrue(persistence.loadTimers().all { it.status == TimerStatus.IDLE })
+        val restored = store.uiState.value.timers
+        assertEquals(2, restored.size)
+        assertEquals(restored, persistence.loadTimers())
+        assertTrue(restored.all { it.status == TimerStatus.RINGING && it.remainingMs == 0L })
+        assertEquals(morningMs + 60_000L, restored.first().endEpochMs)
+        assertEquals(morningMs + 300_000L, restored.last().endEpochMs)
         assertTrue(store.uiState.value.alarms.none { it.isRinging })
         assertTrue(persistence.loadAlarms().none { it.isRinging })
-        assertTrue(scheduler.canceledTimerIds.contains("legacy-ringing-timer"))
-        assertTrue(scheduler.canceledTimerIds.contains("stale-running-timer"))
+        assertTrue(scheduler.canceledTimerIds.isEmpty())
         assertTrue(scheduler.canceledAlarmIds.contains("disabled-ringing-alarm"))
         assertTrue(scheduler.canceledAlarmIds.contains("stale-oneshot-alarm"))
-        assertEquals(
-            "Missed timer: Old pasta finished while Clock was closed",
-            store.uiState.value.statusBanner,
-        )
+        for (timer in restored) {
+            assertEquals(timer.id, store.uiState.value.ringingAlert?.id)
+            assertTrue(ClockAlarmReceiver.applyControl(store, timer.id, "TIMER", timer.endEpochMs, false))
+            assertFalse(ClockAlarmReceiver.applyControl(store, timer.id, "TIMER", timer.endEpochMs, false))
+        }
+        assertNull(store.uiState.value.ringingAlert)
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
+    fun notificationControlDoesNotConsumeOtherOverdueTimersBeforeTheirBroadcasts() {
+        val now = 1_800_000_000_000L
+        val persistence = InMemoryClockPersistence()
+        val first = TimerRecord("first", durationMs = 1_000L, remainingMs = 0L,
+            endEpochMs = now - 3_600_000L, status = TimerStatus.RINGING)
+        val pending = first.copy(id = "second", remainingMs = 1_000L, status = TimerStatus.RUNNING)
+        persistence.upsertTimer(first)
+        persistence.upsertTimer(pending)
+        val store = ClockStore(persistence, wallClockMs = { now }, advanceTimersOnOpen = false)
+        assertFalse(ClockAlarmReceiver.applyControl(store, pending.id, "TIMER", pending.endEpochMs, false))
+        assertTrue(ClockAlarmReceiver.applyControl(store, first.id, "TIMER", first.endEpochMs, false))
+        val remaining = persistence.loadTimers().single { it.id == pending.id }
+        assertEquals(pending, remaining)
+        assertTrue(ClockAlarmReceiver.shouldScheduleTimer(remaining, restoreRinging = false))
+        assertTrue(ClockAlarmReceiver.shouldFireTimer(remaining, now))
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
+    fun rebootCanRestoreOnlyTheExactRingingOccurrence() {
+        val now = 1_800_000_000_000L
+        val timer = TimerRecord("tea", durationMs = 1_000L, remainingMs = 0L,
+            endEpochMs = now - 3_600_000L, status = TimerStatus.RINGING)
+        val request = ClockAlarmAudioRequest(timer.id, RingingAlert.Kind.TIMER, "Tea", "", null, true, timer.endEpochMs)
+        assertNull(request.silenceAfter(now))
+        assertEquals(request.identity, request.copy(title = "Timer").identity)
+        assertFalse(request.identity == request.copy(occurrenceMs = timer.endEpochMs + 1L).identity)
+        assertFalse(request.identity == request.copy(kind = RingingAlert.Kind.ALARM).identity)
+        assertFalse(request.identity == request.copy(id = "another-owner").identity)
+        assertFalse(ClockAlarmReceiver.shouldScheduleTimer(timer, restoreRinging = false))
+        assertTrue(ClockAlarmReceiver.shouldScheduleTimer(timer, restoreRinging = true))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer, now))
+        assertTrue(ClockAlarmReceiver.shouldFireTimer(timer, now, timer.endEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer, now, timer.endEpochMs - 1L))
+        for (status in listOf(TimerStatus.PAUSED, TimerStatus.IDLE, TimerStatus.RUNNING)) {
+            val changed = timer.copy(status = status, remainingMs = timer.durationMs)
+            assertFalse(ClockAlarmReceiver.shouldFireTimer(changed, now, timer.endEpochMs))
+            assertEquals(status == TimerStatus.RUNNING, ClockAlarmReceiver.shouldScheduleTimer(changed, true))
+        }
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun dismissSnoozeAddMinuteAndReceiverGuardsStopRingingAndBlockStaleFires() {
         var nowMs = LocalDateTime.of(2026, 12, 9, 8, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -1142,25 +1259,30 @@ class ClockLogicTest {
         assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.IDLE), timer.endEpochMs))
         assertFalse(ClockAlarmReceiver.shouldFireTimer(null, nowMs))
 
-        assertTrue(store.triggerTimerRinging(timer.id))
+        assertFalse(store.dismissTimer(timer.id))
+        nowMs = timer.endEpochMs
+        assertFalse(store.pauseTimer(timer.id))
+        store.tick()
+        assertEquals(timer.endEpochMs, store.uiState.value.ringingAlert?.occurrenceMs)
         scheduler.canceledTimerIds.clear()
         assertTrue(store.addMinuteToTimer(timer.id))
         assertNull(store.uiState.value.ringingAlert)
         assertTrue(scheduler.canceledTimerIds.contains(timer.id))
 
-        assertTrue(store.triggerTimerRinging(timer.id))
-        nowMs += ClockStore.MAX_RINGING_AGE_MS + 1_000L
+        val extendedEnd = nowMs + 60_000L
         scheduler.canceledTimerIds.clear()
+        nowMs = extendedEnd + ClockStore.MAX_RINGING_AGE_MS + 1_000L
         store.tick()
-        assertNull(store.uiState.value.ringingAlert)
-        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
-        assertTrue(scheduler.canceledTimerIds.contains(timer.id))
-
-        val missedTimer = requireNotNull(store.createAndStartTimer(30_000L, "Kettle"))
-        nowMs += 30_000L + ClockStore.STALE_EXPIRED_TIMER_GRACE_MS + 1_000L
+        nowMs += ClockStore.MAX_RINGING_AGE_MS
         store.tick()
-        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.first { it.id == missedTimer.id }.status)
-        assertEquals("Missed timer: Kettle finished while Clock was closed", store.uiState.value.statusBanner)
+        assertEquals(extendedEnd, store.uiState.value.ringingAlert?.occurrenceMs)
+        assertEquals(TimerStatus.RINGING, persistence.loadTimers().single().status)
+        assertTrue(scheduler.canceledTimerIds.isEmpty())
+        assertFalse(ClockAlarmReceiver.applyControl(store, timer.id, "TIMER", timer.endEpochMs, false))
+        assertFalse(ClockAlarmReceiver.applyControl(store, timer.id, "TIMER", extendedEnd, true))
+        assertTrue(ClockAlarmReceiver.applyControl(store, timer.id, "TIMER", extendedEnd, false))
+        assertEquals(TimerStatus.IDLE, persistence.loadTimers().single().status)
+        assertEquals(listOf(timer.id), scheduler.canceledTimerIds)
     }
 
     @Test

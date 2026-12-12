@@ -305,11 +305,13 @@ class ClockAgentSyncTest {
         assertEquals(listOf(offlineTimer.id), relaunched.uiState.value.timers.map { it.id })
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun elapsedRemoteRunningTimerTransitionsToRingingOnSync() = runTest {
         val nowMs = 1_765_240_100_000L
+        val expiredAt = nowMs - 3_600_000L
         val probe = FakeClockBrokerProbe(connected = true) { frame ->
-            val body = """{"version":4,"updatedAtMs":$nowMs,"alarms":[],"timers":[{"id":"expired-t","label":"Done","durationMs":60000,"remainingMs":1000,"status":"running","startedAtMs":${nowMs - 70_000L},"endAtMs":${nowMs - 10_000L},"ringStartedAtMs":null,"revision":1,"updatedAtMs":${nowMs - 70_000L}}],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+            val body = """{"version":4,"updatedAtMs":$nowMs,"alarms":[],"timers":[{"id":"expired-t","label":"Done","durationMs":60000,"remainingMs":1000,"status":"running","startedAtMs":${expiredAt - 60_000L},"endAtMs":$expiredAt,"ringStartedAtMs":null,"revision":1,"updatedAtMs":${expiredAt - 60_000L}}],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
             BrokerResponseFrame(frame.callId, 200, body)
         }
         val store = ClockStore(
@@ -324,6 +326,7 @@ class ClockAgentSyncTest {
         val timer = store.uiState.value.timers.single()
         assertEquals(TimerStatus.RINGING, timer.status)
         assertEquals(0L, timer.remainingMs)
+        assertEquals(expiredAt, timer.endEpochMs)
     }
 
     @Test
@@ -562,8 +565,9 @@ class ClockAgentSyncTest {
         assertTrue(store.uiState.value.stopwatch.isRunning)
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
-    fun remoteDismissAndStaleRemoteAlertsStopRingingAndCancelScheduler() = runTest {
+    fun remoteDismissStopsPlaybackAndOldAlarmsSettleWithoutSilencingTimers() = runTest {
         val nowMs = 1_765_240_100_000L
         val staleMs = nowMs - ClockStore.MAX_RINGING_AGE_MS - 60_000L
         var remotePhase = "ringing"
@@ -641,12 +645,14 @@ class ClockAgentSyncTest {
         canceledAlarmIds.clear()
         canceledTimerIds.clear()
         assertTrue(store.syncWithAgent())
-        assertNull(store.uiState.value.ringingAlert)
-        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
-        assertTrue(canceledTimerIds.contains("agent-t1"))
+        assertEquals("agent-t1", store.uiState.value.ringingAlert?.id)
+        assertEquals(staleMs, store.uiState.value.ringingAlert?.occurrenceMs)
+        assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
+        assertFalse(canceledTimerIds.contains("agent-t1"))
 
         val repeatingSettled = store.uiState.value.alarms.first { it.id == "agent-a1" }
         assertFalse(repeatingSettled.isRinging)
+        assertTrue(repeatingSettled.missed)
         assertTrue(repeatingSettled.enabled)
         assertTrue(repeatingSettled.nextTriggerEpochMs > nowMs)
         val scheduledRepeating = scheduledAlarms.first { it.id == "agent-a1" }
@@ -654,6 +660,7 @@ class ClockAgentSyncTest {
 
         val oneShotSettled = store.uiState.value.alarms.first { it.id == "agent-a2" }
         assertFalse(oneShotSettled.isRinging)
+        assertTrue(oneShotSettled.missed)
         assertFalse(oneShotSettled.enabled)
         assertEquals(0L, oneShotSettled.nextTriggerEpochMs)
         assertTrue(scheduledAlarms.none { it.id == "agent-a2" })
