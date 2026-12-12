@@ -973,7 +973,17 @@ controls are present. The Browser, Calendar and Clock descriptions identify
 the active tab, panel or editor by its public purpose, without the address,
 event or draft values. A Calendar refresh that returns to the same view
 needs a fresh rendering before its controls work again, including when the
-owner has declined calendar access. Maps can edit Search, zoom, change map style,
+owner has declined calendar access. In native Calendar Day, Schedule and Search,
+Ask Alpha may open a fully visible event row by its position in that timeline,
+schedule or result list. A row clipped by scrolling or covered by the keyboard
+or Ask Alpha dock is unavailable. The offer contains the position and omits
+the event identity, title, time, location, notes and search query.
+The press uses the owner's row handler, and succeeds only after the matching
+event details are drawn in the same visit. Changing the view or moving the
+row out of sight retires its offer. The visible Day button in Schedule returns
+to the selected day's timeline.
+
+Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing

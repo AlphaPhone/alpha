@@ -404,6 +404,120 @@ class CalendarLogicTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+    @Test
+    fun dayScheduleAndSearchOpenOnlyTheRenderedEventOccurrence() = runTest {
+        val start = fixedToday.atTime(9, 0).atZone(utc).toInstant().toEpochMilli()
+        val morning = CalendarEvent(
+            id = "device-morning",
+            eventId = "morning",
+            calendarId = "1",
+            calendarName = "Personal",
+            source = CalendarSource.DEVICE,
+            title = "Private morning appointment",
+            startEpochMs = start,
+            endEpochMs = start + 3_600_000L,
+        )
+        val afternoon = morning.copy(
+            id = "device-afternoon",
+            eventId = "afternoon",
+            title = "Private afternoon appointment",
+            startEpochMs = start + 14_400_000L,
+            endEpochMs = start + 18_000_000L,
+        )
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(events = mutableListOf(morning, afternoon)),
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        val caller = Any()
+        var visible = emptyList<CalendarEventRow>()
+        var drawDetail = true
+        var drawDayChip = false
+        fun rendered(): CalendarScreenFrame {
+            val state = store.uiState.value
+            val navigation = if (drawDayChip && state.viewMode == CalendarViewMode.AGENDA && state.panel == CalendarPanel.Closed) {
+                setOf(CalendarViewMode.DAY.label)
+            } else emptySet()
+            return CalendarScreenFrame(state, fixedToday, emptySet(), navigation, visible,
+                drawnEvent = state.selectedEvent.takeIf { drawDetail })
+        }
+        var mounted = rendered()
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                mounted = rendered()
+                true.takeIf { matches(mounted) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, mounted))
+        fun rows() = offer().targets.filter { it.label.startsWith("Open event in position ") }
+        suspend fun press(label: String) = actions.perform(caller, mounted,
+            offer().targets.single { it.label == label && it.role == "button" }.id, ScreenInput.Press)
+
+        assertTrue(rows().isEmpty())
+        visible = listOf(CalendarEventRow(2, afternoon, Any()))
+        mounted = rendered()
+        val beforeScroll = rows().single()
+        assertEquals("Open event in position 2", beforeScroll.label)
+        assertFalse(offer().toString().contains(afternoon.title))
+        visible = emptyList()
+        mounted = rendered()
+        assertEquals(false, actions.perform(caller, mounted, beforeScroll.id, ScreenInput.Press))
+        assertNull(store.uiState.value.selectedEvent)
+        assertTrue(rows().isEmpty())
+
+        visible = listOf(CalendarEventRow(2, afternoon, Any()))
+        mounted = rendered()
+        assertEquals(true, press("Open event in position 2"))
+        assertEquals(afternoon.id, store.uiState.value.selectedEvent?.id)
+        assertEquals("calendar-event-detail", offer().layer)
+        assertTrue(rows().isEmpty())
+        assertEquals(true, press(CLOSE_EVENT_LABEL))
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertTrue(rows().isEmpty())
+        assertEquals(true, press(CalendarViewMode.AGENDA.label))
+        assertEquals("calendar-agenda", offer().layer)
+        visible = listOf(CalendarEventRow(1, morning, Any()), CalendarEventRow(2, afternoon, Any()))
+        mounted = rendered()
+        assertEquals(true, press("Open event in position 1"))
+        assertEquals(morning.id, store.uiState.value.selectedEvent?.id)
+        assertEquals(true, press(CLOSE_EVENT_LABEL))
+        assertEquals("calendar-agenda", offer().layer)
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press(SEARCH_EVENTS_LABEL))
+        val search = offer().targets.single { it.label == SEARCH_EVENTS_LABEL && it.role == "field" }
+        visible = emptyList()
+        assertEquals(true, actions.perform(caller, mounted, search.id, ScreenInput.Fill("morning")))
+        assertTrue(rows().isEmpty())
+
+        visible = listOf(CalendarEventRow(1, morning, Any()), CalendarEventRow(1, afternoon, Any()))
+        mounted = rendered()
+        assertTrue(rows().isEmpty())
+        visible = listOf(CalendarEventRow(1, morning, Any()))
+        mounted = rendered()
+        drawDetail = false
+        assertNull(press("Open event in position 1"))
+        assertEquals(morning.id, store.uiState.value.selectedEvent?.id)
+        assertEquals(CalendarPanel.Search("morning"), store.uiState.value.panel)
+        assertEquals(true, press(CLOSE_EVENT_LABEL))
+        drawDetail = true
+        visible = listOf(CalendarEventRow(1, morning, Any()))
+        mounted = rendered()
+        assertEquals(true, press("Open event in position 1"))
+        assertEquals(morning.id, store.uiState.value.selectedEvent?.id)
+        assertEquals(true, press(CLOSE_EVENT_LABEL))
+        assertEquals(CalendarPanel.Search("morning"), store.uiState.value.panel)
+        assertEquals(true, press(CLOSE_SEARCH_LABEL))
+        assertEquals("calendar-agenda", offer().layer)
+        assertFalse(offer().targets.any { it.label == CalendarViewMode.DAY.label })
+        drawDayChip = true
+        mounted = rendered()
+        assertEquals(true, press(CalendarViewMode.DAY.label))
+        assertEquals("calendar-day", offer().layer)
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+    }
+
     @Test
     fun intentParserDirectActionsContextAndAgentOpenWorkTogether() = runTest {
         val viewIntent = requireNotNull(
