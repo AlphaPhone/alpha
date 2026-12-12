@@ -18,9 +18,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implements
 
-@Implements(ResultReceiver::class)
-class FrameworkResultReceiver
-
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], shadows = [FrameworkResultReceiver::class])
 class VoiceFinalizerTest {
@@ -228,3 +225,6 @@ class VoiceFinalizerTest {
         }
     }
 }
+
+@Implements(ResultReceiver::class)
+class FrameworkResultReceiver
