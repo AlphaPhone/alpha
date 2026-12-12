@@ -5,8 +5,8 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent";
-import { deviceTurnFor, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
-import { getTrajectoryContext, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
+import { deviceTurnFor, plannerProfileOf, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
+import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
@@ -713,7 +713,10 @@ function screenCommand(request: string, { controls, truncated }: ScreenDescripti
   const target = choice.control.label;
   if (target !== label && (!typed || !/^search$/iu.test(label) || !/^search(?: |$)/iu.test(target)
     || controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length !== 1)) return undefined;
-  if (press !== undefined) return { type: "screen_press", label: target };
+  if (press !== undefined) {
+    if (choice.control.answers || /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu.test(target)) return undefined;
+    return { type: "screen_press", label: target };
+  }
   const value = fill?.value ?? typed?.[1];
   return !value?.trim() ? undefined : { type: "screen_fill", label: target, value };
 }
@@ -730,13 +733,17 @@ function authenticatedScreenCommand(request: string, turn: DeviceTurn, screen: S
   const original = turn.message.content.text;
   if (typeof original !== "string" || turn.ownerText !== original.trim() || !exactScreenRequest(original)) return undefined;
   const command = screenCommand(original, screen);
-  if (original === request) return command;
+  if (original === request) {
+    if (command?.type === "screen_fill" && (/__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)
+      || (getTrajectoryContext()?.secretSwapSession ?? new SecretSwapSession()).substituteText(command.value) !== command.value)) return undefined;
+    return command;
+  }
   if (command?.type !== "screen_fill" || !/^fill /iu.test(original) || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
   const prefix = original.slice(0, -command.value.length);
   if (!request.startsWith(prefix)) return undefined;
   const value = request.slice(prefix.length);
   const swaps = getTrajectoryContext()?.secretSwapSession;
-  if (swaps === undefined || value.includes("__ELIZA_SECRET_")
+  if (swaps === undefined || value.includes("__ELIZA_SECRET_") || turn.swapped.some((entry) => entry.value && value.includes(entry.value))
     || !turn.swapped.some((entry) => contactReference(entry) && value.includes(entry.placeholder))) return undefined;
   try {
     return swaps.restoreText(value, { failOnUnresolved: true }) === command.value ? { ...command, value } : undefined;
@@ -759,41 +766,68 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
   return message === undefined ? undefined : deviceTurnFor(runtime, message);
 }
 
+type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, unknown> } & (
+  | { readonly name: "VIEWS"; readonly view: string }
+  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
+);
+
+async function screenTarget(
+  runtime: IAgentRuntime, request: string, tools: readonly unknown[], signal?: AbortSignal,
+): Promise<ScreenTarget | undefined> {
+  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1];
+  if (!opening && !exactScreenRequest(request)) return undefined;
+  const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
+  const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
+  if (!tool || duplicates.length) return undefined;
+  const message = await liveTurnMessage(runtime, signal);
+  if (!message || message.content.inReplyTo || message.content.attachments?.length) return undefined;
+  const turn = deviceTurnFor(runtime, message);
+  if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || Date.now() - turn.startedAt >= SCREEN_TURN_MS) return undefined;
+  const { observation, screen, voiceUi } = readTurnContext(turn.message);
+  if (!screen || observation?.sensitive !== false) return undefined;
+  const schema = asRecord(tool.parameters);
+  const properties = asRecord(schema.properties);
+  if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
+  if (opening) {
+    if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
+      || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
+      || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
+    if ((screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
+      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
+    const view = opening.toLowerCase();
+    const allowed = asRecord(properties.view).enum;
+    if (Array.isArray(allowed) && !allowed.includes(view)) return undefined;
+    const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
+    if (!names?.includes(view) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(view))) return undefined;
+    return { turn, tool, name: "VIEWS", view };
+  }
+  const command = authenticatedScreenCommand(request, turn, screen);
+  if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } }, command.type)) return undefined;
+  const operation = turn.admit(command)?.operation;
+  if (operation?.type !== command.type || operation.label !== command.label ||
+    (operation.type === "screen_fill" && (command.type !== "screen_fill" || operation.value !== command.value))) return undefined;
+  return { turn, tool, name: PROPOSE_DEVICE_ACTION, operation };
+}
+
 /** Constrain the first planner call to the owner's one offered target. Eliza still grounds and executes the proposal. */
 async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, unknown>) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
-    || !Array.isArray(params.messages)) return;
+    || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
   const latest = asRecord(params.messages.at(-1));
   const request = ownerPrefix(latest);
-  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1];
-  if (!opening && !exactScreenRequest(request)) return;
-  const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
-  const [tool, ...duplicates] = params.tools.map(asRecord).filter((item) => item.name === name);
-  if (!tool || duplicates.length) return;
-  const turn = await liveDeviceTurn(runtime, params.signal instanceof AbortSignal ? params.signal : undefined);
-  if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length) return;
-  const { observation, screen, voiceUi } = readTurnContext(turn.message);
-  if (!screen || observation?.sensitive !== false) return;
+  const target = await screenTarget(runtime, request, params.tools, params.signal instanceof AbortSignal ? params.signal : undefined);
+  if (!target) return;
+  const { tool } = target;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
-  if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return;
   const narrowed: Record<string, unknown> = { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } };
   let instruction: string;
-  if (opening) {
-    if (!turn.completedActionNavigation || turn.ownerText !== request || screen.view !== "home" || screen.layer !== undefined
-      || asRecord(properties.view).type !== "string") return;
-    const id = opening.toLowerCase();
-    const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
-    if (!names?.includes(id) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(id))) return;
-    if (Array.isArray(schema.required) && schema.required.includes("note")) return;
+  if (target.name === "VIEWS") {
     delete narrowed.note;
-    narrowed.view = { ...asRecord(properties.view), enum: [id] };
+    narrowed.view = { ...asRecord(properties.view), enum: [target.view] };
     instruction = "Open the requested view with VIEWS using the view id from the schema.";
   } else {
-    const command = authenticatedScreenCommand(request, turn, screen);
-    if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } }, command.type)) return;
-    const admitted = turn.admit(command)?.operation;
-    if (admitted?.type !== command.type || admitted.label !== command.label) return;
+    const command = target.operation;
     const operation = asRecord(properties.operation);
     if (!Array.isArray(operation.anyOf)) return;
     const branch = operation.anyOf.map(asRecord).find((entry) => {
@@ -804,6 +838,7 @@ async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, 
     const fields = asRecord(branch.properties);
     narrowed.operation = { ...operation, anyOf: [{ ...branch, properties: {
       ...fields, label: { ...asRecord(fields.label), enum: [command.label] },
+      ...(command.type === "screen_fill" ? { value: { ...asRecord(fields.value), enum: [command.value] } } : {}),
     } }] };
     instruction = command.type === "screen_fill"
       ? "Call PROPOSE_DEVICE_ACTION with screen_fill and copy the person's requested text exactly into value."
@@ -1140,19 +1175,16 @@ async function exactScreenTool(
   tracker: ExactScreenTurnTracker,
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
-  const proposals = tools.filter((tool) => tool.function.name === PROPOSE_DEVICE_ACTION);
-  if (proposals.length !== 1) return undefined;
+  if (params.attachments?.length) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
-  if (!exactScreenRequest(request)) return undefined;
-  const turn = await liveDeviceTurn(runtime, params.signal);
-  if (turn === undefined) return undefined;
-  const { screen } = readTurnContext(turn.message);
-  if (screen === undefined) return undefined;
-  const command = authenticatedScreenCommand(request, turn, screen);
-  if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
-  const operation = turn.admit(command)?.operation;
-  if (operation?.type !== command.type || operation.label !== command.label) return undefined;
+  const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), params.signal);
+  if (!target) return undefined;
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
+  if (target.name === "VIEWS") {
+    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", view: target.view } }] };
+  }
+  const { turn, operation } = target;
   calls.set(turn, { id, operation });
   recordExactScreenTurn(tracker, turn.message.id, typeof turn.message.content.text === "string" ? turn.message.content.text : request);
   return {
@@ -1591,7 +1623,7 @@ export class AlphaLocalLlmController {
           this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
-        ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls, this.exactScreenTurns)
+        ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls, this.exactScreenTurns)
         ?? await this.generateOverUds(runtime, messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)

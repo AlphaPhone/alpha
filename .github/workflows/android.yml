@@ -299,7 +299,7 @@ jobs:
           engine_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
           test_tasks=(testLauncherDebugUnitTest)
           if [[ "$ALPHA_ANDROID_CHECK_FLAVOR" == core ]]; then
-            test_tasks=(:alpha-control:testDebugUnitTest :alpha-ipc:testDebugUnitTest :app:testCoreDebugUnitTest)
+            test_tasks=(:alpha-control:testDebugUnitTest :alpha-ipc:testDebugUnitTest :alpha-local-llm:testDebugUnitTest :app:testCoreDebugUnitTest)
           fi
           ./gradlew --no-daemon --build-cache \
             "-PelizaInferenceEngineDir=$PWD/.cache/voice-engine/$engine_pin" \
@@ -341,9 +341,11 @@ jobs:
             apps/app/artifacts/*.json
             apps/app/artifacts/sbom/*.json
             apps/app/android/app/build/reports/
+            apps/app/android/alpha-local-llm/build/reports/tests/
           retention-days: 3
       - name: Exercise the launcher's screen controls and the resident Core bridge
         if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
         run: |
           node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
-          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen
+          pnpm --filter @repo/agent exec vitest run --project node test/alpha-apps.test.ts
+          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen test/drive.test.tsx

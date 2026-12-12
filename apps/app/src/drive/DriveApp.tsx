@@ -687,7 +687,7 @@ export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
 
   const stateReadiness = readiness(d);
   const clearDock = !standalone && dockBarVisible === true;
-  const sensitive = v.secret || s.secret;
+  const sensitive = v.secret || s.secret || overlay.kind === "details" || overlay.kind === "share";
   const offlineSet = new Set(snap.offlineFileIds);
   const dismissedSet = new Set(snap.dismissedSuggestedIds);
   const selecting = d.selectedIds.length > 0;
@@ -733,6 +733,8 @@ export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
     <div
       ref={bindLocalBack}
       data-alpha-drive=""
+      data-state={[snap.version, d.listing.ticket, d.tab, d.homeSection, d.filesRoot, d.drawerView, d.drawerOpen, d.searching,
+        d.viewMode, selecting, fabOpen, overlay.kind, d.transferStatus, sensitive].join(":")}
       data-alpha-sensitive={sensitive ? "true" : undefined}
       data-screen-withheld-view={sensitive ? "" : undefined}
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-drive-bg text-drive-fg"

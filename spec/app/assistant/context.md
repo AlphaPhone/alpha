@@ -979,6 +979,13 @@ Reminders and Wallet screens the owner reviews a proposed draft text
 fill even when the field is empty. Searches stay separate from drafts.
 A new account, a changed screen or a different review cancels the request.
 
+In the launcher's Drive, only public navigation buttons in the foremost
+panel are available. A search page replaces the underlying folder, and an
+open sheet replaces that page. The screen description leaves out account
+information, file names, document text, fields and dialog contents.
+Searching, reading files and making changes still require the phone's
+[Drive approval](../drive/agent.md), even under Direct.
+
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
 reviewed unsent draft. Changing the account, chat or thread invalidates

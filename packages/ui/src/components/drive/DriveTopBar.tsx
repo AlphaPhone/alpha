@@ -31,11 +31,12 @@ export type DriveTopBarProps = {
 export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccountSwitcher, searchPlaceholder = "Search in Drive", className }: DriveTopBarProps) {
   return (
     <header className={cn("flex shrink-0 items-center gap-1.5 bg-drive-bg px-3 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1.5", className)}>
-      <button type="button" onClick={onOpenDrawer} aria-label="Open navigation drawer" className={iconBtn}>
+      <button type="button" data-alpha-drive-navigation="" onClick={onOpenDrawer} aria-label="Open navigation drawer" className={iconBtn}>
         <MenuIcon aria-hidden className="size-5.5" />
       </button>
       <button
         type="button"
+        data-alpha-drive-navigation=""
         onClick={onOpenSearch}
         className={cn(focusRing, "flex h-12.5 min-w-0 flex-1 items-center rounded-full bg-drive-surface px-4 text-left text-prose text-drive-muted transition-colors duration-fast ease-standard hover:bg-drive-surface-high")}
       >
@@ -72,12 +73,12 @@ export type DriveSubfolderTopBarProps = {
 export function DriveSubfolderTopBar({ title, onBack, onOpenSearch, onOpenMore, moreLabel = "Folder options", className }: DriveSubfolderTopBarProps) {
   return (
     <header className={cn("flex min-h-14 shrink-0 items-center gap-1 bg-drive-bg px-1.5 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1 text-drive-fg", className)}>
-      <button type="button" onClick={onBack} aria-label="Back" className={iconBtn}>
+      <button type="button" data-alpha-drive-navigation="" onClick={onBack} aria-label="Back" className={iconBtn}>
         <ArrowLeft aria-hidden className="size-5.5" />
       </button>
       <h2 className="min-w-0 flex-1 truncate pl-1 font-sans text-xl leading-snug font-medium">{title}</h2>
       {onOpenSearch ? (
-        <button type="button" onClick={onOpenSearch} aria-label="Search in Drive" className={iconBtn}>
+        <button type="button" data-alpha-drive-navigation="" onClick={onOpenSearch} aria-label="Search in Drive" className={iconBtn}>
           <Search aria-hidden className="size-5" />
         </button>
       ) : null}
@@ -141,7 +142,7 @@ export function DriveSelectionTopBar({
   const hasOverflow = Boolean(onSelectAll || (!inTrash && (onDownload || onMakeOffline || onCopyLink)));
   return (
     <header className={cn("flex min-h-14 shrink-0 items-center gap-0.5 bg-drive-surface px-1.5 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1 text-drive-fg", className)}>
-      <button type="button" onClick={onClose} aria-label="Exit selection" className={iconBtn}>
+      <button type="button" data-alpha-drive-navigation="" onClick={onClose} aria-label="Exit selection" className={iconBtn}>
         <X aria-hidden className="size-5.5" />
       </button>
       <h2 className="min-w-0 flex-1 truncate pl-1 font-sans text-date font-medium tabular-nums">{selectedCount}</h2>

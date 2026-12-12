@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { promisify } from "node:util";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, versionCode, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -55,7 +55,7 @@ interface NativePhone {
 }
 
 export const nativeFlags = {
-  only: { kind: "string", description: "native: only these criterion ids, comma-separated" },
+  only: { kind: "string", description: "native: only these criterion ids, comma-separated. Use live-clock-city alone with an explicit disposable API 36 emulator serial and empty Clock Alarms in front" },
   serial: { kind: "string", description: "native: adb serial of the phone (default: the one ready device)" },
   out: { kind: "string", description: "native: directory for screenshots and report.json (default: a new one under the system temp directory)" },
   timeout: { kind: "string", description: "native: seconds to wait for Ask Alpha's reply (default: 120)" },
@@ -90,19 +90,23 @@ function frameNamed(text: string, name: string): Frame | undefined {
   return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
 }
 
-/** The texts and descriptions of every node uiautomator sees in the focused window, with their centres. */
-export function uiNodes(xml: string): readonly { readonly label: string; readonly pkg: string; readonly x: number; readonly y: number }[] {
-  const nodes: { label: string; pkg: string; x: number; y: number }[] = [];
+function* windowNodes(xml: string) {
   for (const node of xml.matchAll(/<node [^>]*>/g)) {
     const attrs = node[0];
-    const label = /\btext="([^"]*)"/.exec(attrs)?.[1] || /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] || "";
     const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
-    if (label === "" || bounds === null) continue;
-    const [, l, t, r, b] = bounds.map(Number);
+    if (bounds === null) continue;
+    const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
     const pkg = /\bpackage="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    nodes.push({ label: label.replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n"), pkg, x: ((l ?? 0) + (r ?? 0)) / 2, y: ((t ?? 0) + (b ?? 0)) / 2 });
+    const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, text, description, attrs, sized: r > l && b > t };
   }
-  return nodes;
+}
+
+/** The texts and descriptions of every node uiautomator sees in the focused window, with their centres. */
+export function uiNodes(xml: string): readonly { readonly label: string; readonly pkg: string; readonly x: number; readonly y: number }[] {
+  return [...windowNodes(xml)].filter((node) => node.label !== "").map(({ label, pkg, x, y }) => ({ label, pkg, x, y }));
 }
 
 const centre = (frame: Frame) => ({ x: Math.round((frame.left + frame.right) / 2), y: Math.round((frame.top + frame.bottom) / 2) });
@@ -159,7 +163,7 @@ async function enterTouchMode(phone: NativePhone): Promise<void> {
   await phone.adb.shell(`input tap ${String(Math.round(40 * phone.density))} ${String(Math.round(4 * phone.density))}`);
 }
 
-async function installed(phone: NativePhone, pkg: string): Promise<boolean> {
+async function installed(phone: Pick<NativePhone, "adb">, pkg: string): Promise<boolean> {
   return (await phone.adb.shell(`pm list packages ${pkg}`)).split("\n").some((line) => line.trim() === `package:${pkg}`);
 }
 
@@ -568,6 +572,126 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
 ];
 
+const CLOCK_PACKAGE = "ai.alphacompute.native.clock";
+const CLOCK_ACTIVITY = CLOCK_PACKAGE + "/ai.alphacompute.nativeapp.clock.ClockActivity";
+
+async function clockInFront(adb: Adb) {
+  const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
+  return top.includes(" u0 " + CLOCK_ACTIVITY + " ");
+}
+
+async function clockWindow(adb: Adb, pkg: typeof CLOCK_PACKAGE | typeof ALPHA_PACKAGE) {
+  const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
+  if (!xml.includes("</hierarchy>")) return undefined;
+  const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
+  if (nodes.length === 0) return undefined;
+  if (pkg === ALPHA_PACKAGE && nodes.some(({ label, description, text, attrs }) =>
+    /^(?:Clear reply or edit|Remove .+|Screen off|Private screen|Approve|Decline|Not now|Close attachments)$/iu.test(label)
+    || /:id\/alpha_overlay_(?:attachments_strip|quote_bar|screen_chip)"/u.test(attrs)
+    || (text !== "" && text === description && attrs.includes('class="android.widget.TextView"') && attrs.includes('clickable="true"')))) {
+    throw new Error("Ask Alpha has a pending action, attachment, quote, edit or private screen. Leave it untouched.");
+  }
+  const fields = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
+  const field = fields.length === 1 && fields[0]?.attrs.includes('enabled="true"') ? fields[0] : undefined;
+  if (fields.length > 1 || (fields.length === 1 && !field)) return undefined;
+  const labels = nodes.filter((node) => node !== field && node.label !== "").map((node) => node.label);
+  const has = (label: string) => labels.includes(label);
+  const button = (label: "Send" | "Minimize chat") => {
+    const id = label === "Send" ? "alpha_overlay_send" : "alpha_overlay_minimize";
+    const matches = nodes.filter((node) => node.description === label && node.attrs.includes('class="android.widget.ImageButton"')
+      && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  return { labels, has, button, field };
+}
+
+type ClockWindow = NonNullable<Awaited<ReturnType<typeof clockWindow>>>;
+const alarms = ({ has, field }: ClockWindow) => !field && has("No alarms") && has("New alarm") && has("World");
+const world = ({ has, field }: ClockWindow) => !field && has("No cities") && has("Add city");
+const cityPicker = ({ has, field }: ClockWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
+const london = ({ has, field }: ClockWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
+const clockSteps = [
+  { prompt: "What controls are visible", before: alarms, after: alarms, reply: /^Alarms\s+Visible controls include (?=.*World)(?=.*Timers)(?=.*Stopwatch)(?=.*New alarm)/ },
+  { prompt: "Press World", before: alarms, after: world, reply: /^Done\.$/ },
+  { prompt: "Press Add city", before: world, after: cityPicker, reply: /^Done\.$/ },
+  { prompt: "Which panel is open and which fields are on it", before: cityPicker, after: cityPicker,
+    reply: /^(?=[\s\S]*Add city is open in Clock\.)(?=[\s\S]*Field [“"]Search cities[”"]\.)/u },
+  { prompt: "Fill Search cities with London", before: cityPicker, after: london, reply: /^Done\.$/ },
+] as const;
+
+async function confirmClock(adb: Adb, matches: (ui: ClockWindow) => boolean, stage: string) {
+  let consecutive = 0;
+  let reason = "No focused Clock window";
+  const confirmed = await waitFor(async () => {
+    if (!await clockInFront(adb)) throw new Error("Clock lost the foreground " + stage);
+    const ui = await clockWindow(adb, CLOCK_PACKAGE);
+    consecutive = ui && matches(ui) ? consecutive + 1 : 0;
+    reason = !ui ? "No usable Clock hierarchy" : consecutive === 0 ? "Unexpected Clock controls" : "Clock controls did not settle";
+    return consecutive === 2 ? true : undefined;
+  }, 12_000);
+  if (!confirmed) throw new Error(reason + " " + stage);
+}
+
+async function liveClockCity(phone: NativePhone): Promise<NativeOutcome> {
+  const { adb } = phone;
+  const readCore = () => clockWindow(adb, ALPHA_PACKAGE);
+  const empty = (ui: ClockWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
+    && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
+  for (const step of clockSteps) {
+    const { prompt } = step;
+    if (!await clockInFront(adb) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
+      return fail("Keep Clock in front with Alpha Core assigned as assistant.");
+    }
+    await confirmClock(adb, step.before, "before " + prompt);
+    await adb.shell("input keyevent KEYCODE_ASSIST");
+    const open = await waitFor(async () => {
+      const ui = await readCore();
+      return ui?.field && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
+    }, 12_000);
+    if (!open?.field || !empty(open) || open.has(prompt)) {
+      return fail("Need a ready Core composer and a fresh chat before " + prompt);
+    }
+    await tap(adb, open.field);
+    const ready = await waitFor(async () => {
+      const ui = await readCore();
+      return ui?.field?.attrs.includes('focused="true"') ? ui : undefined;
+    }, 5000);
+    if (!ready || !empty(ready) || ready.has(prompt)) {
+      return fail("Core did not focus an empty composer for " + prompt);
+    }
+    const typed = inputTextArgument(prompt);
+    if (!typed) return fail("Could not type " + prompt);
+    await adb.shell("input text " + shellWord(typed));
+    const send = await waitFor(async () => {
+      const draft = await readCore();
+      if (draft?.field?.text !== prompt || draft.field.description !== "Message Alpha" || draft.has(prompt)
+        || !draft.field.attrs.includes('focused="true"') || !draft.has("Ask Alpha sheet")) return undefined;
+      return draft.button("Send");
+    }, 8000);
+    if (!send || !await clockInFront(adb)) return fail("No exact Core draft for " + prompt);
+    await tap(adb, send);
+    const answer = await waitFor(async () => {
+      const ui = await readCore();
+      if (!ui || !ui.has("Talk") || ui.has("Stop") || ui.has("Thinking")) return undefined;
+      const index = ui.labels.lastIndexOf(prompt);
+      const reply = index < 0 ? undefined : ui.labels[index + 1];
+      if (!reply || reply === "Add attachment" || reply === "Talk") return undefined;
+      return { matches: step.reply.test(reply), minimize: ui.button("Minimize chat") };
+    }, phone.replyMs);
+    if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
+    await tap(adb, answer.minimize);
+    await confirmClock(adb, step.after, "after " + prompt);
+  }
+  return pass("Core described Alarms locally. Ask Alpha opened World and Add city, identified the open panel and Search cities field, then filled London in the city search field with London listed separately. No city selected.");
+}
+
+const liveClock: NativeCriterion = {
+  id: "live-clock-city",
+  criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities without adding a city",
+  needsAgent: true,
+  run: liveClockCity,
+};
+
 /** Walks the chosen criteria on the phone, one after another, and writes report.json beside their screenshots. */
 export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: CliContext): Promise<CommandResult<NativeReport>> {
   const phoneFound = await pickSerial(flags.serial);
@@ -576,13 +700,23 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   const replyMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(replyMs) || replyMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const wanted = flags.only?.split(",").map((one) => one.trim()).filter((one) => one !== "");
-  const unknown = (wanted ?? []).filter((id) => !NATIVE_CRITERIA.some((one) => one.id === id));
+  const live = wanted?.includes(liveClock.id) === true;
+  if (live && (flags.only !== liveClock.id || flags["skip-agent"] || !flags.serial || !/^emulator-\d+$/.test(serial))) {
+    return { ok: false, exitCode: 2, message: "Use --only live-clock-city with --serial emulator-<port> on a disposable API 36 emulator and the live agent enabled." };
+  }
+  const criteria = live ? [liveClock] : NATIVE_CRITERIA;
+  const unknown = (wanted ?? []).filter((id) => !criteria.some((one) => one.id === id));
   if (unknown.length > 0) return { ok: false, exitCode: 2, message: `No criterion ${unknown.join(", ")}; known: ${NATIVE_CRITERIA.map((one) => one.id).join(", ")}.` };
-  const picked = NATIVE_CRITERIA.filter((one) => (wanted === undefined || wanted.includes(one.id)) && !(flags["skip-agent"] && one.needsAgent));
+  const picked = criteria.filter((one) => (wanted === undefined || wanted.includes(one.id)) && !(flags["skip-agent"] && one.needsAgent));
   const outDir = flags.out === undefined ? fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-native-")) : path.resolve(ctx.cwd, flags.out);
   fs.mkdirSync(outDir, { recursive: true });
   const adb = adbFor(serial);
-  if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
+  if (live) {
+    if ((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
+      || !await installed({ adb }, CLOCK_PACKAGE)) {
+      return { ok: false, message: "This journey needs a disposable API 36 emulator with native Clock installed." };
+    }
+  } else if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
   const density = Number(/(\d+)/.exec(await adb.shell("wm density | tail -1"))?.[1] ?? "160") / 160;
   const height = Number(/(\d+)x(\d+)/.exec(await adb.shell("wm size | tail -1"))?.[2] ?? "0");
   const phone: NativePhone = { adb, outDir, replyMs, density, height };
@@ -594,7 +728,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     results.push(result);
     if (!ctx.json) ctx.io.writeErr(`[${result.verdict.toUpperCase()}] ${result.id}: ${result.evidence}${result.screenshot === undefined ? "" : ` (${result.screenshot})`}\n`);
   }
-  await home(phone);
+  if (!live) await home(phone);
   const counts = Object.fromEntries(VERDICTS.map((verdict) => [verdict, results.filter((result) => result.verdict === verdict).length])) as Record<NativeOutcome["verdict"], number>;
   const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
