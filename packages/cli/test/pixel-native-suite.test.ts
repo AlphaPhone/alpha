@@ -341,7 +341,10 @@ describe("Launcher3 foreground action staging", () => {
     const dir = path.join(repoRoot, assets);
     const manifest = JSON.parse(readFileSync(path.join(dir, "manifest.json"), "utf8")) as {
       project: string; patch: string; patchSha256: string; revision: string;
-      files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      files: {
+        path: string; beforeSha256: string | null; afterSha256: string;
+        withHomePriority?: { beforeSha256: string; afterSha256: string };
+      }[];
     };
     expect(manifest.project).toBe(project);
     expect(manifest.revision).toBe("c612e6ece389f21c40f8cb9cd9a4b44239f00009");
@@ -361,9 +364,10 @@ describe("Launcher3 foreground action staging", () => {
     };
     expect(home.revision).toBe(manifest.revision);
     const [{ path: homePath, beforeSha256, afterSha256 }] = home.files;
-    expect(manifest.files.find((file) => file.path === homePath)).toMatchObject({
-      beforeSha256, withHomePriority: { beforeSha256: afterSha256, afterSha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
-    });
+    const launcher = manifest.files.find((file) => file.path === homePath);
+    expect(launcher?.beforeSha256).toBe(beforeSha256);
+    expect(launcher?.withHomePriority?.beforeSha256).toBe(afterSha256);
+    expect(launcher?.withHomePriority?.afterSha256).toMatch(/^[0-9a-f]{64}$/);
     for (const file of manifest.files) expect(file.afterSha256).toMatch(/^[0-9a-f]{64}$/);
   });
 

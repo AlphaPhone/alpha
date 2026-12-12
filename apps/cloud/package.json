@@ -15,7 +15,7 @@
   "scripts": {
     "build": "eliza-harness --ready && node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && vibelang -p tsconfig.build.json && node -e \"fs.cpSync('.cache/public-pages', 'dist/pages', { recursive: true })\"",
     "typecheck": "eliza-harness --ready && vibelang --noEmit -p .",
-    "test": "if [ -n \"$SPEC_TESTS\" ]; then pnpm --filter @repo/app run build:slack-web && pnpm run build:pages; else (cd ../.. && node vibestack/spec.ts tasks @repo/cloud#build:pages); fi && vitest run",
+    "test": "if [ -n \"$SPEC_TESTS\" ]; then pnpm --filter @repo/app run build:slack-web && pnpm run build:pages; elif [ -z \"$TURBO_HASH\" ]; then (cd ../.. && node vibestack/spec.ts tasks @repo/cloud#build:pages); fi && test -s .cache/public-pages/alpha-slack-assets/opener && test -s .cache/public-pages/alpha-slack-assets/return && vitest run",
     "build:pages": "eliza-harness --ready && node pack-pages.ts"
   },
   "dependencies": {

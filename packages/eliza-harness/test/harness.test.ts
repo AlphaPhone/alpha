@@ -313,8 +313,8 @@ describe("the eliza harness", () => {
         expect((await ask(url, key, longText)).status).toBe(200);
         expect(upstream.heard.at(-1)?.body).toEqual({ ...longText, model, tools: [strictTool, tool({
           title,
-          content: { type: "string", description: expect.stringMatching(/Note body.*20241/u) },
-          note: { anyOf: [{ ...note, description: expect.stringContaining("20000") }, { type: "null" }] },
+          content: { type: "string", description: "Note body Maximum length: 20241 characters." },
+          note: { anyOf: [{ ...note, description: "Maximum length: 20000 characters." }, { type: "null" }] },
         })] });
       } finally {
         await local.stop();

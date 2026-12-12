@@ -821,7 +821,8 @@ async function screenTarget(
 async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, unknown>) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
-  const latest = asRecord(params.messages.at(-1));
+  const messages: readonly unknown[] = params.messages;
+  const latest = asRecord(messages.at(-1));
   const request = ownerPrefix(latest);
   const target = await screenTarget(runtime, request, params.tools, params.signal instanceof AbortSignal ? params.signal : undefined);
   if (!target) return;
@@ -853,7 +854,7 @@ async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, 
       : "Call PROPOSE_DEVICE_ACTION with screen_press for the named control.";
   }
   const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
-  params.messages = [...params.messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
   params.toolChoice = "required";
   const budget = 256 + Buffer.byteLength(JSON.stringify(request));

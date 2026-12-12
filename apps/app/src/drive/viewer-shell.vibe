@@ -44,7 +44,7 @@ import {
   toUiSlides,
 } from "./mapping.ts"
 import type { DriveComment as ClientComment, DriveFile } from "@elizaos/plugin-drive-client"
-import { DriveStore, type DriveStoreSnapshot, type ViewerContent, driveStoreFor } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, driveStoreFor } from "./store.vibe"
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>
 
