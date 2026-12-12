@@ -212,6 +212,32 @@ it('Moves to the next request after each decision (spec/app/approvals/proposal.m
   expect(new Set([first, next, await decline.getAttribute("data-req-id")]).size).toBe(3);
 });
 
+it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const { phone } = await preview("account");
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  const card = phone.locator('[data-proto-id="ai-model-mode-card"]');
+  const catalog = phone.locator('[data-proto-id="ai-local-models"]');
+  const unload = catalog.getByRole("button", { name: "Unload" });
+  expect(await unload.count()).toBe(0);
+  const gemma = catalog.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4"]');
+  await gemma.getByRole("button", { name: "Activate" }).click();
+  await card.getByText("Gemma 4 E2B IT (Q4_0) runs on this phone.").waitFor();
+  expect(await unload.count()).toBe(1);
+  await card.getByRole("tab", { name: "Alpha Cloud" }).click();
+  expect(await unload.count()).toBe(0);
+  await card.getByRole("tab", { name: "On-Device" }).click();
+  await card.getByText("Activate a downloaded chat model to finish setup.").waitFor();
+  await gemma.getByRole("button", { name: "Activate" }).click();
+  await unload.click();
+  await gemma.getByRole("button", { name: "Activate" }).waitFor();
+  const embedding = catalog.locator('[data-proto-id="ai-model-bge-small-en-v1.5"]');
+  await embedding.getByRole("button", { name: "Download" }).click();
+  const activate = embedding.getByRole("button", { name: "Activate" });
+  await activate.waitFor();
+  expect(await activate.isDisabled()).toBe(true);
+  expect(await unload.count()).toBe(0);
+});
+
 it('Keeps the session when signing out is cancelled (spec/app/account/session.md, "Story: Sign out")', async () => {
   const { action, phone } = await preview("account");
   const signOut = action("askSignOut").and(phone.getByRole("button", { name: "Sign out", exact: true }));
