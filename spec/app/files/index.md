@@ -385,6 +385,11 @@ while that card still occupies its original position in the same listing.
 Confirmation waits for that child's mounted listing, including an empty
 folder.
 
+In the native Files app this includes the filtered storage listing and
+both grid and list layouts. Only fully visible child folders in the first
+60 positions are eligible. The offer carries at most 16 controls, keeping
+the visible toolbar and filter controls first. Names and paths stay private.
+
 In the options menu of an ordinary settled nested folder, Browse storage
 returns to the start page in one press. Ask Alpha confirms when the same
 Files view shows the ready start page with its retained storage read.
@@ -1018,6 +1023,12 @@ The New folder and Rename dialogs keep Ask Alpha beside the Name field so
 the owner can change the draft. Creating or renaming through Ask Alpha needs
 review. The private file preview’s Rename dialog shares neither its contents
 nor its controls with Ask Alpha.
+
+In native Files, New folder opens a private draft in the storage listing.
+After review Ask Alpha can fill the visible Folder name field with a valid
+name, clear it or press Cancel on that same draft. Changing the draft,
+closing the dialog or leaving the listing invalidates the offer. Neither the draft
+nor its path is shared. Only the owner can press Create in this dialog.
 
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 

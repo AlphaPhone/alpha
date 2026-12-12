@@ -1069,24 +1069,7 @@ private fun TelegramChatsListScreen(
                 }
             }
 
-            val displayedChats = if (uiState.searchQuery.isBlank()) {
-                uiState.chats
-            } else {
-                val needle = uiState.searchQuery.trim().lowercase()
-                val localMatches = uiState.chats.filter { chat ->
-                    chat.title.lowercase().contains(needle) ||
-                        chat.username?.lowercase()?.contains(needle) == true ||
-                        chat.lastMessage?.text?.lowercase()?.contains(needle) == true
-                }
-                val remoteChats = searchResults?.chats.orEmpty()
-                if (remoteChats.isEmpty()) {
-                    localMatches
-                } else {
-                    val seen = localMatches.map { it.chat }.toHashSet()
-                    localMatches + remoteChats.filter { seen.add(it.chat) }
-                }
-            }
-
+            val displayedChats = uiState.displayedChats
             val hasMessageHits = uiState.searchQuery.isNotBlank() && !searchResults?.messages.isNullOrEmpty()
             if (displayedChats.isEmpty() && !hasMessageHits && !uiState.loadingChats) {
                 item(key = "tg-empty") {

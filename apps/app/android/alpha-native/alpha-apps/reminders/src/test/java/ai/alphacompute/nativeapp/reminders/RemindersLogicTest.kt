@@ -266,7 +266,7 @@ class RemindersLogicTest {
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/alpha/reminders/items/rem-agent-1/snooze" })
     }
 
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     @Test
     fun screenActionsContextAndAgentOpenWorkEndToEnd() = runTest {
         val scheduler = RecordingAlarmScheduler()
@@ -274,7 +274,8 @@ class RemindersLogicTest {
         val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
         val frames = RemindersScreenFrames()
-        var visibleAfter = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, ReminderSmartView.TODAY.label)
+        val overview = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, REMINDERS_NEW_LIST_LABEL, ReminderSmartView.TODAY.label)
+        var visibleAfter = overview
         var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
         val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
             store.remindersScreenSurface(frame) { matches ->
@@ -290,6 +291,33 @@ class RemindersLogicTest {
 
         assertEquals("reminders-overview", offer().layer)
         assertFalse(offer().targets.any { it.label == REMINDERS_QUICK_ADD_LABEL || it.label == "Add quick reminder" })
+        val originalLists = store.uiState.value.lists
+        val newList = setOf(REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL)
+        visibleAfter = newList + overview + "Create list"
+        assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
+        assertEquals("reminders-new-list", offer().layer)
+        assertEquals(newList, offer().targets.map { it.label }.toSet())
+        assertEquals(true, fill(REMINDERS_LIST_NAME_LABEL, "Private errands"))
+        val unsaved = requireNotNull(rendered.state.listDraft)
+        assertEquals("Private errands", unsaved.name)
+        val listContext = RemindersContextBuilder.fromState(rendered.state)
+        assertEquals("New list", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
+        val staleClose = offer().targets.single { it.label == REMINDERS_CLOSE_LIST_LABEL }
+        store.updateListDraft(unsaved.visit) { it.copy(color = "green") }
+        rendered = requireNotNull(frames.capture(store.uiState.value, newList, store.editorToday()))
+        assertEquals(false, actions.perform(assistant, rendered, staleClose.id, ScreenInput.Press))
+        val staleName = offer().targets.single { it.label == REMINDERS_LIST_NAME_LABEL }
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
+        assertNull(store.uiState.value.listDraft)
+        visibleAfter = newList
+        assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
+        assertEquals(false, actions.perform(assistant, rendered, staleName.id, ScreenInput.Fill("Stale")))
+        assertEquals("", store.uiState.value.listDraft?.name)
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
+        assertEquals(originalLists, store.uiState.value.lists)
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         assertEquals("reminders-search", offer().layer)
@@ -324,6 +352,7 @@ class RemindersLogicTest {
         )
         val editorControls = timingControls + setOf(
             REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title,
+            ReminderEditorPage.REPEAT.title, ReminderEditorPage.ALERT.title, ReminderEditorPage.LIST.title,
         )
         visibleAfter = editorControls
         assertEquals(true, press(REMINDERS_NEW_LABEL))
@@ -366,6 +395,32 @@ class RemindersLogicTest {
         assertEquals(draft.visit, store.uiState.value.editorDraft?.visit)
         assertEquals("A local draft", store.uiState.value.editorDraft?.title)
 
+        val beforeChoices = requireNotNull(store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High", "Low", "Daily")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        assertFalse(offer().targets.any { it.label == "Medium" || it.label == "Daily" })
+        val stalePriority = offer().targets.single { it.label == "Low" }
+        visibleAfter = editorControls
+        assertEquals(true, press("High"))
+        assertEquals(false, actions.perform(assistant, rendered, stalePriority.id, ScreenInput.Press))
+        assertEquals(beforeChoices.copy(priority = ReminderPriority.HIGH), store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "Every 3 months", "High")
+        assertEquals(true, press(ReminderEditorPage.REPEAT.title))
+        assertFalse(offer().targets.any { it.label == "High" })
+        visibleAfter = editorControls
+        assertEquals(true, press("Every 3 months"))
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "15 minutes before")
+        assertEquals(true, press(ReminderEditorPage.ALERT.title))
+        visibleAfter = editorControls
+        assertEquals(true, press("15 minutes before"))
+        assertEquals(beforeChoices.copy(priority = ReminderPriority.HIGH, recurrence = ReminderRecurrence.QUARTERLY,
+            alertMinutes = 15), store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High", "Private list")
+        assertEquals(true, press(ReminderEditorPage.LIST.title))
+        assertEquals(REMINDERS_BACK_LABEL, offer().targets.single().label)
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+
         visibleAfter = listControls
         assertEquals(true, press(REMINDERS_BACK_LABEL))
         assertNull(store.uiState.value.editorDraft)
@@ -387,6 +442,16 @@ class RemindersLogicTest {
         assertEquals(true, press("Date"))
         assertEquals(true, press("Date"))
         assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "None", "High")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        visibleAfter = editorControls
+        assertEquals(true, press("None"))
+        assertEquals("reminders-edit-editor", offer().layer)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        visibleAfter = emptySet()
+        assertNull(press("High"))
+        assertEquals(ReminderPriority.HIGH, store.uiState.value.editorDraft?.priority)
         assertEquals(listOf(seeded), persistence.loadItems())
         assertEquals(originalAlarms, scheduler.scheduled)
         assertEquals(originalCancellations, scheduler.cancelled)
@@ -458,7 +523,13 @@ class RemindersLogicTest {
         assertEquals("green", work.color)
         assertEquals("work", work.icon)
 
-        val renamed = requireNotNull(store.updateList(work.id, "Office", color = "amber", icon = "star"))
+        store.openListEditor(work)
+        val existing = requireNotNull(store.uiState.value.listDraft)
+        val frame = RemindersScreenFrame(store.uiState.value, setOf(REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL), store.editorToday())
+        assertNull(store.remindersScreenSurface(frame) { true })
+        store.updateListDraft(existing.visit) { it.copy(name = "Office", color = "amber", icon = "star") }
+        assertNull(store.saveListDraft(existing))
+        val renamed = requireNotNull(store.saveListDraft(requireNotNull(store.uiState.value.listDraft)))
         assertEquals("Office", renamed.name)
         assertEquals("amber", renamed.color)
 

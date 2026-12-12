@@ -153,6 +153,10 @@ data class FilesHomeOverview(
 
 enum class FilesMenu { LIBRARY, PREVIEW }
 
+class NewFolderDraft(val name: String = "") {
+    internal val group = FilesControlGroup()
+}
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
@@ -166,7 +170,7 @@ data class FilesUiState(
     val selectedInfoEntry: FileEntry? = null,
     val renameTarget: FileEntry? = null,
     val deleteTarget: FileEntry? = null,
-    val isNewFolderDialogOpen: Boolean = false,
+    val newFolderDraft: NewFolderDraft? = null,
     val previewState: QuickPreviewState? = null,
     val isOpenDocumentMode: Boolean = false,
     val isLoading: Boolean = false,
@@ -185,6 +189,9 @@ data class FilesUiState(
 
     val showsFilter: Boolean
         get() = filterOpen || searchQuery.isNotEmpty()
+
+    val isNewFolderDialogOpen: Boolean
+        get() = newFolderDraft != null
 
     val hasOwnerDialog: Boolean
         get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen
@@ -475,7 +482,7 @@ class FilesStore(
                 filterOpen = false,
                 menu = null,
                 selectedInfoEntry = null,
-                isNewFolderDialogOpen = true,
+                newFolderDraft = NewFolderDraft(),
             )
         }
     }
@@ -589,8 +596,15 @@ class FilesStore(
         _uiState.update { it.copy(deleteTarget = null) }
     }
 
+    fun updateFolderName(name: String) {
+        _uiState.update { state ->
+            if (state.newFolderDraft == null || state.newFolderDraft.name == name) state
+            else state.copy(newFolderDraft = NewFolderDraft(name))
+        }
+    }
+
     fun setNewFolderDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(isNewFolderDialogOpen = open, menu = null) }
+        _uiState.update { it.copy(newFolderDraft = if (open) it.newFolderDraft ?: NewFolderDraft() else null, menu = null) }
     }
 
     fun setPreviewState(preview: QuickPreviewState?) {

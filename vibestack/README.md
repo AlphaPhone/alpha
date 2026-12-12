@@ -2,6 +2,8 @@
 
 # Vibestack
 
+Alpha vendors [VibeStack 0.4.4](https://github.com/SlopDotCash/vibestack/releases/tag/v0.4.4). Run `pnpm qa trace --json` from the repository root to follow [story links](../SPEC.md#story-links).
+
 **Ship apps. Not slop.**
 
 Build formally verified full-stack applications in English.<br />

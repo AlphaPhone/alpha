@@ -3443,6 +3443,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice"
+  // spec/app/voice/route.md, "Story: Keep talking when the network fails"
   it("falls back to on-device speech when Cloud speech fails during an active session", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.onDevice = true;
@@ -3456,6 +3457,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     world.voice.emitCloud?.({ sessionId: sessionId ?? "", type: "error", code: "network_timeout" });
 
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.network && s.route.holdUntil > 0);
+    const { route } = await getVoice(runtime);
+    expect([route.holdKey, route.holdUntil]).toEqual([route.key, world.now + 60_000]);
     expect(world.voice.startLiveCaptureCalls).toBeGreaterThanOrEqual(1);
     await sendVoice(runtime, { type: "stop", keyboard: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle");

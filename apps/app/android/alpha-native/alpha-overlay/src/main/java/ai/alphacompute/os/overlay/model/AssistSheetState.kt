@@ -114,7 +114,7 @@ data class AssistSheetState(
     }
 }
 
-// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 internal class OwnerComposerVisit {
     sealed interface Submission {
         data object Send : Submission

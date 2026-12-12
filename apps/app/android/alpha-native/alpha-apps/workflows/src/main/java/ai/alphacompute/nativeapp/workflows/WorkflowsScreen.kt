@@ -78,10 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1505,10 +1502,6 @@ private fun OgScheduledWorkflowEditorOverlay(
     onSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var timeInput by remember(draft.hour, draft.minute) {
-        mutableStateOf("%02d:%02d".format(draft.hour, draft.minute))
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1589,22 +1582,8 @@ private fun OgScheduledWorkflowEditorOverlay(
                         }
                     }
 
-                    OgWorkflowTextField(
-                        value = draft.displayName,
-                        onValueChange = { value -> onUpdateDraft { it.copy(displayName = value) } },
-                        placeholder = "Name",
-                        singleLine = true,
-                        palette = palette,
-                    )
-
-                    OgWorkflowTextField(
-                        value = draft.instructions,
-                        onValueChange = { value -> onUpdateDraft { it.copy(instructions = value) } },
-                        placeholder = "Instructions",
-                        singleLine = false,
-                        minHeight = 96,
-                        palette = palette,
-                    )
+                    OgWorkflowTextField(WorkflowEditorField.NAME, draft, onUpdateDraft, palette)
+                    OgWorkflowTextField(WorkflowEditorField.INSTRUCTIONS, draft, onUpdateDraft, palette, minHeight = 96)
 
                     Text(
                         text = "Schedule",
@@ -1635,29 +1614,10 @@ private fun OgScheduledWorkflowEditorOverlay(
                         }
                     }
 
-                    if (draft.preset == SchedulePreset.ONCE) {
-                        OgWorkflowTextField(
-                            value = draft.onceDate,
-                            onValueChange = { value -> onUpdateDraft { it.copy(onceDate = value) } },
-                            placeholder = "Date (YYYY-MM-DD)",
-                            singleLine = true,
-                            palette = palette,
-                        )
+                    if (WorkflowEditorField.DATE.available(draft)) {
+                        OgWorkflowTextField(WorkflowEditorField.DATE, draft, onUpdateDraft, palette)
                     }
-
-                    OgWorkflowTextField(
-                        value = timeInput,
-                        onValueChange = { raw ->
-                            timeInput = raw
-                            val parsed = WorkflowScheduleCodec.parseTimeText(raw)
-                            if (parsed != null) {
-                                onUpdateDraft { it.copy(hour = parsed.first, minute = parsed.second) }
-                            }
-                        },
-                        placeholder = "Time (e.g. 09:00 or 8:30 AM)",
-                        singleLine = true,
-                        palette = palette,
-                    )
+                    OgWorkflowTextField(WorkflowEditorField.TIME, draft, onUpdateDraft, palette)
 
                     Text(
                         text = "Timezone: ${draft.timezone}",
@@ -1690,7 +1650,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                     }
                     Button(
                         onClick = onSave,
-                        enabled = draft.displayName.isNotBlank() && draft.instructions.isNotBlank(),
+                        enabled = draft.displayName.isNotBlank() && draft.instructions.isNotBlank() && draft.validTiming,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AlphaElectricBlue,
@@ -1716,13 +1676,14 @@ private fun OgScheduledWorkflowEditorOverlay(
 
 @Composable
 private fun OgWorkflowTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    singleLine: Boolean,
+    field: WorkflowEditorField,
+    draft: ScheduledWorkflowDraft,
+    onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
     palette: OgWorkflowsPalette,
     minHeight: Int = 50,
 ) {
+    val value = field.text(draft)
+    val placeholder = field.label
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.secondary,
@@ -1734,7 +1695,7 @@ private fun OgWorkflowTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+            contentAlignment = if (field.multiline) Alignment.TopStart else Alignment.CenterStart,
         ) {
             if (value.isEmpty()) {
                 Text(
@@ -1745,8 +1706,8 @@ private fun OgWorkflowTextField(
             }
             BasicTextField(
                 value = value,
-                onValueChange = onValueChange,
-                singleLine = singleLine,
+                onValueChange = { text -> onUpdateDraft { field.edit(it, text) } },
+                singleLine = !field.multiline,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
                     lineHeight = 22.sp,

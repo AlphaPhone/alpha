@@ -531,7 +531,7 @@ export function DriveMovePicker({
   return (
     <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
       <header className="flex min-h-14 shrink-0 items-center gap-1 px-1.5 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onBack} aria-label="Back" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
+        <button type="button" data-alpha-drive-navigation="" onClick={onBack} aria-label="Back" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
           <ArrowLeft aria-hidden className="size-5.5" />
         </button>
         <h2 className="min-w-0 flex-1 truncate pl-1 font-sans text-date font-medium">{title}</h2>
@@ -571,6 +571,7 @@ export function DriveMovePicker({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-drive-border bg-drive-bg px-4 pt-3 pb-[max(--spacing(3.5),var(--alpha-safe-bottom))]">
         <button
           type="button"
+          data-alpha-drive-navigation=""
           onClick={onCancel}
           className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10")}
         >

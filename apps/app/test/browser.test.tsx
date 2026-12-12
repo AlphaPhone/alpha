@@ -744,6 +744,7 @@ describe("The Browser on a phone", () => {
     // spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open"
     await press("Menu");
     await press("New private tab");
+    // spec/app/browser/shared.md, "Story: Tell normal tabs from private tabs"
     await until(alpha, runtime, Tabs, (s) => s.open.length === 2 && s.privates.length === 1 && s.layer === "Address");
     expect(document.querySelector("[aria-label='Address suggestions']")?.textContent).not.toContain("/on-device-agents");
     // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"

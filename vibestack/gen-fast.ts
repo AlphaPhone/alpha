@@ -1,3 +1,4 @@
+import { pendingNotes } from "./prototype-notes.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -17,7 +18,7 @@ import {
 } from "./config.ts";
 import { findBin, findDafny, formatStamp, onPath, tryLock, writeWhole } from "./run.ts";
 import { IN_REPO_WORKTREES, TOOL_IGNORE_DIRS } from "./skill-links.ts";
-import { collectTargetFastStamps, POLYGLOT_TARGET_MANIFESTS, sameEntries } from "./targets/stamps.ts";
+import { collectTargetFastStamps, POLYGLOT_TARGET_MANIFESTS, sameEntries, targetEnvironment } from "./targets/stamps.ts";
 
 export { sameEntries };
 
@@ -43,6 +44,7 @@ const POLYGLOT_TOOL_FILES: Readonly<Record<string, readonly TargetLang[]>> = {
   [`gen/solidity${ext}`]: ["solidity"],
   [`gen/solana${ext}`]: ["solana"],
   [`targets/rust${ext}`]: ["rust", "solana"],
+  [`targets/rust-inputs${ext}`]: ["rust", "solana"],
   [`targets/python${ext}`]: ["python"],
   [`targets/solidity${ext}`]: ["solidity"],
   [`targets/solana${ext}`]: ["solana"],
@@ -63,7 +65,7 @@ const SKIP_DIRS = new Set<string>([
 const CHECK_ENV_KEYS = [
   "NODE_PATH", "NODE_OPTIONS", "NODE_PRESERVE_SYMLINKS", "NODE_PRESERVE_SYMLINKS_MAIN",
   "PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "QUINT_HOME", "XDG_CACHE_HOME", "VIBESTACK_CACHE", "VIBESTACK_FORMAL_CACHE",
-  "CHROME", "PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", "CI", "SPEC_TESTS", "DAFNY", "Z3", "NODE_ENV",
+  "CHROME", "PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", "CI", "SPEC_TESTS", "DAFNY", "Z3", "NODE_ENV", "TZ",
 ] as const;
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -553,6 +555,12 @@ export function genManifestInputs(root: string): { key: string; dirs: string[]; 
     for (const file of manifestFilesFor(ownerCfg, langs)) {
       ownerStamps.push([`${dir}${file}`, stampOf(path.join(root, dir, file), true, clock)]);
     }
+    if (langs.has("rust")) {
+      for (const member of [...cargoWorkspaceMemberDirs(path.join(root, dir))].sort()) {
+        const file = path.join(root, dir, member, "Cargo.toml");
+        ownerStamps.push([path.relative(root, file), stampOf(file, true, clock)]);
+      }
+    }
   }
   const tools = toolDirStamps(false, langs, clock);
   const containers = containerStamps(root, config.spec, langs, clock);
@@ -650,8 +658,9 @@ function skipSetFor(dir: string, root: string): ReadonlySet<string> {
   return SKIP_NONE;
 }
 
-function checkEnvKey(): string {
+function checkEnvKey(frozen: boolean): string {
   return sha(
+    frozen ? "frozen" : "normal",
     process.execPath,
     process.version,
     process.platform,
@@ -755,23 +764,11 @@ function activeTargetOwners(root: string, config: ResolvedVibestackConfig, known
   return { langs, owners, hasExplore };
 }
 
-function isGenOutputStampKey(key: string): boolean {
-  return key === "gen" || key.startsWith("gen/") || key.includes("/gen/");
-}
-
-function ctimeMsFromStamp(stamp: string): number {
-  const idx = stamp.lastIndexOf(":");
-  if (idx < 0) return 0;
-  const ns = Number(stamp.slice(idx + 1));
-  return Number.isFinite(ns) ? ns / 1e6 : 0;
-}
-
 function collectToolchainStamps(
   root: string,
   includeExplore: boolean,
   active: ReturnType<typeof activeTargetOwners>,
   clock?: { maxCtimeMs: number },
-  excludeOutputClock = false,
 ): [string, string][] | undefined {
   const quint = quintFastStamps(root, clock);
   if (!quint) return undefined;
@@ -799,13 +796,10 @@ function collectToolchainStamps(
 
   for (const { lang, relDir, absDir } of owners.sort((a, b) => a.lang.localeCompare(b.lang) || a.relDir.localeCompare(b.relDir))) {
     if (!POLYGLOT_TARGET_MANIFESTS[lang] || !fs.existsSync(absDir)) continue;
-    const stamps = collectTargetFastStamps(lang, absDir, root, excludeOutputClock ? undefined : clock);
+    entries.push([`target:${lang}:${relDir || "."}:environment`, targetEnvironment(lang)]);
+    const stamps = collectTargetFastStamps(lang, absDir, root, clock);
     for (const [k, v] of stamps) {
       entries.push([`target:${lang}:${relDir || "."}:${k}`, v]);
-      if (clock && excludeOutputClock && !k.startsWith("bin:") && !isGenOutputStampKey(k)) {
-        const ctimeMs = ctimeMsFromStamp(v);
-        if (ctimeMs > clock.maxCtimeMs) clock.maxCtimeMs = ctimeMs;
-      }
     }
   }
 
@@ -841,6 +835,7 @@ function collectWatchedTargets(
   addTree(root, false);
   for (const container of containers) addTree(path.join(root, container), false);
   addTree(path.join(root, specDir), true);
+  addTree(path.join(root, "prototype"), true);
   addTree(path.join(root, "gen"), true);
   addTree(path.join(root, "gen", "proof"), true);
   const rootSpecTop = specDir.split("/")[0];
@@ -913,6 +908,7 @@ export function writeCheckManifest(
   checkStartedAtMs: number,
   extraObservedFiles: readonly string[] = [],
   includeExplore = true,
+  frozen = false,
 ): void {
   if (process.env.VIBESTACK_NO_CHECK_MANIFEST) return;
   try {
@@ -921,7 +917,7 @@ export function writeCheckManifest(
     const active = activeTargetOwners(realRoot, config, dirs);
     const clock = { maxCtimeMs: 0 };
     const toolStamps = toolDirStamps(true, active.langs, clock);
-    const toolchainStamps = collectToolchainStamps(realRoot, includeExplore, active, clock, true);
+    const toolchainStamps = collectToolchainStamps(realRoot, includeExplore, active, clock);
     if (!toolchainStamps) return;
     const { trees, extra } = collectWatchedTargets(realRoot, dirs, specConfig, workspaceDepDirs, active.langs);
     const seenExtra = new Set(extra);
@@ -941,7 +937,7 @@ export function writeCheckManifest(
       version: CHECK_MANIFEST_VERSION,
       root: realRoot,
       toolDir: import.meta.dirname,
-      envKey: checkEnvKey(),
+      envKey: checkEnvKey(frozen),
       includeExplore,
       toolStamps,
       toolchainStamps,
@@ -954,8 +950,9 @@ export function writeCheckManifest(
   } catch { /* best-effort manifest write */ }
 }
 
-export function tryFastCheck(root: string): { ok: true; results: Result[]; next: string } | undefined {
+export function tryFastCheck(root: string, frozen = false): { ok: true; results: Result[]; next: string } | undefined {
   if (process.env.VIBESTACK_NO_CHECK_MANIFEST || process.env.SPEC_TESTS) return undefined;
+  if (pendingNotes(root)) return undefined;
   let cacheDir: string;
   try { cacheDir = cacheDirectory(root); } catch { return undefined; }
   const manifestPath = path.join(cacheDir, "check-manifest.json");
@@ -970,14 +967,15 @@ export function tryFastCheck(root: string): { ok: true; results: Result[]; next:
       saved.version !== CHECK_MANIFEST_VERSION
       || saved.root !== realRoot
       || saved.toolDir !== import.meta.dirname
-      || saved.envKey !== checkEnvKey()
+      || saved.envKey !== checkEnvKey(frozen)
       || typeof saved.includeExplore !== "boolean"
       || !Array.isArray(saved.toolStamps)
       || !Array.isArray(saved.toolchainStamps)
       || !Array.isArray(saved.watchedTrees)
       || !Array.isArray(saved.extraFiles)
       || !Array.isArray(saved.results)
-      || typeof saved.next !== "string"
+      || saved.results.some((r) => r?.ok !== true || typeof r.stage !== "string" || typeof r.summary !== "string" || typeof r.detail !== "string")
+      || saved.next !== "all green"
     ) return undefined;
     const clock = { maxCtimeMs: 0 };
     const config = loadConfig(realRoot);

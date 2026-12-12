@@ -24,9 +24,9 @@ public final class AlphaViewTaskActivity extends MainActivity {
  private static final String TAG = "AlphaViewTask";
  private static final String SCHEME = "alpha-task";
  private static final Set<String> VIEWS = Set.of(
-   "Phone", "Messages", "Contacts", "Browser", "Inbox", "Telegram", "Slack",
+   "Phone", "Messages", "Contacts", "Browser", "Inbox", "Telegram", "Slack", "Signal",
    "Calendar", "Clock", "Reminders", "Camera", "Photos", "Maps", "Notes",
-   "Files", "Workflows", "Wallet", "Settings");
+   "Files", "Drive", "Workflows", "Wallet", "Settings");
  private static volatile Boolean built;
 
  /** Whether this launcher was built to open each app in its own task, as its page's `build-flags.json` records. */

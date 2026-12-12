@@ -23,6 +23,7 @@ import {
   DriveTopBar,
   DriveUndoToast,
   DriveUploadToast,
+  cn,
 } from "@repo/ui";
 import { Effect, Stream } from "effect";
 import { CloudOff, FolderOpen, HardDrive, Lock, Star, Trash2, Users } from "lucide-react";
@@ -534,6 +535,7 @@ function useDriveAppActions(
       account: d.account,
       itemId: store.fileNumber(file.id),
       kind,
+      // spec/app/drive/access.md, "Story: Do only what the Google Drive grant allows"
       writable: d.grant.write,
       offlineAvailable: offlineSet.has(file.id),
       sizeBytes: file.size ?? 0,
@@ -687,7 +689,9 @@ export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
 
   const stateReadiness = readiness(d);
   const clearDock = !standalone && dockBarVisible === true;
-  const sensitive = v.secret || s.secret;
+  const sensitive = v.secret || s.secret || overlay.kind === "details" || overlay.kind === "share";
+  const publicPanel = !standalone && !sensitive && (overlay.kind === "sort" || overlay.kind === "accountSwitcher" || overlay.kind === "move"
+    || (overlay.kind === "none" && (d.searching || d.drawerOpen || fabOpen)));
   const offlineSet = new Set(snap.offlineFileIds);
   const dismissedSet = new Set(snap.dismissedSuggestedIds);
   const selecting = d.selectedIds.length > 0;
@@ -733,9 +737,15 @@ export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
     <div
       ref={bindLocalBack}
       data-alpha-drive=""
+      data-state={[snap.version, d.listing.ticket, d.tab, d.homeSection, d.filesRoot, d.drawerView, d.drawerOpen, d.searching,
+        d.viewMode, selecting, fabOpen, overlay.kind, d.transferStatus, sensitive].join(":")}
       data-alpha-sensitive={sensitive ? "true" : undefined}
       data-screen-withheld-view={sensitive ? "" : undefined}
-      className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-drive-bg text-drive-fg"
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-drive-bg text-drive-fg",
+        publicPanel && "[&:not(:has([data-screen-withheld-view]))]:isolate",
+        publicPanel && clearDock && !fabOpen && "[&_[data-alpha-covers-assistant]]:pb-[var(--alpha-dock-overlap,0px)]",
+      )}
     >
       <DriveTopChrome
         runtime={runtime}

@@ -138,6 +138,7 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 }) {
   const [query, setQuery] = useState({ text: draft.text, kind: draft.kind, revision: 0 });
   const offered = bindClose !== undefined;
+  // spec/app/files/search.md, "Story: Filter what I see"
   const wanted = { ...everything, text: query.text.trim(), kind: query.kind ?? "Other", anyKind: query.kind === undefined } satisfies Filter;
   const filter = read.filter;
   const settled = offered && read.searching && read.query.status === "Loaded" && read.complete

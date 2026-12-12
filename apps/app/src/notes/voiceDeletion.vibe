@@ -113,4 +113,5 @@ const wake = started(effect {
   })
 }, "finish pending Notes recordings")
 
+// spec/app/notes/voiceDeletion.md, "Story: Restart, and another owner"
 export const voiceDeletion = together(reacting(Recovery, { open: [{ type: "restart" }, phone], carry }), wake)

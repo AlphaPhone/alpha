@@ -142,6 +142,7 @@ export function HomeTileGrid({ tiles, editing = false, onOpen, onOpenDrawer, dra
   return (
     <nav
       aria-label="Apps on Home"
+      data-story='spec/app/home/index.md, "Story: Open an app"' data-quint="tilesShown"
       className={cn(tileColumns, "px-[calc(var(--alpha-home-spacing,var(--spacing))*4)]", className)}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) movedRef.current = null;

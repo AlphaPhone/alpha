@@ -523,8 +523,8 @@ function renderConfirmDialog(S) {
     description: c.description || "",
     scrimAct: "shell-confirm-cancel",
     actions: [
-      ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: "confirm-cancel-btn" }),
-      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: "confirm-ok-btn" }),
+      ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: c.cancelId || "confirm-cancel-btn" }),
+      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: c.confirmId || "confirm-ok-btn" }),
     ].join(""),
   });
 }
@@ -551,6 +551,7 @@ function renderToastsAndKept(S) {
 function bootPrototype(config = {}) {
   const S = createCoreState();
   const root = document.getElementById("app");
+  const storyControls = [...root.querySelectorAll("[data-story][data-proto-id]")];
   const currentFile = config.pageFile || "index.html";
   let toastTimer = null;
 
@@ -972,6 +973,14 @@ function bootPrototype(config = {}) {
       </div>
     </div>`;
 
+    for (const control of storyControls) {
+      const slot = root.querySelector(`[data-proto-id="${control.dataset.protoId}"]`);
+      if (!slot) continue;
+      const live = control.cloneNode();
+      for (const { name, value } of slot.attributes) live.setAttribute(name, value);
+      live.append(...slot.childNodes);
+      slot.replaceWith(live);
+    }
     restoreFocusAndScroll(snap);
     const transcript = root.querySelector(".assistant-transcript");
     const answers = transcript?.querySelectorAll("[data-screen-reply]");

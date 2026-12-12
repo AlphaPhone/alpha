@@ -7,8 +7,11 @@ import { conformance, shelled } from "../../conform.ts";
 import { checkPolyglotToolchainExtras, checkTargetToolchains } from "../../doctor.ts";
 import { auditExternalServices } from "../../emulate/registry.ts";
 import { machineRules, vibestackConfig } from "../../eslint.ts";
-import { lintPolyglotOwner } from "../../lint-polyglot.ts";
+import { parseWorkspaceMemberDirs } from "../../gen/rust.ts";
+import { auditCargoTomlLints, lintPolyglotOwner } from "../../lint-polyglot.ts";
 import { readSpecs } from "../../parse.ts";
+import { buildReplaySteps } from "../../pipeline.ts";
+import { decodeCachedValue, encodeCachedValue } from "../../trace-values.ts";
 import { computeStoryFingerprint, createQaFingerprintMemo, extractDirectImports } from "../../qa/cache.ts";
 import { runQaCommand } from "../../qa/cli.ts";
 import { buildPytestPythonPath, buildSwiftTestFilter, matchAssertionToTestName, parseCargoTestOutput, resolvePolyglotStoryTests } from "../../qa/runners.ts";
@@ -16,6 +19,8 @@ import { discoverStories, isRunnableTestPath } from "../../qa/stories.ts";
 import { checkPolyglotTestFiles } from "../../testing/check.ts";
 import { generateTests } from "../../testing/generate.ts";
 import { describeStoreProperties, type PlainStoreModule } from "../../testing/plain-properties.ts";
+import { discoverCargoWorkspaceMembers } from "../../util.ts";
+import { resolveKaniTargetInvocations } from "../rust.ts";
 import { fixtureCitation } from "./_helpers.ts";
 
 const tempDirs: string[] = [];
@@ -536,6 +541,107 @@ describe("lintPolyglotOwner (Rust & Solana lexer linter)", () => {
     expect(solRes.issues.filter((i) => i.rule === "solana/account-check").length).toBe(1);
     expect(solRes.issues.filter((i) => i.rule === "solana/unchecked-math").length).toBe(1);
   });
+
+  it("expands globbed Cargo workspace members for lint-downgrade checks and own-crate resolution", async () => {
+    const dir = makeProject("vs-lint-rs-glob-", {
+      "Cargo.toml": [
+        "[workspace]",
+        'members = ["gen", "crates/*"]',
+        'resolver = "2"',
+      ].join("\n"),
+      "gen/Cargo.toml": '[package]\nname = "demo-gen"\nversion = "0.1.0"\n',
+      "gen/src/lib.rs": "pub mod counter_machine {}\n",
+      "crates/worker/Cargo.toml": [
+        "[package]",
+        'name = "demo-worker"',
+        'version = "0.1.0"',
+        "[dependencies]",
+        'aliased_gen = { path = "../../gen" }',
+        "[lints.rust]",
+        'unsafe_code = "warn"',
+        "[lints.clippy]",
+        'unwrap_used = { level = "warn", priority = 1 }',
+      ].join("\n"),
+      "crates/worker/src/lib.rs": [
+        "#![forbid(unsafe_code)]",
+        "use aliased_gen::counter_machine;",
+        "use foreign_gen::orders_machine;",
+      ].join("\n"),
+    });
+
+    const res = await lintPolyglotOwner(dir, "rust");
+    expect(res.ok).toBe(false);
+    expect(res.issues.some((i) => i.file === "crates/worker/Cargo.toml" && i.rule === "rust/unsafe")).toBe(true);
+    expect(res.issues.some((i) => i.file === "crates/worker/Cargo.toml" && i.rule === "rust/hygiene")).toBe(true);
+    const ownIssues = res.issues.filter((i) => i.file === "crates/worker/src/lib.rs" && i.rule === "machine/own");
+    expect(ownIssues).toHaveLength(1);
+    expect(ownIssues[0]!.message).toContain("foreign_gen");
+  });
+
+  it("threads opaque tables through buildReplaySteps via standIn for cross-target replay", async () => {
+    const domain = {
+      initial: { total: 0 },
+      opaque: {
+        fee: (_x: number): number => {
+          throw new Error("opaque fee not bound");
+        },
+      },
+      step(state: { total: number }, ev: { type: string; amount: number }) {
+        return { total: state.total + ev.amount + domain.opaque.fee(ev.amount) };
+      },
+    };
+    const model = {
+      name: "pricer",
+      opaques: [{ name: "fee", params: [{ name: "x", type: { kind: "int" } }], result: { kind: "int" } }],
+      output: undefined,
+    } as Parameters<typeof buildReplaySteps>[0];
+    const tested = {
+      spec: "pricer",
+      source: "spec/pricer.md",
+      sender: false,
+      shape: {},
+      transitions: ["charge"],
+      events: [],
+      journeys: [],
+      traces: [[{ type: "charge", amount: 10 }]],
+    } as unknown as Parameters<typeof buildReplaySteps>[1];
+    const tableA = { fee: { rows: [[[10], 2]] as [unknown[], unknown][], otherwise: 1 } };
+    const tableB = { fee: { rows: [[[10], 5]] as [unknown[], unknown][], otherwise: 0 } };
+
+    const built = await buildReplaySteps(
+      model,
+      tested,
+      () => Promise.resolve(domain),
+      [
+        { tables: tableA, events: [{ type: "charge", amount: 10 } as { type: string }] },
+        { tables: tableB, events: [{ type: "charge", amount: 10 } as { type: string }] },
+      ],
+    );
+
+    expect(built).toHaveLength(2);
+    expect(built[0]![0]).toEqual({ state: { total: 0 }, tables: tableA });
+    expect(built[0]![1]).toEqual({ event: { type: "charge", amount: 10 }, state: { total: 12 } });
+    expect(built[1]![0]).toEqual({ state: { total: 0 }, tables: tableB });
+    expect(built[1]![1]).toEqual({ event: { type: "charge", amount: 10 }, state: { total: 15 } });
+
+    const bigPayload = [{
+      tables: { fee: { rows: [[[10], 9_007_199_254_740_995n]] as [unknown[], unknown][], otherwise: 2n } },
+      events: [{ type: "charge", amount: 10n, optional: undefined }],
+    }];
+    const encoded = encodeCachedValue(bigPayload);
+    const fromJson = decodeCachedValue(JSON.parse(JSON.stringify(encoded))) as typeof bigPayload;
+    const fromMem = decodeCachedValue(encoded) as typeof bigPayload;
+    expect(fromJson).toEqual(fromMem);
+    expect(fromJson[0]?.tables.fee?.rows[0]?.[1]).toBe(9_007_199_254_740_995n);
+    expect(Object.hasOwn(fromMem[0]!.events[0]!, "optional")).toBe(false);
+    const bigDomain = {
+      initial: { total: 0n },
+      opaque: { fee: (_x: number): bigint => 0n },
+      step: (s: { total: bigint }, ev: { amount: bigint }) => ({ total: s.total + ev.amount + bigDomain.opaque.fee(Number(ev.amount)) }),
+    };
+    const bigSteps = await buildReplaySteps(model, tested, () => Promise.resolve(bigDomain), fromJson as Parameters<typeof buildReplaySteps>[3]);
+    expect(bigSteps[0]?.[1]?.state).toEqual({ total: 9_007_199_254_741_005n });
+  });
 });
 
 describe("lintPolyglotOwner (Solidity linter)", () => {
@@ -846,9 +952,23 @@ describe("shelled() polyglot detection and conformance missing-driver reporting"
 
     const pyDir = makeProject("vs-shell-py-", {
       "pyproject.toml": '[project]\nname = "demo"\n',
-      "src/service.py": "from gen.model_machine import AsyncMachine\nimport gen.chat\n",
+      "src/service.py": [
+        '"""',
+        "from gen.missing import step",
+        '"""',
+        "from gen.model_machine import AsyncMachine",
+        "import gen.chat",
+        "from gen import (",
+        "    tokenizer as tok,",
+        "    ledger_machine as account,",
+        "    model_conformance,",
+        ")",
+        "import os, gen.sampling as sampler",
+      ].join("\n"),
+      "src/service_test.py": "import gen.only_in_test\n",
+      "src/driver_service.py": "import gen.only_in_driver\n",
     });
-    expect([...shelled(pyDir)].sort()).toEqual(["chat", "model"]);
+    expect([...shelled(pyDir)].sort()).toEqual(["chat", "ledger", "model", "sampling", "tokenizer"]);
 
     const solDir = makeProject("vs-shell-sol-", {
       "src/Vault.sol": "contract Vault is IVault, ReentrancyGuard {}\n",
@@ -1029,7 +1149,7 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
       "crates/shared/src/lib.rs": "pub mod math;\n",
       "crates/shared/src/math.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
       "crates/app/tests/nested/math_test.rs": [
-        `# ${fixtureCitation("spec/index.md", "Story: Add")}`,
+        `// ${fixtureCitation("spec/index.md", "Story: Add")}`,
         "use shared_lib::math::add;",
         "#[test]",
         "fn test_add() { assert_eq!(add(1, 2), 3); }",
@@ -1056,10 +1176,12 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
 
     const sharedPyDir = makeProject("vs-qa-attr-py-", {
       "spec/index.md": "# Demo\n\n## Story: PassCase\n\nPasses.\n\n## Story: FailCase\n\nFails.\n",
+      "src/service.py": "def count(): return 1\n",
       "tests/test_shared.py": [
+        "from src.service import count",
         `# ${fixtureCitation("spec/index.md", "Story: PassCase")}`,
         "def test_pass_case():",
-        "    assert True",
+        "    assert count() == 1",
         "",
         `# ${fixtureCitation("spec/index.md", "Story: FailCase")}`,
         "def test_fail_case():",
@@ -1144,5 +1266,54 @@ describe("Polyglot QA fixes, emulate Rust HTTP clients, and doctor checks", () =
     expect(stackWarn?.status).toBe("warn");
     expect(stackWarn?.detail).toContain("fastapi");
     expect(stackWarn?.detail).toContain("flask");
+  });
+
+  it("blocks path traversal, expands '*' and segment globs, and honors globbed exclude in workspace discovery and Kani targeting", () => {
+    const outer = makeProject("vs-ws-outer-", {
+      "escaped/Cargo.toml": '[package]\nname = "escaped"\nversion = "0.1.0"\n[lints.rust]\nunsafe_code = "allow"\n',
+      "escaped/src/lib.rs": "#[cfg(kani)]\nmod kani_proofs {}\n",
+    });
+    const ws = path.join(outer, "ws");
+    for (const [rel, content] of Object.entries({
+      "Cargo.toml": [
+        "[workspace]",
+        'members = ["*", "crates/app-*", "../*", "crates/../../escaped", "/tmp/evil"]',
+        'exclude = ["crates/app-excluded-*", "skipped-*"]',
+        'resolver = "2"',
+      ].join("\n"),
+      "gen/Cargo.toml": '[package]\nname = "ws_gen"\nversion = "0.1.0"\n',
+      "gen/src/lib.rs": "#[cfg(kani)]\nmod kani_proofs {}\n",
+      "top-crate/Cargo.toml": '[package]\nname = "top_crate"\nversion = "0.1.0"\n[lints.clippy]\nunwrap_used = "warn"\n',
+      "top-crate/src/lib.rs": "pub fn ok() {}\n",
+      "skipped-dir/Cargo.toml": '[package]\nname = "skipped_dir"\nversion = "0.1.0"\n[lints.rust]\nunsafe_code = "allow"\n',
+      "skipped-dir/src/lib.rs": "#[cfg(kani)]\nmod kani_proofs {}\n",
+      "crates/app-one/Cargo.toml": '[package]\nname = "app_one"\nversion = "0.1.0"\n',
+      "crates/app-one/src/lib.rs": "#[cfg(kani)]\nmod kani_proofs {}\n",
+      "crates/app-excluded-two/Cargo.toml": '[package]\nname = "app_excluded_two"\nversion = "0.1.0"\n[lints.rust]\nunsafe_code = "allow"\n',
+      "crates/app-excluded-two/src/lib.rs": "#[cfg(kani)]\nmod kani_proofs {}\n",
+    })) {
+      const dest = path.join(ws, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, content);
+    }
+
+    const discovered = discoverCargoWorkspaceMembers(ws);
+    expect(discovered).toEqual(["crates/app-one", "top-crate"]);
+
+    const memberDirs = parseWorkspaceMemberDirs(ws, path.join(ws, "Cargo.toml"));
+    expect(memberDirs.map((d) => path.relative(ws, d).replaceAll("\\", "/"))).toEqual([
+      "crates/app-one",
+      "gen",
+      "top-crate",
+    ]);
+
+    const lintIssues = auditCargoTomlLints(ws);
+    expect(lintIssues.map((i) => i.file)).toEqual(["top-crate/Cargo.toml"]);
+
+    const kaniTargets = resolveKaniTargetInvocations(ws);
+    expect(kaniTargets).toEqual([
+      { args: ["kani", "-p", "app_one"], label: "app_one" },
+      { args: ["kani", "-p", "ws_gen"], label: "ws_gen" },
+    ]);
   });
 });

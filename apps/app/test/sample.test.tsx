@@ -11,8 +11,8 @@ import { type Job, type SentBy, answer, due, reacting, stop, tell, untimed } fro
 import { asleep, button, closeAll, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { push } from "./fakes/sample.ts";
 import { scene } from "./fakes/scene.ts";
-import sample from "./sample/index.tsx";
-import size from "./sample/size.tsx";
+import sample from "../src/sample/index.tsx";
+import size from "../src/sample/size.tsx";
 import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
@@ -24,7 +24,7 @@ const Reminders = Sample.Machine;
 let depth = 0;
 const deep = area(Layer.empty, () => <p>Files</p>, { back: Effect.sync(() => depth-- > 0) });
 /** Alpha with the sample area at the Notes view, and that screen at Files, which only this journey mounts. */
-const withSample = [...mounts.filter((m) => m.at !== "view:Notes" && m.at !== "view:Files"), at("view:Notes", () => import("./sample/index.tsx")), at("view:Files", () => Promise.resolve({ default: deep }))];
+const withSample = [...mounts.filter((m) => m.at !== "view:Notes" && m.at !== "view:Files"), at("view:Notes", () => import("../src/sample/index.tsx")), at("view:Files", () => Promise.resolve({ default: deep }))];
 const kept = "alpha/app/sample/index@1";
 const shown = () => [...document.querySelectorAll("section[aria-label=Reminders] li span")].map((title) => title.textContent);
 const told = () => document.querySelector("section[aria-label=Reminders] [role=alert]")?.textContent;
@@ -64,9 +64,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(shown()).toEqual(["Water the plants", "Call the bank", "Buy bread"]);
 
     // spec/app/sample/index.md, "Undo within the five seconds puts the reminder back"
+    expect(button("Dismiss Water the plants")?.dataset).toMatchObject({ story: 'spec/app/sample/index.md, "Story: See and dismiss reminders"', quint: "dismiss" });
     await press("Dismiss Water the plants");
     expect([shown(), document.activeElement?.textContent]).toEqual([["Call the bank", "Buy bread"], "Undo dismissing “Water the plants”"]);
     await later(alpha, 4_000);
+    expect(button("Undo dismissing “Water the plants”")?.dataset).toMatchObject({ story: 'spec/app/sample/index.md, "Story: See and dismiss reminders"', quint: "undoDismiss" });
     await press("Undo dismissing “Water the plants”");
     await until(alpha, reminders, Reminders, (s) => s.undo.holding === "Undone");
     expect([shown(), world.sample.asked]).toEqual([["Call the bank", "Buy bread", "Water the plants"], []]);
@@ -155,7 +157,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   // spec/app/sample/size.md, "Story: Read Alpha at my size"
   it("Read Alpha at my size (spec/app/sample/size.md, \"Story: Read Alpha at my size\")", async () => {
     const world = { ...scene(), phone };
-    const withSize = [...only("home"), at("overlay", () => import("./sample/size.tsx"))];
+    const withSize = [...only("home"), at("overlay", () => import("../src/sample/size.tsx"))];
     const page = document.documentElement;
     const shown = () => [page.style.fontSize, page.hasAttribute("data-alpha-large-text"), localStorage.getItem("alpha.textScale")];
     const told = () => document.querySelector("section[aria-label='Text size'] [role=alert]")?.textContent;
@@ -165,6 +167,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const first = await open(world, withSize);
     await until(first.alpha, size.runtime(first.alpha), Size.Machine, (s) => s.started && s.percent === 100);
     await vi.waitFor(() => expect(button("Text at 130%")).toBeDefined());
+    expect(button("Text at 130%")?.dataset).toMatchObject({ story: 'spec/app/sample/size.md, "Story: Read Alpha at my size"', quint: "choose" });
     await first.close();
     localStorage.setItem("alpha.textScale", "130");
     const { alpha } = await open(world, withSize);

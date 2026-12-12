@@ -1,5 +1,6 @@
 import { type Adb, ALPHA_PACKAGE, type ScreenPoint } from "./device-adb.ts";
 import { count, list, record, text, texts } from "./device-data.ts";
+import type { QaCase } from "./matrix.ts";
 
 /** A control of the page with where to touch it, in device pixels. */
 export interface PageControl {
@@ -41,6 +42,8 @@ export interface PageState {
   readonly view: string;
   readonly shown: readonly string[];
   readonly citySearch?: string;
+  readonly matchedDraft?: string;
+  readonly draftFocused?: boolean;
   readonly withheld?: boolean;
   readonly detent: string;
   readonly field: (PageControl & { readonly value: string; readonly focused: boolean }) | undefined;
@@ -68,7 +71,7 @@ export interface PageState {
 /** Alpha's page on the phone, read and typed into over the WebView's debugging socket. */
 export interface Page {
   /** The page as it is now; the turn is the one `prompt` began after the messages `known`. */
-  readonly look: (prompt: string, known: readonly string[]) => Promise<PageState>;
+  readonly look: (prompt: string, known: readonly string[], draft?: QaCase["draft"]) => Promise<PageState>;
   /** Selects everything in the focused Ask Alpha field, so that one Delete empties it. */
   readonly selectField: () => Promise<void>;
   /** Types `text` into the focused field as the keyboard would commit it. */
@@ -86,7 +89,7 @@ export interface Page {
   readonly close: () => Promise<void>;
 }
 
-const LOOK = String.raw`(prompt, known) => {
+const LOOK = String.raw`(prompt, known, draft) => {
   const seen = (el) => {
     if (!el || el.closest("[inert],[hidden]")) return false;
     const r = el.getBoundingClientRect();
@@ -124,6 +127,11 @@ const LOOK = String.raw`(prompt, known) => {
   })).filter((card) => card.controls.length > 0);
   const outside = (el) => seen(el) && !(sheet && sheet.contains(el));
   const all = (selector) => [...document.querySelectorAll(selector)].filter(outside);
+  const inputs = draft && !withheld ? all(draft.selector).filter((input) => !input.closest('[aria-hidden="true"]')) : [];
+  const input = inputs.length === 1 ? inputs[0] : undefined;
+  const matched = input && !input.disabled && !input.readOnly && (input.type === "text" || input.type === "search")
+    && !input.closest('[data-screen-withheld], fieldset[disabled], [aria-disabled="true"]') && getComputedStyle(input).visibility === "visible"
+    && input.value === draft.expected;
   const cities = all('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled');
   const city = cities.length === 1 ? cities[0] : undefined;
   const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
@@ -149,7 +157,7 @@ const LOOK = String.raw`(prompt, known) => {
     ...marked,
   ])].filter((one) => one && one !== view).slice(0, 40);
   return {
-    view, shown, citySearch, withheld,
+    view, shown, citySearch, withheld, matched, draftFocused: matched && document.activeElement === input,
     detent: sheet ? sheet.dataset.alphaDetent || "" : "",
     field: field ? { ...control(field), value: field.value, focused: document.activeElement === field } : null,
     submit: submit ? control(submit) : null,
@@ -212,13 +220,14 @@ function cardOf(value: unknown): PageCard {
   };
 }
 
-function stateOf(value: unknown): PageState {
+function stateOf(value: unknown, draft?: QaCase["draft"]): PageState {
   const seen = record(value);
   const field = controlOf(seen.field);
   const turn = record(seen.turn);
   return {
     view: text(seen.view),
     shown: texts(seen.shown),
+    ...(draft && seen.matched === true ? { matchedDraft: draft.label, draftFocused: seen.draftFocused === true } : {}),
     ...(typeof seen.citySearch === "string" ? { citySearch: seen.citySearch } : {}),
     withheld: seen.withheld === true,
     detent: text(seen.detent),
@@ -297,7 +306,7 @@ export async function openPage(adb: Adb): Promise<Page> {
     return record(answer.result).value;
   };
   return {
-    look: async (prompt, known) => stateOf(await evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)})`)),
+    look: async (prompt, known, draft) => stateOf(await evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, ${JSON.stringify(draft ?? null)})`), draft),
     selectField: async () => {
       await evaluate(`document.querySelector('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')?.select()`);
     },

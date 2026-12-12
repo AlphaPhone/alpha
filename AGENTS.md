@@ -22,7 +22,7 @@ the device. This branch rebuilds it on the stack below.
   `apps/app/test/<area>.*`, one file per area and runner so that areas built
   side by side do not meet in one file, and what it shows is built from
   components in `packages/ui`. Every area is built on `apps/app/src/runtime/`.
-  `spec/app/sample/` with `apps/app/test/sample/` holds the two worked areas,
+  `spec/app/sample/` with `apps/app/src/sample/` holds the two worked areas,
   which only their own journeys mount: the reminders (a read, a feed, an undo
   window, an attempt outside, kept across restarts) and the text size (events
   that name their sender, an opening that asks the phone, the phone's signals,
@@ -112,8 +112,8 @@ the device. This branch rebuilds it on the stack below.
 - **Story-driven QA** → whenever a feature or change is added, follow the
   [`qa-testing` skill](.agents/skills/qa-testing/SKILL.md) to run
   change-scoped cached QA over affected `spec/**/*.md` stories
-  (`pnpm exec vibestack qa plan --changed --json` and
-  `pnpm exec vibestack qa run --changed --json`), thoroughly test changed
+  (`pnpm qa plan --changed --json` and
+  `pnpm qa run --changed --json`), thoroughly test changed
   user-facing flows end-to-end for bugs, UX gaps, and inconsistencies,
   crystallize checks into deterministic tests, and stamp cached receipts.
 - **Just do it.** Use any available MCP tool within its permissions. Reversible
@@ -342,7 +342,7 @@ installed the tools has `README.md` in `node_modules/vibestack/`.
 | [`make-a-prototype` skill](.agents/skills/make-a-prototype/SKILL.md) | frontends and terminal UIs (TUIs): interactive HTML prototypes in `prototype/`, synced with specs and `prototype/.notes.json` feedback |
 | [`alchemy` skill](.agents/skills/alchemy/SKILL.md) | configuring `alchemy.run.ts`, running local `workerd` dev/tests (`pnpm dev:cf`, `pnpm test:deploy`), deploying to Cloudflare, or writing deployment CI workflows |
 | [`external-service-testing` skill](.agents/skills/external-service-testing/SKILL.md) | adding or changing an external service integration: auditing outbound calls, building stateful network-boundary emulators (`vibestack/emulate`), and verifying against real APIs with secret redaction |
-| [`qa-testing` skill](.agents/skills/qa-testing/SKILL.md) | adding or changing code or features: change-scoped cached QA over `spec/**/*.md` stories (`pnpm exec vibestack qa`), exploratory UX verification, and crystallizing deterministic regression tests |
+| [`qa-testing` skill](.agents/skills/qa-testing/SKILL.md) | adding or changing code or features: change-scoped cached QA over `spec/**/*.md` stories (`pnpm qa`), exploratory UX verification, and crystallizing deterministic regression tests |
 | [`worktrees` skill](.agents/skills/worktrees/SKILL.md) | creating a worktree for parallel work, after a pull request merges, at the end of a session, and when the disk fills up |
 | [`remote` skill](.agents/skills/remote/SKILL.md) | setting up, configuring or debugging remote boxes: `vibestack-remote`, `vibestack.json` `remote`, `[remote]` lines and exit code 75, or an agent running in a cloud container |
 | [`bug-review` skill](.agents/skills/bug-review/SKILL.md) | finishing an app, feature or PR: parallel review for bugs, leaks, state/rendering issues, inefficiencies and smells past `pnpm check` |
@@ -547,6 +547,17 @@ over proliferating handlers.
 
 ## Tests
 
+- Run `pnpm qa trace --json` before editing. Follow each affected [story](SPEC.md#story-links)
+  through the rule, Quint definition, source, interface and active journey.
+  Repair missing links for implemented stories. Keep pure models separate.
+- Put the exact story ID in `data-story` and its action in `data-quint` on the
+  prototype and rendered control. Exercise the control through the real shell.
+  Update both controls, source citation and test together when a heading moves.
+- Run `pnpm qa plan --changed --json`, then `pnpm qa run --changed --json`.
+  Follow the reported next command, repair failures and rerun the trace.
+  Report linked stories separately from current automated passes. Skipped cases,
+  stale receipts and manual checks cannot certify a journey.
+
 The spec proves the rules for every state and input; a test covers only what
 `pnpm check`'s other stages cannot see: hand-written code meeting the
 outside world. Write one only when its failure would be a bug a user meets
@@ -634,8 +645,8 @@ How `pnpm check` runs them, in its `tests` stage:
   checking `test/bombadil.ts`, or Bombadil's defaults, in every state
   ([SPEC.md, "Exploring the page"](SPEC.md#exploring-the-page)). A property
   there cites its rule as a test does.
-- **Story-driven QA is cached.** `pnpm exec vibestack qa plan --changed --json`
-  and `pnpm exec vibestack qa run --changed --json` index `spec/**/*.md`
+- **Story-driven QA is cached.** `pnpm qa plan --changed --json`
+  and `pnpm qa run --changed --json` index `spec/**/*.md`
   `Story:` headings, fingerprint each story's prose, rules, citing files, and
   emulator contracts into `.cache/qa/receipts.json`, skip untouched passing
   stories, and write structured failure evidence under `.cache/qa/evidence/`
@@ -677,7 +688,7 @@ How `pnpm check` runs them, in its `tests` stage:
      paths deleted.
   6. [`qa-testing`](.agents/skills/qa-testing/SKILL.md): run change-scoped
      cached QA over affected `spec/**/*.md` stories
-     (`pnpm exec vibestack qa run --changed --json`), thoroughly exercise
+     (`pnpm qa run --changed --json`), thoroughly exercise
      changed user flows end-to-end for bugs, UX gaps, and inconsistencies,
      crystallize regression tests, and stamp passing receipts.
   7. [`make-it-complete`](.agents/skills/make-it-complete/SKILL.md): every

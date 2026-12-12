@@ -1,4 +1,4 @@
-// spec/app/inbox/notices.md, "Story: See whether mail is watched"; spec/app/inbox/notices.md, "Story: Open my message from a notice"
+// spec/app/inbox/notices.md, "Story: Open my message from a notice"
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.notifications.MailHistoryReconciliation;

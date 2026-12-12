@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import java.util.Locale
 
 internal sealed interface WJson {
     data class Obj(val entries: Map<String, WJson>) : WJson
@@ -336,11 +337,13 @@ object WorkflowsJsonCodec {
     }
 
     private fun StringBuilder.appendTimingFields(draft: ScheduledWorkflowDraft) {
-        if (draft.preset == SchedulePreset.ONCE && draft.onceDate.isNotBlank()) {
-            val iso = "${draft.onceDate.trim()}T%02d:%02d:00Z".format(draft.hour.coerceIn(0, 23), draft.minute.coerceIn(0, 59))
+        require(draft.validTiming)
+        val (hour, minute) = requireNotNull(draft.time)
+        if (draft.preset == SchedulePreset.ONCE) {
+            val iso = "${draft.onceDate}T%02d:%02d:00Z".format(Locale.ROOT, hour, minute)
             append(""","triggerType":"once","scheduledAtIso":"${BinderJsonCodec.escape(iso)}"""")
         } else {
-            val cron = WorkflowScheduleCodec.buildCron(draft.preset, draft.hour, draft.minute)
+            val cron = WorkflowScheduleCodec.buildCron(draft.preset, hour, minute)
             append(""","triggerType":"cron","cronExpression":"${BinderJsonCodec.escape(cron)}"""")
         }
     }

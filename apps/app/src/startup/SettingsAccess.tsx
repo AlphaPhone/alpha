@@ -21,6 +21,7 @@ function AccessView({ runtime, review }: { runtime: AccessRuntime; review: boole
   if (showing === "Hidden") return null;
   const visit = { route: shell.route, panel: showing, look: state.look, key: shownKey(state), since: state.since };
   const send = (event: Parameters<typeof actOnAccess>[0]) => runtime.runFork(actOnAccess(event, visit));
+  // spec/app/startup/finish.md, "Story: Hear that all is set"
   if (!review && showing === "AllSet") {
     const done = { type: "done" } as const;
     return <StartupAllSet

@@ -1,4 +1,4 @@
-import { area } from "../../src/runtime/area.tsx";
+import { area } from "../runtime/ui.tsx";
 import { Reminders } from "./Reminders.tsx";
 import { reminders } from "./sample.vibe";
 

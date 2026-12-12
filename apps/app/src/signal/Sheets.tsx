@@ -756,7 +756,7 @@ export function ChatInfoSheet({
         <SheetContent title={sheetTitle} closeLabel="Close chat info">
           {subView === "timer" ? (
             <div className="flex flex-col gap-3">
-              <ListGroup>
+              <ListGroup data-consequence="outward">
                 {SIGNAL_TIMER_OPTIONS.map((option) => (
                   <ListRow
                     key={option.seconds}
@@ -1194,6 +1194,8 @@ function SignalPrivacySection({
         trailing={(
           <Switch
             aria-label="Read receipts"
+            data-consequence="outward"
+            data-screen-viewport-only=""
             checked={privacy.readReceipts}
             onCheckedChange={(checked) => runDesk((desk) => desk.updatePrivacy({ readReceipts: checked }))}
           />
@@ -1204,6 +1206,8 @@ function SignalPrivacySection({
         trailing={(
           <Switch
             aria-label="Typing indicators"
+            data-consequence="outward"
+            data-screen-viewport-only=""
             checked={privacy.typingIndicators}
             onCheckedChange={(checked) => runDesk((desk) => desk.updatePrivacy({ typingIndicators: checked }))}
           />
@@ -1214,6 +1218,8 @@ function SignalPrivacySection({
         trailing={(
           <Switch
             aria-label="Link previews"
+            data-consequence="outward"
+            data-screen-viewport-only=""
             checked={privacy.linkPreviews}
             onCheckedChange={(checked) => runDesk((desk) => desk.updatePrivacy({ linkPreviews: checked }))}
           />
@@ -1224,6 +1230,8 @@ function SignalPrivacySection({
         trailing={(
           <Switch
             aria-label="Sealed sender"
+            data-consequence="outward"
+            data-screen-viewport-only=""
             checked={privacy.sealedSender}
             onCheckedChange={(checked) => runDesk((desk) => desk.updatePrivacy({ sealedSender: checked }))}
           />
@@ -1247,7 +1255,7 @@ function SignalPrivacySection({
               }));
             }}
           >
-            <TabsList aria-label="Phone number sharing">
+            <TabsList aria-label="Phone number sharing" data-consequence="outward">
               <TabsTrigger value="everybody" className="px-2 text-xs">Everyone</TabsTrigger>
               <TabsTrigger value="contacts" className="px-2 text-xs">Contacts</TabsTrigger>
               <TabsTrigger value="nobody" className="px-2 text-xs">Nobody</TabsTrigger>
@@ -1319,10 +1327,11 @@ export function SignalSettingsSheet({
         <SheetContent
           title={pickingDefaultTimer ? "Default disappearing timer" : "Signal settings"}
           closeLabel="Close Signal settings"
+          withAskAlpha
         >
           {pickingDefaultTimer ? (
             <div className="flex flex-col gap-3">
-              <ListGroup>
+              <ListGroup data-consequence="outward">
                 {SIGNAL_TIMER_OPTIONS.map((option) => (
                   <ListRow
                     key={option.seconds}
@@ -1355,7 +1364,7 @@ export function SignalSettingsSheet({
                 )}
               >
                 <Avatar name={profile?.displayName ?? "Signal"} src={profile?.avatar} size="md" />
-                <div className="min-w-0 flex-1">
+                <div data-screen-withheld="" className="min-w-0 flex-1">
                   <div className="truncate text-base font-semibold text-foreground">
                     {profile?.displayName ?? "Signal account"}
                   </div>
@@ -1375,7 +1384,7 @@ export function SignalSettingsSheet({
                 <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               </button>
 
-              <Card data-signal-agent-controls="" className="flex flex-col gap-3 p-4">
+              <Card data-signal-agent-controls="" data-screen-withheld="" className="flex flex-col gap-3 p-4">
                 <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                   <Sliders aria-hidden className="size-4 text-primary" />
                   Ask Alpha

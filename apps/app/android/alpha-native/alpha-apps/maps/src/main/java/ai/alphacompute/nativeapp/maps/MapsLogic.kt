@@ -110,7 +110,10 @@ class MapsStore(
         statusMessage = null,
     )
 
-    suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> {
+    suspend fun submitSearch(
+        explicitQuery: String = _uiState.value.searchQuery,
+        searchCenter: GeoPoint? = null,
+    ): List<MapPlace> {
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -137,7 +140,7 @@ class MapsStore(
                 statusMessage = null,
             )
         }
-        val near = _uiState.value.userLocation ?: _uiState.value.cameraCenter
+        val near = searchCenter ?: _uiState.value.userLocation ?: _uiState.value.cameraCenter
         val outcome = try {
             remoteService.searchPlaces(trimmed, near)
         } catch (e: CancellationException) {
@@ -334,7 +337,7 @@ class MapsStore(
             if (parsed.targetPoint != null) {
                 focusCamera(parsed.targetPoint, zoom = parsed.zoom)
             }
-            val results = submitSearch(parsed.query)
+            val results = submitSearch(parsed.query, searchCenter = parsed.targetPoint)
             if (parsed.startNavigation) {
                 val first = results.firstOrNull() ?: return
                 selectPlace(first)
@@ -801,8 +804,10 @@ object MapsAgentOpenHandler {
             return false
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
-        val lat = target.queryOrPayload("lat", "latitude")?.toDoubleOrNull()
-        val lng = target.queryOrPayload("lng", "lon", "longitude")?.toDoubleOrNull()
+        val latRaw = target.queryOrPayload("lat", "latitude")
+        val lngRaw = target.queryOrPayload("lng", "lon", "longitude")
+        val lat = latRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val lng = lngRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
@@ -821,8 +826,17 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                ensureInitialLocation(store, awaitLocation)
-                val found = store.submitSearch(searchQuery)
+                val hasRawCoord = !latRaw.isNullOrBlank() || !lngRaw.isNullOrBlank()
+                val searchCenter = if (!hasRawCoord) {
+                    ensureInitialLocation(store, awaitLocation)
+                    null
+                } else if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    GeoPoint(lat, lng)
+                } else {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                val found = store.submitSearch(searchQuery, searchCenter)
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }

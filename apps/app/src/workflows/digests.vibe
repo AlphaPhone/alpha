@@ -297,6 +297,7 @@ effect function checkChange(ticket: number, id: number): Event!!Needs {
 }
 
 effect function runDigest(id: number, occurrence: number): Event!!Needs {
+  // spec/app/digests/schedules.md, "Story: Run a missed digest"
   const refused: Event = { type: "runNowAnswered", id, applied: false }
   const lost: Event = { type: "runNowUnanswered" }
   const machine = try Plan.Machine
@@ -369,6 +370,7 @@ const place = applying(List.Machine, (state) => ({ owner: state.owner, open: sta
     const model = try Plan.Machine
     if ((try model.get()).owner !== owner) {
       try (try DigestWords).store(empty)
+      // spec/app/digests/schedules.md, "Story: Keep schedules to their owner and through a restart"
       try ignore(model.send({ type: "ownerChanged", owner }))
     }
     try ignore(model.send({ type: open ? "openPanel" : "closePanel" }))

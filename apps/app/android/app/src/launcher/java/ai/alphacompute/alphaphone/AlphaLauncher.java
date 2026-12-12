@@ -1,4 +1,4 @@
-// spec/app/telephony/callBar.md, "Story: See my live call over every view"
+// spec/app/phone/call.md, "Story: See my live call over every view"
 package ai.alphacompute.alphaphone;
 
 final class AlphaLauncher {

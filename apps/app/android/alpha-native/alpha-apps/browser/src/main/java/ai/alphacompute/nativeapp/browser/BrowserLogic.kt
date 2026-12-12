@@ -74,6 +74,7 @@ data class FindInPageState(
     val query: String = "",
     val activeMatchOrdinal: Int = 0,
     val numberOfMatches: Int = 0,
+    val settledCommand: Long? = null,
 )
 
 data class BrowserUiState(
@@ -94,6 +95,11 @@ data class BrowserUiState(
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+
+    val canStepFind: Boolean
+        get() = findState.active && findState.query.isNotBlank() && findState.numberOfMatches > 1 &&
+            findState.activeMatchOrdinal in 1..findState.numberOfMatches &&
+            findState.settledCommand != null && findState.settledCommand == activeTab?.lastCommand?.seq
 
     val normalTabs: List<BrowserTab>
         get() = tabs.filterNot { it.isPrivate }
@@ -692,20 +698,31 @@ class BrowserStore(
 
     fun updateFindQuery(query: String) {
         _uiState.update { state ->
-            state.copy(findState = state.findState.copy(active = true, query = query))
+            state.copy(findState = FindInPageState(active = true, query = query))
         }
         dispatchActiveCommand(BrowserNavAction.FindInPage(query))
     }
 
     fun findNext(forward: Boolean) {
-        dispatchActiveCommand(BrowserNavAction.FindNext(forward))
+        if (_uiState.value.canStepFind) dispatchActiveCommand(BrowserNavAction.FindNext(forward))
     }
 
-    fun onFindMatchesUpdated(tabId: String, activeOrdinal: Int, totalMatches: Int) {
+    fun onFindMatchesUpdated(tabId: String, seq: Long, activeOrdinal: Int, totalMatches: Int) {
+        if (!(totalMatches == 0 && activeOrdinal == 0) && activeOrdinal !in 1..totalMatches) return
         _uiState.update { state ->
-            if (state.activeTabId != tabId || !state.findState.active) return@update state
+            val command = state.activeTab?.lastCommand ?: return@update state
+            val find = state.findState
+            if (state.activeTabId != tabId || !find.active || find.query.isBlank() ||
+                command.seq != seq || find.settledCommand == seq
+            ) return@update state
+            when (val action = command.action) {
+                is BrowserNavAction.FindInPage -> if (action.query != find.query) return@update state
+                is BrowserNavAction.FindNext -> Unit
+                else -> return@update state
+            }
             state.copy(
                 findState = state.findState.copy(
+                    settledCommand = seq,
                     activeMatchOrdinal = activeOrdinal,
                     numberOfMatches = totalMatches,
                 ),
