@@ -1936,7 +1936,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly signed?: boolean;
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
-            readonly view?: "home" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock";
+            readonly view?: "home" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
+              | "reminders" | "messages";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -2161,6 +2162,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const nativeInbox = { ...messageList, signed: true, reading: { layer: "inbox-list", text: "Inbox" } };
+        expect(await ask("What is on this screen", nativeInbox)).toMatchObject({
+          text: "[answer] Inbox is open.", toolCalls: [],
+        });
+        expect(await ask("Which menu is open?", { ...nativeInbox, reading: { layer: "inbox-menu", text: "Mail options" } }))
+          .toMatchObject({ text: "[answer] Mail options is open.", toolCalls: [] });
+        expect(await ask("What is on this screen", { ...nativeInbox, reading: {
+          layer: "inbox-list", text: "Inbox\nPrivate subject",
+        } })).toMatchObject({ text: "[answer] The current view is Inbox.", toolCalls: [] });
         const directions = { view: "maps", displayed: [{ role: "button", label: "Steps" }], signed: false, reading: {
           layer: "maps-directions", text: "Directions",
         } } as const;
@@ -2354,6 +2364,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
+        selection = () => ({ text: "1" });
+        expect(await ask("Which panel is open?", {
+          view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
+          displayed: [{ role: "button", label: "High" }],
+        })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        selection = () => ({ text: "1,2" });
+        expect(await ask(fields, {
+          view: "messages", reading: { layer: "messages-new-conversation", text: "New conversation" },
+          displayed: [{ role: "field", label: "Recipient", value: "Private recipient" }],
+        })).toMatchObject({ text: "[answer] New conversation is open in Messages. Field “Recipient”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private recipient");
         for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
           { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
           selection = () => rejected;
