@@ -356,7 +356,7 @@ class AccountBillingControllerTest {
                         assertEquals("mobile", req?.str("presentation"))
                         SettingsBrokerReply(
                             status = 200,
-                            body = """{"status":"open","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.test/cs_1"}""",
+                            body = """{"status":"open","commandId":"cmd_1","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}""",
                         )
                     }
                     "POST" to "/api/v1/subscriptions/portal" -> SettingsBrokerReply(
@@ -416,6 +416,7 @@ class AccountBillingControllerTest {
             bridge = bridge,
             dispatcher = dispatcher,
             idempotencyKeyProvider = { "idem-key" },
+            clockMs = { 1000L },
         )
         controller.refresh()
         advanceUntilIdle()
@@ -458,7 +459,7 @@ class AccountBillingControllerTest {
         assertEquals(listOf(true to true), bridge.recordedConsentCalls)
         assertEquals(
             listOf(
-                "https://checkout.stripe.test/cs_1",
+                "https://checkout.stripe.com/c/pay/cs_1",
                 "https://billing.stripe.test/portal",
                 "https://accounts.google.com/o/oauth2/v2/auth?state=ok",
             ),
@@ -1660,20 +1661,20 @@ class AccountBillingControllerTest {
                         val sid = if (checkoutCounter == 1) "cs_test_event_123" else "cs_test_resume_456"
                         SettingsBrokerReply(
                             status = 200,
-                            body = """{"status":"open","sessionId":"$sid","checkoutUrl":"https://checkout.stripe.test/$sid"}""",
+                            body = """{"status":"open","commandId":"cmd_$checkoutCounter","sessionId":"$sid","checkoutUrl":"https://checkout.stripe.com/c/pay/$sid","expiresAt":2000}""",
                         )
                     }
                     "POST" to "/api/v1/subscriptions/checkout/confirm" -> {
                         confirmBodies.add(body.orEmpty())
                         activePlan = if (checkoutCounter == 1) "plus_monthly" else "pro_monthly"
-                        SettingsBrokerReply(status = 200, body = """{"status":"paid"}""")
+                        SettingsBrokerReply(status = 200, body = """{"status":"completed","commandId":"cmd_$checkoutCounter"}""")
                     }
                     else -> SettingsBrokerReply(status = 200, body = "{}")
                 }
             }
         }
 
-        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        val controller = AccountBillingController(bridge, dispatcher, retryDelayMs = 0L, clockMs = { 1000L })
         controller.start()
         advanceUntilIdle()
         assertEquals("free", controller.state.value.plan?.planKey)
@@ -1693,6 +1694,7 @@ class AccountBillingControllerTest {
         assertEquals(1, confirmBodies.size)
         assertTrue(confirmBodies[0].contains("cs_test_event_123"))
         assertEquals("plus_monthly", controller.state.value.plan?.planKey)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
 
         controller.startPlanCheckout("pro_monthly")
         advanceUntilIdle()
@@ -1725,6 +1727,104 @@ class AccountBillingControllerTest {
         assertEquals(2, confirmBodies.size)
         assertEquals("plus_monthly", restarted.state.value.plan?.planKey)
         restarted.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun onlyAMatchingCloudCommandCanConfirmAnUnexpiredHostedCheckout() = runTest {
+        val bridge = populatedAccountBridge()
+        val cloud = bridge.cloudHandler
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var now = 1000L
+        val hosted = """{"status":"open","commandId":"cmd","sessionId":"cs_123","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_123","expiresAt":2000}"""
+        val completed = """{"status":"completed","commandId":"cmd"}"""
+        var start = hosted
+        var confirmed = completed
+        var confirms = 0
+        var planReads = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                "/api/v1/subscriptions/checkout" -> SettingsBrokerReply(status = 200, body = start)
+                "/api/v1/subscriptions/checkout/confirm" -> {
+                    assertEquals("""{"sessionId":"cs_123"}""", body)
+                    confirms++
+                    SettingsBrokerReply(status = 200, body = confirmed)
+                }
+                else -> {
+                    if (path == "/api/v1/billing/limits") planReads++
+                    cloud(method, path, query, headers, body)
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, dispatcher, clockMs = { now })
+        controller.start()
+        advanceUntilIdle()
+        for (answer in listOf(
+            completed, hosted.replace("2000", "1000"), hosted.replace("2000", "2000.5"),
+            hosted.replace("checkout.stripe.com", "billing.stripe.com"),
+            hosted.replace("checkout.stripe.com", "checkout.stripe.com.example"),
+            hosted.replace("commandId", "id"), hosted.replace("cs_123", "invalid"),
+            """{"status":"open","sessionId":"cs_123","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_123"}""",
+            """{"status":"open","uiMode":"embedded","commandId":"cmd","sessionId":"cs_123","expiresAt":2000}""",
+        )) {
+            start = answer
+            val before = planReads
+            controller.startPlanCheckout("pro_monthly")
+            advanceUntilIdle()
+            assertTrue(bridge.openedUrls.isEmpty())
+            assertEquals(before + 1, planReads)
+            assertEquals("plus_monthly", controller.state.value.plan?.planKey)
+            assertFalse(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        }
+        start = hosted
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        assertEquals(1, bridge.openedUrls.size)
+        now = 2000L
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(0, confirms)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("expired"))
+
+        start = hosted.replace("2000", "100000000")
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        now += 86_400_000L
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(0, confirms)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("expired"))
+
+        now = 1000L
+        start = hosted
+        for (answer in listOf(
+            """{"status":"paid"}""", completed.replace("cmd", "earlier"), hosted.replace("cs_123", "cs_old"),
+            completed.replace("completed", "stale_intent"), completed.replace("completed", "expired"),
+        )) {
+            confirmed = answer
+            val before = confirms
+            controller.startPlanCheckout("pro_monthly")
+            advanceUntilIdle()
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            assertEquals(before + 1, confirms)
+            assertFalse(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        }
+        confirmed = hosted
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("pending"))
+        val openings = bridge.openedUrls.size
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        assertEquals(openings, bridge.openedUrls.size)
+        confirmed = completed
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_123"}""")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        controller.close()
     }
 
     @Test

@@ -1386,14 +1386,6 @@ private fun PowerYourAiStepContent(
                                         }
                                     }
                                 }
-                            } else if (plan != null && !plan.includedPlanUsage) {
-                                Button(
-                                    onClick = { onChoosePlan("pro") },
-                                    enabled = accountState.busyAction == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Buy plan")
-                                }
                             }
 
                             OutlinedButton(
