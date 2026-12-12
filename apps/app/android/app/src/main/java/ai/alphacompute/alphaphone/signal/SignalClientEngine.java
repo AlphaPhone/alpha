@@ -59,6 +59,7 @@ import org.signal.libsignal.protocol.ServiceId;
 import org.signal.libsignal.protocol.SessionBuilder;
 import org.signal.libsignal.protocol.SessionCipher;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
+import org.signal.libsignal.protocol.UntrustedIdentityException;
 import org.signal.libsignal.protocol.ecc.ECKeyPair;
 import org.signal.libsignal.protocol.ecc.ECPrivateKey;
 import org.signal.libsignal.protocol.ecc.ECPublicKey;
@@ -1845,10 +1846,20 @@ public final class SignalClientEngine {
             for (PreKeyBundle bundle : bundles) {
                 if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 SignalProtocolAddress remoteAddr = new SignalProtocolAddress(recipientServiceId, bundle.getDeviceId());
-                new SessionBuilder(store, localAddress, remoteAddr).process(bundle);
+                if (remoteAddr.equals(localAddress)) continue;
+                establishSession(store, localAddress, remoteAddr, bundle);
                 devices.add(bundle.getDeviceId());
             }
             return devices;
+        }
+
+        static void establishSession(
+            SignalProtocolStore store,
+            SignalProtocolAddress localAddress,
+            SignalProtocolAddress remoteAddress,
+            PreKeyBundle bundle
+        ) throws InvalidKeyException, UntrustedIdentityException {
+            new SessionBuilder(store, remoteAddress, localAddress).process(bundle);
         }
 
         private void reconcileMismatchedDevices(
@@ -2004,7 +2015,8 @@ public final class SignalClientEngine {
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-            } catch (Exception ignored) {
+            } catch (Exception failed) {
+                Log.w(TAG, "Signal sync send to own devices failed", failed);
             }
             return false;
         }

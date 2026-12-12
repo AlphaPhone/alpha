@@ -2249,6 +2249,22 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return address.getName() + "." + address.getDeviceId();
     }
 
+    private static final String PNI_SESSION_PREFIX = "pni|";
+
+    private static String pniAddressKey(SignalProtocolAddress address) {
+        return PNI_SESSION_PREFIX + addressKey(address);
+    }
+
+    /**
+     * Sessions are owned by the local identity that negotiated them. A PNI session read falls back to the
+     * legacy shared slot so sessions negotiated before PNI isolation keep decrypting, but PNI writes never
+     * land in the ACI slot that outgoing sends and sync copies encrypt with.
+     */
+    private String pniSessionLocked(SignalProtocolAddress address) {
+        String encoded = sessions.get(pniAddressKey(address));
+        return encoded != null ? encoded : sessions.get(addressKey(address));
+    }
+
     private void loadFromDisk() {
         synchronized (lock) {
             if (Files.notExists(storeFile)) return;
@@ -2612,31 +2628,79 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
 
         @Override public SessionRecord loadSession(SignalProtocolAddress address) {
-            return delegate.loadSession(address);
+            synchronized (delegate.lock) {
+                String encoded = delegate.pniSessionLocked(address);
+                if (encoded == null) return new SessionRecord();
+                try {
+                    return new SessionRecord(Base64.getDecoder().decode(encoded));
+                } catch (InvalidMessageException invalid) {
+                    return new SessionRecord();
+                }
+            }
         }
 
         @Override public List<SessionRecord> loadExistingSessions(List<SignalProtocolAddress> addresses) throws NoSessionException {
-            return delegate.loadExistingSessions(addresses);
+            synchronized (delegate.lock) {
+                List<SessionRecord> out = new ArrayList<>(addresses.size());
+                for (SignalProtocolAddress address : addresses) {
+                    String encoded = delegate.pniSessionLocked(address);
+                    if (encoded == null) {
+                        throw new NoSessionException("No PNI session for " + address);
+                    }
+                    try {
+                        out.add(new SessionRecord(Base64.getDecoder().decode(encoded)));
+                    } catch (InvalidMessageException invalid) {
+                        throw new NoSessionException("Corrupt PNI session for " + address);
+                    }
+                }
+                return out;
+            }
         }
 
         @Override public List<Integer> getSubDeviceSessions(String name) {
-            return delegate.getSubDeviceSessions(name);
+            synchronized (delegate.lock) {
+                String prefix = PNI_SESSION_PREFIX + name + ".";
+                List<Integer> devices = new ArrayList<>();
+                for (String key : delegate.sessions.keySet()) {
+                    if (!key.startsWith(prefix)) continue;
+                    try {
+                        int dev = Integer.parseInt(key.substring(prefix.length()));
+                        if (dev != 1) devices.add(dev);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                return devices;
+            }
         }
 
         @Override public void storeSession(SignalProtocolAddress address, SessionRecord record) {
-            delegate.storeSession(address, record);
+            synchronized (delegate.lock) {
+                delegate.sessions.put(pniAddressKey(address), Base64.getEncoder().encodeToString(record.serialize()));
+                delegate.persistLocked();
+            }
         }
 
         @Override public boolean containsSession(SignalProtocolAddress address) {
-            return delegate.containsSession(address);
+            synchronized (delegate.lock) {
+                return delegate.pniSessionLocked(address) != null;
+            }
         }
 
         @Override public void deleteSession(SignalProtocolAddress address) {
-            delegate.deleteSession(address);
+            synchronized (delegate.lock) {
+                if (delegate.sessions.remove(pniAddressKey(address)) != null) {
+                    delegate.persistLocked();
+                }
+            }
         }
 
         @Override public void deleteAllSessions(String name) {
-            delegate.deleteAllSessions(name);
+            synchronized (delegate.lock) {
+                String prefix = PNI_SESSION_PREFIX + name + ".";
+                if (delegate.sessions.keySet().removeIf(k -> k.startsWith(prefix))) {
+                    delegate.persistLocked();
+                }
+            }
         }
 
         @Override public PreKeyRecord loadPreKey(int preKeyId) throws InvalidKeyIdException {
