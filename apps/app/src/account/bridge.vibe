@@ -111,6 +111,8 @@ export interface ConnectedGoogleAccount {
   readonly read: boolean
   readonly modify: boolean
   readonly send: boolean
+  readonly driveRead: boolean
+  readonly driveWrite: boolean
 }
 
 /** Active plan change quote details retained for the review confirmation dialog. */

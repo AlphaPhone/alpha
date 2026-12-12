@@ -106,8 +106,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("system_volume");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_create_local");
 
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toHaveLength(25);
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toHaveLength(27);
     expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("ALPHA_REMINDERS_SUMMARY");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_ACCESS");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_RECENT_CONTEXT");
     expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("INBOX_ACCESS");
     expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SLACK_ACCESS");
     expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("TELEGRAM_ACCOUNT");
@@ -132,8 +134,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(macTools).toEqual(macSorted);
   });
 
-  it("extracts all 22 verbatim Alpha App Guide sections with accurate on-demand search", () => {
-    expect(ALPHA_APP_GUIDE_SECTIONS).toHaveLength(22);
+  it("extracts all 23 verbatim Alpha App Guide sections with accurate on-demand search", () => {
+    expect(ALPHA_APP_GUIDE_SECTIONS).toHaveLength(23);
     const blockHits = searchAlphaAppGuide("How do I block a number?", 2);
     expect(blockHits[0]?.title).toBe("Phone");
     expect(blockHits[0]?.content).toContain("cannot block a number yet");
@@ -161,6 +163,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const scanHits = searchAlphaAppGuide("scan document", 2);
     expect(scanHits[0]?.title).toBe("Files");
     expect(scanHits[0]?.content).toContain("Scan document");
+
+    const driveHits = searchAlphaAppGuide("google drive shared drives empty trash", 2);
+    expect(driveHits[0]?.id).toBe("guide.drive");
+    expect(driveHits[0]?.content).toContain("Connect Google Drive");
   });
 
   it("registers Path E hybrid settings and owner-exclusive liveContextScopes during plugin init", async () => {
@@ -190,7 +196,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(settings.size).toBe(0);
     expect(capturedProfile?.coreTools).toEqual(ALPHA_LAYER0_DOMAIN_TOOLS);
     expect(capturedProfile?.directDeviceOps).toEqual(ALPHA_DIRECT_DEVICE_OPS);
-    expect(capturedProfile?.appGuideSections).toHaveLength(22);
+    expect(capturedProfile?.appGuideSections).toHaveLength(23);
     expect(capturedProfile?.deferredProviders).toEqual(ALPHA_DEFERRED_PROVIDER_NAMES);
 
     let initProfile: typeof capturedProfile;
