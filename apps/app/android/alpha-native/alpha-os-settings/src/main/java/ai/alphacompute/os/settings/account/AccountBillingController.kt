@@ -265,7 +265,16 @@ class AccountBillingController(
         data class Expired(override val command: String) : CheckoutAnswer
     }
 
-    private data class Checkout(val owner: SignInAccountInfo, val command: String, val session: String, val deadline: Long)
+    private enum class BrowserVisit { OPEN, UNOPENED, RETURNED }
+
+    private data class Checkout(
+        val owner: SignInAccountInfo,
+        val command: String,
+        val session: String,
+        val deadline: Long,
+        val visit: BrowserVisit,
+        val awaitingPlan: Boolean = false,
+    )
     private var pendingCheckout: Checkout? = null
     private var billingReturnJob: Job? = null
 
@@ -373,19 +382,34 @@ class AccountBillingController(
 
     private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
         if (billingReturnJob?.isActive == true) return
-        val checkout = pendingCheckout ?: return refresh()
-        if (eventPayload != null && SettingsJson.parseObject(eventPayload)?.str("session") != checkout.session) return
-        pendingCheckout = null
+        val pending = pendingCheckout ?: return refresh()
+        if (eventPayload != null && (pending.visit != BrowserVisit.OPEN ||
+                SettingsJson.parseObject(eventPayload)?.str("session") != pending.session)) return
+        val opening = actionJob
+        if (pending.visit == BrowserVisit.OPEN && opening?.isActive == true) {
+            scope.launch {
+                opening.join()
+                if (pendingCheckout === pending) handleBillingReturned(eventPayload, triggerAgentRehandshake)
+            }
+            return
+        }
+        val checkout = if (eventPayload == null) pending else pending.copy(visit = BrowserVisit.RETURNED)
+        pendingCheckout = checkout
         billingReturnJob = scope.launch {
-            bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
+            if (checkout.visit != BrowserVisit.UNOPENED) bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
             refreshJob?.join()
-            if (matchesReviewedAccount(checkout.owner)) confirmCheckout(checkout)
+            if (!checkout.awaitingPlan && pendingCheckout === checkout && matchesReviewedAccount(checkout.owner)) {
+                confirmCheckout(checkout)
+            }
+            refreshJob?.join()
             refresh(force = triggerAgentRehandshake, triggerAgentRehandshake = triggerAgentRehandshake)
         }
     }
 
     private suspend fun confirmCheckout(checkout: Checkout) {
+        if (pendingCheckout !== checkout) return
         if (clockMs() >= checkout.deadline) {
+            pendingCheckout = null
             _state.update { it.copy(statusMessage = CHECKOUT_EXPIRED) }
             return
         }
@@ -395,18 +419,26 @@ class AccountBillingController(
             bodyJson = SettingsJson.obj("sessionId" to SettingsJson.quote(checkout.session)),
             expectedCredentialId = checkout.owner.credentialId,
         )
-        if (!matchesReviewedAccount(checkout.owner)) return
+        val sameOwner = matchesReviewedAccount(checkout.owner)
+        if (pendingCheckout !== checkout) return
+        if (!sameOwner) {
+            pendingCheckout = checkout.copy(awaitingPlan = true)
+            return
+        }
         val answer = checkoutAnswer(reply)?.takeIf { it.command == checkout.command }
+        val open = (answer as? CheckoutAnswer.Open)?.takeIf { it.session == checkout.session }
+        val deadline = minOf(checkout.deadline, open?.expiresAt ?: checkout.deadline)
+        val expired = answer is CheckoutAnswer.Expired || clockMs() >= deadline
+        pendingCheckout = when {
+            answer is CheckoutAnswer.Completed || expired -> null
+            open != null -> checkout.copy(deadline = deadline)
+            else -> checkout.copy(awaitingPlan = true)
+        }
         val message = when {
             answer is CheckoutAnswer.Completed -> "Subscription confirmed. Updating plan..."
-            answer is CheckoutAnswer.Expired || clockMs() >= checkout.deadline -> CHECKOUT_EXPIRED
-            answer is CheckoutAnswer.Open && answer.session == checkout.session -> {
-                val deadline = minOf(checkout.deadline, answer.expiresAt)
-                if (clockMs() >= deadline) CHECKOUT_EXPIRED else {
-                    pendingCheckout = checkout.copy(deadline = deadline)
-                    "Payment is still pending."
-                }
-            }
+            checkout.visit == BrowserVisit.UNOPENED -> CHECKOUT_UNOPENED
+            expired -> CHECKOUT_EXPIRED
+            open != null -> "Payment is still pending."
             else -> CHECKOUT_UNCONFIRMED
         }
         _state.update { it.copy(statusMessage = message) }
@@ -449,9 +481,16 @@ class AccountBillingController(
                 errorMessage = null,
             )
         }
+        val checking = pendingCheckout?.takeIf { it.awaitingPlan }
         refreshJob = scope.launch {
             val signInRaw = if (observedAccount == null) readSignIn() else null
             val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
+            if (pendingCheckout != null && !signInInfo.signedIn && observedAccount == null &&
+                !isSignOutConfirmed(SettingsJson.parseObject(signInRaw))) {
+                currentCoroutineContext().ensureActive()
+                _state.value = AccountBillingUiState(loaded = true, errorMessage = "Could not verify the account. Refresh to check your plan.")
+                return@launch
+            }
             val platformReachable = observedAccount != null || signInRaw != null || bridge.isPlatformConnected
             val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
                 parseAgentGoogleConsent(bridge.diagnosticsFactsJson())?.takeIf {
@@ -635,6 +674,9 @@ class AccountBillingController(
             }
 
             if (resolvedSignIn.signedIn) {
+                if (checking != null && pendingCheckout === checking && checking.owner.sameAccount(resolvedSignIn) && plan != null) {
+                    pendingCheckout = checking.copy(owner = resolvedSignIn, awaitingPlan = false)
+                }
                 lastSyncedAccount = resolvedSignIn
                 wasSignedOutBeforeLogin = false
             } else {
@@ -1101,16 +1143,20 @@ class AccountBillingController(
                 null -> CHECKOUT_UNCONFIRMED
                 is CheckoutAnswer.Open -> {
                     val deadline = minOf(answer.expiresAt, startedAt + CHECKOUT_LIFE_MS)
-                    val opened = openVerifiedUrl(answer.url) {
-                        matchesReviewedAccount(reviewed.signIn) && clockMs() < deadline
-                    }
-                    if (!canOpenBilling(reviewed)) return@launchAction
-                    if (opened) {
-                        pendingCheckout = Checkout(reviewed.signIn, answer.command, answer.session, deadline)
-                        _state.update { it.copy(statusMessage = "Opened checkout in browser.") }
+                    if (clockMs() >= deadline) CHECKOUT_EXPIRED else {
+                        val checkout = Checkout(reviewed.signIn, answer.command, answer.session, deadline, BrowserVisit.OPEN)
+                        pendingCheckout = checkout
+                        val opened = openVerifiedUrl(answer.url) {
+                            matchesReviewedAccount(reviewed.signIn) && pendingCheckout === checkout && clockMs() < deadline
+                        }
+                        if (pendingCheckout !== checkout) return@launchAction
+                        if (!opened) pendingCheckout = checkout.copy(visit = BrowserVisit.UNOPENED)
+                        if (canOpenBilling(reviewed)) {
+                            _state.update { it.copy(statusMessage = if (opened) "Opened checkout in browser." else CHECKOUT_UNOPENED) }
+                        }
+                        if (!opened) handleBillingReturned(null)
                         return@launchAction
                     }
-                    if (clockMs() >= deadline) CHECKOUT_EXPIRED else "Could not open checkout link."
                 }
             }
             _state.update { it.copy(statusMessage = message) }
@@ -1173,7 +1219,7 @@ class AccountBillingController(
 
     private fun canOpenBilling(reviewed: AccountBillingUiState): Boolean {
         val current = _state.value
-        return !reviewed.loading && !current.loading && reviewed.signIn.signedIn &&
+        return pendingCheckout?.awaitingPlan != true && !reviewed.loading && !current.loading && reviewed.signIn.signedIn &&
             !reviewed.signIn.credentialId.isNullOrBlank() && reviewed.signIn == current.signIn
     }
 
@@ -1628,6 +1674,7 @@ class AccountBillingController(
     companion object {
         private const val CHECKOUT_LIFE_MS = 86_400_000L
         private const val CHECKOUT_EXPIRED = "Checkout expired. Checking your plan."
+        private const val CHECKOUT_UNOPENED = "Could not open checkout link."
         private const val CHECKOUT_UNCONFIRMED = "Could not confirm checkout. Checking your plan."
         private val SESSION_ID = Regex("cs_[A-Za-z0-9_]{1,125}")
 
@@ -1769,7 +1816,7 @@ class AccountBillingController(
             val accountStatus = data.obj("account")?.str("status") ?: "active"
             val balanceMicros = data.obj("balance")?.long("usdMicros") ?: 0L
             val planObj = data.obj("plan") ?: return null
-            val planKey = planObj.str("key") ?: "free"
+            val planKey = planObj.str("key")?.takeIf { it == "free" || it == "plus_monthly" || it == "pro_monthly" } ?: return null
             val planSource = planObj.str("source") ?: "free"
             val subscriptionObj = data.obj("subscription")
             val grantObj = data.obj("grant")
