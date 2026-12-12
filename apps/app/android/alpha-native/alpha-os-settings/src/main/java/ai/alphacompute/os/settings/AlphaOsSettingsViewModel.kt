@@ -10,6 +10,7 @@ import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
+import ai.alphacompute.os.settings.account.CheckoutReservations
 import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.account.PlanSwitchReview
@@ -117,6 +118,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
     private val accountController = AccountBillingController(
         bridge = platformBridge,
+        reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
             if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
                 oobePreferences.setDeviceConfiguredFlag(false)

@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,10 +27,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class ResidentOwnerInfo(
@@ -219,6 +223,7 @@ data class AccountBillingUiState(
     val awaitingGoogleReturn: Boolean = false,
     val awaitingSignInReturn: Boolean = false,
     val awaitingBillingPageReturn: Boolean = false,
+    val checkoutPendingUntil: Long? = null,
     val googleLeaseUpgradeNeeded: Boolean = false,
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
@@ -236,14 +241,21 @@ data class AccountBillingUiState(
         get() = signIn.signedIn && !signIn.credentialId.isNullOrBlank() && plan?.accountStatus == "active" &&
             (!plan.subscriptionId.isNullOrBlank() || invoices.isNotEmpty())
 
+    val checkoutNotice: String?
+        get() = checkoutPendingUntil?.let {
+            "Checkout is unconfirmed. New payments are paused until confirmation or " +
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) + "."
+        }
+
     val availableSubscriptionControl: SubscriptionControl?
         get() = plan?.subscriptionControl?.takeIf {
-            hasBillingCustomer && !signIn.userId.isNullOrBlank() && !signIn.organizationId.isNullOrBlank() &&
+            checkoutPendingUntil == null && hasBillingCustomer && !signIn.userId.isNullOrBlank() && !signIn.organizationId.isNullOrBlank() &&
                 !awaitingBillingPageReturn && (profile == null || (profile.id == signIn.userId && profile.organizationId == signIn.organizationId))
         }
 
     fun canChoosePlan(offer: PlanOfferItem): Boolean {
-        if (loading || busyAction != null || planSwitch != null || awaitingBillingPageReturn ||
+        if (loading || busyAction != null || planSwitch != null || awaitingBillingPageReturn || checkoutPendingUntil != null ||
+            (profile != null && (profile.id != signIn.userId || profile.organizationId != signIn.organizationId)) ||
             !signIn.signedIn || signIn.credentialId.isNullOrBlank() || plan?.accountStatus != "active" ||
             plan.lifetimePro || offers.singleOrNull { it.key == offer.key } != offer) return false
         if (plan.planSource == "free") {
@@ -284,6 +296,7 @@ class AccountBillingController(
     private val onSignOutCompleted: () -> Unit = {},
     private val retryDelayMs: Long = 250L,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val reservations: CheckoutReservations = CheckoutReservations(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(AccountBillingUiState())
@@ -312,10 +325,13 @@ class AccountBillingController(
 
     private data class Checkout(
         val owner: SignInAccountInfo,
-        val deadline: Long,
+        val hold: CheckoutReservations.Hold,
         val receipt: CheckoutReceipt? = null,
         val awaitingPlan: Boolean = false,
-    )
+        val completed: Boolean = false,
+    ) {
+        val deadline get() = hold.deadline
+    }
     private var pendingCheckout: Checkout? = null
     private var billingReturnJob: Job? = null
     private var billingVisit = Any()
@@ -328,6 +344,24 @@ class AccountBillingController(
     fun start() {
         bridge.start()
         if (unsubscribeEvents == null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                reservations.changes.collectLatest {
+                    val previous = _state.value
+                    val active = reservations.active(previous.signIn, clockMs())
+                    if (active == null && previous.checkoutPendingUntil != null && pendingCheckout == null && !previous.loading) {
+                        refresh()
+                    } else {
+                        _state.update { it.copy(checkoutPendingUntil = active?.deadline) }
+                    }
+                }
+            }
+            scope.launch {
+                state.map { it.checkoutPendingUntil }.distinctUntilChanged().collectLatest { deadline ->
+                    if (deadline == null) return@collectLatest
+                    delay(deadline - clockMs())
+                    if (clockMs() >= deadline) onActivityResumed()
+                }
+            }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 bridge.residentSession.drop(1).collectLatest { session ->
                     _state.update { current ->
@@ -386,7 +420,7 @@ class AccountBillingController(
         }
         when {
             pendingCheckout != null -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
-            awaitingReturn -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+            awaitingReturn || current.checkoutPendingUntil != null -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
             else -> scope.launch { revalidateIdleAccount(current) }
         }
     }
@@ -448,8 +482,8 @@ class AccountBillingController(
         }
         if (receipt == null) {
             if (clockMs() >= pending.deadline) {
-                pendingCheckout = null
-                _state.update { it.copy(statusMessage = CHECKOUT_EXPIRED) }
+                expireCheckout(pending)
+                return
             }
             refresh(force = triggerAgentRehandshake, triggerAgentRehandshake = triggerAgentRehandshake)
             return
@@ -467,14 +501,27 @@ class AccountBillingController(
         }
     }
 
+    private fun expireCheckout(checkout: Checkout) {
+        billingReturnJob = scope.launch {
+            reservations.update(checkout.hold)
+            if (pendingCheckout !== checkout) return@launch
+            pendingCheckout = null
+            _state.update { it.copy(statusMessage = CHECKOUT_EXPIRED) }
+            refresh()
+        }
+    }
+
     private suspend fun confirmCheckout(checkout: Checkout) {
         val receipt = checkout.receipt ?: return
         if (pendingCheckout !== checkout) return
         if (clockMs() >= checkout.deadline) {
+            reservations.update(checkout.hold)
+            if (pendingCheckout !== checkout) return
             pendingCheckout = null
             _state.update { it.copy(statusMessage = CHECKOUT_EXPIRED) }
             return
         }
+        if (reservations.active(checkout.owner, clockMs()) != checkout.hold) return
         val reply = bridge.cloudRequest(
             method = "POST",
             path = PATH_SUBSCRIPTION_CHECKOUT_CONFIRM,
@@ -491,9 +538,12 @@ class AccountBillingController(
         val open = (answer as? CheckoutAnswer.Open)?.takeIf { it.session == receipt.session }
         val deadline = minOf(checkout.deadline, open?.expiresAt ?: checkout.deadline)
         val expired = answer is CheckoutAnswer.Expired || clockMs() >= deadline
+        if (!reservations.update(checkout.hold, if (expired && answer !is CheckoutAnswer.Completed) null else deadline) ||
+            pendingCheckout !== checkout) return
         pendingCheckout = when {
-            answer is CheckoutAnswer.Completed || expired -> null
-            open != null -> checkout.copy(deadline = deadline)
+            answer is CheckoutAnswer.Completed -> checkout.copy(awaitingPlan = true, completed = true)
+            expired -> null
+            open != null -> checkout.copy(hold = checkout.hold.copy(deadline = deadline))
             else -> checkout.copy(awaitingPlan = true)
         }
         val message = when {
@@ -546,6 +596,7 @@ class AccountBillingController(
         }
         val checking = pendingCheckout?.takeIf { it.awaitingPlan }
         refreshJob = scope.launch {
+            reservations.restore()
             val signInRaw = if (observedAccount == null) readSignIn() else null
             val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
             if (pendingCheckout != null && observedAccount == null && confirmedAccount(signInRaw) == null) {
@@ -577,6 +628,7 @@ class AccountBillingController(
                         referral = null,
                         googleAccounts = emptyList(),
                         signIn = signInInfo,
+                        checkoutPendingUntil = null,
                         awaitingBillingPageReturn = false,
                         billingManagementNotice = null,
                         statusMessage = current.statusMessage.takeUnless { current.signIn.signedIn },
@@ -727,6 +779,10 @@ class AccountBillingController(
                 }
             }
 
+            if (checking?.completed == true && pendingCheckout === checking && !cloudSignedOut &&
+                checking.owner.sameAccount(signInInfo) && plan != null) {
+                reservations.update(checking.hold)
+            }
             val changed = signInInfo.signedIn && !cloudSignedOut && !signInInfo.sameAccount(parseSignInStatus(readSignIn()))
             currentCoroutineContext().ensureActive()
             if (changed) {
@@ -742,7 +798,11 @@ class AccountBillingController(
 
             if (resolvedSignIn.signedIn) {
                 if (checking != null && pendingCheckout === checking && checking.owner.sameAccount(resolvedSignIn) && plan != null) {
-                    pendingCheckout = checking.copy(owner = resolvedSignIn, awaitingPlan = false)
+                    pendingCheckout = when {
+                        !checking.completed -> checking.copy(owner = resolvedSignIn, awaitingPlan = false)
+                        reservations.active(resolvedSignIn, clockMs()) == checking.hold -> checking
+                        else -> null
+                    }
                 }
                 lastSyncedAccount = resolvedSignIn
                 wasSignedOutBeforeLogin = false
@@ -762,6 +822,7 @@ class AccountBillingController(
                     agentRecoveryStatus = if (resolvedSignIn.signedIn) active.status else AgentRecoveryStatus.SIGNED_OUT,
                     residentOwner = active.owner.takeIf { resolvedSignIn.signedIn },
                     signIn = resolvedSignIn,
+                    checkoutPendingUntil = reservations.active(resolvedSignIn, clockMs())?.deadline,
                     awaitingBillingPageReturn = current.awaitingBillingPageReturn && resolvedSignIn.sameAccount(current.signIn),
                     profile = if (cloudSignedOut) null else profile,
                     plan = if (cloudSignedOut) null else plan,
@@ -1128,6 +1189,7 @@ class AccountBillingController(
                         awaitingGoogleReturn = false,
                         awaitingSignInReturn = false,
                         awaitingBillingPageReturn = false,
+                        checkoutPendingUntil = null,
                         googleLeaseUpgradeNeeded = false,
                         cloudPolicyNotice = null,
                         billingManagementNotice = null,
@@ -1233,8 +1295,18 @@ class AccountBillingController(
                 "presentation" to SettingsJson.quote("mobile"),
             )
             val headers = SettingsJson.obj("Idempotency-Key" to SettingsJson.quote(key))
-            val reservation = Checkout(reviewed.signIn, startedAt + CHECKOUT_LIFE_MS)
-            pendingCheckout = reservation
+            val hold = reservations.reserve(reviewed.signIn, clockMs(), startedAt + CHECKOUT_LIFE_MS)
+                ?: return@launchAction finishPlanReview("Checkout could not start. Check your plan before trying again.")
+            val reservation = Checkout(reviewed.signIn, hold)
+            try {
+                currentCoroutineContext().ensureActive()
+                if (!matchesReviewedAccount(reviewed.signIn) || billingVisit !== visit || _state.value.plan != plan ||
+                    offer !in _state.value.offers || reservations.active(reviewed.signIn, clockMs()) != hold) return@launchAction
+                currentCoroutineContext().ensureActive()
+                pendingCheckout = reservation
+            } finally {
+                if (pendingCheckout !== reservation) withContext(NonCancellable) { reservations.update(hold) }
+            }
             val reply = bridge.cloudRequest(
                 method = "POST",
                 path = PATH_SUBSCRIPTION_CHECKOUT,
@@ -1244,9 +1316,13 @@ class AccountBillingController(
             )
             val current = matchesReviewedAccount(reviewed.signIn)
             if (pendingCheckout !== reservation) return@launchAction
+            if (clockMs() >= hold.deadline) return@launchAction expireCheckout(reservation)
+            if (reservations.active(reviewed.signIn, clockMs()) != hold) return@launchAction
             val refused = reply.isPolicyDenied || reply.status in DECLINED ||
                 reply.errorCode == "disconnected" || reply.errorCode == "body-too-large"
             if (refused) {
+                reservations.update(hold)
+                if (pendingCheckout !== reservation) return@launchAction
                 pendingCheckout = null
                 refresh()
                 if (current) reportCloudFailure(reply, "Could not start subscription checkout.")
@@ -1259,15 +1335,26 @@ class AccountBillingController(
                 refresh()
                 return@launchAction
             }
-            pendingCheckout = null
             val message = when (answer) {
-                is CheckoutAnswer.Completed -> null
+                is CheckoutAnswer.Completed -> {
+                    pendingCheckout = reservation.copy(awaitingPlan = true, completed = true)
+                    null
+                }
                 is CheckoutAnswer.Expired -> CHECKOUT_EXPIRED
                 is CheckoutAnswer.Open -> {
                     val deadline = minOf(answer.expiresAt, reservation.deadline)
                     if (clockMs() >= deadline) CHECKOUT_EXPIRED else {
+                        if (!reservations.update(hold, deadline)) {
+                            if (pendingCheckout === reservation) {
+                                pendingCheckout = reservation.copy(awaitingPlan = true)
+                                _state.update { it.copy(statusMessage = CHECKOUT_UNCONFIRMED) }
+                                refresh()
+                            }
+                            return@launchAction
+                        }
+                        if (pendingCheckout !== reservation) return@launchAction
                         val receipt = CheckoutReceipt(answer.command, answer.session, BrowserVisit.OPEN)
-                        val checkout = Checkout(reviewed.signIn, deadline, receipt)
+                        val checkout = Checkout(reviewed.signIn, hold.copy(deadline = deadline), receipt)
                         pendingCheckout = checkout
                         val opened = openVerifiedUrl(answer.url) {
                             matchesReviewedAccount(reviewed.signIn) && pendingCheckout === checkout &&
@@ -1282,6 +1369,11 @@ class AccountBillingController(
                         return@launchAction
                     }
                 }
+            }
+            if (message == CHECKOUT_EXPIRED) {
+                reservations.update(hold)
+                if (pendingCheckout !== reservation) return@launchAction
+                pendingCheckout = null
             }
             _state.update { it.copy(statusMessage = message) }
             refresh()
@@ -1358,6 +1450,7 @@ class AccountBillingController(
 
     private fun beginBilling(reviewed: AccountBillingUiState): Boolean {
         if (!canOpenBilling(reviewed) || actionJob?.isActive == true || billingReturnJob?.isActive == true) return false
+        if (reservations.active(reviewed.signIn, clockMs()) != null) return false
         val pending = pendingCheckout ?: return true
         if (clockMs() < pending.deadline) return false
         pendingCheckout = null

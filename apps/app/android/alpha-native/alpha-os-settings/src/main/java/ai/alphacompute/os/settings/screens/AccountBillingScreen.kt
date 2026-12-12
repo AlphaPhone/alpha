@@ -605,6 +605,7 @@ fun AccountBillingScreen(
                                 )
                             }
 
+                            state.checkoutNotice?.let { Text(it) }
                             val usagePct = plan?.usagePercent
                             if (usagePct != null) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -629,7 +630,7 @@ fun AccountBillingScreen(
                                 if (state.hasBillingCustomer) {
                                     Button(
                                         onClick = onOpenBillingPortal,
-                                        enabled = !anyBusy && !state.awaitingBillingPageReturn,
+                                        enabled = !anyBusy && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -747,6 +748,7 @@ fun AccountBillingScreen(
                                         .filter { it.isNotBlank() }
                                         .joinToString(" - "),
                                     leadingIcon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                                    enabled = state.checkoutPendingUntil == null,
                                     showChevron = invoice.hostedInvoiceUrl != null,
                                     onClick = invoice.hostedInvoiceUrl?.let { url ->
                                         { onOpenInvoice(url) }
