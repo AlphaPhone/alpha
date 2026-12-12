@@ -15,6 +15,7 @@ import {
 } from "@elizaos/os";
 import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
+import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
   alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeAfterSetup, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
@@ -406,7 +407,7 @@ const NATIVE_ABI: Readonly<Record<Target, "x86_64" | "arm64-v8a">> = { Cuttlefis
 const NATIVE_ARCH: Readonly<Record<Target, "x86_64" | "arm64">> = { Cuttlefish: "x86_64", Pixel10a: "arm64" };
 const NATIVE_ELF_MACHINE: Readonly<Record<"x86_64" | "arm64-v8a", number>> = { x86_64: 0x3e, "arm64-v8a": 0xb7 };
 const JNI_LIBRARY_NAME = /^lib[A-Za-z0-9_.+-]+\.so$/;
-const EXECUTABLE_NATIVE_LIBS = new Set(["libeliza_node.so"]);
+const EXECUTABLE_NATIVE_LIBS = new Set([headlessRuntime.resident]);
 const PLACEHOLDER = /^(unset|todo|tbd)$|placeholder/i;
 
 const PATCHES: Readonly<Record<string, { readonly patch: Patch; readonly manifest: string; readonly file: string }>> = {
@@ -2361,13 +2362,13 @@ const stageHeadlessCore = (options: {
       message: `Refusing suite stage: invalid native library in headless core APK (${invalidNatives.map((entry) => entry.entry).join(", ")})`,
     });
   }
-  if (natives.some((entry) => entry.library.name === "libeliza_node.so") && !forAbi.some((entry) => entry.library.name === "libeliza_node.so")) {
-    return yield* new StageRefused({
-      problems: [`headless core APK missing libeliza_node.so for ${abi}`],
-      message: `Refusing suite stage: headless core APK carries libeliza_node.so but not for ${abi}`,
-    });
+  const installed = new Set(forAbi.map((entry) => entry.library.name));
+  const missing = Object.values(headlessRuntime).filter((name) => !installed.has(name));
+  if (missing.length) {
+    const problems = missing.map((name) => `headless core APK missing ${name} for ${abi}`);
+    return yield* new StageRefused({ problems, message: `Refusing suite stage: ${problems.join("; ")}` });
   }
-  const nativeOverlay = forAbi.length === 0 ? undefined : {
+  const nativeOverlay = {
     abi,
     rule: "soong" as const,
     libraries: forAbi.map((entry) => ({ name: entry.library.name, sha256: entry.sha256 })),

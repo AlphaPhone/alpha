@@ -198,7 +198,7 @@ object ByokPresets {
             label = "Cerebras",
             defaultBaseUrl = "https://api.cerebras.ai/v1",
             defaultModel = "qwen-3.8-27b",
-            suggestedModels = listOf("qwen-3.8-27b", "gpt-oss-120b"),
+            suggestedModels = listOf("qwen-3.8-27b", "inkling-2-small", "gpt-oss-120b"),
             keyPlaceholder = "csk-...",
             authStyle = LlmAuthHeaderStyle.BEARER,
         ),

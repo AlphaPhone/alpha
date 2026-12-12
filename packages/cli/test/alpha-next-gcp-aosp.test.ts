@@ -19,6 +19,10 @@ function failure(result: ReturnType<typeof runGcpAosp>): string {
   return result.message;
 }
 
+const runtimeEntries = (...abis: string[]) => abis.flatMap((abi) =>
+  ["libeliza_node.so", "libparadeevoicejni.so", "libelizainference.so", "libc++_shared.so"].map((name) => `lib/${abi}/${name}`));
+const universalEntries = runtimeEntries("arm64-v8a", "x86_64");
+
 function fixture(target: GcpAospTarget = "pixel10a") {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "native-aosp-"));
   onTestFinished(() => { vi.unstubAllEnvs(); fs.rmSync(cwd, { recursive: true, force: true }); });
@@ -27,7 +31,7 @@ function fixture(target: GcpAospTarget = "pixel10a") {
   const ctx = { rootDir: cwd, cwd, io: createRecorder().io, json: true };
   for (const name of [
     ".eliza/packages/os/aosp/aosp.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
-    "apps/app/aosp/cuttlefish.json", "apps/app/aosp/sandboxed-play/gmscompat-pin.json", "apps/app/aosp/signing/release-signer.json",
+    "apps/app/aosp/headless-runtime.json", "apps/app/aosp/cuttlefish.json", "apps/app/aosp/sandboxed-play/gmscompat-pin.json", "apps/app/aosp/signing/release-signer.json",
   ]) {
     fs.mkdirSync(path.dirname(file(name)), { recursive: true });
     fs.copyFileSync(path.join(root, name), file(name));
@@ -62,7 +66,7 @@ esac`);
   const run = (extra: Partial<GcpAospFlags> = {}) => runGcpAosp({ ...flags, ...extra }, ctx);
   const calls = () => fs.existsSync(file("calls")) ? fs.readFileSync(file("calls"), "utf8") : "";
 
-  function inputs(development = false) {
+  function inputs(development = false, entries = development ? universalEntries : runtimeEntries(target === "pixel10a" ? "arm64-v8a" : "x86_64")) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
     git("init", "--quiet");
     git("add", "apps");
@@ -95,7 +99,7 @@ esac`);
       fs.unlinkSync(file("suite/SHA256SUMS.txt"));
       vi.stubEnv("FIXTURE_DEBUG", "1");
     }
-    binary("unzip", "echo lib/arm64-v8a/libeliza_node.so; echo lib/x86_64/libeliza_node.so");
+    binary("unzip", entries.map((entry) => `echo '${entry}'`).join("\n"));
     binary("aapt2", String.raw`if [ "$2" = badging ]; then
   echo "package: name='$(cat "$3")' versionCode='1234'"
   if [ -n "${'${'}FIXTURE_DEBUG:-}" ]; then echo application-debuggable; fi
@@ -145,6 +149,25 @@ test("the wrong commit, invalid APK checksum and unpinned image ID are rejected 
   expect(calls()).not.toContain("instances create");
 }, 60_000);
 
+test.each([
+  { target: "cuttlefish", missing: "lib/x86_64/libeliza_node.so" },
+  { target: "pixel10a", missing: "lib/arm64-v8a/libparadeevoicejni.so" },
+  { target: "cuttlefish", missing: "lib/x86_64/libelizainference.so" },
+  { target: "pixel10a", missing: "lib/arm64-v8a/libc++_shared.so" },
+] as const)("rejects $missing available only for the other ABI before touching GCP", ({ target, missing }) => {
+  const { run, inputs, calls } = fixture(target);
+  inputs(false, universalEntries.filter((entry) => entry !== missing));
+  expect(failure(run())).toContain(missing);
+  expect(calls()).toBe("");
+}, 60_000);
+
+test("refuses the ARM-only Pixel release APK for Cuttlefish before uploading inputs", () => {
+  const { run, inputs, calls } = fixture("cuttlefish");
+  inputs(false, runtimeEntries("arm64-v8a"));
+  expect(failure(run())).toContain("lib/x86_64/libeliza_node.so");
+  expect(calls()).toBe("");
+}, 60_000);
+
 test.each(["cuttlefish", "pixel10a"] as const)("binds %s provision, verified fetch and teardown to a single VM", (target) => {
   const { run, cwd, file, inputs, calls } = fixture(target);
   inputs();
@@ -165,6 +188,7 @@ test.each(["cuttlefish", "pixel10a"] as const)("binds %s provision, verified fet
   execFileSync("git", ["init", "-q", checkout]);
   execFileSync("git", ["checkout", "-q", "--detach", plan.sourceCommit], { cwd: checkout });
   expect(fs.existsSync(path.join(checkout, "apps/app/aosp/cuttlefish.json"))).toBe(true);
+  expect(fs.existsSync(path.join(checkout, "apps/app/aosp/headless-runtime.json"))).toBe(true);
   expect(fs.existsSync(path.join(checkout, "gcloud"))).toBe(false);
   expect(fs.existsSync(path.join(checkout, "launcher.apk"))).toBe(target === "pixel10a");
   expect(fs.readdirSync(path.join(checkout, "suite")).filter((name) => name.endsWith(".apk"))).toHaveLength(22);
