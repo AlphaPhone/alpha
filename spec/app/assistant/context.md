@@ -1209,8 +1209,18 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. A
-question a view asks the owner before something of theirs is done, opened
+operation; a code the owner types for an account is marked secret.
+
+When the owner types “Press Send” or “Tap Send email” in Ask Alpha over
+the open Inbox draft, the phone can open [Inbox's send review](../inbox/sending.md)
+locally. The whole request must name just that button, without a quote,
+attachment or other pending review. The same composer, account, saved
+draft revision and permission to send must still be current. The draft
+must have a valid recipient, no unfinished address or unsaved edit, and
+no prior or uncertain send. Only the owner can confirm in Inbox. Neither
+the request nor a repeat can press a Send control or approve that review.
+
+A question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
 email?”, a draft's “Save to Gmail Drafts?”; the deletion of a list, a

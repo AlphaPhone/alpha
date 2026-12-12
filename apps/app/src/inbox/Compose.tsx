@@ -3,7 +3,8 @@ import { Button, InboxComposer, InboxDiscardDialog, InboxDraftReview, InboxFileO
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type Mailbox, accessOf } from "../../gen/app__inbox.ts";
-import type { Machine as Writing } from "../../gen/app__inbox__drafts.effect.vibe";
+import { Machine as List } from "../../gen/app__inbox.effect.vibe";
+import { Machine as Writing } from "../../gen/app__inbox__drafts.effect.vibe";
 import { type Composer, flushed, ready } from "../../gen/app__inbox__drafts.ts";
 import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { blank, canAttach, mayHaveGone } from "../../gen/app__inbox__letter.ts";
@@ -16,7 +17,7 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effect.vibe";
 import { useMachine as useOffer } from "../../gen/app__inbox__suggestion.react.ts";
 import { held } from "../../gen/app__inbox__shelf.ts";
-import type { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
+import { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
 import type { Operations } from "../../gen/app__inbox__sending.ts";
 import { useMachine as useChanges } from "../../gen/app__inbox__sending.react.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
@@ -30,9 +31,10 @@ import { Mail } from "./gmail.vibe";
 import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { From } from "../runtime/index.vibe";
+import { bindInboxReview } from "../assistant/screen-control.vibe";
 
 export interface ComposeProps {
-  runtime: ManagedRuntime.ManagedRuntime<Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<List | Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
   list: Mailbox;
   backLayer?: "inbox-list";
 }
@@ -249,13 +251,31 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
       });
     };
   };
-  const sendAction = ops.can(sending, "Owner")
+  const firstSend = ops.can(sending, "Owner");
+  const sendAction = firstSend
     ? () => void ops.send(sending, From.owner)
     : mayHaveGone(letter) && outcomeProps?.onSendAgain === undefined && ops.can(sendingAgain, "Owner")
       ? () => void ops.send(sendingAgain, From.owner)
       : undefined;
+  const generation = mail.generation(letter.account);
+  const operations = ops.state;
+  const reviewable = firstSend && !operations.review.showing && !contactsOpen && !state.discarding && !state.leaving
+    && letter.recipients > 0 && letter.invalid === 0 && letter.sent === 0 && letter.doubt.revision === 0;
+  const offerReview = (element: HTMLDivElement | null) => {
+    if (!element || !reviewable) return;
+    return bindInboxReview(element, (current) => runtime.runPromiseExit(Changes.use((machine) => machine.send(sending, From.owner, (before) => {
+      const writing = runtime.runSync(Writing.use((held) => held.get()));
+      const mailbox = runtime.runSync(List.use((held) => held.get()));
+      return before.session === operations.session && before.attempts === operations.attempts && !before.review.showing
+        && writing.open && !writing.leaving && !writing.discarding && writing.stored && flushed(writing)
+        && writing.session === state.session && writing.letter.id === draft && writing.letter.account === letter.account
+        && writing.letter.revision === letter.revision && lettersStore.words(draft) === words
+        && mailbox.signedIn && accessOf(mailbox, letter.account).grant.send && mail.ownerConfirmed()
+        && mail.generation(letter.account) === generation && mail.canOperate(letter.account, "send") && current();
+    }))).then((result) => Exit.isSuccess(result) && result.value.state.review.showing && result.value.state.addressed));
+  };
   return (
-    <div data-alpha-subview="inbox-composing" data-alpha-thin-layer={thinDraft ? inboxComposeLayer : undefined}
+    <div ref={offerReview} data-alpha-subview="inbox-composing" data-alpha-thin-layer={thinDraft ? inboxComposeLayer : undefined}
       data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
       data-alpha-draft-revision={letter.revision} className="min-h-0 min-w-0 flex-1">
       <InboxComposer

@@ -16,9 +16,11 @@ export interface InboxScreenDraft {
   readonly revision: string
 }
 
+const inboxComposer = () => frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']")
+
 /** The Inbox composer in front, with a local draft identity and revision that never enter turn metadata. */
 export function inboxDraftOnScreen(): InboxScreenDraft | undefined {
-  const composer = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']")
+  const composer = inboxComposer()
   const key = composer?.getAttribute("data-alpha-draft")
   const revision = composer?.getAttribute("data-alpha-draft-revision")
   return key == null || revision == null ? undefined : { key, revision }
@@ -27,6 +29,15 @@ export function inboxDraftOnScreen(): InboxScreenDraft | undefined {
 export function sameInboxScreenDraft(draft: InboxScreenDraft, checkRevision: boolean): boolean {
   const current = inboxDraftOnScreen()
   return current?.key === draft.key && (!checkRevision || current.revision === draft.revision)
+}
+
+type PrepareInboxReview = (current: () => boolean) => Promise<boolean>
+const inboxReviews = new WeakMap<Element, PrepareInboxReview>()
+
+/** Bind only Inbox's first send review to this mounted composer. */
+export function bindInboxReview(element: Element, prepare: PrepareInboxReview): () => void {
+  inboxReviews.set(element, prepare)
+  return () => { if (inboxReviews.get(element) === prepare) inboxReviews.delete(element) }
 }
 
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
@@ -131,6 +142,34 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
   const subviews = screenSubviews(read.place.root)
   return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
     ? seen : undefined
+}
+
+// spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+/** The typed request can only open the review for the draft in front at the start of the turn. */
+export function inboxReviewCommand(text: string) {
+  if (!/^(?:press|tap|click) send(?: email)?[.!]?$/iu.test(text)) return undefined
+  const element = inboxComposer()
+  const draft = inboxDraftOnScreen()
+  const visit = element && layerVisit(element)
+  const prepare = element && inboxReviews.get(element)
+  return effect (captured: CapturedScreen | undefined): boolean!! => {
+    const place = captured?.place
+    if (!element || !draft || visit == null || !prepare || captured?.description.view !== "inbox"
+      || place?.kind !== "dom" || place.layer !== undefined) return false
+    const page = element.ownerDocument
+    const current = () => inboxComposer() === element && sameInboxScreenDraft(draft, true)
+      && inboxReviews.has(element) && sameScreenPlace(seeScreen(page), place) && screenSubviews(place.root).get(element) === visit
+    if (!current()) return false
+    const prepared = tryPromise(() => prepare(current)) catch () => false
+    if (!prepared) return false
+    for (let check = 0; check < 8; check++) {
+      try sleep(Duration.millis(settleMillis))
+      if (inboxComposer() !== element || !sameInboxScreenDraft(draft, true)) return false
+      const shown = Effect.try(() => seeScreen(page)?.root?.hasAttribute("data-inbox-send-review") === true) catch () => false
+      if (shown) return true
+    }
+    return false
+  }
 }
 
 /** Whether audio queued from a screen read still belongs to the foreground view. */
