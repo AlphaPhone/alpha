@@ -1128,6 +1128,15 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   return { readableOpenFile, attachesOpenFile, command, finish }
 }
 
+function outgoingLine(ticket: number, text: string, quote: string | undefined, files: readonly Attached[], phoneCommand: boolean): Line {
+  return {
+    id: `sent ${ticket}`, mine: true, text,
+    ...(quote === undefined ? {} : { quote }),
+    ...(files.length === 0 ? {} : { attachments: files }),
+    ...(phoneCommand ? { phoneCommand: true } : {}),
+  }
+}
+
 function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
   return (queue: Queue.Queue<Conversation.Event, Cause.Done>, request: CommsRequest | undefined) => effect {
     const { controller } = try Turns
@@ -1207,12 +1216,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
       plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
     )
-    const mine: Line = {
-      id: `sent ${ticket}`, mine: true, text,
-      ...(quoted === undefined ? {} : { quote: quoted.text }),
-      ...(files.length === 0 ? {} : { attachments: files }),
-      ...(command === undefined ? {} : { phoneCommand: true }),
-    }
+    const mine = outgoingLine(ticket, text, quoted?.text, files, command !== undefined)
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
     if (command !== undefined) {
