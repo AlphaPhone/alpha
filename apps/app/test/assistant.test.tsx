@@ -32,7 +32,7 @@ import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
@@ -392,6 +392,25 @@ it('Restoring an existing chat never adopts the draft from a vanished one (spec/
   await until(alpha, runtime, Chats, (s) => s.chosen === 0 && s.list.status === "Loaded");
   await until(alpha, runtime, Composer, (s) => s.binding.conversation === 0 && s.slot === "Open" && s.editor.text && s.draft.sync === "Kept");
   expect(composerText()).toBe("Book the cabin");
+
+  // spec/app/assistant/chats.md, "Another conversation is chosen only while the turn and the composer are free"
+  await leaveSettings(alpha, "Full");
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  const [, photo] = world.photos.rows;
+  if (!photo) throw new Error("Missing picker fixture");
+  chatAction("Attach media");
+  await vi.waitFor(() => expect(button(photo.name)).toBeDefined());
+  await pressOnTop(photo.name);
+  await vi.waitFor(() => expect(button(`Remove ${photo.name} from the selection`)).toBeDefined());
+  await pressOnTop("Attach selected files");
+  await vi.waitFor(() => expect(button(`Remove ${photo.name}`)).toBeDefined());
+  await chatsList(alpha);
+  await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded");
+  await vi.waitFor(() => expect([button("Restore conversation: Dinner")?.disabled, button("New conversation")?.disabled]).toEqual([true, false]));
+  await leaveSettings(alpha, "Full");
+  await press(`Remove ${photo.name}`);
+  await until(alpha, runtime, Composer, (s) => s.editor.files === 0);
+  await chatsList(alpha);
   await restore("Dinner");
   await until(alpha, runtime, Composer, (s) => s.binding.conversation > 0 && s.slot === "Open" && s.draft.sync === "Kept");
   expect(composerText()).toBe("Table for two");
@@ -1960,6 +1979,22 @@ describe("Ask Alpha edge flows", () => {
     await press("Try again");
     await vi.waitFor(() => expect(composerText()).toBe("Close my tabs"));
     expect(world.ask.said.length).toBe(said);
+  });
+
+  // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("a creation receipt naming an existing chat leaves the first message in its own draft", async () => {
+    const world = { ...scene(), phone: false };
+    world.ask.kept.set("c1", { roomId: "r1", title: "Earlier chat", messages: [] });
+    const { alpha, runtime } = await openAssistant(world);
+    await chatsList(alpha);
+    await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded" && s.ids.length === 1);
+    await leaveSettings(alpha, "Full");
+    write("Private first message");
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+    await press("Send");
+    await until(alpha, runtime, Chats, (s) => s.make.id > 0 && s.make.outcome !== "Sent" && s.list.status === "Loaded");
+    const result = await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.get()));
+    expect([result.chosen, composerText(), world.ask.said]).toEqual([0, "Private first message", []]);
   });
 
   // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/composer.md, "Story: Send what I wrote"

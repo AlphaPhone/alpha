@@ -33,7 +33,7 @@ import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { openPlanFromReply } from "../account/allowance.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
-import { checkAgain, damagedCopyKept, draftCardOf, freedom, holds, itWasSent, keepBoth } from "./assistant.vibe";
+import { checkAgain, damagedCopyKept, draftCardOf, holds, itWasSent, keepBoth } from "./assistant.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
 import { mapsCardQuery } from "./maps-cards.tsx";
@@ -412,7 +412,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   }, [availabilityReview, board, contactReview, draftCard, messagingDrafts, runtime, sensitive]);
   const returnToOriginal = useCallback(() => {
     const now = runtime.runSyncExit(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-    if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", ...freedom(replying, holds(now.value), shown.chosen) });
+    if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", replying, holding: holds(now.value) });
   }, [replying, runtime, sendChats, shown]);
   const rows = useMessageRows({
     runtime, board, lines, later, chats: shown, writing, replying, actions: messageActions, canReadAloud,
