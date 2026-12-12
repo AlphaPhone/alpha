@@ -9,6 +9,32 @@ the worker's reported status in Settings, opens Android notification
 settings from the same row, and validates the opened message before
 spending an Ask Alpha tap.
 
+## Story: Hear about new mail
+
+> As the owner, I want to choose which mailbox sends notices, see when
+> mail checks fall behind and turn off notices even after losing access.
+
+### Only a connected mailbox with mail access and notification permission can start checks, and a selected mailbox can always stop them
+
+Native Inbox shows the worker's status for the current owner and mailbox.
+A disconnected account or a grant without Gmail triage access cannot start
+checks. Before replacing another mailbox, Inbox tells the owner which
+choice will change. An unknown status or a status that names both this
+mailbox and another as selected offers no action. A missed check or a gap
+in the mail history remains visible. After a change, Inbox asks the worker
+again and reports a failure if the choice did not take effect.
+
+```quint
+pure def canChangeMailWatch(selected: bool, otherMailbox: bool, connected: bool, triage: bool, allowed: bool): bool =
+  if (selected) not(otherMailbox) else connected and triage and allowed
+
+pure def lawLostAccessStillAllowsWithdrawal(connected: bool, triage: bool, allowed: bool): bool =
+  canChangeMailWatch(true, false, connected, triage, allowed)
+
+pure def lawEnrollmentNeedsMailAndNotices(otherMailbox: bool, connected: bool, triage: bool, allowed: bool): bool =
+  canChangeMailWatch(false, otherMailbox, connected, triage, allowed) implies (connected and triage and allowed)
+```
+
 ## Story: Open my message from a notice
 
 > As the owner, I want tapping a notice to open that message in Inbox,

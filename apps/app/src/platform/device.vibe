@@ -262,6 +262,7 @@ function heard(): Stream.Stream<boolean> {
 
 const key = "alpha.textScale"
 
+// spec/app/sample/size.md, "Story: Read Alpha at my size": the sample reads, applies and persists the page scale through this device service.
 /** The page's part of the phone, the same on a phone and in a browser; the text size kept is applied before the first paint. */
 effect function paged() {
   const store = try KeyValueStore.KeyValueStore

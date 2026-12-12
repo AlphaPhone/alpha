@@ -23,7 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** spec/app/drive/index.md, "Browse my Google Drive", and viewer.md, "View PDF, media, images, text and sandboxed HTML safely". */
+// spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 @OptIn(ExperimentalCoroutinesApi::class)
 class DriveTest {
     private val google = "/api/v1/eliza/google"
