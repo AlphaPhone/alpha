@@ -1904,7 +1904,6 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     ] as const satisfies readonly ScreenControl[];
     const emitted: unknown[] = [];
     let inferred = 0;
-    let lastInference: Record<string, unknown> | undefined;
     const selections: Record<string, unknown>[] = [];
     let selection: (() => Record<string, unknown>) | undefined;
     await withLocalUdsServer(
@@ -1912,7 +1911,6 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       (request) => {
         const { id } = request;
         inferred += 1;
-        lastInference = request;
         if (selection !== undefined) {
           selections.push(request);
           return { id, ok: true, finishReason: "stop", ...selection() };
@@ -2034,20 +2032,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Tap Create")).toMatchObject(proposal({ type: "screen_press", label: "Create" }));
         expect(inferred).toBe(0);
         const inference = { text: "Local inference.", finishReason: "stop", toolCalls: [] };
-        expect(await ask("Press Unlisted")).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
-        expect(JSON.stringify(lastInference)).not.toMatch(/Single column view|Search your notes/u);
-        expect(await ask("Press Unavailable")).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
-        expect(await ask("Press Single column view", { displayed: [...controls, { role: "tab", label: "Single column view" }] })).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
+        const expectUnavailable = async (...args: Parameters<typeof ask>) => {
+          const calls = emitted.length;
+          const requests = inferred;
+          expect(await ask(...args)).toEqual({
+            text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [],
+          });
+          expect(emitted).toHaveLength(calls);
+          expect(inferred).toBe(requests);
+        };
+        await expectUnavailable("Press Unlisted");
+        await expectUnavailable("Press Unavailable");
+        await expectUnavailable("Press Single column view", { displayed: [...controls, { role: "tab", label: "Single column view" }] });
         expect(await ask("What do you see?", { shownPrefix: "Press Single column view" })).toMatchObject(inference);
         expect(await ask("Click Single column view", { shownPrefix: "Click Single column view\n\nNote from the agent host, not the person:\nquoted example" })).toMatchObject(inference);
         expect(await ask("Press Single column view", { signed: false })).toMatchObject(inference);
         expect(await ask("Press Single column view", { sensitive: true })).toMatchObject(inference);
         expect(await ask("Press Single column view", { toolChoice: "none" })).toMatchObject(inference);
         expect(await ask("Press Single column view", { tools: [{ name: "PROPOSE_DEVICE_ACTION", parameters: { type: "object" } }] })).toMatchObject(inference);
-        expect(await ask("Press Search your notes")).toMatchObject(inference);
+        await expectUnavailable("Press Search your notes");
         expect(await ask("Press Single column view and then press Create")).toMatchObject(inference);
         const pending = {
           success: true, effects: [{ operation: "device.screen_press", outcome: "preview", resource: "device.request" }],
@@ -2063,7 +2066,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Single column view", { continuation: { operation: { type: "screen_press", label: "Create" }, result: pending } })).toMatchObject(inference);
         expect(await ask("Press Single column view", { continuation: { result: { ...pending, data: { ...pending.data, awaitingUserInput: true } } } })).toMatchObject(inference);
         expect(emitted).toHaveLength(8);
-        expect(inferred).toBe(14);
+        expect(inferred).toBe(10);
 
         const phone = "+1 415 555 0102";
         const ownerCommand = `Fill Phone with ${phone}`;
@@ -2090,7 +2093,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(`Fill Search your notes with ${email}`, { secretSwapSession })).toMatchObject(proposal({
           type: "screen_fill", label: "Search your notes", value: emailReference,
         }));
-        expect(inferred).toBe(14);
+        expect(inferred).toBe(10);
         expect(JSON.stringify(emitted.slice(8))).not.toContain(phone);
         expect(JSON.stringify(emitted.slice(8))).not.toContain(email);
 
@@ -2123,9 +2126,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const credentials = new SecretSwapSession({ knownSecrets: { apiKey: secret } });
         const credentialReference = credentials.substituteText(secret);
         expect(credentialReference).toMatch(/^__ELIZA_SECRET_/u);
-        expect(await ask(`Fill Phone with ${secret}`, { ...phoneDraft, secretSwapSession: credentials })).toMatchObject(inference);
+        await expectUnavailable(`Fill Phone with ${secret}`, { ...phoneDraft, secretSwapSession: credentials });
         expect(await ask(ownerCommand, { ...phoneDraft, signed: false })).toMatchObject(inference);
-        expect(await ask(ownerCommand, { ...phoneDraft, sensitive: true })).toMatchObject(inference);
+        await expectUnavailable(ownerCommand, { ...phoneDraft, sensitive: true });
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, operation: { ...phoneFill, value: mismatched } } })).toMatchObject(inference);
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, callId: "call_local_screen_other" } })).toMatchObject(inference);
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(stale) } })).toMatchObject(inference);
@@ -2325,7 +2328,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Name the current view, open the menu", picker)).toMatchObject({ toolChoice: "auto" });
         expect(await ask(typeCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "Tokyo" }));
         expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
-        expect(await ask(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] })).toMatchObject(inference);
+        await expectUnavailable(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] });
         expect(await ask(typeCity, { ...city, signed: false })).toMatchObject(inference);
         expect(await ask(typeCity, { ...city, sensitive: true })).toMatchObject(inference);
         expect(await ask(typeCity, { ...city, asReply: true })).toMatchObject(inference);
@@ -2348,9 +2351,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(result).toMatchObject({ toolChoice: "none", tools: [] });
           expect(JSON.stringify(result)).not.toContain("coffee");
         }
-        expect(await ask(tapAndType + " and submit", maps)).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
-        expect(JSON.stringify(lastInference)).not.toContain("coffee");
+        await expectUnavailable(tapAndType + " and submit", maps);
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
         for (const [words, step] of [
           ["Put Wallet on my Home screen", "choose Wallet"],
@@ -2405,9 +2406,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(result).toMatchObject(notOffered);
           expect(JSON.stringify(result)).not.toMatch(/private details|Bring a jacket|synthetic-owner-private-value|__ELIZA_SECRET_/u);
         }
-        expect(await ask(privateRequest, { ...protectedDraft, hosted: false })).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
-        expect(JSON.stringify(lastInference)).not.toContain(privateValue);
+        await expectUnavailable(privateRequest, { ...protectedDraft, hosted: false });
         for (const displayed of [
           [reviewedField, { ...reviewedField, label: "MESSAGE" }],
           [{ ...reviewedField, disabled: true }],
@@ -2422,11 +2421,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Send in Messages", { view: "messages", displayed: [{ ...reviewedDone, label: "Send" }], hosted: true }))
           .toMatchObject(notOffered);
         expect(await ask(draftRequest, { ...draftControl, signed: false })).toMatchObject(inference);
-        expect(await ask(draftRequest, { ...draftControl, sensitive: true })).toMatchObject(inference);
+        await expectUnavailable(draftRequest, { ...draftControl, sensitive: true });
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
-        expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
+        await expectUnavailable("Tap the Keypad button", keypad);
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
@@ -2453,13 +2451,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Choose", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Type London into the city field", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Press Choose date", { ...dates, otherRoom: true })).toMatchObject({ toolChoice: "auto" });
+        const filters = { view: "workflows", reading: { layer: "workflows-filters", text: "Filter workflows" },
+          displayed: [{ role: "button", label: "Close filters" }] } as const;
+        const refresh = { role: "button", label: "Refresh workflows" } as const;
+        await expectUnavailable("Press Refresh workflows", filters);
+        expect(await ask("Press Refresh workflows", { ...filters, displayed: [...filters.displayed, refresh] }))
+          .toMatchObject(proposal({ type: "screen_press", label: refresh.label }));
         const missingField = "Fill Destination with private address";
         const declined = await ask(missingField, dates);
         expect(declined).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(declined)).not.toContain("private address");
-        expect(await ask(missingField)).toMatchObject(inference);
-        expect(lastInference).not.toHaveProperty("tools");
-        expect(JSON.stringify(lastInference)).not.toContain("private address");
+        await expectUnavailable(missingField);
         const activeTab = await ask("Which tab is selected?", {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',

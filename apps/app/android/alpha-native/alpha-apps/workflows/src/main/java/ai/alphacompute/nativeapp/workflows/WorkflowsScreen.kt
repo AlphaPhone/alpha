@@ -1396,6 +1396,7 @@ private fun OgWorkflowsFilterSheetOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE - 16.dp)
@@ -1423,6 +1424,18 @@ private fun OgWorkflowsFilterSheetOverlay(
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, WORKFLOWS_REFRESH_LABEL, !isLoading),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = WORKFLOWS_REFRESH_LABEL,
+                            tint = palette.foreground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.workflowControl(
@@ -1530,35 +1543,18 @@ private fun OgWorkflowsFilterSheetOverlay(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Button(
+                    onClick = onApply,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.foreground,
+                        contentColor = palette.background,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.End)
+                        .workflowControl(WorkflowLayer.FILTERS, "Done").height(46.dp),
                 ) {
-                    IconButton(
-                        onClick = onRefresh,
-                        enabled = !isLoading,
-                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, WORKFLOWS_REFRESH_LABEL, !isLoading),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = WORKFLOWS_REFRESH_LABEL,
-                            tint = palette.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Button(
-                        onClick = onApply,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.foreground,
-                            contentColor = palette.background,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
-                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, "Done").height(46.dp),
-                    ) {
-                        Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
