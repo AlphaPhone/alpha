@@ -71,7 +71,7 @@ export const paidOf = (answered: CheckoutAnswer | undefined, command: string, se
     : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
     : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
 
-const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
+export const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
   && one.amountCents === other.amountCents && one.currency === other.currency && one.interval === other.interval
   && one.includedPlanUsage === other.includedPlanUsage
   && one.allowance.amountUsd === other.allowance.amountUsd

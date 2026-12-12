@@ -1969,7 +1969,9 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     private void detachForHostChange() {
+        retireScreenshot();
         PendingExpand restore = null;
         if (mode == Mode.SHEET && !sheetDismissing && !isDeviceLocked() && !isSensitiveHidden() && !protectedForeground
             && draftBinding != null && inputField != null && inputField.length() > 0
@@ -7502,15 +7504,19 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private void retireScreenshot() {
+        if (screenshotRequest == null) return;
+        screenshotRequest = null;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) pickerHidden = false;
+    }
+
     private void finishScreenshot(Object request, boolean wholeDisplay) {
         if (request != screenshotRequest) return;
-        screenshotRequest = null;
+        retireScreenshot();
         updateComposerActionButton();
         updateAttachScreenshotTileState();
-        if (wholeDisplay) {
-            pickerHidden = false;
-            applyVisibilityState();
-        }
+        if (wholeDisplay) applyVisibilityState();
     }
 
     private void handlePickedAttachments(List<AlphaOverlayAttachments.AttachmentItem> items) {
@@ -8762,8 +8768,7 @@ public final class AlphaFloatingOverlayController implements
         mode = next;
         sheetWantsKeyboard = next == Mode.SHEET && showKeyboard;
         if (screenshotRequest != null) {
-            screenshotRequest = null;
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) pickerHidden = false;
+            retireScreenshot();
             updateComposerActionButton();
         }
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
