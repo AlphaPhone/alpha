@@ -304,7 +304,25 @@ class HybridMapsRemoteService(
         requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
             ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { return it }
 
-        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near)
+        if (near != null) {
+            val boundedUrl = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, bounded = true)
+            requireCurrent(started)
+            val boundedJson = httpGateway.getText(boundedUrl)
+            requireCurrent(started)
+            if (boundedJson.isNullOrBlank()) {
+                return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
+            }
+            val boundedPlaces = MapsJsonCodec.parseNominatimSearchResponse(boundedJson)
+            if (boundedPlaces.isNotEmpty()) {
+                return MapsSearchOutcome(
+                    places = boundedPlaces,
+                    source = MapsDataSource.OPENSTREETMAP,
+                    attribution = "OpenStreetMap Nominatim",
+                )
+            }
+        }
+
+        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, bounded = false)
         requireCurrent(started)
         val nominatimJson = httpGateway.getText(url)
         requireCurrent(started)
@@ -368,7 +386,7 @@ object MapsJsonCodec {
         return """{"from":{"latitude":${String.format(Locale.US, "%.6f", from.latitude)},"longitude":${String.format(Locale.US, "%.6f", from.longitude)}},"to":{"latitude":${String.format(Locale.US, "%.6f", to.latitude)},"longitude":${String.format(Locale.US, "%.6f", to.longitude)}},"mode":"${mode.wireName}"}"""
     }
 
-    fun buildNominatimSearchUrl(query: String, near: GeoPoint?): String {
+    fun buildNominatimSearchUrl(query: String, near: GeoPoint?, bounded: Boolean = false): String {
         val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
         val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
         if (near == null) return base
@@ -377,7 +395,8 @@ object MapsJsonCodec {
         val right = MapsProjection.normalizeLongitude(near.longitude + delta)
         val top = MapsProjection.clampLatitude(near.latitude + delta)
         val bottom = MapsProjection.clampLatitude(near.latitude - delta)
-        return String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
+        val boundedSuffix = if (bounded) "&bounded=1" else ""
+        return String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f%s", base, left, top, right, bottom, boundedSuffix)
     }
 
     fun buildOsrmRouteUrl(from: GeoPoint, to: GeoPoint, mode: TravelMode): String {

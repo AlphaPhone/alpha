@@ -1258,4 +1258,69 @@ class MapsLogicTest {
         assertRefused("search?q=coffee&lat=abc&lng=def")
         assertEquals(listOf(austinIndoorFix), observedNear)
     }
+
+    @Test
+    fun nominatimSearchPrefersBoundedLocalViewboxAndFallsBackForDistantQueries() = runTest {
+        val sf = GeoPoint(37.7749, -122.4194)
+        val noNearUrl = MapsJsonCodec.buildNominatimSearchUrl("coffee", near = null, bounded = true)
+        assertFalse(noNearUrl.contains("viewbox="))
+        assertFalse(noNearUrl.contains("bounded=1"))
+
+        val unboundedUrl = MapsJsonCodec.buildNominatimSearchUrl("coffee", near = sf)
+        assertTrue(unboundedUrl.contains("&viewbox="))
+        assertFalse(unboundedUrl.contains("&bounded=1"))
+
+        val boundedUrl = MapsJsonCodec.buildNominatimSearchUrl("coffee", near = sf, bounded = true)
+        assertTrue(boundedUrl.contains("&viewbox="))
+        assertTrue(boundedUrl.endsWith("&bounded=1"))
+
+        val offlineCloud = object : MapsCloudBrokerProbe {
+            override val isConnected: Boolean = false
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun awaitConnected(timeoutMs: Long): Boolean = false
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse? = null
+        }
+
+        val localCalls = mutableListOf<String>()
+        val localGateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String {
+                localCalls += url
+                return """[{"place_id":101,"name":"Sightglass Coffee","display_name":"Sightglass Coffee, 270 7th St, San Francisco, CA","lat":"37.7769","lon":"-122.4085","type":"cafe"}]"""
+            }
+        }
+        val localService = HybridMapsRemoteService(
+            cloudProbe = offlineCloud,
+            httpGateway = localGateway,
+            connectAwaitTimeoutMs = 0L,
+        )
+        val localOutcome = localService.searchPlaces("coffee", sf)
+        assertEquals(1, localCalls.size)
+        assertTrue(localCalls.single().contains("&bounded=1"))
+        assertEquals(MapsDataSource.OPENSTREETMAP, localOutcome.source)
+        assertEquals(listOf("Sightglass Coffee"), localOutcome.places.map { it.name })
+
+        val distantCalls = mutableListOf<String>()
+        val distantGateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String {
+                distantCalls += url
+                return if (url.contains("&bounded=1")) {
+                    "[]"
+                } else {
+                    """[{"place_id":202,"name":"Eiffel Tower","display_name":"Eiffel Tower, Paris, France","lat":"48.8584","lon":"2.2945","type":"attraction"}]"""
+                }
+            }
+        }
+        val distantService = HybridMapsRemoteService(
+            cloudProbe = offlineCloud,
+            httpGateway = distantGateway,
+            connectAwaitTimeoutMs = 0L,
+        )
+        val distantOutcome = distantService.searchPlaces("Eiffel Tower", sf)
+        assertEquals(2, distantCalls.size)
+        assertTrue(distantCalls[0].contains("&bounded=1"))
+        assertFalse(distantCalls[1].contains("&bounded=1"))
+        assertEquals(MapsDataSource.OPENSTREETMAP, distantOutcome.source)
+        assertEquals(listOf("Eiffel Tower"), distantOutcome.places.map { it.name })
+    }
 }
