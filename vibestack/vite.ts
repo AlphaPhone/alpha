@@ -687,33 +687,23 @@ function readTextOrUndefined(file: string): string | undefined {
   }
 }
 
-async function writeFileAtomicIfChanged(file: string, text: string, shouldCommit?: () => boolean): Promise<void> {
-  if (shouldCommit && !shouldCommit()) return;
+async function writeFileAtomicIfChanged(file: string, text: string, shouldCommit: () => boolean, beforeRename?: () => void): Promise<void> {
+  if (!shouldCommit()) return;
   const existing = await fsp.readFile(file, "utf8").catch(() => undefined);
   if (existing === text) return;
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     await fsp.writeFile(tmp, text, "utf8");
-    if (shouldCommit && !shouldCommit()) {
+    if (!shouldCommit()) {
       await fsp.rm(tmp, { force: true }).catch(() => undefined);
       return;
     }
+    beforeRename?.();
     await fsp.rename(tmp, file);
   } catch (error) {
     await fsp.rm(tmp, { force: true }).catch(() => undefined);
     throw error;
-  }
-}
-
-function matchesCanonicalSet(file: string, targets: ReadonlySet<string>): boolean {
-  if (targets.size === 0) return false;
-  const resolved = slash(path.resolve(file));
-  if (targets.has(resolved)) return true;
-  try {
-    return targets.has(slash(fs.realpathSync(file)));
-  } catch {
-    return false;
   }
 }
 
@@ -912,9 +902,7 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
   let lastThemeCss: string | undefined;
   let lastTokensCss: string | undefined;
   let fastPathCss = "";
-  let suppressedTokensCss: string | undefined;
-  let suppressedThemeCss: string | undefined;
-  let suppressUntil = 0;
+  const generatedWrites = new Map<string, string>();
   let persistGen = 0;
   let persistQueue: Promise<void> = Promise.resolve();
   let enoentRetry: ReturnType<typeof setTimeout> | undefined;
@@ -922,6 +910,7 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
 
   function resolveTokens(baseRoot: string): void {
     root = baseRoot;
+    generatedWrites.clear();
     tokensFile = discoverTokensFile(root, options.tokens);
     if (!tokensFile) {
       tokensDir = undefined;
@@ -968,7 +957,7 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
     const stillCurrent = () => gen === persistGen;
     persistQueue = persistQueue.then(async () => {
       if (!stillCurrent()) return;
-      await writeFileAtomicIfChanged(tokensOut, tokensCssText, stillCurrent);
+      await writeFileAtomicIfChanged(tokensOut, tokensCssText, stillCurrent, () => generatedWrites.set(tokensOut, tokensCssText));
       if (!stillCurrent()) return;
       invalidateGeneratedCss(server, generatedTokensCanonical, false);
       const doc = await fsp.readFile(designFile, "utf8").catch(() => undefined);
@@ -977,6 +966,7 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
       }
     }).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
+      if (stillCurrent() && readTextOrUndefined(tokensOut) !== tokensCssText) generatedWrites.delete(tokensOut);
       server.config.logger.error(`[vibestack:design-tokens] failed to persist tokens: ${message}`);
     });
   }
@@ -1004,9 +994,6 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
         if (nextTokensCss !== lastTokensCss) {
           lastTokensCss = nextTokensCss;
           fastPathCss = nextTokensCss;
-          suppressedTokensCss = nextTokensCss;
-          suppressedThemeCss = undefined;
-          suppressUntil = Date.now() + 2000;
           channel.send({ type: "custom", event: "vibestack:tokens", data: { css: nextTokensCss } });
           invalidateVirtualTokensModule(server);
         }
@@ -1016,10 +1003,9 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
 
       errorShown = false;
       fastPathCss = "";
-      suppressedTokensCss = nextTokensCss;
-      suppressedThemeCss = nextThemeCss;
-      suppressUntil = Date.now() + 1000;
-      buildTokenProject(tokensDir, tokens);
+      const written = buildTokenProject(tokensDir, tokens);
+      if (generatedTokensFile && written.includes(generatedTokensFile)) generatedWrites.set(generatedTokensFile, nextTokensCss);
+      if (generatedThemeFile && written.includes(generatedThemeFile)) generatedWrites.set(generatedThemeFile, nextThemeCss);
       lastBuiltContent = text;
       lastThemeCss = nextThemeCss;
       lastTokensCss = nextTokensCss;
@@ -1074,7 +1060,7 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
       if (!tokensFile) return;
       server.watcher.add(tokensFile);
       const onChange = (file: string) => {
-        if (matchesCanonicalSet(file, tokensCanonical)) rebuildTokens(server);
+        if (canonicalPaths(file).some((p) => tokensCanonical.has(p))) rebuildTokens(server);
       };
       server.watcher.on("change", onChange);
       server.watcher.on("add", onChange);
@@ -1118,29 +1104,20 @@ export function designTokens(options: DesignTokensOptions = {}): Plugin {
       ];
     },
     hotUpdate(context: HotUpdateOptions) {
-      if (matchesCanonicalSet(context.file, tokensCanonical)) {
+      if (!tokensFile) return undefined;
+      const paths = canonicalPaths(context.file);
+      if (paths.some((p) => tokensCanonical.has(p))) {
         if (this?.environment && this.environment.name !== "client") return undefined;
         rebuildTokens(context.server);
         return context.modules.length === 0 ? [] : undefined;
       }
-      if (Date.now() <= suppressUntil) {
-        if (
-          suppressedTokensCss !== undefined
-          && generatedTokensFile
-          && matchesCanonicalSet(context.file, generatedTokensCanonical)
-          && readTextOrUndefined(generatedTokensFile) === suppressedTokensCss
-        ) {
-          return [];
-        }
-        if (
-          suppressedThemeCss !== undefined
-          && generatedThemeFile
-          && matchesCanonicalSet(context.file, generatedThemeCanonical)
-          && readTextOrUndefined(generatedThemeFile) === suppressedThemeCss
-        ) {
-          return [];
-        }
-      }
+      const file = paths.some((p) => generatedTokensCanonical.has(p)) ? generatedTokensFile
+        : paths.some((p) => generatedThemeCanonical.has(p)) ? generatedThemeFile : undefined;
+      if (!file) return undefined;
+      const expected = generatedWrites.get(file);
+      if (expected === undefined) return undefined;
+      if (readTextOrUndefined(file) === expected) return [];
+      generatedWrites.delete(file);
       return undefined;
     },
   };

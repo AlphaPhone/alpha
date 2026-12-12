@@ -238,7 +238,7 @@ export function packageRunsFormalTools(root: string, stage: "tests" | "traces"):
   for (const { directory } of workspacePackages(root)) {
     const depPkg = directory === root ? pkg : manifest(directory);
     if (depPkg.dependencies && FORMAL_DEP_NAMES.some((dep) => dep in depPkg.dependencies)) return true;
-    for (const file of packageCode(directory)) {
+    for (const file of packageFiles(directory, isCodeFile)) {
       if (fileMayRunFormalTools(path.join(directory, file))) return true;
     }
   }
@@ -940,6 +940,66 @@ export function lockSliceDigest(lockFile: string, workspaceDirs: readonly string
   return persistSlice(result);
 }
 
+export function workspaceTestFiles(owner: string, workspace?: string): string[] | undefined {
+  if (workspace && path.resolve(owner) === path.resolve(workspace)) return [];
+  try {
+    const configs = ["turbo.json", "turbo.jsonc"].map((name) => path.join(owner, name))
+      .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false }));
+    if (!configs.length) return [];
+    const config = configs[0];
+    if (configs.length !== 1 || !fs.lstatSync(config).isFile()) return undefined;
+    const relative = workspace && path.relative(workspace, config);
+    if (relative && (relative.startsWith("..") || path.isAbsolute(relative))) return undefined;
+    if (workspace && relative && fs.realpathSync(config) !== path.join(fs.realpathSync(workspace), relative)) return undefined;
+    const parsed = tsApi().parseConfigFileTextToJson(config, fs.readFileSync(config, "utf8"));
+    const data: unknown = parsed.config;
+    if (parsed.error || !isRecord(data)) return undefined;
+    if (data.tasks === undefined) return [];
+    if (!isRecord(data.tasks)) return undefined;
+    const task = data.tasks.test;
+    if (task === undefined) return [];
+    if (!isRecord(task)) return undefined;
+    if (task.inputs === undefined) return [];
+    if (!Array.isArray(task.inputs) || !task.inputs.every((value): value is string => typeof value === "string")) return undefined;
+    const patterns = task.inputs.filter((value) => value.includes("$TURBO_ROOT$"));
+    if (!patterns.length) return [];
+    if (!workspace || !relative) return undefined;
+    const root = path.resolve(workspace);
+    const files = new Set([relative.split(path.sep).join("/")]);
+    for (const pattern of patterns) {
+      if (!pattern.startsWith("$TURBO_ROOT$/")) return undefined;
+      const segments = pattern.slice("$TURBO_ROOT$/".length).split("/");
+      if (!segments.every((part) => /^[\w@-][\w@.-]*$|^\*(?:\.[\w.-]+)?$|^\*\*$/u.test(part))) return undefined;
+      const leaf = segments.pop();
+      const recursive = segments.at(-1) === "**";
+      if (recursive) segments.pop();
+      if (!leaf || leaf === "**" || segments.some((part) => part.includes("*") && part !== "*")) return undefined;
+      if (recursive && !segments.length) return undefined;
+      const visit = (dir: string, depth: number): void => {
+        const part = segments[depth];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (part && part !== "*" && part !== entry.name) continue;
+          const matches = !part && (leaf.startsWith("*") ? entry.name.endsWith(leaf.slice(1)) : entry.name === leaf);
+          if (!part && !recursive && !matches) continue;
+          if (entry.isSymbolicLink()) throw new Error("untracked link");
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (matches) throw new Error("untracked directory");
+            visit(file, depth + 1);
+          } else if (matches) {
+            if (!entry.isFile()) throw new Error("untracked file");
+            files.add(path.relative(root, file).split(path.sep).join("/"));
+          }
+        }
+      };
+      visit(root, 0);
+    }
+    return [...files].sort();
+  } catch {
+    return undefined;
+  }
+}
+
 const prosePatterns = new Map<string, RegExp>();
 /** What no test reads: a spec's prose and its Quint copy, and the prose `spec init` and these tools keep for people and agents at a package's top. */
 const prosePattern = (specDir: string) => {
@@ -969,28 +1029,29 @@ export function workspacePackages(root: string, observe?: (directory: string) =>
   return [...found].map(([directory, name]) => ({ directory, name }));
 }
 
-function testNodePath(root?: string): string {
-  let value = process.env.NODE_PATH ?? "";
-  if (!value || !root) return value;
-  const { test, pretest, posttest } = packageScripts(root);
-  if (pretest || posttest || (test !== "vitest run" && test !== "pnpm exec vitest run")) return value;
+function testNodePath(root: string): string {
+  const raw = process.env.NODE_PATH ?? "";
+  if (!raw || !/^(?:pnpm exec )?vitest run(?: [\w./:=@-]+)*$/.test(packageScripts(root).test ?? "")) return raw;
   const bin = localBin("vitest", root);
   const vitest = packageLocation("vitest", root);
-  if (!bin || !vitest) return value;
+  if (!bin || !vitest) return raw;
   const prefix = [path.join(vitest, "node_modules"), path.dirname(vitest), path.resolve(vitest, "../../../node_modules")].join(path.delimiter);
-  if (!value.startsWith(prefix)) return value;
-  const win = process.platform === "win32";
-  const assignment = (entry: string) => win ? `@SET "NODE_PATH=${entry}"` : `export NODE_PATH="${entry}"`;
-  const lines = fs.readFileSync(bin, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => /NODE_PATH=/i.test(line));
-  if (lines.length !== 2 || lines[0] !== assignment(prefix) || lines[1] !== assignment(prefix + (win ? ";%NODE_PATH%" : ":$NODE_PATH"))) return value;
+  if (raw !== prefix && !raw.startsWith(prefix + path.delimiter)) return raw;
+  const assignment = process.platform === "win32" ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+  try {
+    if (!fs.readFileSync(bin, "utf8").split(/\r?\n/).some((line) => line.trim() === assignment)) return raw;
+  } catch {
+    return raw;
+  }
+  let value = raw;
   while (value === prefix || value.startsWith(prefix + path.delimiter)) value = value.slice(prefix.length + 1);
   return value;
 }
 
-export function nodeTestEnvironment(testRoot?: string): string {
+export function nodeTestEnvironment(nodePath = process.env.NODE_PATH ?? ""): string {
   return JSON.stringify([
     process.versions.node, process.platform, process.arch, process.env.NODE_ENV ?? "test",
-    process.env.NODE_OPTIONS ?? "", testNodePath(testRoot), process.env.NODE_PRESERVE_SYMLINKS,
+    process.env.NODE_OPTIONS ?? "", nodePath, process.env.NODE_PRESERVE_SYMLINKS,
     process.env.NODE_PRESERVE_SYMLINKS_MAIN, process.env.TZ, process.env.CI,
   ]);
 }
@@ -1050,15 +1111,20 @@ function workspaceTestInputs(root: string, name: string): string | undefined {
  * scripts or its manifest reach into it, nor what git ignores unless it names it (`dependencyFiles`).
  */
 export function testInputs(root: string, mode: TestProfile = "normal", read: Inputs = "tests", options?: { fresh?: boolean }): string | undefined {
+  const environment = read === "types" ? "" : nodeTestEnvironment(read === "tests" ? testNodePath(root) : undefined);
+  return packageInputs(root, mode, read, environment, options?.fresh);
+}
+
+function packageInputs(root: string, mode: TestProfile, read: Inputs, environment: string, fresh?: boolean): string | undefined {
   const memo = currentCheckMemo();
-  const memoKey = memo && !options?.fresh ? `${path.resolve(root)}\0${mode}\0${read}` : undefined;
+  const memoKey = memo && !fresh ? `${path.resolve(root)}\0${mode}\0${read}\0${environment}` : undefined;
   if (memoKey && memo!.testInputs.has(memoKey)) return memo!.testInputs.get(memoKey);
   const needsEvaluator = (read === "tests" || read === "driver")
     && packageRunsFormalTools(root, read === "driver" ? "traces" : "tests");
   const evaluator = needsEvaluator ? evaluatorIdentity(root) : undefined;
   if (needsEvaluator && !evaluator) return undefined;
   const hash = createHash("sha256").update(JSON.stringify(["tests-v8", read, process.versions.node, process.platform, process.arch, profile(mode), ...evaluator ? [evaluator] : []]));
-  if (read !== "types") hash.update(nodeTestEnvironment(read === "tests" ? root : undefined));
+  hash.update(environment);
   const { lock } = packageManager(root);
   const parent = lock && path.dirname(lock);
   if (parent && path.resolve(root) !== path.resolve(parent)) {
@@ -1069,7 +1135,7 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
       hash.update(external);
     }
     if (read === "tests" && packageScripts(parent).test === `pnpm --filter ${manifest(root).name} test`) {
-      const shared = testInputs(parent, mode, read, options);
+      const shared = packageInputs(parent, mode, read, environment, fresh);
       if (!shared) return undefined;
       hash.update(shared);
     }
@@ -1092,6 +1158,11 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
     if (entry.genImport === undefined) entry.genImport = hasGenImport(fs.readFileSync(full, "utf8"));
     return entry.genImport;
   };
+  if (read === "tests") {
+    const extra = workspaceTestFiles(root, parent);
+    if (!extra) return undefined;
+    if (parent) for (const file of extra) hash.update(JSON.stringify(["workspace-test-input", file, fileDigest(path.join(parent, file))]));
+  }
   const workspaces = workspacePackages(root);
   for (const { directory: from, name } of workspaces) {
     hash.update(JSON.stringify(name));
@@ -1326,7 +1397,8 @@ class ActiveCitationRegExp extends RegExp {
 export const HAS_CITATION: RegExp = new ActiveCitationRegExp();
 /** A citation of `heading` in `spec`; `at` is `file:line`, a path from the checking root. */
 export interface Citation { at: string; spec: string; heading: string }
-function scriptCitationRanges(file: string, text: string, script?: ScriptRegistration): [number, number][] {
+type CitationRange = [from: number, to: number, title?: boolean];
+function scriptCitationRanges(file: string, text: string, script?: ScriptRegistration): CitationRange[] {
   const tokens = script?.tokens ?? tokenize(text, file);
   if (!tokens) return [];
   const titles = new Set<number>();
@@ -1335,45 +1407,72 @@ function scriptCitationRanges(file: string, text: string, script?: ScriptRegistr
       if (/^['"\x60]/.test(tokens[open + 1]?.text ?? "")) titles.add(open + 1);
     }
   }
-  const ranges: [number, number][] = [];
+  const ranges: CitationRange[] = [];
   let last = 0;
   for (const [index, token] of tokens.entries()) {
     if (token.start > last) ranges.push([last, token.start]);
-    if (titles.has(index)) ranges.push([token.start, token.start + token.text.length]);
+    if (titles.has(index)) ranges.push([token.start, token.start + token.text.length, true]);
     last = token.start + token.text.length;
   }
   if (last < text.length) ranges.push([last, text.length]);
   return ranges;
 }
 
+function unescapeTitle(raw: string) {
+  const ts = tsApi();
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true);
+  const shifts: { at: number; width: number; continuation: boolean }[] = [];
+  let width = 0;
+  const text = raw.replace(/\\(?:u\{[\da-fA-F]+\}|u[\da-fA-F]{4}|x[\da-fA-F]{2}|\r\n|[\s\S])/g, (escape: string, at: number) => {
+    scanner.setText('"' + escape + '"');
+    scanner.scan();
+    const value = scanner.getTokenValue();
+    width += escape.length - value.length;
+    shifts.push({ at: at + escape.length - width, width, continuation: value === "" });
+    return value;
+  });
+  function offset(index: number, edge: "start" | "end") {
+    const shift = shifts.findLast(({ at, continuation }) => at < index || at === index && (!continuation || edge === "start"));
+    return index + (shift?.width ?? 0);
+  }
+  return { text, offset };
+}
+
+export function jvmSource(text: string) {
+  const comments: CitationRange[] = [];
+  const code = text.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (part: string, at: number) => {
+    if (part.startsWith("/")) comments.push([at, at + part.length]);
+    return part.replace(/[^\r\n]/g, " ");
+  });
+  return { comments, code };
+}
+
 function citationMatches(file: string, text: string, specDir: string, includeDocs: boolean, script?: ScriptRegistration) {
   const found: { start: number; end: number; citation: Citation }[] = [];
   if (!text.includes(specDir + "/")) return found;
-  let ranges: [number, number][];
+  let ranges: CitationRange[];
   if (file.endsWith(".rs")) ranges = rustLex(text).comments;
+  else if (/\.(?:java|kt)$/.test(file)) ranges = jvmSource(text).comments;
   else if (file.endsWith(".py")) {
     const { comments, docstrings } = scanPythonLines(text.split("\n"));
     ranges = includeDocs ? [...comments, ...docstrings].sort(([a], [b]) => a - b) : comments;
-  } else if (/\.(?:[cm]?[jt]sx?|vibex?|java)$/i.test(file)) ranges = scriptCitationRanges(file, text, script);
+  } else if (/\.(?:[cm]?[jt]sx?|vibex?)$/i.test(file)) ranges = scriptCitationRanges(file, text, script);
   else ranges = [[0, text.length]];
   const pattern = citationMatcher(specDir).global;
   let line = 1;
   let pos = 0;
-  for (const [from, to] of ranges) {
+  for (const [from, to, title] of ranges) {
     const part = text.slice(from, to);
     if (!part.includes(specDir + "/")) continue;
-    const escapes: number[] = [];
-    const title = part.startsWith('"') && (script || isTestFile(file))
-      ? part.replace(/\\(["\\])/g, (_, value: string, offset: number) => {
-        escapes.push(offset - escapes.length);
-        return value;
-      }) : part;
-    const offset = (index: number) => from + index + escapes.filter((at) => at < index).length;
-    for (const row of title.matchAll(/[^\n]+/g)) {
+    const decoded = title && part.includes("\\") ? unescapeTitle(part) : undefined;
+    for (const row of (decoded?.text ?? part).matchAll(/[^\n]+/g)) {
       for (const match of row[0].matchAll(pattern)) {
-        const start = offset(row.index + match.index);
+        const index = row.index + match.index;
+        const limit = index + match[0].length;
+        const start = from + (decoded?.offset(index, "start") ?? index);
+        const end = from + (decoded?.offset(limit, "end") ?? limit);
         while (pos < start) if (text[pos++] === "\n") line++;
-        found.push({ start, end: offset(row.index + match.index + match[0].length), citation: { at: file + ":" + line, spec: match[1], heading: match[2].replace(/\\(["\\])/g, "$1") } });
+        found.push({ start, end, citation: { at: file + ":" + line, spec: match[1], heading: match[2] } });
       }
     }
   }
@@ -1496,10 +1595,13 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
   return out.sort();
 }
 export const CODE_EXT = /\.(?:[cm]?[jt]sx?|vibex?|rs|py|sol|swift|kt|java)$/;
-/** A package's code (`packageFiles`): its scripts and VibeLang, not what a compiler writes beside them nor what git ignores and does not track, as build output is. */
+const isCodeFile = (file: string) => CODE_EXT.test(file) && !SIDECAR.test(file) && !/(?:^|\/)generated\/stories\//.test(file);
 export function packageCode(root: string): string[] {
+  const tools = path.relative(fs.realpathSync.native(root), import.meta.dirname).split(path.sep).join("/");
   const ignored = gitIgnored(root);
-  return packageFiles(root, (file) => CODE_EXT.test(file) && !SIDECAR.test(file) && !/(?:^|\/)generated\/stories\//.test(file) && !ignored.has(file), { enters: (dir) => !ignored.has(`${dir}/`) });
+  return packageFiles(root, (file) => isCodeFile(file) && !ignored.has(file), {
+    enters: (dir) => dir !== tools && !ignored.has(dir + "/"),
+  });
 }
 
 export function findGitTopLevel(root: string): string | undefined {
@@ -1836,7 +1938,7 @@ export function findCodeBraceBlockEnd(lines: readonly string[], startIdx: number
   let inTripleQuote = false;
   let rawHashes = -1;
   const isRust = ext === ".rs";
-  const supportsTriple = ext === ".swift" || ext === ".kt";
+  const supportsTriple = ext === ".swift" || ext === ".kt" || ext === ".java";
 
   for (let i = startIdx; i < lines.length; i += 1) {
     const line = lines[i]!;
