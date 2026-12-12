@@ -6,11 +6,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "branding" / "system-entry"))
+from portable_tools import java_binary
+
 FORBIDDEN_BINARY_SUFFIXES = {".apk", ".apex", ".jar", ".dex", ".so", ".vdex", ".odex"}
 
 
@@ -214,6 +218,158 @@ class HeliBoardModulePlanTest(unittest.TestCase):
             )
             self.assertFalse(home_report["ok"])
             self.assertTrue(home_report["manifestChecks"]["categoryHomePresent"])
+
+    def test_first_keyboard_survives_direct_boot_without_resetting_user_choices(self):
+        folder = ROOT / "patches" / "first-boot"
+        manifest = json.loads((folder / "manifest.json").read_text())
+        patch = (folder / manifest["patch"]).read_bytes()
+        self.assertEqual(hashlib.sha256(patch).hexdigest(), manifest["patchSha256"])
+        text = patch.decode()
+        self.assertIn("mAlphaFirstKeyboardPending = isFreshPrimaryKeyboardLocked();\n                 mSystemReady = true;", text)
+        self.assertIn("initializeAlphaKeyboardLocked(userId, getUserData(userId).mIsUnlockingOrUnlocked.get());\n         final String defaultImiId", text)
+        self.assertIn("mService.initializeAlphaKeyboardLocked(userId, true);\n                     // We need to rebuild IMEs.\n                     mService.postInputMethodSettingUpdatedLocked(", text)
+        policy = "\n".join(line[1:] for line in text.splitlines() if line.startswith("+"))
+        policy = policy[policy.index("    /** Direct Boot"):policy.rindex("\n    }") + 6]
+        driver = """
+import java.util.HashMap;
+class FirstKeyboard {
+    @interface GuardedBy { String value(); }
+    @interface SharedByAllUsersField {}
+    @interface UserIdInt {}
+    static class UserHandle { static final int USER_SYSTEM = 0; }
+    static class TextUtils { static boolean isEmpty(String s) { return s == null || s.isEmpty(); } }
+    static class Settings {
+        static int setup, provisioned;
+        static class Secure {
+            static final int USER_SETUP_COMPLETE = 0;
+            static int getIntForUser(Object cr, int k, int d, int userId) {
+                if (userId != 0) throw new AssertionError("wrong setup user");
+                return setup;
+            }
+        }
+        static class Global {
+            static final int DEVICE_PROVISIONED = 0;
+            static int getInt(Object cr, int k, int d) { return provisioned; }
+        }
+    }
+    static final String HELI = "helium314.keyboard/.latin.LatinIME";
+    static final String LATIN = "com.android.inputmethod.latin/.LatinIME";
+    static class App { boolean enabled = true; }
+    static class Keyboard {
+        boolean enabled = true, system = true, auxiliary;
+        App applicationInfo = new App();
+        Keyboard getServiceInfo() { return this; }
+        boolean isSystem() { return system; }
+        boolean isAuxiliaryIme() { return auxiliary; }
+        String getId() { return HELI; }
+    }
+    static class InputMethodSettings {
+        String selected, enabled, defaultDevice;
+        Keyboard keyboard = new Keyboard();
+        HashMap<String, Keyboard> getMethodMap() {
+            var map = new HashMap<String, Keyboard>();
+            if (keyboard != null) map.put(HELI, keyboard);
+            return map;
+        }
+        String getSelectedInputMethod() { return selected; }
+        String getSelectedDefaultDeviceInputMethod() { return defaultDevice; }
+        String getEnabledInputMethodsStr() { return enabled; }
+    }
+    static InputMethodSettings state;
+    static class InputMethodSettingsRepository {
+        static InputMethodSettings get(int id) {
+            if (id != 0) throw new AssertionError("secondary user");
+            return state;
+        }
+    }
+    FirstKeyboard mContext = this;
+    Object getContentResolver() { return this; }
+    int writes;
+    boolean interrupted;
+    boolean setInputMethodEnabledLocked(String id, boolean enabled, int userId) {
+        if (!enabled || userId != 0 || !HELI.equals(id)) throw new AssertionError("enable");
+        writes++;
+        state.enabled = id;
+        if (interrupted) state.selected = LATIN;
+        return false;
+    }
+    void resetSelectedInputMethodAndSubtypeLocked(String id, int userId) {
+        if (userId != 0 || !HELI.equals(id) || !HELI.equals(state.enabled))
+            throw new AssertionError("order");
+        writes++;
+        state.selected = id;
+    }
+""" + policy + """
+    void boot() { mAlphaFirstKeyboardPending = isFreshPrimaryKeyboardLocked(); }
+    void expect(int count) {
+        if (writes != count) throw new AssertionError("expected " + count + " writes, got " + writes);
+    }
+    public static void main(String[] args) {
+        state = new InputMethodSettings();
+        var service = new FirstKeyboard();
+        service.boot();
+        service.initializeAlphaKeyboardLocked(10, true);
+        service.expect(0);
+        service.initializeAlphaKeyboardLocked(0, false);
+        service.initializeAlphaKeyboardLocked(0, false);
+        service.expect(2);
+        Settings.provisioned = Settings.setup = 1;
+        state = new InputMethodSettings();
+        service.initializeAlphaKeyboardLocked(0, true);
+        service.expect(4);
+        state = new InputMethodSettings();
+        service.initializeAlphaKeyboardLocked(0, true);
+        service.expect(4);
+        for (int provisioned = 0; provisioned <= 1; provisioned++) {
+            for (int setup = 0; setup <= 1; setup++) {
+                Settings.provisioned = provisioned;
+                Settings.setup = setup;
+                service = new FirstKeyboard();
+                service.boot();
+                service.initializeAlphaKeyboardLocked(0, true);
+                service.expect(provisioned + setup == 0 ? 2 : 0);
+                state = new InputMethodSettings();
+            }
+        }
+        Settings.provisioned = Settings.setup = 0;
+        for (int scenario = 0; scenario < 8; scenario++) {
+            service = new FirstKeyboard();
+            service.boot();
+            service.initializeAlphaKeyboardLocked(0, false);
+            state = new InputMethodSettings();
+            switch (scenario) {
+                case 0 -> state.selected = LATIN;
+                case 1 -> state.enabled = LATIN + ";123:voice";
+                case 2 -> state.defaultDevice = LATIN;
+                case 3 -> state.keyboard = null;
+                case 4 -> state.keyboard.system = false;
+                case 5 -> state.keyboard.auxiliary = true;
+                case 6 -> state.keyboard.enabled = false;
+                case 7 -> state.keyboard.applicationInfo.enabled = false;
+            }
+            service.initializeAlphaKeyboardLocked(0, true);
+            service.expect(2);
+            var reboot = new FirstKeyboard();
+            reboot.boot();
+            reboot.initializeAlphaKeyboardLocked(0, true);
+            reboot.expect(0);
+            state = new InputMethodSettings();
+            service.initializeAlphaKeyboardLocked(0, true);
+            service.expect(2);
+        }
+        service = new FirstKeyboard();
+        service.boot();
+        service.interrupted = true;
+        service.initializeAlphaKeyboardLocked(0, true);
+        service.expect(1);
+        if (!LATIN.equals(state.selected)) throw new AssertionError("concurrent choice");
+    }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="alpha-first-keyboard-") as tmp:
+            path = Path(tmp) / "FirstKeyboard.java"
+            path.write_text(driver, encoding="utf-8")
+            subprocess.run([java_binary("java"), "--source", "17", str(path)], check=True)
 
     def test_aapt2_compile_overlays_when_available(self):
         aapt2 = find_aapt2()

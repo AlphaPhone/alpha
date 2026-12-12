@@ -3,13 +3,13 @@
   "project": "frameworks/base",
   "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
   "patch": "alpha-first-keyboard.patch",
-  "patchSha256": "913ababeda4768ac9d413f1391b50a5b1cc70becc48c9fea12908ac1c46b9c15",
-  "purpose": "Prefer the system HeliBoard service only when initializing a blank primary IME selection before setup. Preserve existing selections and Android fallback.",
+  "patchSha256": "22bcfd7a83bd7b6362a4c48b52721353bc76e14b795042afbdd81deca8241fdc",
+  "purpose": "Initialize HeliBoard for a blank primary user before setup. Recheck the persisted choice once on first unlock before Android rebuilds IMEs. Preserve explicit choices, voice and platform fallback.",
   "files": [
     {
       "path": "services/core/java/com/android/server/inputmethod/InputMethodManagerService.java",
       "beforeSha256": "84333a7af594118a473b697a84c70cce29173adea904b69b5dd8b36a3b9191f4",
-      "afterSha256": "a81ab487a52eddf01852b154b423a4a7637e3a0de6e178dac41caf63a2492648"
+      "afterSha256": "67f988e13f68bec2c6c030526482def1aa44665f3721a3b9ea3391fbfd4cd451"
     }
   ]
 }
