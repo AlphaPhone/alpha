@@ -1,15 +1,13 @@
 # Home cards
 
-The daily overview above Home's tiles: one row of cards for a running
-Clock timer, the agenda, Messages, Phone, mail, Telegram, Slack, the brief,
-Workflows and the next alarm. Home reads
+Home shows a single row above the tiles. In order, it can show a running
+timer, the agenda, Messages, Phone, Workflows, mail, Telegram, Slack,
+Signal, the brief and the next alarm. Home reads
 the agenda itself, from the phone's calendar and from the agent's calendar.
-Every other card shows what its own area already holds, passed in as it is:
-reminders saved on the phone, which calendars Calendar hides, Inbox's
-summary of unread mail, Telegram's and Slack's summaries of unread chats and
-mentions, the rows waiting in Messages and Phone, Workflows' enabled rows,
-the brief the digests area kept for Home, and whether Clock has a timer
-going or an alarm set.
+The agenda respects hidden calendars and includes saved reminders.
+Other cards show what their own apps already hold, including unread mail,
+chat summaries, waiting calls and messages, enabled workflows, the daily
+brief, timers and alarms.
 Each card shows only what was really read, says when that is not up to
 date, and is not drawn when it has nothing to show. The
 [launcher](./index.md) owns the tiles below and says whether the cards
@@ -462,10 +460,13 @@ pure def mailCard(m: Mail): Card =
   if (not(m.connected) or m.rows.length() == 0) Hidden else if (m.current) Current else NotUpdated
 ```
 
-### The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread
+### Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data
 
-Home reads no chats of its own: each card reflects what its area holds.
-A card without a preview row is not drawn either, even with unread chats.
+Home uses the chat summaries the owner’s apps supply. A card needs at
+least one preview row even when it has an unread count. Telegram and Slack
+use the secondary count for mentions. Signal uses it for message requests.
+The view labels the count accordingly and withholds the previews from
+screen context.
 
 ```quint
 pure def messagingCard(m: Messaging): Card =
@@ -518,7 +519,7 @@ pure def briefCard(brief: Outcome): BriefCard =
   if (brief == Finished) BriefShown else if (brief == RunFailed) FailureShown else NoBriefCard
 ```
 
-### The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is
+### Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order
 
 ```quint
 type Kind = TimerCard | AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | SignalCard | BriefOfToday | WorkflowsCard | AlarmCard
@@ -579,7 +580,7 @@ pure def lawATimerIsTheFirstCard(cards: Cards, now: int, others: Others): bool =
 
 > As the owner, I want a tap on a card to open the app it comes from.
 
-### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
+### Cards open their own apps, including Signal, with Calendar for agenda, Inbox for mail and Workflows for the brief. Only agenda retries a failed calendar read
 
 The shell opens the app. The timer and alarm cards are Clock's to open,
 so Home opens neither. A tap on the agenda card asks the phone's calendar
@@ -598,6 +599,10 @@ pure def opens(kind: Kind): S::View =
   else if (kind == SlackCard) S::Slack
   else if (kind == SignalCard) S::Signal
   else S::Workflows
+
+pure def lawSignalCardNeedsUnreadChatsAndOpensSignal(cards: Cards, now: int, others: Others): bool =
+  (drawn(cards, now, others, SignalCard) iff (others.signal.connected and others.signal.unread > 0 and others.signal.rows.length() > 0))
+    and opens(SignalCard) == S::Signal
 
 pure def failed(f: Feed): bool = not(loading(f)) and (f.source == Broken or f.source == Unavailable or f.source == TimedOut)
 

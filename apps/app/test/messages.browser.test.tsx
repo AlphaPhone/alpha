@@ -17,7 +17,7 @@ async function messagesFromHome(world: ReturnType<typeof scene>) {
   const { alpha } = await open(world, only("home", "view:Messages"));
   await coverLifted(alpha);
   await until(alpha, alpha.runtime, Shell, (state) => state.image);
-  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
+  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges": the tile's name is its app's, with what waits there said after it
   await page.getByRole("navigation", { name: "Apps on Home" })
     .getByRole("button", { name: /^Messages(?![A-Za-z])/ }).click();
   await until(alpha, alpha.runtime, Messages, (state) => state.threads === 1 && state.list.status === "Loaded");

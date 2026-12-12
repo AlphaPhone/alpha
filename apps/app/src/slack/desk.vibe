@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
 import {
   SlackScreenMachine, slackAgent, slackScreenEnabled, slackScreenInitial, slackScreenMachine,
   type SlackAccountView, type SlackAgent, type SlackCommandCatalogEntry, type SlackCommandResult, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
@@ -745,7 +745,7 @@ const made = effect {
     return step.out
   }
 
-  // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+  // spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
   effect function counted(accounts: readonly SlackAccountView[]): void!! {
     const pages = try all(accounts.map<(readonly SlackConversationView[] | undefined)!!>((account) => unreadOf(client, account.accountId)))
     const held = shown.get().unreadIn
