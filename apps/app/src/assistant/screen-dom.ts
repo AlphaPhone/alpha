@@ -483,15 +483,22 @@ function driveScreen(drive: Element, front: Element | undefined): SeenScreen {
   if (!drive.contains(root) || root.closest(`${away},${withheld}`) !== null || !rendered(root)) return { controls: [], text: "" };
   const surface = visibleSurface(root);
   const navigation: SeenControl[] = [];
+  let page: string | undefined;
+  let section: string | undefined;
   for (const button of root.querySelectorAll("button[data-alpha-drive-navigation]")) {
     const seen = controlOf(button, surface);
     if (!seen?.near || isScreenTargetProtected(seen.element) || seen.control.consequence !== undefined) continue;
-    const { role } = seen.control;
+    const { role, label } = seen.control;
+    if (button.matches('[aria-current="page"],[role="tab"][aria-selected="true"]')) {
+      if (role === "tab") section = label;
+      else page = label;
+      continue;
+    }
     if (role === "button" || role === "tab" || role === "toggle") navigation.push(seen);
   }
   const controls = toldApart(navigation);
-  const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
-  return { root, layer: "Drive", ...(tab === undefined ? {} : { tab }), controls, text: "" };
+  const tab = front === undefined && page ? [page, section].filter(Boolean).join(" · ") : undefined;
+  return { root, layer: "Drive", ...(tab === undefined ? {} : { tab }), controls, text: tab ?? "" };
 }
 
 function walletScreen(page: Element, front: Element | undefined): SeenScreen {

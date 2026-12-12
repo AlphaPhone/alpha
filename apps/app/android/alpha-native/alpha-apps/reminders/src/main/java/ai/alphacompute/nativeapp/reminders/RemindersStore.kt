@@ -82,10 +82,6 @@ class RemindersStore(
         _uiState.update { it.copy(quickPreset = preset) }
     }
 
-    fun updateListDraft(draft: ReminderListDraft?) {
-        _uiState.update { it.copy(listDraft = draft) }
-    }
-
     fun setAgentLive(live: Boolean) {
         _uiState.update { it.copy(agentLive = live) }
     }
@@ -203,6 +199,36 @@ class RemindersStore(
     internal fun editorToday() = ReminderTimeMath.todayCivilDate(nowProvider(), zoneProvider())
 
     private var nextEditorVisit = 1L
+
+    internal fun openListEditor(initial: ReminderList?) {
+        val draft = ReminderListDraft(
+            nextEditorVisit++, initial?.id, initial?.name.orEmpty(), initial?.color ?: "blue", initial?.icon ?: "list",
+        )
+        _uiState.update { state ->
+            if (state.listDraft != null || state.editorDraft != null || state.sortMenuOpen ||
+                (initial == null && (state.navView != ReminderNavView.Overview || state.searchQuery.isNotBlank()))
+            ) state else state.copy(listDraft = draft)
+        }
+    }
+
+    internal fun updateListDraft(visit: Long, transform: (ReminderListDraft) -> ReminderListDraft) {
+        _uiState.update { state ->
+            val draft = state.listDraft ?: return@update state
+            if (draft.visit == visit) state.copy(listDraft = transform(draft)) else state
+        }
+    }
+
+    internal fun closeListEditor(draft: ReminderListDraft) {
+        _uiState.update { if (it.listDraft === draft) it.copy(listDraft = null) else it }
+    }
+
+    internal suspend fun saveListDraft(draft: ReminderListDraft): ReminderList? {
+        if (!sourceCurrent() || _uiState.value.listDraft !== draft || draft.name.isBlank()) return null
+        closeListEditor(draft)
+        val id = draft.editingListId
+        return if (id == null) createList(draft.name, draft.color, draft.icon)
+        else updateList(id, draft.name, draft.color, draft.icon)
+    }
 
     fun openNewEditor(
         initialTitle: String = "",
@@ -906,6 +932,14 @@ class RemindersStore(
 
 object RemindersContextBuilder {
     fun fromState(state: RemindersUiState): ForegroundContextSnapshot {
+        state.listDraft?.let {
+            return ForegroundContextSnapshot(
+                view = "reminders",
+                route = "/reminders",
+                screen = if (it.editingListId == null) REMINDERS_NEW_LIST_LAYER else "reminders",
+                summary = if (it.editingListId == null) REMINDERS_NEW_LIST_LABEL else "Reminders",
+            )
+        }
         val draft = state.editorDraft
         if (draft != null) {
             val label = draft.title.trim().ifEmpty { "New reminder" }
@@ -943,7 +977,7 @@ object RemindersContextBuilder {
 object RemindersAgentOpenHandler {
     fun apply(store: RemindersStore, verified: VerifiedAgentOpen): Boolean {
         val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "reminders")) {
+        if (store.uiState.value.listDraft != null || target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "reminders")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }

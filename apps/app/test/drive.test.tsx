@@ -372,6 +372,8 @@ describe("Alpha Phone Google Drive app", () => {
     const store = rt.runSync(DriveStore);
 
     const browse = driveScreen();
+    expect(browse?.description.tab).toBe("Home · Suggested");
+    expect(browse?.description.controls.some(({ label }) => label === "Home" || label === "Suggested")).toBe(false);
     const openSearch = { type: "screen_press", label: "Search in Drive" } as const;
     const browseVisit = screenVisit(browse, "Press Search in Drive");
     expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlRunsNow");
@@ -385,6 +387,20 @@ describe("Alpha Phone Google Drive app", () => {
     expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlNotRun");
     expect(screenRunNow({ type: "screen_fill", label: openSearch.label, value: "Budget" }, true, searchVisit)).toBe("ControlNotRun");
     expect(search?.description.controls.some((control) => control.label === "Files")).toBe(false);
+    expect(search?.description.tab).toBeUndefined();
+    for (const name of ["Type", "People", "Modified"]) {
+      const open = { type: "screen_press", label: name } as const;
+      expect(screenRunNow(open, false, screenVisit(driveScreen(), "Press " + name))).toBe("ControlRunsNow");
+      await clickByText(name);
+      const sheet = driveScreen();
+      const close = { type: "screen_press", label: `Close ${name} filter` } as const;
+      const visit = screenVisit(sheet, "Press " + close.label);
+      expect(sheet?.description.controls.map(({ label }) => label)).toEqual([close.label]);
+      expect(screenRunNow(close, false, visit)).toBe("ControlRunsNow");
+      expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");
+      await clickDialogButton(close.label);
+      expect(screenRunNow(close, false, visit)).toBe("ControlNotRun");
+    }
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
       type: "updateSearch",

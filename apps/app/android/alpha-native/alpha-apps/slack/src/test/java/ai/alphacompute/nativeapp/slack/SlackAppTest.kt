@@ -51,6 +51,7 @@ class SlackAppTest {
         var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var onSignOut: () -> Unit = {}
+        var threadReply: suspend () -> String = { "Added dark mode slides" }
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
@@ -127,7 +128,7 @@ class SlackAppTest {
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review <https://alpha.phone/specs|Specs> <@U1>?","replyCount":1,"latestReply":"1700000003.000100","reactions":[{"name":"fire","count":2,"mine":false}],"edited":false,"own":false},
-                        {"ts":"1700000001.000100","user":"U1","userName":"nubs","text":"Morning <!here>","replyCount":0,"reactions":[],"edited":false,"own":true}
+                        {"ts":"1700000001.000100","user":"U1","userName":"nubs","text":"Morning <!here>","replyCount":1,"reactions":[],"edited":false,"own":true}
                       ]
                     }
                     """.trimIndent(),
@@ -139,7 +140,7 @@ class SlackAppTest {
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?","threadTs":"1700000002.000100","replyCount":1,"reactions":[],"edited":false,"own":false},
-                        {"ts":"1700000003.000100","user":"U2","userName":"ana","text":"Added dark mode slides","threadTs":"1700000002.000100","replyCount":0,"reactions":[],"edited":false,"own":false}
+                        {"ts":"1700000003.000100","user":"U2","userName":"ana","text":"${threadReply()}","threadTs":"1700000002.000100","replyCount":0,"reactions":[],"edited":false,"own":false}
                       ]
                     }
                     """.trimIndent(),
@@ -471,7 +472,9 @@ class SlackAppTest {
             val controls = when {
                 state.newDmDialogOpen -> setOf(SLACK_PERSON_LABEL, "Close")
                 state.menuOpen -> setOf(SLACK_REFRESH_LABEL)
-                state.activeChannelId != null -> emptySet()
+                state.activeThreadTs != null -> setOf(SLACK_BACK_CHANNEL_LABEL)
+                state.activeChannelId != null -> setOf(SLACK_BACK_LABEL) +
+                    state.messages.filter { it.replyCount > 0 }.map { it.threadAnchor }
                 else -> SlackSection.entries.map { it.label }.toSet() + setOf(SLACK_NEW_DM_LABEL, SLACK_MENU_LABEL)
             }
             return frameCache.frame(state, controls - clipped)
@@ -583,6 +586,42 @@ class SlackAppTest {
         assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals(own.text, store.uiState.value.composerText)
         store.cancelEditMessage()
+        assertTrue(requireNotNull(offer()).targets.none { it.label == SLACK_OPEN_THREAD_LABEL })
+        val parent = store.uiState.value.messages.single { !it.own }
+        clipped = setOf(own.threadAnchor)
+        val beforeScroll = requireNotNull(offer()).targets.single { it.label == SLACK_OPEN_THREAD_LABEL }
+        clipped = setOf(parent.threadAnchor)
+        assertEquals(false, actions.perform(assistant, frame(), beforeScroll.id, ScreenInput.Press))
+        val beforeDraft = requireNotNull(offer()).targets.single { it.label == SLACK_OPEN_THREAD_LABEL }
+        store.updateComposer("Owner draft")
+        assertEquals(false, actions.perform(assistant, frame(), beforeDraft.id, ScreenInput.Press))
+        assertEquals("Owner draft", store.uiState.value.composerText)
+        store.updateComposer("")
+        clipped = setOf(own.threadAnchor)
+        probe.threadReply = { "Verification code 123456" }
+        assertNull(act(SLACK_OPEN_THREAD_LABEL))
+        assertTrue(store.uiState.value.repliesLoaded)
+        assertNull(offer())
+        store.closeThread()
+        probe.threadReply = {
+            store.closeThread()
+            probe.threadReply = { "New reply" }
+            store.openThread(parent.ts)
+            "Late reply"
+        }
+        assertNull(act(SLACK_OPEN_THREAD_LABEL))
+        assertTrue(store.uiState.value.threadReplies.any { it.text == "New reply" })
+        assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
+        clipped = setOf(own.threadAnchor, SLACK_BACK_CHANNEL_LABEL)
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { act(SLACK_OPEN_THREAD_LABEL) }
+        assertEquals(parent.ts, store.uiState.value.activeThreadTs)
+        assertTrue(store.uiState.value.repliesLoaded)
+        frame()
+        assertFalse(opening.isCompleted)
+        clipped = setOf(own.threadAnchor)
+        frame()
+        assertEquals(true, opening.await())
+        assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
         val back = requireNotNull(offer()).targets.single { it.label == "Back to channels" }
         store.openThread("1700000002.000100")
         assertEquals(false, actions.perform(assistant, frame(), back.id, ScreenInput.Press))

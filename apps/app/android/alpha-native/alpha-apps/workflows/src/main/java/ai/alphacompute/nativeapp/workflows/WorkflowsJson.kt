@@ -415,7 +415,8 @@ object WorkflowsJsonCodec {
             val iso = requireNotNull(draft.onceInstant()).toString()
             append(""","triggerType":"once","scheduledAtIso":"${BinderJsonCodec.escape(iso)}"""")
         } else {
-            val cron = WorkflowScheduleCodec.buildCron(draft.preset, draft.hour, draft.minute)
+            val (hour, minute) = requireNotNull(draft.time)
+            val cron = WorkflowScheduleCodec.buildCron(draft.preset, hour, minute)
             append(""","triggerType":"cron","cronExpression":"${BinderJsonCodec.escape(cron)}"""")
         }
     }

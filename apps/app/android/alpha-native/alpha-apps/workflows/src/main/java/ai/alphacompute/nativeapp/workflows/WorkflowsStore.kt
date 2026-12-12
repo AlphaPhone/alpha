@@ -417,8 +417,6 @@ class WorkflowsStore(
                     displayName = initialName,
                     instructions = initialInstructions,
                     preset = SchedulePreset.DAILY,
-                    hour = 9,
-                    minute = 0,
                     timezone = zoneProvider().id,
                     enabled = false,
                 ),

@@ -2,7 +2,7 @@ import { ArrowLeft, Check, ChevronDown, History, Search, X } from "lucide-react"
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveEmptyView, DriveFileList } from "./DriveCollection.tsx";
 import { DriveFileTypeIcon } from "./DriveIcons.tsx";
-import { driveParts } from "./driveShared.tsx";
+import { driveBarBtn, driveParts } from "./driveShared.tsx";
 
 const DriveBottomSheet = driveParts.BottomSheet;
 import type { DriveFileKind, DriveItemSummary, DrivePersonOption, DriveSearchFilters } from "./driveTypes.ts";
@@ -87,7 +87,14 @@ function DriveSearchFilterSheet({
   if (!openFilterSheet) return null;
   const heading = openFilterSheet === "type" ? "Type" : openFilterSheet === "people" ? "People" : "Modified";
   return (
-    <DriveBottomSheet label={`Filter by ${openFilterSheet}`} title={heading} scrollable coversAssistant onClose={onClose}>
+    <DriveBottomSheet label={`Filter by ${openFilterSheet}`} scrollable coversAssistant onClose={onClose}>
+        <div className="sticky top-0 z-10 flex min-h-11 shrink-0 items-center justify-center bg-drive-bg px-14">
+          <h2 className="text-md font-semibold">{heading}</h2>
+          <button type="button" data-alpha-drive-navigation="" aria-label={`Close ${heading} filter`} onClick={onClose}
+            className={cn(driveBarBtn, "absolute right-2 size-11")}>
+            <X aria-hidden className="size-5" />
+          </button>
+        </div>
         {openFilterSheet === "type"
           ? TYPE_OPTIONS.map((option) => {
               const active = filters.type === option.kind;

@@ -1938,8 +1938,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
             readonly view?: "home" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages";
-            readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+              | "reminders" | "messages" | "drive";
+            readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
             readonly asReply?: boolean;
@@ -1957,6 +1957,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
               view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
               text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
               ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
+              ...(options.reading?.tab === undefined ? {} : { tab: options.reading.tab }),
             },
           };
           const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
@@ -2370,7 +2371,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
           displayed: [{ role: "button", label: "High" }],
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        const drive = { view: "drive", displayed: [{ role: "button", label: "Home" }] } as const;
+        expect(await ask("Which tab is open?", {
+          ...drive, reading: { layer: "Drive", tab: "Files · My Drive", text: "Files · My Drive" },
+        })).toMatchObject({ text: "[answer] Files · My Drive is open in Drive.", toolCalls: [] });
+        expect(await ask("Which tab is open?", {
+          ...drive, reading: { layer: "Drive", tab: "Private folder", text: "Private folder" },
+        })).toMatchObject({ text: "[answer] The current view is Drive.", toolCalls: [] });
         selection = () => ({ text: "1,2" });
+        expect(await ask(fields, {
+          view: "reminders", reading: { layer: "reminders-new-list", text: "New list" },
+          displayed: [{ role: "field", label: "List name", value: "Private list" }],
+        })).toMatchObject({ text: "[answer] New list is open in Reminders. Field “List name”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private list");
         expect(await ask(fields, {
           view: "messages", reading: { layer: "messages-new-conversation", text: "New conversation" },
           displayed: [{ role: "field", label: "Recipient", value: "Private recipient" }],

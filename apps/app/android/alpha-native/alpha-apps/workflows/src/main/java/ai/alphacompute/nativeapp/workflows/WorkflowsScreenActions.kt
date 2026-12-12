@@ -90,14 +90,6 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
             }
         })
     }
-    fun field(label: String, multiline: Boolean, update: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft) {
-        if (label in frame.visible) controls.add(ScreenControl.Field(label, multiline) { value ->
-            frames.confirm(frame, this, label) {
-                updateEditorDraft { update(it, value) }
-                uiState.value
-            }
-        })
-    }
 
     when (frame.layer) {
         WorkflowLayer.LIST -> {
@@ -153,8 +145,19 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
                     reviewRoutine(state, RoutineAction.SAVE)
                 })
             }
-            field("Name", false) { draft, value -> draft.copy(displayName = value) }
-            field("Instructions", true) { draft, value -> draft.copy(instructions = value) }
+            val draft = state.editorDraft?.takeIf { it.editingTriggerId == null } ?: return null
+            for (field in WorkflowEditorField.entries) {
+                if (field.label !in frame.visible || !field.available(draft)) continue
+                controls.add(ScreenControl.Field(field.label, field.multiline) { value ->
+                    val edited = field.edit(draft, value)
+                    if (field == WorkflowEditorField.DATE && !edited.validDate) return@Field false
+                    if (field == WorkflowEditorField.TIME && (edited.time == null || value != value.trim())) return@Field false
+                    frames.confirm(frame, this, field.label) {
+                        updateEditorDraft { if (it === draft) edited else it }
+                        uiState.value.takeIf { it.editorDraft === edited && field.text(edited) == value }
+                    }
+                })
+            }
         }
     }
     return ScreenSurface("workflows", frame.layer.id, controls).takeIf { controls.isNotEmpty() }

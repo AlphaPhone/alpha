@@ -204,6 +204,7 @@ internal fun SlackScreen(
         }
         uiState.activeConversation != null -> {
             SlackConversationScreen(
+                mounts = mounts,
                 conversation = uiState.activeConversation!!,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
@@ -1130,6 +1131,7 @@ private fun SlackAvatarBadge(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SlackConversationScreen(
+    mounts: SlackMounts,
     conversation: SlackConversation,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
@@ -1150,6 +1152,8 @@ private fun SlackConversationScreen(
 ) {
     val context = LocalContext.current
     val isThread = uiState.activeThreadTs != null
+    val panel = SlackPanel.Conversation(uiState.panelVisit)
+    val backLabel = if (isThread) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL
     val conversationTitle = SlackTextFormatter.formatTitle(conversation, uiState.directory, uiState.activeAccount)
     val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
         SlackChannelGrouping.buildThreadPresentation(
@@ -1181,10 +1185,10 @@ private fun SlackConversationScreen(
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = onBack, modifier = Modifier.screenPlacement(mounts.controls, panel, backLabel)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = if (isThread) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL,
+                                contentDescription = backLabel,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
@@ -1477,6 +1481,9 @@ private fun SlackConversationScreen(
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
+                    threadModifier = if (!isThread && msg.replyCount > 0) {
+                        Modifier.screenPlacement(mounts.controls, panel, msg.threadAnchor)
+                    } else Modifier,
                     onLongPress = { onMessageActionTargetChange(msg) },
                     onToggleReaction = onToggleReaction,
                 )
@@ -1677,6 +1684,7 @@ private fun SlackMessageRow(
     groupedWithPrev: Boolean,
     isThread: Boolean,
     onOpenThread: (() -> Unit)?,
+    threadModifier: Modifier = Modifier,
     onLongPress: () -> Unit,
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
 ) {
@@ -1855,7 +1863,7 @@ private fun SlackMessageRow(
                     ?.let { ChatTimeFormatter.formatListTimestamp(it) }
                     .orEmpty()
                 Row(
-                    modifier = Modifier
+                    modifier = threadModifier
                         .padding(top = 4.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onOpenThread)
@@ -1884,7 +1892,7 @@ private fun SlackMessageRow(
                     }
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Open thread",
+                        contentDescription = SLACK_OPEN_THREAD_LABEL,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )

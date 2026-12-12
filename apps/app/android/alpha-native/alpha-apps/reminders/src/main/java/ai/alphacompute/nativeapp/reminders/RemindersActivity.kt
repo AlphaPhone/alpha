@@ -120,6 +120,9 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
+    private var displayedListDraft: ReminderListDraft? = null
+    private var listWindow: android.view.View? = null
+    private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) store.retryDueAlerts()
@@ -224,7 +227,22 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onOpenNewEditor = { store.openNewEditor() },
                 onOpenEditEditor = { id -> store.openEditEditor(id) },
                 onUpdateDraft = store::updateEditorDraft,
-                onSaveDraft = { sessionScope.launch { store.saveEditorDraft() } },
+                onSaveDraft = {
+                    if (!savingDraft && store === this@RemindersActivity.store && store.sourceCurrent() &&
+                        uiState.editorDraft === store.uiState.value.editorDraft
+                    ) {
+                        sessionScope.launch {
+                            savingDraft = true
+                            currentScreen()
+                            try {
+                                store.saveEditorDraft()
+                            } finally {
+                                savingDraft = false
+                                currentScreen()
+                            }
+                        }
+                    }
+                },
                 onCloseEditor = store::closeEditor,
                 onToggleComplete = { id -> sessionScope.launch { store.toggleComplete(id) } },
                 onSnooze = { id, mins -> sessionScope.launch { store.snoozeReminder(id, mins) } },
@@ -233,13 +251,23 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onDelete = { id -> sessionScope.launch { store.deleteReminder(id) } },
                 onUndoDelete = { sessionScope.launch { store.undoDelete() } },
                 onDismissUndoDelete = store::dismissUndoDelete,
-                onCreateList = { name, color, icon -> sessionScope.launch { store.createList(name, color, icon) } },
-                onUpdateList = { id, name, color, icon -> sessionScope.launch { store.updateList(id, name, color, icon) } },
+                onOpenListEditor = store::openListEditor,
+                onCloseListEditor = store::closeListEditor,
+                onSaveList = { draft -> sessionScope.launch { store.saveListDraft(draft) } },
+                onListRendered = { draft, root ->
+                    displayedListDraft = draft
+                    listWindow = root
+                    currentScreen()
+                },
                 onDeleteList = { id, mode -> sessionScope.launch { store.deleteList(id, mode) } },
                 onClearCompleted = { sessionScope.launch { store.clearCompleted() } },
                 onClearNotice = store::clearStatusNotice,
                 onControlPlaced = { label, coordinates ->
-                    placedControls[label] = uiState.editorDraft?.visit to coordinates
+                    val owner = when (label) {
+                        REMINDERS_LIST_HEADING, REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL -> uiState.listDraft?.visit
+                        else -> uiState.editorDraft?.visit
+                    }
+                    placedControls[label] = owner to coordinates
                     currentScreen()
                 },
                 onEditorViewportPlaced = { coordinates ->
@@ -304,27 +332,31 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
     override fun currentScreen(): RemindersScreenFrame? {
         val state = displayedState?.takeIf {
-            isActivityResumed && foreground.value != null && store.sourceCurrent() && it === store.uiState.value &&
-                it.listDraft == null && RemindersCover.OWNER !in covers.values &&
-                it.sortMenuOpen == (RemindersCover.FILTERS in covers.values)
+            isActivityResumed && foreground.value != null && store.sourceCurrent() && !savingDraft &&
+                it === store.uiState.value && RemindersCover.OWNER !in covers.values &&
+                it.sortMenuOpen == (RemindersCover.FILTERS in covers.values) &&
+                it.listDraft === displayedListDraft && it.listDraft?.editingListId == null &&
+                (it.listDraft == null || listWindow?.isAttachedToWindow == true)
         }
-        val visit = state?.editorDraft?.visit
+        val visit = state?.listDraft?.visit ?: state?.editorDraft?.visit
         val viewport = editorViewport?.takeIf { (owner, coordinates) ->
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
-        val ime = ViewCompat.getRootWindowInsets(window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val availableBottom = window.decorView.height - ime
+        val root = listWindow ?: window.decorView
+        val ime = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+        val availableBottom = root.height - ime
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false
             val bounds = coordinates.boundsInWindow()
             val inWindow = !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                 bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom
-            inWindow && (visit == null || label == REMINDERS_BACK_LABEL || (viewport != null &&
+            inWindow && (state.editorDraft == null || label == REMINDERS_BACK_LABEL || (viewport != null &&
                 bounds.left >= viewport.left && bounds.top >= viewport.top &&
                 bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
         }.keys
-        return screenFrames.capture(state, visible, displayedToday).also { frame ->
+        val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
+        return screenFrames.capture(drawn, visible, displayedToday).also { frame ->
             screenRendered(frame)
             renderedReminders.value = frame
         }

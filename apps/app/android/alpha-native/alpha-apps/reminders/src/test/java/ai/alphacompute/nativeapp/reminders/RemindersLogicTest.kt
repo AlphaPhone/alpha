@@ -339,7 +339,8 @@ class RemindersLogicTest {
         val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
         val frames = RemindersScreenFrames()
-        var visibleAfter = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, ReminderSmartView.TODAY.label)
+        val overview = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, REMINDERS_NEW_LIST_LABEL, ReminderSmartView.TODAY.label)
+        var visibleAfter = overview
         var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
         val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
             store.remindersScreenSurface(frame) { matches ->
@@ -355,6 +356,33 @@ class RemindersLogicTest {
 
         assertEquals("reminders-overview", offer().layer)
         assertFalse(offer().targets.any { it.label == REMINDERS_QUICK_ADD_LABEL || it.label == "Add quick reminder" })
+        val originalLists = store.uiState.value.lists
+        val newList = setOf(REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL)
+        visibleAfter = newList + overview + "Create list"
+        assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
+        assertEquals("reminders-new-list", offer().layer)
+        assertEquals(newList, offer().targets.map { it.label }.toSet())
+        assertEquals(true, fill(REMINDERS_LIST_NAME_LABEL, "Private errands"))
+        val unsaved = requireNotNull(rendered.state.listDraft)
+        assertEquals("Private errands", unsaved.name)
+        val listContext = RemindersContextBuilder.fromState(rendered.state)
+        assertEquals("New list", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
+        val staleClose = offer().targets.single { it.label == REMINDERS_CLOSE_LIST_LABEL }
+        store.updateListDraft(unsaved.visit) { it.copy(color = "green") }
+        rendered = requireNotNull(frames.capture(store.uiState.value, newList, store.editorToday()))
+        assertEquals(false, actions.perform(assistant, rendered, staleClose.id, ScreenInput.Press))
+        val staleName = offer().targets.single { it.label == REMINDERS_LIST_NAME_LABEL }
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
+        assertNull(store.uiState.value.listDraft)
+        visibleAfter = newList
+        assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
+        assertEquals(false, actions.perform(assistant, rendered, staleName.id, ScreenInput.Fill("Stale")))
+        assertEquals("", store.uiState.value.listDraft?.name)
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
+        assertEquals(originalLists, store.uiState.value.lists)
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         assertEquals("reminders-search", offer().layer)
@@ -656,7 +684,13 @@ class RemindersLogicTest {
         assertEquals("green", work.color)
         assertEquals("work", work.icon)
 
-        val renamed = requireNotNull(store.updateList(work.id, "Office", color = "amber", icon = "star"))
+        store.openListEditor(work)
+        val existing = requireNotNull(store.uiState.value.listDraft)
+        val frame = RemindersScreenFrame(store.uiState.value, setOf(REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL), store.editorToday())
+        assertNull(store.remindersScreenSurface(frame) { true })
+        store.updateListDraft(existing.visit) { it.copy(name = "Office", color = "amber", icon = "star") }
+        assertNull(store.saveListDraft(existing))
+        val renamed = requireNotNull(store.saveListDraft(requireNotNull(store.uiState.value.listDraft)))
         assertEquals("Office", renamed.name)
         assertEquals("amber", renamed.color)
 
@@ -747,7 +781,9 @@ class RemindersLogicTest {
         assertEquals("tomorrow", next.uiState.value.quickPreset)
         assertTrue(disk.loadItems().isEmpty())
         next.closeEditor()
-        next.updateListDraft(ReminderListDraft(list, name = "Later edits", color = "orange"))
+        next.openListEditor(list)
+        val editing = requireNotNull(next.uiState.value.listDraft)
+        next.updateListDraft(editing.visit) { it.copy(name = "Later edits", color = "orange") }
         val returned = newStore(disk, owner = owner)
         returned.restoreInteraction(next)
         assertEquals(next.uiState.value.listDraft, returned.uiState.value.listDraft)

@@ -111,8 +111,9 @@ class RoutineReview internal constructor(
 
     val timing: String get() {
         val prepared = draft ?: return routine?.scheduleSummary.orEmpty()
+        val (hour, minute) = prepared.time ?: return "Invalid time"
         val whenText = if (prepared.preset == SchedulePreset.ONCE) prepared.onceDate else prepared.preset.label
-        return "$whenText at ${WorkflowScheduleCodec.formatClock(prepared.hour, prepared.minute)} (${prepared.timezone})"
+        return "$whenText at ${WorkflowScheduleCodec.formatClock(hour, minute)} (${prepared.timezone})"
     }
 }
 
@@ -130,28 +131,28 @@ data class ScheduledWorkflowDraft(
     val displayName: String = "",
     val instructions: String = "",
     val preset: SchedulePreset = SchedulePreset.DAILY,
-    val hour: Int = 9,
-    val minute: Int = 0,
+    val timeInput: String = "09:00",
     val onceDate: String = "",
     val timezone: String = ZoneId.systemDefault().id,
     val enabled: Boolean = false,
-    val timeText: String? = null,
 ) {
-    fun withTime(input: String): ScheduledWorkflowDraft {
-        val parsed = WorkflowScheduleCodec.parseTimeText(input)
-        return copy(timeText = input, hour = parsed?.first ?: hour, minute = parsed?.second ?: minute)
-    }
+    val time = WorkflowScheduleCodec.parseTimeText(timeInput)
+    val validDate = onceDate.length == 10 && runCatching { LocalDate.parse(onceDate).year > 0 }.getOrDefault(false)
+    val hour: Int? get() = time?.first
+    val minute: Int? get() = time?.second
 
-    fun onceInstant(): Instant? = runCatching {
-        val local = LocalDate.parse(onceDate.trim()).atTime(hour, minute)
-        local.toInstant(ZoneId.of(timezone).rules.getValidOffsets(local).single())
-    }.getOrNull()
+    fun onceInstant(): Instant? {
+        if (!validDate) return null
+        val (hour, minute) = time ?: return null
+        return runCatching {
+            val local = LocalDate.parse(onceDate).atTime(hour, minute)
+            local.toInstant(ZoneId.of(timezone).rules.getValidOffsets(local).single())
+        }.getOrNull()
+    }
 
     fun timingError(now: Long): String? {
         if (runCatching { ZoneId.of(timezone) }.isFailure) return "Choose a known time zone"
-        if (hour !in 0..23 || minute !in 0..59 ||
-            timeText != null && WorkflowScheduleCodec.parseTimeText(timeText) != (hour to minute)
-        ) return "Enter a valid time, such as 09:00 or 8:30 PM"
+        if (time == null) return "Enter a valid time, such as 09:00 or 8:30 PM"
         if (preset != SchedulePreset.ONCE) return null
         val instant = onceInstant() ?: return "Enter a valid date and choose a time that occurs exactly once in this zone"
         if (!instant.isAfter(Instant.ofEpochMilli(now))) return "Choose a future date and time"
@@ -163,6 +164,21 @@ data class ScheduledWorkflowDraft(
         instructions.length > 2_000 -> "Limit instructions to 2,000 characters"
         else -> timingError(now)
     }
+}
+
+internal enum class WorkflowEditorField(
+    val label: String,
+    val text: (ScheduledWorkflowDraft) -> String,
+    val edit: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft,
+) {
+    NAME("Name", ScheduledWorkflowDraft::displayName, { draft, text -> draft.copy(displayName = text) }),
+    INSTRUCTIONS("Instructions", ScheduledWorkflowDraft::instructions, { draft, text -> draft.copy(instructions = text) }),
+    DATE("Date (YYYY-MM-DD)", ScheduledWorkflowDraft::onceDate, { draft, text -> draft.copy(onceDate = text) }),
+    TIME("Time (e.g. 09:00 or 8:30 AM)", ScheduledWorkflowDraft::timeInput, { draft, text -> draft.copy(timeInput = text) });
+
+    val multiline: Boolean get() = this == INSTRUCTIONS
+
+    fun available(draft: ScheduledWorkflowDraft) = this != DATE || draft.preset == SchedulePreset.ONCE
 }
 
 enum class WorkflowsPanel {
@@ -281,12 +297,11 @@ object WorkflowScheduleCodec {
             return draft.copy(
                 preset = SchedulePreset.ONCE,
                 onceDate = local.toLocalDate().toString(),
-                hour = local.hour,
-                minute = local.minute,
+                timeInput = "%02d:%02d".format(Locale.ROOT, local.hour, local.minute),
             ).takeIf { it.onceInstant() == local.toInstant() }
         }
         val (preset, hour, minute) = parseCronPreset(item.cronExpression) ?: return null
-        return draft.copy(preset = preset, hour = hour, minute = minute)
+        return draft.copy(preset = preset, timeInput = "%02d:%02d".format(Locale.ROOT, hour, minute))
     }
 
     fun parseCronPreset(cronExpression: String?): Triple<SchedulePreset, Int, Int>? {
@@ -338,7 +353,7 @@ object WorkflowScheduleCodec {
 
     fun parseTimeText(raw: String?): Pair<Int, Int>? {
         val cleaned = raw?.trim().orEmpty()
-        val match = Regex("""^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$""", RegexOption.IGNORE_CASE).matchEntire(cleaned)
+        val match = Regex("""^(\d{1,2})(?::(\d{2}))? *(am|pm)?$""", RegexOption.IGNORE_CASE).matchEntire(cleaned)
             ?: return null
         var h = match.groupValues[1].toIntOrNull() ?: return null
         val m = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0

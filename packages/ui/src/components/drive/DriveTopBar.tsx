@@ -32,6 +32,7 @@ export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccount
   return (
     <header className={cn("flex shrink-0 items-center gap-1.5 bg-drive-bg px-3 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1.5", className)}>
       <button
+        data-alpha-drive-navigation=""
         data-story='spec/app/drive/index.md, "Story: Browse my Google Drive"' data-quint="openDrawer"
         type="button" data-alpha-drive-navigation="" onClick={onOpenDrawer} aria-label="Open navigation drawer" className={iconBtn}>
         <MenuIcon aria-hidden className="size-5.5" />

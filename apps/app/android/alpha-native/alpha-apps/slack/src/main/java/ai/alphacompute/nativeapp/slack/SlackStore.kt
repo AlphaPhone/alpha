@@ -631,18 +631,18 @@ class SlackStore(
         presence.clear()
     }
 
-    suspend fun openThread(threadTs: String) {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
-        val channelId = _uiState.value.activeChannelId ?: return
-        chatVisit++
+    suspend fun openThread(threadTs: String, visit: Any = Any(), origin: SlackUiState = _uiState.value) {
+        val accountId = origin.activeAccount?.accountId ?: return
+        val channelId = origin.activeChannelId ?: return
         _uiState.update {
+            if (it !== origin) return
             it.copy(
                 draftingReply = false,
                 sendingMessage = false,
                 mutatingMessageTs = null,
                 uploadingFile = false,
                 loadingMessages = false,
-                panelVisit = Any(),
+                panelVisit = visit,
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
                 repliesLoaded = false,
@@ -654,7 +654,8 @@ class SlackStore(
                 statusMessage = null,
             )
         }
-        loadThreadReplies(accountId, channelId, threadTs)
+        chatVisit++
+        loadThreadReplies(accountId, channelId, threadTs, visit)
     }
 
     fun closeThread() {
@@ -1367,19 +1368,30 @@ class SlackStore(
         }
     }
 
-    private suspend fun loadThreadReplies(accountId: String, channelId: String, threadTs: String) {
-        if (!presence.isResumed || _uiState.value.activeAccountId != accountId || _uiState.value.activeChannelId != channelId ||
-            _uiState.value.activeThreadTs != threadTs
+    private suspend fun loadThreadReplies(
+        accountId: String,
+        channelId: String,
+        threadTs: String,
+        visit: Any = _uiState.value.panelVisit,
+    ) {
+        val snapshot = _uiState.value
+        if (!presence.isResumed || snapshot.panelVisit !== visit || snapshot.activeAccount?.accountId != accountId ||
+            snapshot.activeChannelId != channelId || snapshot.activeThreadTs != threadTs
         ) return
-        val visit = chatVisit
+        val chat = chatVisit
         val request = ++replyRequest
         val res = api.getReplies(accountId, channelId, threadTs)
-        if (res is SlackApiResult.Ok && (visit != chatVisit || !presence.isResumed)) presence.renew(force = true)
-        if (visit != chatVisit || request != replyRequest) return
-        when (res) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(threadReplies = res.value, repliesLoaded = true) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(repliesLoaded = false, errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message) }
+        if (res is SlackApiResult.Ok && (chat != chatVisit || !presence.isResumed)) presence.renew(force = true)
+        if (chat != chatVisit || request != replyRequest || !presence.isResumed) return
+        _uiState.update { current ->
+            if (current.panelVisit !== visit || current.activeAccount?.accountId != accountId ||
+                current.activeChannelId != channelId || current.activeThreadTs != threadTs
+            ) return@update current
+            when (res) {
+                is SlackApiResult.Ok -> current.copy(threadReplies = res.value, repliesLoaded = true)
+                is SlackApiResult.Error -> current.copy(repliesLoaded = false, errorBanner = res.message)
+                is SlackApiResult.Unreachable -> current.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message)
+            }
         }
     }
 

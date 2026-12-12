@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -262,7 +263,6 @@ internal fun RemindersScreen(
     onSearchChange: (String) -> Unit,
     onQuickTitleChange: (String) -> Unit,
     onQuickPresetChange: (String) -> Unit,
-    onUpdateListDraft: (ReminderListDraft?) -> Unit,
     onQuickAddSubmit: (String?) -> Unit,
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
@@ -277,8 +277,11 @@ internal fun RemindersScreen(
     onDelete: (String) -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
-    onCreateList: (String, String, String) -> Unit,
-    onUpdateList: (String, String, String, String) -> Unit,
+    onOpenListEditor: (ReminderList?) -> Unit,
+    onUpdateListDraft: (Long, (ReminderListDraft) -> ReminderListDraft) -> Unit,
+    onCloseListEditor: (ReminderListDraft) -> Unit,
+    onSaveList: (ReminderListDraft) -> Unit,
+    onListRendered: (ReminderListDraft?, android.view.View?) -> Unit,
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
@@ -295,7 +298,7 @@ internal fun RemindersScreen(
     var deletingList by remember { mutableStateOf<ReminderList?>(null) }
     var confirmClearCompleted by remember { mutableStateOf(false) }
 
-    if (uiState.listDraft != null || deletingList != null || confirmClearCompleted) {
+    if (uiState.listDraft?.editingListId != null || deletingList != null || confirmClearCompleted) {
         TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
     }
 
@@ -538,10 +541,9 @@ internal fun RemindersScreen(
                                 )
                                 Row(
                                     modifier = Modifier
+                                        .onRemindersControlPlaced(REMINDERS_NEW_LIST_LABEL, onControlPlaced)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) {
-                                            onUpdateListDraft(ReminderListDraft(null))
-                                        }
+                                        .clickable(role = Role.Button) { onOpenListEditor(null) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -553,7 +555,7 @@ internal fun RemindersScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
-                                        text = "New list",
+                                        text = REMINDERS_NEW_LIST_LABEL,
                                         color = palette.foreground,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -577,9 +579,7 @@ internal fun RemindersScreen(
                                         activeCount = RemindersOrganizer.listActiveCount(uiState.items, list.id),
                                         palette = palette,
                                         onOpen = { onOpenCustomList(list.id) },
-                                        onRename = {
-                                            onUpdateListDraft(ReminderListDraft(list))
-                                        },
+                                        onRename = { onOpenListEditor(list) },
                                         onDelete = { deletingList = list },
                                         onCoverChanged = onCoverChanged,
                                     )
@@ -699,9 +699,7 @@ internal fun RemindersScreen(
                             item(key = "custom-list-options") {
                                 CustomListFooterOptions(
                                     palette = palette,
-                                    onRename = {
-                                        onUpdateListDraft(ReminderListDraft(activeList))
-                                    },
+                                    onRename = { onOpenListEditor(activeList) },
                                     onDelete = { deletingList = activeList },
                                     onCoverChanged = onCoverChanged,
                                 )
@@ -755,23 +753,15 @@ internal fun RemindersScreen(
         }
     }
 
-    uiState.listDraft?.let { draft ->
+    uiState.listDraft?.let { listDraft ->
         OgListEditorDialog(
-            draft = draft,
-            onUpdate = onUpdateListDraft,
+            draft = listDraft,
             palette = palette,
-            onDismiss = {
-                onUpdateListDraft(null)
-            },
-            onSave = { name, color, icon ->
-                val target = draft.initial
-                if (target == null) {
-                    onCreateList(name, color, icon)
-                } else {
-                    onUpdateList(target.id, name, color, icon)
-                }
-                onUpdateListDraft(null)
-            },
+            onUpdate = { onUpdateListDraft(listDraft.visit, it) },
+            onDismiss = { onCloseListEditor(listDraft) },
+            onSave = { onSaveList(listDraft) },
+            onControlPlaced = onControlPlaced,
+            onListRendered = onListRendered,
         )
     }
 
@@ -2495,12 +2485,17 @@ private fun ChoiceOptionRow(
 @Composable
 private fun OgListEditorDialog(
     draft: ReminderListDraft,
-    onUpdate: (ReminderListDraft) -> Unit,
     palette: OgRemindersPalette,
+    onUpdate: ((ReminderListDraft) -> ReminderListDraft) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit,
+    onSave: () -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    onListRendered: (ReminderListDraft?, android.view.View?) -> Unit,
 ) {
-    val (initial, name, color, icon) = draft
+    val creating = draft.editingListId == null
+    val name = draft.name
+    val color = draft.color
+    val icon = draft.icon
     val trimmed = name.trim()
     val (previewBg, previewFg) = listColorBadge(color, isDefault = false, palette = palette)
 
@@ -2508,6 +2503,11 @@ private fun OgListEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val root = LocalView.current.rootView
+        DisposableEffect(draft, root) {
+            onListRendered(draft, root)
+            onDispose { onListRendered(null, null) }
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2529,17 +2529,21 @@ private fun OgListEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (initial == null) "New list" else "Edit list",
+                        text = if (creating) REMINDERS_NEW_LIST_LABEL else "Edit list",
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_LIST_HEADING, onControlPlaced),
                         color = palette.foreground,
                         fontFamily = FontFamily.Default,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 19.sp,
                         letterSpacing = (-0.2).sp,
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_CLOSE_LIST_LABEL, onControlPlaced).size(36.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close list editor",
+                            contentDescription = REMINDERS_CLOSE_LIST_LABEL,
                             tint = palette.mutedForeground,
                             modifier = Modifier.size(20.dp),
                         )
@@ -2575,13 +2579,14 @@ private fun OgListEditorDialog(
                     )
                     OgInsetTextField(
                         value = name,
-                        onValueChange = { onUpdate(draft.copy(name = it)) },
-                        placeholder = "List name",
+                        onValueChange = { value -> onUpdate { it.copy(name = value) } },
+                        placeholder = REMINDERS_LIST_NAME_LABEL,
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_LIST_NAME_LABEL, onControlPlaced),
                         palette = palette,
                         singleLine = true,
                         imeAction = ImeAction.Done,
                         onImeAction = {
-                            if (trimmed.isNotEmpty()) onSave(trimmed, color, icon)
+                            if (trimmed.isNotEmpty()) onSave()
                         },
                     )
                 }
@@ -2611,7 +2616,7 @@ private fun OgListEditorDialog(
                                             Modifier
                                         },
                                     )
-                                    .clickable(role = Role.RadioButton) { onUpdate(draft.copy(color = swatch)) }
+                                    .clickable(role = Role.RadioButton) { onUpdate { it.copy(color = swatch) } }
                                     .semantics { contentDescription = listColorLabel(swatch) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2647,7 +2652,7 @@ private fun OgListEditorDialog(
                                             .weight(1f)
                                             .height(44.dp)
                                             .clip(CircleShape)
-                                            .clickable(role = Role.RadioButton) { onUpdate(draft.copy(icon = choice)) }
+                                            .clickable(role = Role.RadioButton) { onUpdate { it.copy(icon = choice) } }
                                             .semantics { contentDescription = listIconLabel(choice) },
                                         shape = CircleShape,
                                         color = if (selected) palette.alphaBlue else palette.secondary,
@@ -2687,7 +2692,7 @@ private fun OgListEditorDialog(
                         Text("Cancel", fontWeight = FontWeight.SemiBold)
                     }
                     Button(
-                        onClick = { onSave(trimmed, color, icon) },
+                        onClick = onSave,
                         enabled = trimmed.isNotEmpty(),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
@@ -2701,7 +2706,7 @@ private fun OgListEditorDialog(
                             .height(46.dp),
                     ) {
                         Text(
-                            text = if (initial == null) "Create list" else "Save list",
+                            text = if (creating) "Create list" else "Save list",
                             fontWeight = FontWeight.SemiBold,
                         )
                     }

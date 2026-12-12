@@ -145,6 +145,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
     private static final String REMINDERS_LIST = "reminders-list";
+    private static final String REMINDERS_NEW_LIST = "reminders-new-list";
+    private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
     private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
     private static final Control REMINDERS_BACK = new Control("button", "Back");
@@ -415,23 +417,24 @@ final class AlphaNativeScreen {
             "contacts-detail", Set.of(new Control("button", "Back to contacts"), new Control("button", "Edit contact")),
             CONTACTS_NEW, CONTACTS_DRAFT,
             CONTACTS_EDIT, CONTACTS_DRAFT)),
-        new App(NATIVE_REMINDERS, "Reminders", Map.of(
-            "reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
+        new App(NATIVE_REMINDERS, "Reminders", Map.ofEntries(
+            Map.entry("reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
-                new Control("button", "Overdue"), new Control("button", "Completed")),
-            "reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear")),
-            REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder...")),
-            "reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
+                new Control("button", "Overdue"), new Control("button", "Completed"), new Control("button", "New list"))),
+            Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
+            Map.entry("reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"))),
+            Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
+            Map.entry("reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
                 new Control("button", "Title"), new Control("button", "Created"), new Control("button", "All priorities"),
-                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority")),
-            REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS,
-            REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS,
-            "reminders-editor-list", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High"),
-            "reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
-                "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly"),
-            "reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
-                "15 minutes before", "30 minutes before", "1 hour before"))),
+                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority"))),
+            Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
+            Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
+            Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
+            Map.entry("reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High")),
+            Map.entry("reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
+                "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly")),
+            Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
+                "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
             "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),
@@ -480,7 +483,7 @@ final class AlphaNativeScreen {
                 "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
             "slack-menu", Set.of(new Control("button", "Refresh")),
             "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
-            "slack-conversation", Set.of(SLACK_MESSAGE, new Control("button", "Back to channels")),
+            "slack-conversation", withButtons(Set.of(SLACK_MESSAGE), "Back to channels", "Open thread"),
             "slack-thread", Set.of(SLACK_MESSAGE, new Control("button", "Back to channel")))),
         new App(NATIVE_INBOX, "Inbox", Map.of(
             "inbox-signed-out", Set.of(new Control("heading", "Sign in to Alpha")),
@@ -496,7 +499,8 @@ final class AlphaNativeScreen {
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
-                new Control("field", "Instructions")))),
+                new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
+                new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", settingsLayers()));
 
@@ -617,6 +621,7 @@ final class AlphaNativeScreen {
             return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control);
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
                     || "Date".equals(control.label()) || "Time".equals(control.label()));
@@ -901,6 +906,7 @@ final class AlphaNativeScreen {
                 case CONTACTS_NEW -> "New contact";
                 case CONTACTS_EDIT -> "Edit contact";
                 case "reminders-overview", REMINDERS_LIST -> "Reminders";
+                case REMINDERS_NEW_LIST -> "New list";
                 case "reminders-search" -> "Search reminders";
                 case "reminders-filters" -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
@@ -1120,6 +1126,9 @@ final class AlphaNativeScreen {
                 if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
+                }
+                if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
+                    return "Reminders\n\nClosing the list editor discards the unsaved list.";
                 }
                 if ("reminders".equals(app) && REMINDERS_BACK.equals(control)) {
                     if (remindersDraft(layer)) return "Reminders\n\nGoing back can discard unsaved changes to this reminder.";

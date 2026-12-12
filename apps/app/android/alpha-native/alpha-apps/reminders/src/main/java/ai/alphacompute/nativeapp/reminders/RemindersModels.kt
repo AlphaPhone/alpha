@@ -140,10 +140,11 @@ data class ScheduledReminderTask(
 )
 
 data class ReminderListDraft(
-    val initial: ReminderList? = null,
-    val name: String = initial?.name.orEmpty(),
-    val color: String = initial?.color ?: "blue",
-    val icon: String = initial?.icon ?: "list",
+    val visit: Long,
+    val editingListId: String?,
+    val name: String,
+    val color: String,
+    val icon: String,
 )
 
 data class ReminderEditorDraft(
