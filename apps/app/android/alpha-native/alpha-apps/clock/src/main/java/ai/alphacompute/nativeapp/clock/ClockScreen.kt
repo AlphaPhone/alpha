@@ -358,6 +358,8 @@ internal fun ClockScreen(
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     sourceSelector: @Composable () -> Unit = {},
@@ -427,6 +429,8 @@ internal fun ClockScreen(
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
                 onRemoveCity = onRemoveCity,
+                notificationControl = notificationControl,
+                onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 sourceSelector = sourceSelector,
             )
@@ -469,6 +473,45 @@ internal fun ClockScreen(
 }
 
 @Composable
+private fun ClockAccessRow(
+    palette: OgClockPalette,
+    message: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.warn.copy(alpha = 0.14f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClick) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ClockMainShell(
     uiState: ClockUiState,
     palette: OgClockPalette,
@@ -491,6 +534,8 @@ private fun ClockMainShell(
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     sourceSelector: @Composable () -> Unit,
 ) {
@@ -521,37 +566,11 @@ private fun ClockMainShell(
                 .statusBarsPadding(),
         ) {
             sourceSelector()
-            if (!uiState.canScheduleExactAlarms && uiState.selectedTab == ClockTab.ALARMS) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.warn.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Exact alarms off",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onOpenExactAlarmSettings) {
-                            Text(
-                                text = "Open settings",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                }
+            notificationControl?.let { control ->
+                ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
+            }
+            if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
+                ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
             OgClockTabsBar(

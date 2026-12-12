@@ -241,7 +241,7 @@ class ClockLogicTest {
         assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
         assertNotNull(store.uiState.value.ringingAlert)
 
-        store.dismissRingingAlert()
+        assertTrue(store.respondToRing(store.uiState.value.ringingAlert, snooze = false))
         assertNull(store.uiState.value.ringingAlert)
         assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
     }
@@ -442,7 +442,9 @@ class ClockLogicTest {
             actions.perform(caller, frames.current(store.uiState.value), actionId, input)
         }
 
-        rendered(tabs + NEW_ALARM_LABEL)
+        val ownerControls = ClockNotificationControl.entries.map { it.button }
+        rendered(tabs + NEW_ALARM_LABEL + ownerControls)
+        assertTrue(offer().targets.none { it.label in ownerControls })
         assertEquals("clock-alarms", offer().layer)
         val openAlarm = request(NEW_ALARM_LABEL)
         rendered(tabs)
@@ -776,6 +778,116 @@ class ClockLogicTest {
         assertFalse(afterDismiss.enabled)
         assertFalse(afterDismiss.isRinging)
         assertTrue(scheduler.canceledAlarmIds.contains(saved.id))
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun tappingASecondRingSelectsThatOccurrenceAndQueuesTheChosenTimerBehindAlarms() {
+        val now = 1_800_000_000_000L
+        val disk = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val first = AlarmRecord("first", 7, 0, isRinging = true, nextTriggerEpochMs = now - 2_000L)
+        val second = first.copy(id = "second", minute = 1, nextTriggerEpochMs = now - 1_000L)
+        val tea = TimerRecord("tea", durationMs = 30_000L, remainingMs = 0L,
+            endEpochMs = now - 2_000L, status = TimerStatus.RINGING)
+        val eggs = tea.copy(id = "eggs", endEpochMs = now - 1_000L)
+        disk.upsertAlarm(first)
+        disk.upsertAlarm(second)
+        disk.upsertTimer(tea)
+        disk.upsertTimer(eggs)
+        val store = ClockStore(disk, scheduler, wallClockMs = { now })
+        fun shown() = requireNotNull(store.uiState.value.ringingAlert)
+
+        val initialAlarm = shown()
+        assertEquals(first.id, initialAlarm.id)
+        assertTrue(store.openRingingAlert(second.id, "ALARM", second.nextTriggerEpochMs))
+        assertEquals(ClockTab.ALARMS, store.uiState.value.selectedTab)
+        assertEquals(second.id, shown().id)
+        assertFalse(store.respondToRing(initialAlarm, snooze = false))
+        assertTrue(store.openRingingAlert(eggs.id, "TIMER", eggs.endEpochMs))
+        store.reloadFromPersistence()
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+        assertEquals(second.id, shown().id)
+        assertTrue(store.uiState.value.isSelectedRing(eggs.id, "TIMER", eggs.endEpochMs))
+        assertTrue(store.respondToRing(shown(), snooze = true))
+        assertFalse(store.uiState.value.isSelectedRing(second.id, "ALARM", second.nextTriggerEpochMs))
+        assertEquals(first.id, shown().id)
+        assertTrue(store.respondToRing(shown(), snooze = false))
+        assertEquals(listOf(second.id, first.id), scheduler.canceledAlarmIds)
+        assertEquals(eggs.id, shown().id)
+        assertTrue(store.respondToRing(shown(), snooze = true))
+        assertEquals(listOf(eggs.id), scheduler.canceledTimerIds)
+        assertEquals(now + 60_000L, scheduler.scheduledTimers.single().endEpochMs)
+        assertEquals(tea.id, shown().id)
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun oldNotificationsAndStaleButtonsCannotRedirectOrDismissALaterOccurrence() {
+        val now = 1_800_000_000_000L
+        val disk = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val tea = TimerRecord("tea", durationMs = 30_000L, remainingMs = 0L,
+            endEpochMs = now - 2_000L, status = TimerStatus.RINGING)
+        val eggs = tea.copy(id = "eggs")
+        disk.upsertTimer(tea)
+        disk.upsertTimer(eggs)
+        val store = ClockStore(disk, scheduler, wallClockMs = { now })
+        store.selectTab(ClockTab.WORLD)
+        val before = store.uiState.value
+        assertFalse(store.openRingingAlert(eggs.id, "ALARM", eggs.endEpochMs))
+        assertFalse(store.openRingingAlert(eggs.id, null, eggs.endEpochMs))
+        assertFalse(store.openRingingAlert(eggs.id, "TIMER", 0L))
+        assertFalse(store.openRingingAlert(eggs.id, "TIMER", eggs.endEpochMs - 1L))
+        assertEquals(before, store.uiState.value)
+        assertTrue(store.openRingingAlert(eggs.id, "TIMER", eggs.endEpochMs))
+        val old = requireNotNull(store.uiState.value.ringingAlert)
+        val next = eggs.copy(endEpochMs = now)
+        disk.upsertTimer(next)
+        assertFalse(store.openRingingAlert(eggs.id, "TIMER", eggs.endEpochMs))
+        assertFalse(store.respondToRing(old, snooze = false))
+        assertEquals(tea.id, store.uiState.value.ringingAlert?.id)
+        assertFalse(store.openRingingAlert(eggs.id, "TIMER", eggs.endEpochMs))
+        assertTrue(store.openRingingAlert(next.id, "TIMER", next.endEpochMs))
+        assertFalse(store.respondToRing(old, snooze = true))
+        assertTrue(scheduler.canceledTimerIds.isEmpty())
+        assertEquals(next, disk.loadTimers().single { it.id == next.id })
+        assertTrue(store.respondToRing(store.uiState.value.ringingAlert, snooze = false))
+        assertFalse(store.openRingingAlert(next.id, "TIMER", next.endEpochMs))
+        assertEquals(tea.id, store.uiState.value.ringingAlert?.id)
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun notificationPermissionWaitsForTheOwnerAndDoesNotReopenOnReturn() {
+        val alarms = ClockUiState()
+        val timers = alarms.copy(selectedTab = ClockTab.TIMER)
+        val launch = ClockNotificationAccess().refreshed(granted = false, enabled = false, blockedChannel = false)
+        val allow = ClockNotificationControl.REQUEST
+        assertFalse(launch.requested)
+        assertEquals(allow, launch.controlFor(alarms))
+        assertEquals(allow, launch.controlFor(timers))
+        assertNull(launch.select(alarms.copy(selectedTab = ClockTab.WORLD), allow))
+        assertNull(launch.select(alarms.copy(selectedTab = ClockTab.STOPWATCH), allow))
+        assertNull(launch.select(alarms.copy(alarmDraft = AlarmDraft(visit = 1)), allow))
+        assertNull(launch.select(timers.copy(timerCreatorVisit = 1), allow))
+        val ringing = AlarmRecord("wake", 7, 0, isRinging = true)
+        assertNull(launch.select(alarms.copy(alarms = listOf(ringing)), allow))
+
+        val pending = requireNotNull(launch.select(timers, allow))
+        assertTrue(pending.requested)
+        assertNull(pending.select(timers, allow))
+        val restored = ClockNotificationAccess(requested = pending.requested)
+        val denied = restored.refreshed(granted = false, enabled = false, blockedChannel = false)
+        assertEquals(ClockNotificationControl.SETTINGS, denied.controlFor(alarms))
+        assertNull(denied.select(alarms, allow))
+        val allowed = denied.refreshed(granted = true, enabled = true, blockedChannel = false)
+        assertNull(allowed.controlFor(alarms))
+        assertNull(allowed.select(timers, ClockNotificationControl.SETTINGS))
+        val blocked = allowed.refreshed(granted = true, enabled = true, blockedChannel = true)
+        assertEquals(ClockNotificationControl.CHANNELS, blocked.controlFor(timers))
+        val disabled = allowed.refreshed(granted = true, enabled = false, blockedChannel = false)
+        assertEquals(ClockNotificationControl.SETTINGS, disabled.controlFor(alarms))
     }
 
     @Test
