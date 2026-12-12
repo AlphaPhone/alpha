@@ -260,6 +260,28 @@ public final class SignalClientEngine {
 
         private final SignalEncryptedStore store;
         private final SignalAttachmentCdnClient cdnClient;
+
+        enum SyncPart { CONTACTS, GROUPS }
+        enum SyncStage {
+            TRANSPORT_ACCEPTED, TRANSPORT_UNCONFIRMED, RECEIVED, MISSING_BLOB,
+            DECRYPTED, DECODED, NO_RECORDS, NO_ELIGIBLE_ROWS, COMMITTED, STALE, IMPORT_FAILED
+        }
+        private final java.util.function.Consumer<String> syncTrace;
+
+        private void markSync(SyncPart part, SyncStage stage) {
+            try {
+                syncTrace.accept("sync " + part.name() + " " + stage.name());
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        private SignalDeviceSync.Result dispatchResult(SignalDeviceSync.Result result) {
+            try {
+                syncTrace.accept("sync REQUEST " + result.name());
+            } catch (RuntimeException ignored) {
+            }
+            return result;
+        }
         private final SecureRandom random = new SecureRandom();
         private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "AlphaSignalEngine");
@@ -297,6 +319,15 @@ public final class SignalClientEngine {
 
         // Injected media transports exercise local ingest and retrieval without connecting to Signal.
         LibSignalClientEngine(SignalEncryptedStore store, SignalAttachmentCdnClient cdnClient) {
+            this(store, cdnClient, marker -> {
+                if (marker.endsWith(" " + SyncStage.IMPORT_FAILED)) Log.w(TAG, marker);
+                else if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, marker);
+            });
+        }
+
+        LibSignalClientEngine(SignalEncryptedStore store, SignalAttachmentCdnClient cdnClient,
+                              java.util.function.Consumer<String> trace) {
+            this.syncTrace = Objects.requireNonNull(trace, "trace");
             this.store = Objects.requireNonNull(store, "store");
             this.cdnClient = Objects.requireNonNull(cdnClient, "cdnClient");
             if (store.isStoreLocked()) throw new IllegalStateException("STORE_LOCKED: Signal store unavailable");
@@ -1068,14 +1099,16 @@ public final class SignalClientEngine {
                 }
             }
 
-            if (decoded.syncContacts() != null && decoded.syncContacts().blob() != null && !scheduler.isShutdown()) {
+            if (decoded.syncContacts() != null && !scheduler.isShutdown()) {
                 SignalProtoWire.AttachmentPointer contactsBlob = decoded.syncContacts().blob();
-                scheduler.execute(() -> ingestSyncedContactsBlobQuietly(acct, contactsBlob));
+                markSync(SyncPart.CONTACTS, contactsBlob == null ? SyncStage.MISSING_BLOB : SyncStage.RECEIVED);
+                if (contactsBlob != null) scheduler.execute(() -> ingestSyncedContactsBlobQuietly(acct, contactsBlob));
             }
 
-            if (decoded.syncGroups() != null && decoded.syncGroups().blob() != null && !scheduler.isShutdown()) {
+            if (decoded.syncGroups() != null && !scheduler.isShutdown()) {
                 SignalProtoWire.AttachmentPointer groupsBlob = decoded.syncGroups().blob();
-                scheduler.execute(() -> ingestSyncedGroupsBlobQuietly(acct, groupsBlob));
+                markSync(SyncPart.GROUPS, groupsBlob == null ? SyncStage.MISSING_BLOB : SyncStage.RECEIVED);
+                if (groupsBlob != null) scheduler.execute(() -> ingestSyncedGroupsBlobQuietly(acct, groupsBlob));
             }
 
             if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null) {
@@ -1133,28 +1166,46 @@ public final class SignalClientEngine {
             SignalEncryptedStore.AccountState acct,
             SignalProtoWire.AttachmentPointer blob
         ) throws BridgeException, IOException {
-            if (blob == null || !store.matchesLinkedDevice(acct)) return 0;
+            if (blob == null || !store.matchesLinkedDevice(acct)) {
+                markSync(SyncPart.CONTACTS, blob == null ? SyncStage.MISSING_BLOB : SyncStage.STALE);
+                return 0;
+            }
             SignalEncryptedStore.AttachmentRecord record = buildSyncBlobAttachmentRecord("sync_contacts_blob", blob);
             byte[] plaintext = downloadAndDecryptAttachment(record);
+            markSync(SyncPart.CONTACTS, SyncStage.DECRYPTED);
             List<SignalProtoWire.ContactDetails> contacts = SignalProtoWire.decodeContactDetailsStream(
                 plaintext,
                 MAX_SYNC_CONTACTS
             );
-            return store.upsertSyncedContacts(acct, contacts, MAX_SYNC_CONTACTS);
+            markSync(SyncPart.CONTACTS, contacts.isEmpty() ? SyncStage.NO_RECORDS : SyncStage.DECODED);
+            int committed = store.upsertSyncedContacts(acct, contacts, MAX_SYNC_CONTACTS);
+            if (committed > 0) markSync(SyncPart.CONTACTS, SyncStage.COMMITTED);
+            else if (!contacts.isEmpty()) markSync(SyncPart.CONTACTS,
+                store.matchesLinkedDevice(acct) ? SyncStage.NO_ELIGIBLE_ROWS : SyncStage.STALE);
+            return committed;
         }
 
         int ingestSyncedGroupsBlob(
             SignalEncryptedStore.AccountState acct,
             SignalProtoWire.AttachmentPointer blob
         ) throws BridgeException, IOException {
-            if (blob == null || !store.matchesLinkedDevice(acct)) return 0;
+            if (blob == null || !store.matchesLinkedDevice(acct)) {
+                markSync(SyncPart.GROUPS, blob == null ? SyncStage.MISSING_BLOB : SyncStage.STALE);
+                return 0;
+            }
             SignalEncryptedStore.AttachmentRecord record = buildSyncBlobAttachmentRecord("sync_groups_blob", blob);
             byte[] plaintext = downloadAndDecryptAttachment(record);
+            markSync(SyncPart.GROUPS, SyncStage.DECRYPTED);
             List<SignalProtoWire.GroupDetails> groups = SignalProtoWire.decodeGroupDetailsStream(
                 plaintext,
                 MAX_SYNC_GROUPS
             );
-            return store.upsertSyncedGroups(acct, groups, MAX_SYNC_GROUPS);
+            markSync(SyncPart.GROUPS, groups.isEmpty() ? SyncStage.NO_RECORDS : SyncStage.DECODED);
+            int committed = store.upsertSyncedGroups(acct, groups, MAX_SYNC_GROUPS);
+            if (committed > 0) markSync(SyncPart.GROUPS, SyncStage.COMMITTED);
+            else if (!groups.isEmpty()) markSync(SyncPart.GROUPS,
+                store.matchesLinkedDevice(acct) ? SyncStage.NO_ELIGIBLE_ROWS : SyncStage.STALE);
+            return committed;
         }
 
         private static SignalEncryptedStore.AttachmentRecord buildSyncBlobAttachmentRecord(
@@ -1188,7 +1239,7 @@ public final class SignalClientEngine {
             try {
                 ingestSyncedContactsBlob(acct, blob);
             } catch (Exception failed) {
-                Log.w(TAG, "Failed to ingest Signal SyncMessage.Contacts blob", failed);
+                markSync(SyncPart.CONTACTS, SyncStage.IMPORT_FAILED);
             }
         }
 
@@ -1199,7 +1250,7 @@ public final class SignalClientEngine {
             try {
                 ingestSyncedGroupsBlob(acct, blob);
             } catch (Exception failed) {
-                Log.w(TAG, "Failed to ingest Signal SyncMessage.Groups blob", failed);
+                markSync(SyncPart.GROUPS, SyncStage.IMPORT_FAILED);
             }
         }
 
@@ -1844,14 +1895,20 @@ public final class SignalClientEngine {
             AuthenticatedChatConnection conn = authConnection;
             SignalDeviceSync gate = deviceSync;
             return active -> {
-                if (gate != deviceSync || !active.getAsBoolean()) return SignalDeviceSync.Result.STALE;
+                if (gate != deviceSync || !active.getAsBoolean()) return dispatchResult(SignalDeviceSync.Result.STALE);
                 SignalEncryptedStore.AccountState acct = store.account();
                 boolean connected = conn != null && authConnection == conn && websocketConnected;
                 BooleanSupplier current = () -> !unlinking && !scheduler.isShutdown() && conn == authConnection
                     && websocketConnected && gate == deviceSync && active.getAsBoolean() && store.matchesLinkedDevice(acct);
-                return gate.request(acct, connected, System.nanoTime(), current, (type, timestamp) ->
-                    sendSyncContentToOwnDevicesQuietly(conn, acct, new SignalProtocolAddress(acct.aci(), acct.deviceId()),
-                        SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current));
+                return dispatchResult(gate.request(acct, connected, System.nanoTime(), current, (type, timestamp) -> {
+                    boolean accepted = sendSyncContentToOwnDevicesQuietly(conn, acct,
+                        new SignalProtocolAddress(acct.aci(), acct.deviceId()),
+                        SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current);
+                    SyncStage stage = accepted ? SyncStage.TRANSPORT_ACCEPTED : SyncStage.TRANSPORT_UNCONFIRMED;
+                    if (type == SignalProtoWire.SYNC_REQUEST_CONTACTS) markSync(SyncPart.CONTACTS, stage);
+                    if (type == SignalProtoWire.SYNC_REQUEST_GROUPS) markSync(SyncPart.GROUPS, stage);
+                    return accepted;
+                }));
             };
         }
 

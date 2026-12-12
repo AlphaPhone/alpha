@@ -33,6 +33,7 @@ import java.util.Locale;
  * instead of mounting the legacy WebView {@link MainActivity}.
  */
 public final class AlphaHeadlessNoticeActivity extends Activity {
+    static final String TELEGRAM_NOTICE = "alpha://telegram/notice";
     public record NativeNoticeTarget(String view, String alphaUri) {}
 
     static final long MAX_WAIT_MS = 15_000L;
@@ -269,7 +270,7 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         String view = NativeNotificationRoute.view("/telegram" + parsed.getRawPath());
         if (view == null) return null;
         String chat = view.startsWith("telegram/chats/") ? view.substring("telegram/chats".length()) : "";
-        return new NativeNoticeTarget("telegram", "alpha://telegram/notice" + chat);
+        return new NativeNoticeTarget("telegram", TELEGRAM_NOTICE + chat);
     }
 
     private static NativeNoticeTarget resolveSignalTarget(List<String> segments) {

@@ -1257,6 +1257,7 @@ class MapsLogicTest {
             assertEquals(path, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, malformedError)
             assertEquals(path, before, store.uiState.value)
         }
+        assertRefused("search?q=10,20&lat=37&lng=-122")
         assertRefused("search?q=coffee&lat=&lng=")
         assertRefused("search?q=coffee&latitude=%20&longitude")
         assertRefused("directions?name=Shop&lat=91&lng=0")
