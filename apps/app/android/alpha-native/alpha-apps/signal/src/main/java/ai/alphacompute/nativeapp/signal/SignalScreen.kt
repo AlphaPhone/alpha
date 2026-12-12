@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
@@ -142,6 +143,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SignalScreen(
+    mounts: SignalScreenMounts,
     uiState: SignalUiState,
     contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
@@ -172,7 +174,7 @@ internal fun SignalScreen(
     onImportBackup: () -> Unit = {},
     onFilterChange: (SignalChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
-    onRunSearch: () -> Unit,
+    onRunSearch: (SignalSearchEdit) -> Unit,
     onOpenChat: (String, String?) -> Unit,
     onCloseChat: () -> Unit,
     onCreateChat: (String, String?) -> Unit = { _, _ -> },
@@ -204,7 +206,7 @@ internal fun SignalScreen(
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit = { _, _ -> },
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
-    onRunInChatSearch: () -> Unit,
+    onRunInChatSearch: (SignalSearchEdit) -> Unit,
     onOpenSafetyNumber: (String) -> Unit = {},
     onVerifySafetyNumber: (String) -> Unit = {},
     onCloseSafetyNumber: () -> Unit = {},
@@ -274,6 +276,7 @@ internal fun SignalScreen(
         }
         activeChat != null -> {
             SignalConversationScreen(
+                mounts = mounts,
                 chat = activeChat,
                 uiState = uiState,
                 contactPhotoLoader = contactPhotoLoader,
@@ -312,6 +315,7 @@ internal fun SignalScreen(
         }
         else -> {
             SignalChatsListScreen(
+                mounts = mounts,
                 uiState = uiState,
                 contactPhotoLoader = contactPhotoLoader,
                 onFilterChange = onFilterChange,
@@ -1121,11 +1125,12 @@ private fun SignalMigrateCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignalChatsListScreen(
+    mounts: SignalScreenMounts,
     uiState: SignalUiState,
     contactPhotoLoader: AlphaContactPhotoLoader?,
     onFilterChange: (SignalChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
-    onRunSearch: () -> Unit,
+    onRunSearch: (SignalSearchEdit) -> Unit,
     onOpenChat: (String, String?) -> Unit,
     onOverlayChange: (SignalOverlay?) -> Unit,
     onCreateChat: (String, String?) -> Unit,
@@ -1140,9 +1145,10 @@ private fun SignalChatsListScreen(
     val chatsById = remember(uiState.chats) { uiState.chats.associateBy { it.id } }
     val subtitle = status?.number ?: status?.deviceName.orEmpty()
 
-    LaunchedEffect(uiState.searchQuery) {
+    LaunchedEffect(uiState.searchEdit) {
+        val edit = uiState.searchEdit ?: return@LaunchedEffect
         delay(250L)
-        onRunSearch()
+        onRunSearch(edit)
     }
 
     Scaffold(
@@ -1179,7 +1185,10 @@ private fun SignalChatsListScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = onRefresh) {
+                    IconButton(
+                        modifier = Modifier.screenPlacement(mounts.buttons, Unit, SIGNAL_REFRESH_LABEL),
+                        onClick = onRefresh,
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
                             contentDescription = SIGNAL_REFRESH_LABEL,
@@ -1207,6 +1216,7 @@ private fun SignalChatsListScreen(
                         query = uiState.searchQuery,
                         onQueryChange = onSearchChange,
                         placeholder = SIGNAL_SEARCH_LABEL,
+                        onPlaced = mounts::listPlaced,
                     )
                 }
                 LazyRow(
@@ -1220,6 +1230,7 @@ private fun SignalChatsListScreen(
                             filter.label
                         }
                         FilterChip(
+                            modifier = Modifier.screenPlacement(mounts.buttons, Unit, filter.label),
                             selected = uiState.filter == filter,
                             onClick = { onFilterChange(filter) },
                             label = { Text(label) },
@@ -1448,6 +1459,7 @@ private fun rememberSignalContactPhoto(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignalConversationScreen(
+    mounts: SignalScreenMounts,
     chat: SignalChat,
     uiState: SignalUiState,
     contactPhotoLoader: AlphaContactPhotoLoader?,
@@ -1478,7 +1490,7 @@ private fun SignalConversationScreen(
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
-    onRunInChatSearch: () -> Unit,
+    onRunInChatSearch: (SignalSearchEdit) -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -1493,10 +1505,10 @@ private fun SignalConversationScreen(
         }
     }
 
-    LaunchedEffect(uiState.inChatSearchOpen, uiState.inChatSearchQuery) {
-        if (!uiState.inChatSearchOpen) return@LaunchedEffect
+    LaunchedEffect(uiState.inChatSearchEdit) {
+        val edit = uiState.inChatSearchEdit ?: return@LaunchedEffect
         delay(250L)
-        onRunInChatSearch()
+        onRunInChatSearch(edit)
     }
 
     val headerSubtitle = when {
@@ -1519,7 +1531,10 @@ private fun SignalConversationScreen(
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(
+                            modifier = Modifier.screenPlacement(mounts.buttons, Unit, SIGNAL_BACK_LABEL),
+                            onClick = onBack,
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = SIGNAL_BACK_LABEL,
@@ -1577,7 +1592,10 @@ private fun SignalConversationScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { onInChatSearchToggle(!uiState.inChatSearchOpen) }) {
+                        IconButton(
+                            modifier = Modifier.screenPlacement(mounts.buttons, Unit, SIGNAL_CHAT_SEARCH_BUTTON),
+                            onClick = { onInChatSearchToggle(!uiState.inChatSearchOpen) },
+                        ) {
                             Icon(Icons.Outlined.Search, contentDescription = SIGNAL_CHAT_SEARCH_BUTTON)
                         }
                         Box {
@@ -1640,6 +1658,7 @@ private fun SignalConversationScreen(
                             query = uiState.inChatSearchQuery,
                             onQueryChange = onInChatSearchQueryChange,
                             placeholder = SIGNAL_CHAT_SEARCH_FIELD,
+                            onPlaced = mounts::chatPlaced,
                         )
                     }
                 }
@@ -1744,14 +1763,16 @@ private fun SignalConversationScreen(
                         }
                     }
                 }
+                val placeholder = when {
+                    uiState.editingMessage != null -> "Edit message"
+                    uiState.pendingAttachments.isNotEmpty() -> SIGNAL_CAPTION_FIELD_LABEL
+                    uiState.replyingToMessage != null -> "Reply"
+                    else -> SIGNAL_MESSAGE_FIELD_LABEL
+                }
                 ChatComposerBar(
+                    modifier = Modifier.screenPlacement(mounts.buttons, Unit, placeholder),
                     value = uiState.composerText,
-                    placeholder = when {
-                        uiState.editingMessage != null -> "Edit message"
-                        uiState.pendingAttachments.isNotEmpty() -> SIGNAL_CAPTION_FIELD_LABEL
-                        uiState.replyingToMessage != null -> "Reply"
-                        else -> SIGNAL_MESSAGE_FIELD_LABEL
-                    },
+                    placeholder = placeholder,
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,
                     onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,

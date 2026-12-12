@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class SignalOverlay { NEW_CHAT, CHAT_OPTIONS, DISAPPEARING }
+
+class SignalSearchEdit internal constructor() {
+    private val submitted = AtomicBoolean()
+    internal fun claim() = submitted.compareAndSet(false, true)
+}
 
 data class SignalUiState(
     val status: SignalStatus? = null,
@@ -39,6 +45,8 @@ data class SignalUiState(
     val linkDismissed: Boolean = false,
     val filter: SignalChatFilter = SignalChatFilter.ALL,
     val searchQuery: String = "",
+    val searchEdit: SignalSearchEdit? = null,
+    val filterVisit: Any? = null,
     val chats: List<SignalChat> = emptyList(),
     val chatsById: Map<String, SignalChat> = emptyMap(),
     val requestCount: Int = 0,
@@ -52,6 +60,7 @@ data class SignalUiState(
     val loadedHistoryChatId: String? = null,
     val inChatSearchOpen: Boolean = false,
     val inChatSearchQuery: String = "",
+    val inChatSearchEdit: SignalSearchEdit? = null,
     val inChatSearchResults: List<SignalSearchResult> = emptyList(),
     val composerText: String = "",
     val overlay: SignalOverlay? = null,
@@ -608,32 +617,33 @@ class SignalStore(
 
     // ---- Chats & Search ----
 
-    suspend fun setFilter(filter: SignalChatFilter) {
-        _uiState.update { it.copy(filter = filter) }
-        refreshChats()
+    suspend fun setFilter(filter: SignalChatFilter): Boolean {
+        _uiState.update { it.copy(filter = filter, filterVisit = Any()) }
+        return refreshChats()
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
             state.copy(
                 searchQuery = query,
+                searchEdit = SignalSearchEdit(),
+                loadingChats = false,
                 searchResults = if (query.isBlank()) emptyList() else state.searchResults,
             )
         }
     }
 
-    suspend fun runSearch() {
+    suspend fun runSearch(edit: SignalSearchEdit? = uiState.value.searchEdit): Boolean {
         val state = _uiState.value
-        val entered = state.searchQuery
-        val query = entered.trim()
+        if (edit == null || edit !== state.searchEdit || !edit.claim()) return false
+        val query = state.searchQuery.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchResults = emptyList()) }
-            refreshChats()
-            return
+            return refreshChats()
         }
         val response = api.searchMessages(query)
         _uiState.update { current ->
-            if (current.searchQuery != entered || !current.isLinked || current.status?.aci != state.status?.aci) return@update current
+            if (current.searchEdit !== edit || !current.isLinked || current.status?.aci != state.status?.aci) return@update current
             when (response) {
                 is SignalApiResult.Ok -> current.copy(searchResults = response.value, errorBanner = null)
                 is SignalApiResult.Error -> current.copy(errorBanner = response.message)
@@ -641,17 +651,20 @@ class SignalStore(
                 SignalApiResult.NotOffered -> current.copy(notOffered = true)
             }
         }
+        return response is SignalApiResult.Ok && uiState.value.searchEdit === edit
     }
 
-    suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
+    suspend fun refreshChats(isBackgroundPoll: Boolean = false): Boolean {
         val state = _uiState.value
-        if (!state.isLinked) return
+        if (!state.isLinked) return false
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
         val res = api.listChats(query = state.searchQuery, filter = state.filter)
         val latest = _uiState.value
-        if (!latest.isLinked || latest.status?.aci != state.status?.aci) return
+        if (!latest.isLinked || latest.status?.aci != state.status?.aci ||
+            latest.filterVisit !== state.filterVisit || latest.searchEdit !== state.searchEdit
+        ) return false
         when (res) {
             is SignalApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
@@ -676,6 +689,7 @@ class SignalStore(
             is SignalApiResult.Unreachable -> _uiState.update { it.copy(loadingChats = false, unreachable = true, errorBanner = res.message) }
             SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingChats = false, notOffered = true) }
         }
+        return res is SignalApiResult.Ok
     }
 
     suspend fun createNewChat(recipient: String, title: String? = null): Boolean {
@@ -829,6 +843,7 @@ class SignalStore(
                 loadedHistoryChatId = null,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
+                inChatSearchEdit = null,
                 inChatSearchResults = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
                 replyingToMessage = null,
@@ -859,6 +874,7 @@ class SignalStore(
                 loadedHistoryChatId = null,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
+                inChatSearchEdit = null,
                 inChatSearchResults = emptyList(),
                 composerText = "",
                 replyingToMessage = null,
@@ -1446,6 +1462,7 @@ class SignalStore(
         _uiState.update {
             it.copy(
                 inChatSearchOpen = open,
+                inChatSearchEdit = if (open) it.inChatSearchEdit else null,
                 inChatSearchQuery = if (open) it.inChatSearchQuery else "",
                 inChatSearchResults = if (open) it.inChatSearchResults else emptyList(),
             )
@@ -1453,21 +1470,23 @@ class SignalStore(
     }
 
     fun updateInChatSearchQuery(query: String) {
-        _uiState.update { it.copy(inChatSearchQuery = query) }
+        _uiState.update { it.copy(inChatSearchQuery = query, inChatSearchEdit = SignalSearchEdit()) }
     }
 
-    suspend fun runInChatSearch() {
+    suspend fun runInChatSearch(edit: SignalSearchEdit? = uiState.value.inChatSearchEdit): Boolean {
         val state = _uiState.value
-        val chatId = state.activeChatId ?: return
-        if (!state.inChatSearchOpen) return
+        val chatId = state.activeChatId ?: return false
+        if (!state.inChatSearchOpen || edit == null || state.inChatSearchEdit !== edit || !edit.claim()) return false
         val query = state.inChatSearchQuery.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(inChatSearchResults = emptyList()) }
-            return
+            return true
         }
         val response = api.searchMessages(query, chatId = chatId)
         _uiState.update { current ->
-            if (!current.isLinked || current.chatVisit !== state.chatVisit || current.activeChatId != chatId || !current.inChatSearchOpen || current.inChatSearchQuery != state.inChatSearchQuery) {
+            if (!current.isLinked || current.chatVisit !== state.chatVisit || current.activeChatId != chatId ||
+                !current.inChatSearchOpen || current.inChatSearchEdit !== edit || current.status?.aci != state.status?.aci
+            ) {
                 return@update current
             }
             when (response) {
@@ -1477,6 +1496,7 @@ class SignalStore(
                 SignalApiResult.NotOffered -> current.copy(notOffered = true)
             }
         }
+        return response is SignalApiResult.Ok && uiState.value.inChatSearchEdit === edit
     }
 
     suspend fun refreshProposal() {

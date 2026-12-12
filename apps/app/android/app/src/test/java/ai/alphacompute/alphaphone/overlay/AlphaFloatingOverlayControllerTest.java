@@ -364,11 +364,17 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", "signal-link", "field", "Search Signal")), 1));
 
         String thread = "signal-conversation";
+        for (String label : List.of("All", "Unread", "Groups", "Requests", "Archived", "Note to Self")) {
+            assertNotNull(AlphaNativeScreen.Offer.parse(signal, List.of(search, nativeAction("signal", chats, "button", label),
+                nativeAction("signal", chats, "button", "Clear search")), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", thread, "button", label)), 2));
+        }
         var draft = nativeAction("signal", thread, "field", "Signal message");
         draft.getExtras().putString("value", "private draft");
         var open = AlphaNativeScreen.Offer.parse(signal, List.of(draft,
             nativeAction("signal", thread, "field", "Search messages in chat"),
-            nativeAction("signal", thread, "button", "Back to chats")), 2);
+            nativeAction("signal", thread, "button", "Back to chats"),
+            nativeAction("signal", thread, "button", "Clear search")), 2);
         assertNotNull(open);
         JSONObject description = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, open));
         var controls = description.getJSONObject("screen").getJSONArray("controls");

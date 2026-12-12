@@ -328,8 +328,9 @@ final class AlphaNativeScreen {
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(NATIVE_SIGNAL, "Signal", Map.of(
-            SIGNAL_CHATS, Set.of(new Control("field", "Search Signal"), new Control("button", "Refresh")),
-            SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION,
+            SIGNAL_CHATS, withButtons(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
+                "Refresh", "All", "Unread", "Groups", "Requests", "Archived", "Note to Self"),
+            SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION, CLEAR_SEARCH,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         new App(NATIVE_BROWSER, "Browser", Map.of(
             "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
