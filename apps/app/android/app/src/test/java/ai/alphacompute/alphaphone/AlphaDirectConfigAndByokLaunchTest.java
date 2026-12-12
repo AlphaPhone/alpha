@@ -97,6 +97,47 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         request.put("modelId", "stale");
         assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
         assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply.put("activeModelId", "stale")));
+
+        var saved = saveDirect("csk-first-9876");
+        var revision = new JSONObject().put("version", saved.version()).put("updatedAtMs", saved.updatedAtMs());
+        var selection = new JSONObject().put("mode", "own-key").put("directConfig", revision);
+        var policy = AlphaSuitePolicy.defaults();
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        String confirmed = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "AlphaLocalLlm", "setMode", selection.toString());
+        assertFalse(confirmed.contains("csk-first-9876"));
+        var checked = new JSONObject(confirmed).getJSONObject("result").getJSONObject("directConfig");
+        assertEquals(saved.version(), checked.getLong("version"));
+        assertEquals(saved.updatedAtMs(), checked.getLong("updatedAtMs"));
+
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
+        for (Object invalid : new Object[] { saved.version() + 1, Long.toString(saved.version()), JSONObject.NULL }) {
+            revision.put("version", invalid);
+            var refused = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "AlphaLocalLlm", "setMode", selection.toString());
+            assertEquals("SELECTION_CHANGED", new JSONObject(refused).getString("error"));
+            assertEquals("cloud", AlphaAgentService.resolvedLlmMode(app));
+        }
+        revision.put("version", saved.version());
+        revision.put("updatedAtMs", saved.updatedAtMs() + 1);
+        var stale = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "AlphaLocalLlm", "setMode", selection.toString());
+        assertEquals("SELECTION_CHANGED", new JSONObject(stale).getString("error"));
+        assertEquals("cloud", AlphaAgentService.resolvedLlmMode(app));
+
+        revision.put("updatedAtMs", saved.updatedAtMs());
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key");
+        var replacement = new JSONObject().put("llm", saved.toSafeJson().put("apiKey", "csk-second-9876"));
+        byte[] encrypted = AlphaDirectConfigStore.encryptWithKey(testKey, replacement.toString().getBytes(StandardCharsets.UTF_8));
+        beforeDecrypt = () -> {
+            beforeDecrypt = () -> {};
+            try {
+                Files.write(app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc"), encrypted);
+            } catch (java.io.IOException failure) {
+                throw new AssertionError(failure);
+            }
+        };
+        String changed = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "AlphaLocalLlm", "setMode", selection.toString());
+        assertEquals("SELECTION_CHANGED", new JSONObject(changed).getString("error"));
+        assertFalse(changed.contains("csk-first-9876") || changed.contains("csk-second-9876"));
+        assertEquals("csk-second-9876", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
     }
 
     @Test
@@ -419,20 +460,14 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertTrue(AlphaPlatformBrokerService.isDirectConfigControlAllowed(AlphaIpcContract.CORE_PACKAGE));
         assertFalse(AlphaPlatformBrokerService.isDirectConfigControlAllowed("ai.alphacompute.native.browser"));
 
+        var original = new JSONObject()
+            .put("enabled", true)
+            .put("provider", "cerebras")
+            .put("baseUrl", "https://api.cerebras.ai/v1")
+            .put("model", "qwen-3.8-27b")
+            .put("apiKey", "csk-secret-key-5566");
         String saveLlmReplyRaw = AlphaCorePluginDispatch.invokeSyncJson(
-            app,
-            policy,
-            settingsPkg,
-            "ElizaDirectLlm",
-            "saveConfig",
-            new JSONObject()
-                .put("enabled", true)
-                .put("provider", "cerebras")
-                .put("baseUrl", "https://api.cerebras.ai/v1")
-                .put("model", "qwen-3.8-27b")
-                .put("apiKey", "csk-secret-key-5566")
-                .toString()
-        );
+            app, policy, settingsPkg, "ElizaDirectLlm", "saveConfig", original.toString());
         JSONObject saveLlmReply = new JSONObject(saveLlmReplyRaw);
         assertTrue(saveLlmReply.getBoolean("ok"));
         assertFalse(saveLlmReplyRaw.contains("csk-secret-key-5566"));
@@ -484,6 +519,36 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         JSONObject getVoiceReply = new JSONObject(getVoiceReplyRaw);
         assertTrue(getVoiceReply.getBoolean("ok"));
         assertEquals("openai", getVoiceReply.getJSONObject("result").getString("provider"));
+
+        var newer = new JSONObject(original.toString()).put("apiKey", "csk-replacement-5566");
+        AlphaDirectConfigStore.saveLlm(app, newer);
+        String guarded = "clearConfigIfCurrent";
+        var denied = AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, "ai.alphacompute.native.browser", "ElizaDirectLlm", guarded, newer.toString());
+        assertEquals("UNAUTHORIZED", new JSONObject(denied).getString("error"));
+        for (var invalid : new JSONObject[] {
+            original, new JSONObject(), new JSONObject(newer.toString()).put("model", "different"),
+            new JSONObject(newer.toString()).put("baseUrl", "https://other.example/v1"),
+            new JSONObject(newer.toString()).put("provider", "custom")
+        }) {
+            var refused = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settingsPkg, "ElizaDirectLlm", guarded, invalid.toString());
+            assertFalse(new JSONObject(refused).getBoolean("ok"));
+            assertFalse(refused.contains("csk-secret-key-5566") || refused.contains("csk-replacement-5566"));
+            assertEquals("csk-replacement-5566", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var cleared = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settingsPkg, "ElizaDirectLlm", guarded, newer.toString());
+            assertFalse(cleared.contains("csk-replacement-5566"));
+            var empty = new JSONObject(cleared).getJSONObject("result").getJSONObject("config");
+            assertFalse(empty.getBoolean("configured"));
+            assertFalse(empty.getBoolean("hasApiKey"));
+            assertFalse(empty.getBoolean("enabled"));
+            assertNull(AlphaDirectConfigStore.loadActiveLlm(app));
+            assertEquals("sk-voice-secret-8899", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        }
+        AlphaDirectConfigStore.saveLlm(app, original);
 
         String clearVoiceRaw = AlphaCorePluginDispatch.invokeSyncJson(
             app,

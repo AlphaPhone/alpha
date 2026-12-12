@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings.byok
 
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import java.net.URI
 import java.net.URL
@@ -431,12 +432,10 @@ class ProviderKeysController(
                     unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
                     return@launch
                 }
-                if (!saveToCore(credentials)) {
-                    unconfirmed("Alpha Core could not confirm this key. Reconnect and verify it before sending.")
-                    return@launch
-                }
+                selectConfirmedMode(mode, credentials)
+            } else {
+                selectConfirmedMode(mode)
             }
-            selectConfirmedMode(mode)
         }
     }
 
@@ -446,14 +445,33 @@ class ProviderKeysController(
         }
     }
 
-    private suspend fun selectConfirmedMode(mode: LocalAiMode) {
+    private data class CoreKeyRevision(val version: Long, val updatedAtMs: Long) {
+        fun json() = SettingsJson.obj("version" to version.toString(), "updatedAtMs" to updatedAtMs.toString())
+    }
+
+    private fun SettingsJsonValue.Obj.keyRevision(): CoreKeyRevision? {
+        fun positive(name: String) = (get(name) as? SettingsJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it > 0 }
+        return CoreKeyRevision(positive("version") ?: return null, positive("updatedAtMs") ?: return null)
+    }
+
+    private fun stillStored(expected: ByokLlmCredentials) =
+        runCatching { keyStore.load().llm == expected }.getOrDefault(false)
+
+    private suspend fun selectConfirmedMode(mode: LocalAiMode, expected: ByokLlmCredentials? = null) {
+        val revision = expected?.let { saveToCore(it) }
+        if (mode == LocalAiMode.OWN_KEY && revision == null) {
+            unconfirmed("Alpha Core did not confirm the saved key. Reconnect and verify before sending.")
+            return
+        }
         val reply = bridge.corePluginCall(
             pluginName = "AlphaLocalLlm",
             method = "setMode",
-            argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id)),
+            argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id), "directConfig" to revision?.json()),
         )
         val result = reply.result
-        if (!reply.ok || result?.bool("ok") != true || result.str("mode") != mode.id) {
+        if (!reply.ok || result?.bool("ok") != true || result.str("mode") != mode.id ||
+            (expected != null && (result.obj("directConfig")?.keyRevision() != revision || !stillStored(expected)))
+        ) {
             unconfirmed("Alpha Core did not confirm the AI engine. Check your selection before sending.")
             return
         }
@@ -644,30 +662,29 @@ class ProviderKeysController(
                     llmVerifiedMessage = if (verifiedAt != null) "Verified and saved in Android Keystore." else null,
                 )
             }
-            if (!saveToCore(creds)) {
-                unconfirmed("Saved on this device. Alpha Core did not confirm the key. Reconnect and verify before sending.")
-                return@launch
-            }
-            selectConfirmedMode(LocalAiMode.OWN_KEY)
+            selectConfirmedMode(LocalAiMode.OWN_KEY, creds)
         }
     }
 
-    private suspend fun saveToCore(creds: ByokLlmCredentials): Boolean {
-        val payload = SettingsJson.obj(
-            "enabled" to "true",
-            "provider" to SettingsJson.quote(creds.providerId),
-            "baseUrl" to SettingsJson.quote(creds.baseUrl),
-            "model" to SettingsJson.quote(creds.model),
-            "apiKey" to SettingsJson.quote(creds.apiKey),
-        )
-        val reply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", payload)
-        val result = reply.result ?: return false
-        val config = result.obj("config") ?: return false
-        return reply.ok && result.bool("ok") == true && config.bool("configured") == true &&
-            config.str("maskedKey") == creds.maskedKey &&
-            config.bool("enabled") == true && config.bool("hasApiKey") == true &&
-            config.str("provider") == creds.providerId && config.str("baseUrl") == creds.baseUrl &&
-            config.str("model") == creds.model && runCatching { keyStore.load().llm == creds }.getOrDefault(false)
+    private fun directPayload(creds: ByokLlmCredentials) = SettingsJson.obj(
+        "enabled" to "true",
+        "provider" to SettingsJson.quote(creds.providerId),
+        "baseUrl" to SettingsJson.quote(creds.baseUrl),
+        "model" to SettingsJson.quote(creds.model),
+        "apiKey" to SettingsJson.quote(creds.apiKey),
+    )
+
+    private suspend fun saveToCore(creds: ByokLlmCredentials): CoreKeyRevision? {
+        val reply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", directPayload(creds))
+        val result = reply.result ?: return null
+        val config = result.obj("config") ?: return null
+        if (!reply.ok || result.bool("ok") != true || config.bool("configured") != true ||
+            config.str("maskedKey") != creds.maskedKey ||
+            config.bool("enabled") != true || config.bool("hasApiKey") != true ||
+            config.str("provider") != creds.providerId || config.str("baseUrl") != creds.baseUrl ||
+            config.str("model") != creds.model || !stillStored(creds)
+        ) return null
+        return config.keyRevision()
     }
 
     // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
@@ -681,7 +698,7 @@ class ProviderKeysController(
                 unconfirmed("The stored key changed or is unavailable. Reopen Settings before removing it.")
                 return@launch
             }
-            val reply = bridge.corePluginCall("ElizaDirectLlm", "clearConfig", "{}")
+            val reply = bridge.corePluginCall("ElizaDirectLlm", "clearConfigIfCurrent", directPayload(original))
             val config = reply.result?.obj("config")
             if (!reply.ok || reply.result?.bool("ok") != true || config?.bool("enabled") != false ||
                 config.bool("configured") != false || config.bool("hasApiKey") != false
