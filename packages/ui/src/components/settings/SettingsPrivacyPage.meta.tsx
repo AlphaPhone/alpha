@@ -19,7 +19,7 @@ export const meta: ComponentMeta<SettingsPrivacyPageProps> = {
     onOpen,
     onSetUpAccess,
     onAskFirstChange,
-    shares: { "agent-location": true, "browser-page": true, "gmail-changes": false, "calendar-edits": true },
+    shares: { "agent-location": true, "browser-page": true, "gmail-changes": false, "calendar-edits": true, "drive-changes": false },
     onShareChange,
     children: (
       <ListGroup>

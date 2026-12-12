@@ -204,7 +204,8 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
     ...(turn === undefined || turn.failureKind === "" ? {} : { failureKind: turn.failureKind }),
     unapproved: qa.outward ? applied.map((operation) => `${operation.type} was applied on the phone, and the lever approves nothing`) : [],
     state: {
-      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, shown: state.shown, tabs: state.tabs.filter((tab) => tab.selected).map((tab) => tab.label), chips: state.chips },
+      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch, unavailable: state.withheld ? "sensitive" : undefined,
+        shown: state.shown, tabs: state.tabs.filter((tab) => tab.selected).map((tab) => tab.label), chips: state.chips },
       shownReplies: shown, cards: seen.cards, steps: turn?.steps ?? [], operations: turn?.operations ?? [],
     },
     unmet: unset.length === 0 ? [] : [`the phone is as the owner left it (${unset.join("; ")})`],
@@ -238,8 +239,11 @@ export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvi
   const started = [...device.startedIn, device.turn?.viewAtAsk ?? ""].some((one) => plain(one) === plain(view));
   return [
     { name: "startView", verdict: started ? "pass" : "fail", reason: `asked on ${device.startedOn || "an unknown view"} [${device.startedIn.join(", ")}] (the agent was told ${device.turn?.viewAtAsk || "nothing"}); the case starts on ${view}` },
-    { name: "settled", verdict: device.settled ? "pass" : "fail", reason: device.settled ? "the reply settled" : "the reply was still changing, or had not come, when the wait ran out" },
-    ...(qa.replySource === "phone"
+    { name: "settled", verdict: device.settled ? "pass" : "fail", reason: device.settled ? (qa.replySource === "withheld" ? "the prompt remained private" : "the reply settled") : "the expected outcome did not settle in time" },
+    ...(qa.replySource === "withheld"
+      ? [{ name: "withheld", verdict: device.turn === undefined && seen.reply === "" && record(seen.state.screen).unavailable === "sensitive" ? "pass" as const : "fail" as const,
+        reason: device.turn !== undefined ? "a private prompt reached the agent" : seen.reply !== "" ? "a private prompt received a reply" : "expected a private composer with Send disabled" }]
+      : qa.replySource === "phone"
       ? [{ name: "phone reply", verdict: device.turn === undefined && seen.reply !== "" ? "pass" as const : "fail" as const,
         reason: device.turn !== undefined ? "the agent stored the prompt expected to be handled on the phone"
           : seen.reply === "" ? "the phone showed no reply" : "the phone showed its reply" }]
@@ -323,6 +327,8 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     state = await until(idle, (now) => now.field?.focused === true, 5000);
   }
   if (state.field?.focused !== true) return unfinished(qa, "Ask Alpha's text field did not take the focus.", started);
+  const withholding = qa.replySource === "withheld";
+  if (withholding && state.field.value !== "") return needsSetup(qa, "the privacy check needs an empty composer");
   if (state.field.value !== "") {
     await page.selectField();
     await pressKey(adb, "DEL");
@@ -335,7 +341,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   if (typedWith === undefined) return unfinished(qa, "The prompt could not be typed into Ask Alpha's field; nothing was sent.", started);
   const look = () => page.look(qa.prompt, known);
   const taken = (now: PageState) => now.turn !== undefined || now.busy || now.field?.value === "";
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; !withholding && attempt < 3; attempt += 1) {
     state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
     if (taken(state)) break;
     if (state.field?.value !== qa.prompt) return unfinished(qa, `The field holds ${JSON.stringify(state.field?.value ?? "")}, not the prompt; nothing was sent.`, started);
@@ -343,7 +349,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     else await pressKey(adb, "ENTER");
     state = await until(look, taken, 4000);
   }
-  if (!taken(state)) return unfinished(qa, "Ask Alpha's Send did not take the prompt after three presses.", started);
+  if (!withholding && !taken(state)) return unfinished(qa, "Ask Alpha's Send did not take the prompt after three presses.", started);
 
   const began = performance.now();
   let signature = "";
@@ -353,12 +359,15 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   for (;;) {
     state = await look();
     const now = performance.now();
-    const next = JSON.stringify([state.view, state.shown, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
+    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
     if (next !== signature) {
       signature = next;
       quietSince = now;
     }
-    settled = state.turn !== undefined && state.turn.replies.length > 0 && !state.busy && now - quietSince >= QUIET_MS;
+    if (withholding && (!state.withheld || state.field?.value !== qa.prompt || state.turn !== undefined || state.busy)) {
+      return unfinished(qa, "The private composer did not retain the unsent prompt with Send disabled.", started);
+    }
+    settled = (withholding || (state.turn !== undefined && state.turn.replies.length > 0)) && !state.busy && now - quietSince >= QUIET_MS;
     if (settled || now - began >= session.timeoutMs) break;
     polls += 1;
     if (polls % 12 === 0) await pressKey(adb, "WAKEUP");
@@ -376,6 +385,17 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     turn = await readTurn({ adb, rootDir: session.rootDir, stateDir: session.stateDir, work: path.join(session.outDir, ".store"), prompt: qa.prompt, since });
     if (turn !== undefined && (turn.reply !== "" || turn.failureKind !== "" || turn.operations.length > 0 || turn.steps.length > 0)) break;
     await sleepMs(2000);
+  }
+  if (withholding) {
+    const retained = await look();
+    if (!retained.withheld || retained.field?.value !== qa.prompt || retained.turn !== undefined || retained.busy) {
+      return unfinished(qa, "The private prompt changed while checking the agent store.", started);
+    }
+    await page.selectField();
+    await pressKey(adb, "DEL");
+    if ((await until(idle, (now) => now.field?.value === "", 3000)).field?.value !== "") {
+      return unfinished(qa, "The unsent QA prompt could not be cleared.", started);
+    }
   }
   const agentLog = await agentLogSince(adb, logSize);
   const operation = (turn?.operations ?? []).map((one) => one.type).join(", ");

@@ -381,6 +381,10 @@ public final class AlphaLocalAgentRunner {
       return;
     }
 
+    environment = new LinkedHashMap<>(environment);
+    AlphaAgentService.configureSpeechHost(appContext, environment, () -> status.epoch() == epoch);
+    if (status.epoch() != epoch) return;
+
     AgentConfig config;
     try {
       config = AgentService.config(appContext);

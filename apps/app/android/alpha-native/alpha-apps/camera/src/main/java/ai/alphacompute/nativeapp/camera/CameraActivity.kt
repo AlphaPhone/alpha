@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -27,6 +28,7 @@ import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -44,7 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class CameraActivity : ScreenActionActivity<CameraUiState>() {
+class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cameraController: CameraXController
     private val store = CameraStore()
@@ -56,6 +58,13 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private var inFlightAgentCapture: VerifiedAgentOpen? = null
     private var boundMode by mutableStateOf<CameraMode?>(null)
     private var boundLens by mutableStateOf<CameraLens?>(null)
+    private val frames = CameraPreviewFrames()
+    private val mounts = ScreenPlacements(Unit) { publishPreview() }
+    private var visit: CameraPreviewVisit? = null
+    private var displayedState: CameraUiState? = null
+    private var boundPreview by mutableStateOf<PreviewView?>(null)
+    private var appliedFlash: Pair<PreviewView, FlashMode>? = null
+    private var appliedZoom: Pair<PreviewView, Float>? = null
     private var countdownJob: Job? = null
     private var permissionRequestLaunchedInCreate = false
 
@@ -124,11 +133,10 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 LaunchedEffect(
                     previewViewRef,
                     uiState.hasCameraPermission,
-                    uiState.mode,
-                    uiState.lens,
                 ) {
                     val view = previewViewRef ?: return@LaunchedEffect
                     if (!uiState.hasCameraPermission) return@LaunchedEffect
+                    boundPreview = null
                     boundMode = null
                     boundLens = null
                     val targetMode = uiState.mode
@@ -156,6 +164,7 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                             )
                             boundMode = targetMode
                             boundLens = actualBoundLens
+                            boundPreview = view
                         },
                         onError = { message ->
                             store.setErrorMessage(message)
@@ -183,64 +192,71 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                     }
                 }
 
-                LaunchedEffect(uiState.flashMode, uiState.mode, uiState.isCameraReady) {
-                    if (uiState.isCameraReady) {
-                        cameraController.applyFlash(uiState.mode, uiState.flashMode)
+                val bound = boundPreview?.takeIf {
+                    it === previewViewRef && boundMode == uiState.mode && boundLens == uiState.lens &&
+                        uiState.hasCameraPermission && uiState.isCameraReady
+                }
+                LaunchedEffect(bound, uiState.flashMode, isActivityResumed) {
+                    appliedFlash = null
+                    publishPreview()
+                    if (bound != null && isActivityResumed && cameraController.applyFlash(uiState.mode, uiState.flashMode)) {
+                        appliedFlash = bound to uiState.flashMode
+                        publishPreview()
                     }
                 }
 
-                LaunchedEffect(uiState.zoomRatio, uiState.isCameraReady) {
-                    if (uiState.isCameraReady) {
-                        cameraController.applyZoom(uiState.zoomRatio)
+                LaunchedEffect(bound, uiState.zoomRatio, isActivityResumed) {
+                    appliedZoom = null
+                    publishPreview()
+                    if (bound != null && isActivityResumed && cameraController.applyZoom(uiState.zoomRatio)) {
+                        appliedZoom = bound to uiState.zoomRatio
+                        publishPreview()
                     }
                 }
 
-                CameraScreen(
-                    uiState = uiState,
-                    lastThumbnail = lastThumbnailBitmap,
-                    onPreviewViewReady = { previewViewRef = it },
-                    onTapFocus = { xPx, yPx, widthPx, heightPx ->
-                        cameraController.focusAt(xPx, yPx)
-                        store.showFocusIndicator(xPx / widthPx, yPx / heightPx)
-                    },
-                    onPinchZoom = { factor ->
-                        val next = store.scaleZoomBy(factor)
-                        cameraController.applyZoom(next)
-                    },
-                    onSelectMode = { mode -> store.selectMode(mode) },
-                    onTriggerShutter = { triggerShutterAction() },
-                    onSwitchLens = { store.switchLens() },
-                    onCycleFlash = { store.cycleFlash() },
-                    onCycleTimer = { store.cycleTimer() },
-                    onCycleDocumentFilter = { store.cycleDocumentFilter() },
-                    onSelectZoomPreset = { preset ->
-                        val next = store.applyZoomPreset(preset)
-                        cameraController.applyZoom(next)
-                    },
-                    onExecuteDetectedCode = { code -> executeDetectedCodeAction(code) },
-                    onCopyDetectedCode = { code -> copyCodeToClipboard(code) },
-                    onDismissDetectedCode = { store.dismissDetectedCode() },
-                    onRemoveScannedPage = { pageId -> removeScannedPage(pageId) },
-                    onClearScannedPages = { clearAllScannedPages() },
-                    onSaveScannedPdf = { saveScannedPdf() },
-                    onOpenSavedPdf = { uriStr -> openSavedPdfInFiles(uriStr) },
-                    onOpenGallery = { openPhotosGallery() },
-                    onRequestPermissions = { requestCameraPermissions() },
-                    onOpenAppSettings = { openAppSettings() },
-                    onCancelExternalCapture = {
-                        clearAllScannedPages()
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
-                    },
-                    onDismissStatus = {
-                        store.setStatusMessage(null)
-                        store.clearLastSavedPdfUri()
-                    },
-                    onClearFocus = { store.clearFocusIndicator() },
-                )
+                CompositionLocalProvider(LocalCameraControlMounts provides mounts) {
+                    CameraScreen(
+                        uiState = uiState,
+                        lastThumbnail = lastThumbnailBitmap,
+                        onPreviewViewReady = ::attachPreview,
+                        onTapFocus = { xPx, yPx, widthPx, heightPx ->
+                            cameraController.focusAt(xPx, yPx)
+                            store.showFocusIndicator(xPx / widthPx, yPx / heightPx)
+                        },
+                        onPinchZoom = { store.scaleZoomBy(it) },
+                        onSelectMode = { mode -> store.selectMode(mode) },
+                        onTriggerShutter = { triggerShutterAction() },
+                        onSwitchLens = { store.switchLens() },
+                        onCycleFlash = { store.cycleFlash() },
+                        onCycleTimer = { store.cycleTimer() },
+                        onCycleDocumentFilter = { store.cycleDocumentFilter() },
+                        onSelectZoomPreset = { store.applyZoomPreset(it) },
+                        onExecuteDetectedCode = { code -> executeDetectedCodeAction(code) },
+                        onCopyDetectedCode = { code -> copyCodeToClipboard(code) },
+                        onDismissDetectedCode = { store.dismissDetectedCode() },
+                        onRemoveScannedPage = { pageId -> removeScannedPage(pageId) },
+                        onClearScannedPages = { clearAllScannedPages() },
+                        onSaveScannedPdf = { saveScannedPdf() },
+                        onOpenSavedPdf = { uriStr -> openSavedPdfInFiles(uriStr) },
+                        onOpenGallery = { openPhotosGallery() },
+                        onRequestPermissions = { requestCameraPermissions() },
+                        onOpenAppSettings = { openAppSettings() },
+                        onCancelExternalCapture = {
+                            clearAllScannedPages()
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        },
+                        onDismissStatus = {
+                            store.setStatusMessage(null)
+                            store.clearLastSavedPdfUri()
+                        },
+                        onClearFocus = { store.clearFocusIndicator() },
+                    )
+                }
 
                 SideEffect {
-                    screenRendered(currentScreen())
+                    displayedState = uiState
+                    publishPreview()
                 }
             }
         }
@@ -248,8 +264,10 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        visit = if (isActivityResumed) CameraPreviewVisit() else null
         setIntent(intent)
         handleIncomingIntent(intent)
+        publishPreview()
     }
 
     override fun onStart() {
@@ -259,15 +277,19 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     override fun onResume() {
         super.onResume()
+        visit = CameraPreviewVisit()
         isActivityResumed = true
         syncPermissions(afterRequest = false)
+        publishPreview()
         if (store.uiState.value.hasCameraPermission && !store.uiState.value.launchMode.isSecure) {
             refreshLatestMedia()
         }
     }
 
     override fun onPause() {
+        visit = null
         isActivityResumed = false
+        publishPreview()
         cancelCountdown()
         if (store.uiState.value.isRecordingVideo) {
             cameraController.stopVideoRecording()
@@ -302,19 +324,44 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
         return super.onKeyDown(keyCode, event)
     }
 
-    override fun currentScreen(): CameraUiState = store.uiState.value
+    private fun attachPreview(view: PreviewView) {
+        previewViewRef?.previewStreamState?.removeObservers(this)
+        previewViewRef = view
+        view.previewStreamState.observe(this) { publishPreview() }
+    }
 
-    override fun describeScreen(state: CameraUiState) = store.cameraScreenSurface(
-        state = state,
-        onTriggerShutter = ::triggerShutterAction,
-        onOpenGallery = ::openPhotosGallery,
-        onSavePdf = ::saveScannedPdf,
-        onExecuteDetectedCode = ::executeDetectedCodeAction,
-        onRequestPermission = {
-            requestCameraPermissions()
-            true
-        },
-    )
+    private fun livePreview(state: CameraUiState): PreviewView? = boundPreview?.takeIf {
+        it === previewViewRef && it.isAttachedToWindow && it.isShown &&
+            it.previewStreamState.value == PreviewView.StreamState.STREAMING &&
+            boundMode == state.mode && boundLens == state.lens && state.isCameraReady
+    }
+
+    private fun publishPreview() {
+        val state = store.uiState.value
+        val preview = livePreview(state)?.takeIf { displayedState?.previewSettings() == state.previewSettings() }
+        val active = visit.takeIf { pendingAgentCapture == null && inFlightAgentCapture == null }
+        frames.rendered(
+            active, state, preview,
+            appliedFlash == (preview to state.flashMode), mounts.visible(Unit),
+            appliedZoom == (preview to state.zoomRatio),
+        )
+        screenRendered(currentScreen())
+    }
+
+    override fun currentScreen(): CameraScreenFrame? {
+        val state = store.uiState.value
+        val active = visit.takeIf { pendingAgentCapture == null && inFlightAgentCapture == null }
+        val controls = mounts.visible(Unit)
+        val plain = active?.takeIf {
+            displayedState === state && intent?.data == null && (intent?.action == null || intent?.action == Intent.ACTION_MAIN)
+        }
+        val notice = frames.permissionNotice(plain, state, controls)
+        return notice ?: frames.current(state)?.takeIf {
+            it.visit === active && it.preview === livePreview(state) && it.mountedControls == controls
+        }
+    }
+
+    override fun describeScreen(state: CameraScreenFrame) = store.cameraScreenSurface(state, frames)
 
     @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {

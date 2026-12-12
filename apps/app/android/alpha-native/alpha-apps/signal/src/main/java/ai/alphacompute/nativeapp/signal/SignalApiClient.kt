@@ -157,6 +157,27 @@ class SignalApiClient(
         return postStatus("$ROOT/migrate/verify", body, MEDIA_TIMEOUT_MS)
     }
 
+    suspend fun requestSync(): SignalApiResult<Unit> =
+        when (val res = agent.post("$ROOT/sync", "{}")) {
+            is AgentHttpResult.Success -> SignalApiResult.Ok(Unit)
+            is AgentHttpResult.HttpError -> {
+                if (res.status == 404 || res.status == 405 || res.status == 501) {
+                    SignalApiResult.NotOffered
+                } else {
+                    SignalApiResult.Error(res.message, res.code)
+                }
+            }
+            is AgentHttpResult.Unreachable -> {
+                if (res.reason.contains("Route not permitted", ignoreCase = true) ||
+                    res.reason.contains("route_refused", ignoreCase = true)
+                ) {
+                    SignalApiResult.NotOffered
+                } else {
+                    SignalApiResult.Unreachable(res.reason)
+                }
+            }
+        }
+
     suspend fun signOut(): SignalApiResult<SignalStatus?> {
         return when (val res = agent.post("$ROOT/sign-out", "{}")) {
             is AgentHttpResult.Success -> SignalApiResult.Ok(res.json?.let(::parseStatus))

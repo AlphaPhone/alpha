@@ -11,6 +11,20 @@ private const val NOTES_CONTROL_LIMIT = 60
 
 internal sealed interface NotesScreenControl {
     sealed class Fixed(val label: String) : NotesScreenControl
+    data object SEARCH : Fixed("Search notes")
+    data object CLOSE_SEARCH : Fixed("Close search")
+    data object SEARCH_FIELD : NotesScreenControl
+    data object LIST_OPTIONS : Fixed(NotesListMode.OPTIONS.heading)
+    data object OPTIONS_DRAWN : NotesScreenControl
+    sealed class MenuItem(label: String) : Fixed(label)
+    data object SELECT : MenuItem("Select")
+    data object DONE : Fixed("Done")
+    data object NEW_FOLDER : MenuItem("New folder")
+    data object FOLDER_NAME : Fixed("Folder name")
+    data object CANCEL : Fixed("Cancel")
+    data object TRASH : MenuItem(NotesListMode.TRASH.heading)
+    data object TRASH_HEADING : Fixed(NotesListMode.TRASH.heading)
+    data class Layout(val grid: Boolean) : MenuItem(if (grid) "List view" else "Grid view")
     data object NEW_NOTE : Fixed("New note")
     data object BACK : Fixed("Back")
     data object MORE_OPTIONS : Fixed("More options")
@@ -51,8 +65,14 @@ internal class NotesScreenFrames(
     private val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean = { _, _ -> false },
 ) {
     private var current: NotesScreenFrame? = null
+    private val listCovers = mutableListOf<NotesListCover>()
     private val covers = mutableSetOf<NotesScreenCover>()
     val searchPills = SearchPillFrames<NotesUiState> { it.searchQuery }
+
+    fun listCoverChanged(cover: NotesListCover, mounted: Boolean) {
+        if (mounted) listCovers.add(cover) else listCovers.remove(cover)
+        current = null
+    }
 
     fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
         if (mounted) covers.add(cover) else covers.remove(cover)
@@ -61,30 +81,37 @@ internal class NotesScreenFrames(
 
     fun capture(
         state: NotesUiState?,
-        editorControls: Set<NotesScreenControl>,
+        placed: Set<NotesScreenControl>,
         placedCover: NotesScreenCover? = null,
     ): NotesScreenFrame? {
         val editor = state?.editor
         val visible = when {
             state == null -> null
+            state.listMode is NotesListMode.Panel -> when {
+                editor != null || covers.isNotEmpty() || listCovers.singleOrNull() !== state.listMode -> null
+                state.listMode == NotesListMode.OPTIONS -> {
+                    val menu = placed.filterIsInstance<NotesScreenControl.MenuItem>().toSet()
+                    if (menu.isEmpty()) null else menu + NotesScreenControl.OPTIONS_DRAWN
+                }
+                else -> placed
+            }
+            listCovers.isNotEmpty() -> null
             editor != null && placedCover != null && covers.singleOrNull() === placedCover &&
                 editor.visit === placedCover.visit && placedCover.shows(editor) -> setOf(placedCover.close)
             covers.isNotEmpty() -> null
             editor?.menuOpen == true || (editor != null && editor.analysis != NotesAnalysis.Idle) -> null
-            else -> editorControls
+            else -> placed
         }
-        val search = searchPills.capture(state?.takeIf { visible != null && editor == null })
-        if (state == null || visible == null) {
+        val search = searchPills.capture(state?.takeIf { visible != null && editor == null && it.showsSearch })
+        val controls = if (search != null) visible?.plus(NotesScreenControl.SEARCH_FIELD) else visible
+        if (state == null || controls == null) {
             current = null
-        } else if (current?.state !== state || current?.visible != visible || current?.search !== search) {
-            current = NotesScreenFrame(state, visible, confirmsControl, search)
+        } else if (current?.state !== state || current?.visible != controls || current?.search !== search) {
+            current = NotesScreenFrame(state, controls, confirmsControl, search)
         }
         return current
     }
 }
-
-internal fun notesLayoutLabel(isGridMode: Boolean) =
-    if (isGridMode) "Single column view" else "Grid view"
 
 internal fun pinNoteLabel(pinned: Boolean) = if (pinned) "Unpin note" else "Pin note"
 
@@ -195,16 +222,60 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         return (controls.take(NOTES_CONTROL_LIMIT - tints.size) + tints)
             .takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
+    val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery, state.selectedFolderId)
+    val layout = NotesScreenControl.Layout(state.isGridMode)
+    val mode = state.listMode
     val controls = buildList {
+        fun navigate(button: NotesScreenControl.Fixed, target: NotesListMode, destination: NotesScreenControl) {
+            if (button !in visible) return
+            add(ScreenControl.Button(button.label) {
+                val updated = showListMode(target, state) ?: return@Button false
+                if (frame.confirmsControl(updated, destination)) true else null
+            })
+        }
+        when (mode) {
+            NotesListMode.OPTIONS -> {
+                if (notes.hasVisibleNotes) navigate(NotesScreenControl.SELECT, NotesListMode.Selecting(), NotesScreenControl.DONE)
+                if (state.folders.size < NoteFolderRules.MAX_FOLDERS) {
+                    navigate(NotesScreenControl.NEW_FOLDER, NotesListMode.NewFolder(), NotesScreenControl.FOLDER_NAME)
+                }
+                navigate(NotesScreenControl.TRASH, NotesListMode.TRASH, NotesScreenControl.TRASH_HEADING)
+                if (notes.hasVisibleNotes && layout in visible) {
+                    add(ScreenControl.Button(layout.label) {
+                        val updated = toggleLayoutMode(state) ?: return@Button false
+                        if (frame.confirmsControl(updated, NotesScreenControl.LIST_OPTIONS)) true else null
+                    })
+                }
+            }
+            NotesListMode.TRASH -> if (NotesScreenControl.TRASH_HEADING in visible) {
+                add(ScreenControl.Heading(NotesScreenControl.TRASH_HEADING.label))
+            }
+            is NotesListMode.Selecting -> if (mode.ids.isEmpty()) {
+                navigate(NotesScreenControl.DONE, NotesListMode.LIST, NotesScreenControl.LIST_OPTIONS)
+            }
+            is NotesListMode.NewFolder -> {
+                if (NotesScreenControl.FOLDER_NAME in visible) {
+                    add(ScreenControl.Field(NotesScreenControl.FOLDER_NAME.label) { value ->
+                        val updated = showListMode(NotesListMode.NewFolder(value), state) ?: return@Field false
+                        if (frame.confirmsControl(updated, NotesScreenControl.FOLDER_NAME)) true else null
+                    })
+                }
+                navigate(NotesScreenControl.CANCEL, NotesListMode.LIST, NotesScreenControl.LIST_OPTIONS)
+            }
+            NotesListMode.SEARCH -> navigate(NotesScreenControl.CLOSE_SEARCH, NotesListMode.LIST, NotesScreenControl.NEW_NOTE)
+            NotesListMode.LIST -> {
+                if (state.notes.isNotEmpty()) {
+                    navigate(NotesScreenControl.SEARCH, NotesListMode.SEARCH, NotesScreenControl.SEARCH_FIELD)
+                }
+                navigate(NotesScreenControl.LIST_OPTIONS, NotesListMode.OPTIONS, NotesScreenControl.OPTIONS_DRAWN)
+            }
+        }
+        if (mode is NotesListMode.Panel) return@buildList
         frame.search?.let { search ->
             add(search.fillField(NOTES_SEARCH_LABEL, uiState, ::replaceSearchOnScreen))
             search.clearButton(uiState, ::replaceSearchOnScreen)?.let(::add)
         }
-        add(ScreenControl.Button(notesLayoutLabel(state.isGridMode)) {
-            toggleLayoutMode()
-            uiState.value.isGridMode != state.isGridMode
-        })
-        if (NotesScreenControl.NEW_NOTE in visible) {
+        if (!state.showsSearch && NotesScreenControl.NEW_NOTE in visible) {
             add(ScreenControl.Button(NotesScreenControl.NEW_NOTE.label) {
                 val created = createNote()
                 uiState.value.editingNoteId == created
@@ -212,7 +283,6 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
         if (state.recentlyDeletedNote == null) {
             val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }
-            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery, state.selectedFolderId)
             for ((index, note) in (notes.pinned + notes.others).withIndex()) {
                 val position = index + 1
                 if (note.hasContent && cards[position]?.note === note) {
@@ -225,7 +295,15 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             }
         }
     }
-    return ScreenSurface("notes", "notes-list", controls)
+    if (controls.isEmpty()) return null
+    val layer = when (mode) {
+        NotesListMode.OPTIONS -> "notes-list-options"
+        NotesListMode.TRASH -> "notes-trash"
+        is NotesListMode.Selecting -> "notes-selection"
+        is NotesListMode.NewFolder -> "notes-folder-draft"
+        NotesListMode.LIST, NotesListMode.SEARCH -> "notes-list"
+    }
+    return ScreenSurface("notes", layer, controls)
 }
 
 private suspend fun NotesStore.changeOptions(frame: NotesScreenFrame, open: Boolean): Boolean? {

@@ -2,7 +2,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
-import { BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
+import { AssistantPhotoPreview, AssistantSearchSheet, BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { type ReactNode, act } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,9 +16,11 @@ import type { Event as ShellEvent } from "../gen/app__shell.ts";
 import { Machine as Ledger } from "../gen/app__wallet.effect.vibe";
 import { Machine as Sending } from "../gen/app__wallet__transfer.effect.vibe";
 import type { Mount } from "../src/areas.ts";
+import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -229,7 +231,7 @@ describe("screen-dom and screen-control security hardening", () => {
   });
 
   it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential answers of it and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
-    mountPage("<main><h1>Inbox</h1></main>");
+    mountPage('<main><h1>Inbox</h1><button>Compose</button><input aria-label="Search mail"></main>');
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -273,6 +275,24 @@ describe("screen-dom and screen-control security hardening", () => {
       layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")], leaks: false,
     });
     expect(seen(<ConfirmDialog open screen="withheld" title="Share this email with Alpha?" confirmLabel="Add to chat" onConfirm={nothing} onCancel={nothing} />)).toEqual({ layer: undefined, controls: [], leaks: false });
+    act(() => { root.render(null); });
+    host.setAttribute("data-alpha-assistant-host", "");
+    const compose = { type: "screen_press", label: "Compose" } as const;
+    const search = { type: "screen_fill", label: "Search mail", value: "Friday" } as const;
+    const inbox = screenVisit(screenShown("inbox", 5, false, true, false), "Press Compose");
+    expect(screenRunNow(compose, false, inbox)).toBe("ControlRunsNow");
+    expect(screenRunNow(search, false, inbox)).toBe("ControlRunsNow");
+    for (const portal of [
+      <AssistantSearchSheet key="search" open search={{ words: "Friday", hits: [{ id: "1", chat: "Lena Ruiz", snippet: "Friday tacos" }], onWordsChange: nothing }} />,
+      <AttachmentSources key="files" tab="Documents" room={1} accept="*" query="" selected={0} reading={false} status="Loaded"
+        rows={[{ id: "1", name: "itinerary.pdf", kind: "file", selected: false, available: true }]} onClose={nothing} onReturnFocus={nothing} />,
+      <AssistantPhotoPreview key="photo" open name="Friday tacos" src="data:image/png;base64," />,
+    ]) {
+      act(() => { root.render(portal); });
+      expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+      expect(screenRunNow(compose, false, inbox)).toBe("ControlNotRun");
+      expect(screenRunNow(search, false, inbox)).toBe("ControlNotRun");
+    }
     act(() => { root.unmount(); });
   });
 
@@ -365,6 +385,54 @@ describe("screen-dom and screen-control security hardening", () => {
       const okOnlySeen = seeScreen(document);
       if (okOnlySeen === undefined) throw new Error("expected OK-only asks ConfirmDialog");
       expect(describeScreen(okOnlySeen, "photos", 5).controls).toEqual([{ role: "button", label: "OK" }]);
+    } finally {
+      act(() => { root.unmount(); });
+      await runtime.dispose();
+    }
+  });
+
+  it('answers only the current Delete message question inside Messages (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
+    const page = mountPage('<section aria-label="Conversation"><h1>Private recipient</h1><button>Delete</button></section>');
+    const container = page.querySelector("section");
+    if (!container) throw new Error("missing conversation");
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
+      ...Conversation.initial,
+      context: { ...Conversation.initial.context, showing: { tag: "App", view: "Messages" }, revision: 5, sensitive: false },
+    }), Shell.machine()));
+    const press = { type: "screen_press", label: "Delete" } as const;
+    const question = () => screenVisit(screenShown("messages", 5, false, true, false), "Yes, delete it");
+    let deleted = 0;
+    const show = () => {
+      act(() => {
+        root.render(<DeleteMessageDialog open container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
+      });
+    };
+    try {
+      const background = question();
+      show();
+      const first = question();
+      expect(screenRunNow(press, false, background)).toBe("ControlNotRun");
+      expect(screenRunNow(press, false, first)).toBe("ControlAnswers");
+      expect(screenSpotNow(press, first)).toContain("Delete message?");
+      expect(seeScreen(document)?.text).not.toContain("Private recipient");
+      for (const attribute of ["data-screen-withheld", "data-secret"]) {
+        container.setAttribute(attribute, "");
+        expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+        container.removeAttribute(attribute);
+      }
+      const review = document.createElement("div");
+      review.setAttribute("role", "dialog");
+      review.setAttribute("data-alpha-review", "");
+      document.body.appendChild(review);
+      expect(screenRunNow(press, false, first)).toBe("ControlNotRun");
+      review.remove();
+      act(() => { root.render(null); });
+      show();
+      const answer = (visit: typeof first) => runtime.runPromise(screenAction(press, () => Promise.resolve(true), false, visit));
+      expect(await answer(first)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(await answer(question())).toEqual({ kind: "applied" });
+      expect(deleted).toBe(1);
     } finally {
       act(() => { root.unmount(); });
       await runtime.dispose();

@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 sealed interface MessagesReplyDraftOutcome {
     data class Drafted(val draft: String) : MessagesReplyDraftOutcome
@@ -177,7 +178,7 @@ class BinderMessagesReplyDraftClient(
         if (!probe.isConnected) {
             return MessagesReplyDraftOutcome.Error("Alpha Agent is offline.")
         }
-        val response = runCatching {
+        val response = try {
             probe.request(
                 BrokerRequestFrame(
                     callId = "msg-draft-${UUID.randomUUID().toString().take(8)}",
@@ -187,7 +188,11 @@ class BinderMessagesReplyDraftClient(
                 ),
                 timeoutMs = AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS,
             )
-        }.getOrNull() ?: return MessagesReplyDraftOutcome.Error("Could not reach Alpha Agent.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return MessagesReplyDraftOutcome.Error("Could not reach Alpha Agent.")
 
         if (!response.isSuccess) {
             return MessagesReplyDraftOutcome.Error(

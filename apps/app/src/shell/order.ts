@@ -17,6 +17,7 @@ const listed = {
   Notes: true,
   Contacts: true,
   Files: true,
+  Drive: true,
   Workflows: true,
   Wallet: true,
   Settings: true,

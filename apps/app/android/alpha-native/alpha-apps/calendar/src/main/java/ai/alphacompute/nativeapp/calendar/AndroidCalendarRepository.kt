@@ -85,6 +85,7 @@ interface CalendarSystemProvider {
     fun permissionsSnapshot(): CalendarPermissionsSnapshot
     fun readCalendars(): List<CalendarAccount>?
     fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
+    fun readEventById(eventId: String): CalendarEvent? = null
     fun insertEvent(event: CalendarEvent, zone: ZoneId): String?
     fun updateEvent(event: CalendarEvent, zone: ZoneId): Boolean
     fun deleteEvent(eventId: String): Boolean
@@ -199,6 +200,67 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
             }
         }
         return CalendarProviderMappers.mapInstances(rows, calendars)
+    }
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
+        val numericId = eventId.trim().removePrefix("dev-").toLongOrNull() ?: return null
+        val calendars = readCalendars().orEmpty()
+        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, numericId)
+        val projection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.CALENDAR_ID,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DESCRIPTION,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.RRULE,
+        )
+        var row: RawCalendarInstanceRow? = null
+        runCatching {
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idIdx = cursor.getColumnIndex(CalendarContract.Events._ID)
+                    val calIdx = cursor.getColumnIndex(CalendarContract.Events.CALENDAR_ID)
+                    val titleIdx = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                    val descIdx = cursor.getColumnIndex(CalendarContract.Events.DESCRIPTION)
+                    val locIdx = cursor.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
+                    val startIdx = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                    val endIdx = cursor.getColumnIndex(CalendarContract.Events.DTEND)
+                    val allDayIdx = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
+                    val rruleIdx = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+                    val evId = if (idIdx >= 0) cursor.getLong(idIdx) else numericId
+                    val startMs = if (startIdx >= 0) cursor.getLong(startIdx) else 0L
+                    val rawEndMs = if (endIdx >= 0) cursor.getLong(endIdx) else 0L
+                    val allDay = allDayIdx >= 0 && cursor.getInt(allDayIdx) == 1
+                    val endMs = if (rawEndMs > startMs) {
+                        rawEndMs
+                    } else if (allDay) {
+                        startMs + 86_400_000L
+                    } else {
+                        startMs + 3_600_000L
+                    }
+                    if (startMs > 0L) {
+                        row = RawCalendarInstanceRow(
+                            instanceId = evId,
+                            eventId = evId,
+                            calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else 1L,
+                            title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else "",
+                            description = if (descIdx >= 0) cursor.getString(descIdx) else null,
+                            location = if (locIdx >= 0) cursor.getString(locIdx) else null,
+                            beginMs = startMs,
+                            endMs = endMs,
+                            allDay = allDay,
+                            rrule = if (rruleIdx >= 0) cursor.getString(rruleIdx) else null,
+                        )
+                    }
+                }
+            }
+        }
+        val found = row ?: return null
+        return CalendarProviderMappers.mapInstances(listOf(found), calendars).firstOrNull()
     }
 
     override fun insertEvent(event: CalendarEvent, zone: ZoneId): String? {

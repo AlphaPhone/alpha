@@ -147,6 +147,15 @@ jobs:
           path: apps/app/android/alpha-native/**/build/reports/tests/
           if-no-files-found: ignore
           retention-days: 3
+      - name: Archive native companion APKs for a Core device replay
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        uses: actions/upload-artifact@v5
+        with:
+          name: alpha-native-companion-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/alpha-apps/*/build/outputs/apk/debug/*-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   build:
     needs: changes
@@ -330,3 +339,8 @@ jobs:
             apps/app/artifacts/sbom/*.json
             apps/app/android/app/build/reports/
           retention-days: 3
+      - name: Exercise the launcher's screen controls and the resident Core bridge
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        run: |
+          node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
+          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen

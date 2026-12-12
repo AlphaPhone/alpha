@@ -58,6 +58,7 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
  * linked account credentials, and synchronized chat/message history.
  */
 public final class SignalEncryptedStore implements SignalProtocolStore {
+    static final int GROUP_MASTER_KEY_BYTES = 32;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "alpha_signal_store_v1";
     private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
@@ -117,12 +118,41 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         List<String> memberIds,
         List<String> adminIds,
         boolean adminOnly,
-        String description
+        String description,
+        int inboxPosition
     ) {
         public ChatRecord {
             safetyState = (safetyState == null || safetyState.isBlank()) ? "unverified" : safetyState;
             memberIds = memberIds == null ? List.of() : List.copyOf(memberIds);
             adminIds = adminIds == null ? List.of() : List.copyOf(adminIds);
+            inboxPosition = Math.max(0, inboxPosition);
+        }
+
+        public ChatRecord(
+            String id,
+            String type,
+            String title,
+            String number,
+            String aci,
+            String lastMessage,
+            long lastMessageAt,
+            int unreadCount,
+            boolean pinned,
+            boolean muted,
+            boolean archived,
+            boolean blocked,
+            int disappearingSeconds,
+            String safetyState,
+            List<String> memberIds,
+            List<String> adminIds,
+            boolean adminOnly,
+            String description
+        ) {
+            this(
+                id, type, title, number, aci, lastMessage, lastMessageAt, unreadCount,
+                pinned, muted, archived, blocked, disappearingSeconds, safetyState,
+                memberIds, adminIds, adminOnly, description, 0
+            );
         }
 
         public ChatRecord(
@@ -137,7 +167,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         ) {
             this(
                 id, type, title, number, aci, lastMessage, lastMessageAt, unreadCount,
-                false, false, false, false, 0, "unverified", List.of(), List.of(), false, null
+                false, false, false, false, 0, "unverified", List.of(), List.of(), false, null, 0
             );
         }
 
@@ -165,7 +195,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("members", membersArr)
                 .put("admins", adminsArr)
                 .put("adminOnly", adminOnly)
-                .put("description", description == null ? JSONObject.NULL : description);
+                .put("description", description == null ? JSONObject.NULL : description)
+                .put("inboxPosition", Math.max(0, inboxPosition));
         }
     }
 
@@ -746,18 +777,38 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String finalType = (chatType != null && !chatType.isBlank())
                 ? chatType
                 : (prior != null ? prior.type() : (resolvedChatId.startsWith("group:") ? "group" : "direct"));
-            // Never overwrite an established group title with a sender's phone/name on inbound messages.
+            boolean priorHasDisplayName = prior != null
+                && prior.title() != null
+                && !prior.title().isBlank()
+                && !isRawIdentifierTitle(
+                    prior.title(),
+                    resolvedChatId,
+                    prior.aci(),
+                    prior.number(),
+                    chatAci,
+                    chatNumber,
+                    senderId
+                );
+            boolean incomingIsRawId = chatTitle == null
+                || chatTitle.isBlank()
+                || isRawIdentifierTitle(
+                    chatTitle,
+                    resolvedChatId,
+                    prior != null ? prior.aci() : null,
+                    prior != null ? prior.number() : null,
+                    chatAci,
+                    chatNumber,
+                    senderId
+                );
             String finalTitle;
-            if ("group".equals(finalType) && prior != null && prior.title() != null && !prior.title().isBlank()
-                && !prior.title().equals(resolvedChatId)) {
-                finalTitle = (chatTitle != null && !chatTitle.isBlank() && !chatTitle.equals(senderId)
-                    && !chatTitle.equals(chatNumber))
-                    ? chatTitle
-                    : prior.title();
+            if (priorHasDisplayName && incomingIsRawId) {
+                finalTitle = prior.title();
+            } else if (chatTitle != null && !chatTitle.isBlank()) {
+                finalTitle = chatTitle;
+            } else if (prior != null && prior.title() != null && !prior.title().isBlank()) {
+                finalTitle = prior.title();
             } else {
-                finalTitle = (chatTitle != null && !chatTitle.isBlank())
-                    ? chatTitle
-                    : (prior != null && !prior.title().isBlank() ? prior.title() : resolvedChatId);
+                finalTitle = resolvedChatId;
             }
             String finalNumber = "group".equals(finalType)
                 ? null
@@ -802,7 +853,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     nextMembers,
                     prior != null ? prior.adminIds() : List.of(),
                     prior != null && prior.adminOnly(),
-                    prior != null ? prior.description() : null
+                    prior != null ? prior.description() : null,
+                    prior != null ? prior.inboxPosition() : 0
                 )
             );
             persistLocked();
@@ -961,7 +1013,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     null, prior.lastMessageAt(), 0,
                     prior.pinned(), prior.muted(), prior.archived(), prior.blocked(),
                     prior.disappearingSeconds(), prior.safetyState(), prior.memberIds(),
-                    prior.adminIds(), prior.adminOnly(), prior.description()
+                    prior.adminIds(), prior.adminOnly(), prior.description(), prior.inboxPosition()
                 ));
             }
             persistLocked();
@@ -1032,13 +1084,220 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 finalMembers,
                 finalAdmins,
                 adminOnly != null ? adminOnly : (prior != null && prior.adminOnly()),
-                description != null ? description : (prior != null ? prior.description() : null)
+                description != null ? description : (prior != null ? prior.description() : null),
+                prior != null ? prior.inboxPosition() : 0
             );
             chats.put(key, next);
             persistLocked();
             appendEventLocked("group_updated", key, null, System.currentTimeMillis());
             return next;
         }
+    }
+
+    /**
+     * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
+     * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
+     * lists in its inbox (a positive inbox position or archived), while preserving message history and
+     * conversation flags.
+     */
+    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
+        synchronized (lock) {
+            return upsertSyncedContacts(contacts, maxContacts, account != null ? account.aci() : null);
+        }
+    }
+
+    /**
+     * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
+     * atomic encrypted-store write, naming self ACI contacts as {@code Note to Self} when blank.
+     */
+    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts, String selfAci) {
+        if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
+        String cleanSelfAci = normalizeBareAci(selfAci);
+        synchronized (lock) {
+            int applied = 0;
+            for (SignalProtoWire.ContactDetails contact : contacts) {
+                if (applied >= maxContacts) break;
+                if (contact == null) continue;
+                String cleanAci = normalizeBareAci(contact.aci());
+                String cleanNumber = contact.number() == null ? null : contact.number().trim();
+                if (cleanNumber != null && cleanNumber.isEmpty()) cleanNumber = null;
+                String cleanName = contact.name() == null ? null : contact.name().trim();
+                if (cleanName != null && cleanName.isEmpty()) cleanName = null;
+
+                String chatId = cleanAci != null ? cleanAci : cleanNumber;
+                if (chatId == null) continue;
+
+                ChatRecord prior = chats.get(chatId);
+                if (prior == null && cleanNumber != null && cleanAci != null) {
+                    ChatRecord byNumber = chats.get(cleanNumber);
+                    if (byNumber != null && !"group".equals(byNumber.type())) {
+                        prior = byNumber;
+                        chatId = byNumber.id();
+                    }
+                }
+                if (prior != null && "group".equals(prior.type())) {
+                    continue;
+                }
+                if (prior == null && contact.inboxPosition() <= 0 && !contact.archived()) {
+                    continue;
+                }
+
+                boolean isSelf = cleanSelfAci != null && cleanAci != null && cleanSelfAci.equalsIgnoreCase(cleanAci);
+                String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
+                String finalAci = cleanAci != null ? cleanAci : (prior != null ? prior.aci() : null);
+                String finalTitle;
+                if (cleanName != null) {
+                    finalTitle = cleanName;
+                } else if (isSelf) {
+                    finalTitle = "Note to Self";
+                } else if (prior != null && prior.title() != null && !prior.title().isBlank()
+                    && !isRawIdentifierTitle(prior.title(), chatId, prior.aci(), prior.number(), cleanAci, cleanNumber, null)) {
+                    finalTitle = prior.title();
+                } else if (finalNumber != null) {
+                    finalTitle = finalNumber;
+                } else {
+                    finalTitle = chatId;
+                }
+                int finalExpire = contact.expireTimer() > 0
+                    ? contact.expireTimer()
+                    : (prior != null ? prior.disappearingSeconds() : 0);
+                boolean finalBlocked = contact.blocked() || (prior != null && prior.blocked());
+                boolean finalArchived = contact.archived() || (prior != null && prior.archived());
+                int finalInboxPosition = contact.inboxPosition() > 0
+                    ? contact.inboxPosition()
+                    : (prior != null ? prior.inboxPosition() : 0);
+
+                ChatRecord next = new ChatRecord(
+                    chatId,
+                    "direct",
+                    finalTitle,
+                    finalNumber,
+                    finalAci,
+                    prior != null ? prior.lastMessage() : null,
+                    prior != null ? prior.lastMessageAt() : 0L,
+                    prior != null ? prior.unreadCount() : 0,
+                    prior != null && prior.pinned(),
+                    prior != null && prior.muted(),
+                    finalArchived,
+                    finalBlocked,
+                    Math.max(0, finalExpire),
+                    prior != null ? prior.safetyState() : "unverified",
+                    prior != null ? prior.memberIds() : List.of(),
+                    prior != null ? prior.adminIds() : List.of(),
+                    prior != null && prior.adminOnly(),
+                    prior != null ? prior.description() : null,
+                    finalInboxPosition
+                );
+                chats.put(chatId, next);
+                applied += 1;
+            }
+            if (applied > 0) {
+                persistLocked();
+                appendEventLocked("contacts_synced", null, null, System.currentTimeMillis());
+            }
+            return applied;
+        }
+    }
+
+    /**
+     * Upserts a bounded batch of groups received from a {@code SyncMessage.Groups} stream in a single
+     * atomic encrypted-store write, preserving existing message history and conversation flags.
+     */
+    public int upsertSyncedGroups(List<SignalProtoWire.GroupDetails> groups, int maxGroups) {
+        if (groups == null || groups.isEmpty() || maxGroups <= 0) return 0;
+        synchronized (lock) {
+            int applied = 0;
+            for (SignalProtoWire.GroupDetails group : groups) {
+                if (applied >= maxGroups) break;
+                if (group == null || group.id() == null || group.id().length != GROUP_MASTER_KEY_BYTES) continue;
+                String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(group.id());
+                ChatRecord prior = chats.get(chatId);
+                if (!group.active() && prior == null) {
+                    continue;
+                }
+                String cleanName = group.name() == null ? null : group.name().trim();
+                if (cleanName != null && cleanName.isEmpty()) cleanName = null;
+                String finalTitle;
+                if (cleanName != null) {
+                    finalTitle = cleanName;
+                } else if (prior != null && prior.title() != null && !prior.title().isBlank()
+                    && !prior.title().equals(chatId)) {
+                    finalTitle = prior.title();
+                } else {
+                    finalTitle = "Signal Group";
+                }
+                List<String> finalMembers = (group.members() != null && !group.members().isEmpty())
+                    ? new ArrayList<>(new LinkedHashSet<>(group.members()))
+                    : (prior != null ? prior.memberIds() : List.of());
+                int finalExpire = group.expireTimer() > 0
+                    ? group.expireTimer()
+                    : (prior != null ? prior.disappearingSeconds() : 0);
+                boolean finalBlocked = group.blocked() || (prior != null && prior.blocked());
+                boolean finalArchived = group.archived() || (prior != null && prior.archived());
+                int finalInboxPosition = group.inboxPosition() > 0
+                    ? group.inboxPosition()
+                    : (prior != null ? prior.inboxPosition() : 0);
+
+                ChatRecord next = new ChatRecord(
+                    chatId,
+                    "group",
+                    finalTitle,
+                    null,
+                    null,
+                    prior != null ? prior.lastMessage() : null,
+                    prior != null ? prior.lastMessageAt() : 0L,
+                    prior != null ? prior.unreadCount() : 0,
+                    prior != null && prior.pinned(),
+                    prior != null && prior.muted(),
+                    finalArchived,
+                    finalBlocked,
+                    Math.max(0, finalExpire),
+                    prior != null ? prior.safetyState() : "unverified",
+                    finalMembers,
+                    prior != null ? prior.adminIds() : List.of(),
+                    prior != null && prior.adminOnly(),
+                    prior != null ? prior.description() : null,
+                    finalInboxPosition
+                );
+                chats.put(chatId, next);
+                applied += 1;
+            }
+            if (applied > 0) {
+                persistLocked();
+                appendEventLocked("groups_synced", null, null, System.currentTimeMillis());
+            }
+            return applied;
+        }
+    }
+
+    private static String normalizeBareAci(String rawAci) {
+        if (rawAci == null) return null;
+        String trimmed = rawAci.trim();
+        if (trimmed.regionMatches(true, 0, "aci:", 0, 4)) {
+            trimmed = trimmed.substring(4).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean isRawIdentifierTitle(
+        String candidate,
+        String chatId,
+        String priorAci,
+        String priorNumber,
+        String incomingAci,
+        String incomingNumber,
+        String senderId
+    ) {
+        if (candidate == null) return true;
+        String trimmed = candidate.trim();
+        if (trimmed.isEmpty()) return true;
+        if (chatId != null && trimmed.equalsIgnoreCase(chatId.trim())) return true;
+        if (priorAci != null && trimmed.equalsIgnoreCase(priorAci.trim())) return true;
+        if (priorNumber != null && trimmed.equals(priorNumber.trim())) return true;
+        if (incomingAci != null && trimmed.equalsIgnoreCase(incomingAci.trim())) return true;
+        if (incomingNumber != null && trimmed.equals(incomingNumber.trim())) return true;
+        if (senderId != null && trimmed.equalsIgnoreCase(senderId.trim())) return true;
+        return false;
     }
 
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
@@ -1348,7 +1607,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             members != null ? members : prior.memberIds(),
             admins != null ? admins : prior.adminIds(),
             adminOnly != null ? adminOnly : prior.adminOnly(),
-            description != null ? description : prior.description()
+            description != null ? description : prior.description(),
+            prior.inboxPosition()
         );
     }
 
@@ -1387,12 +1647,22 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return "[File]";
     }
 
-    /** Returns chats sorted by most recent message descending, capped at {@code limit}. */
+    /** Returns chats sorted by most recent message descending, then inbox position, then title, capped at {@code limit}. */
     public List<ChatRecord> listChats(int limit) {
         synchronized (lock) {
             int max = Math.max(1, Math.min(limit, 200));
             List<ChatRecord> sorted = new ArrayList<>(chats.values());
-            sorted.sort((a, b) -> Long.compare(b.lastMessageAt(), a.lastMessageAt()));
+            sorted.sort((a, b) -> {
+                int tsCmp = Long.compare(b.lastMessageAt(), a.lastMessageAt());
+                if (tsCmp != 0) return tsCmp;
+                int posA = a.inboxPosition() > 0 ? a.inboxPosition() : Integer.MAX_VALUE;
+                int posB = b.inboxPosition() > 0 ? b.inboxPosition() : Integer.MAX_VALUE;
+                int posCmp = Integer.compare(posA, posB);
+                if (posCmp != 0) return posCmp;
+                String titleA = a.title() == null ? "" : a.title();
+                String titleB = b.title() == null ? "" : b.title();
+                return titleA.compareToIgnoreCase(titleB);
+            });
             if (sorted.size() > max) {
                 return new ArrayList<>(sorted.subList(0, max));
             }
@@ -2181,7 +2451,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     readStringList(obj.optJSONArray("members")),
                     readStringList(obj.optJSONArray("admins")),
                     obj.optBoolean("adminOnly", false),
-                    optNullableString(obj, "description")
+                    optNullableString(obj, "description"),
+                    Math.max(0, obj.optInt("inboxPosition", 0))
                 )
             );
         }

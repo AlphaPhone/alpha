@@ -625,7 +625,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
         if (owned) {
-            return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true);
+            return ownedSnapshot(pkg, label, seeScreen ? activeContextJson : null);
         }
         ScreenSnapshot emptyExternal = new ScreenSnapshot(pkg, label, null, false, false, "", 0);
         return seeScreen && isBrowserAppPackage(pkg) ? applyActiveContext(emptyExternal, activeContextJson) : emptyExternal;
@@ -646,7 +646,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return new ScreenSnapshot(cleanPrev, appLabel, null, false, true, "", 0, owned);
         }
         if (owned) {
-            return new ScreenSnapshot(cleanPrev, appLabel, null, false, false, "", 0, true);
+            return ownedSnapshot(cleanPrev, appLabel, activeContextJson);
         }
         ScreenSnapshot fallbackBase = new ScreenSnapshot(cleanPrev, appLabel, null, false, false, "", 0);
         ScreenSnapshot applied = applyActiveContext(fallbackBase, activeContextJson);
@@ -663,6 +663,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
         }
         return fallbackBase;
+    }
+
+    private static ScreenSnapshot ownedSnapshot(String pkg, String label, String activeContextJson) {
+        ScreenSnapshot empty = new ScreenSnapshot(pkg, label, null, false, false, "", 0, true);
+        return NATIVE_BROWSER_PACKAGE.equals(pkg) ? applyActiveContext(empty, activeContextJson) : empty;
     }
 
     static ScreenSnapshot snapshotFromObservation(
@@ -682,7 +687,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return new ScreenSnapshot(pkg, appLabel, null, protectedScreen, blocked, "", 0, owned);
         }
         if (owned) {
-            return new ScreenSnapshot(pkg, appLabel, null, false, false, "", 0, true);
+            return ownedSnapshot(pkg, appLabel, activeContextJson);
         }
         StringBuilder summary = new StringBuilder();
         summary.append("App: ").append(appLabel).append(" (").append(pkg).append(")");
@@ -741,6 +746,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     ) {
         var obs = prepared.observation();
         String pkg = obs.packageName == null ? "" : obs.packageName.trim();
+        if (AlphaNativeScreen.isOwnedScreenPackage(pkg)) {
+            return snapshotFromUnpreparedObservation(obs, label, true, activeContextJson);
+        }
         StringBuilder summary = new StringBuilder("App: ").append(label);
         int readable = 0;
         StringBuilder fullVisible = new StringBuilder();
@@ -804,7 +812,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject root = new JSONObject(activeContextJson);
             String ctxPkg = root.optString("packageName", "").trim();
             if (ctxPkg.isEmpty()) return base;
-            if (AlphaNativeScreen.isOwnedScreenPackage(ctxPkg)
+            boolean nativeBrowser = NATIVE_BROWSER_PACKAGE.equals(ctxPkg);
+            if ((!nativeBrowser && AlphaNativeScreen.isOwnedScreenPackage(ctxPkg))
                 || AlphaControlPolicy.isBlockedTarget(ctxPkg, "")) {
                 return base;
             }
@@ -822,15 +831,28 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean ctxSensitive = root.optBoolean("sensitive", false)
                 || (snapshot != null && snapshot.optBoolean("sensitive", false))
                 || (meta != null && "true".equalsIgnoreCase(meta.optString("private", "")))
-                || "/browser/private".equals(route);
+                || "/browser/private".equals(route) || "/browser/sensitive".equals(route);
             String appLabel = baseEmpty ? fallbackAppLabelFromPackage(ctxPkg, root.optString("view", "")) : base.appLabel;
             if (ctxSensitive) {
-                return new ScreenSnapshot(ctxPkg, appLabel, null, true, false, "", 0, false, null, "");
+                return new ScreenSnapshot(ctxPkg, appLabel, null, true, false, "", 0, nativeBrowser);
+            }
+            if (nativeBrowser) {
+                if (!"browser".equals(root.optString("view")) || snapshot == null
+                    || !Boolean.FALSE.equals(root.opt("sensitive"))
+                    || (snapshot.has("sensitive") && !Boolean.FALSE.equals(snapshot.opt("sensitive")))) return base;
+                base = new ScreenSnapshot(ctxPkg, appLabel, null, false, false, "", 0, true);
             }
             JSONObject browserPageJson = snapshot == null ? null : snapshot.optJSONObject("browserPage");
             BrowserPageSnapshot parsedPage = isBrowserAppPackage(ctxPkg)
                 ? parseBrowserPageSnapshot(browserPageJson, root, snapshot, meta)
                 : null;
+            if (nativeBrowser && parsedPage != null && (canonicalHttpsBrowserPageUrl(parsedPage.url()) == null
+                || !parsedPage.tabId().equals(browserPageJson.optString("tabId"))
+                || !parsedPage.revision().equals(browserPageJson.optString("revision"))
+                || !parsedPage.tabId().equals(snapshot.optString("focusedEntityId", parsedPage.tabId()))
+                || !"page".equals(snapshot.optString("screen", "page")))) {
+                parsedPage = null;
+            }
             String ctxUrl = extractValidWebUrl(firstNonBlank(
                 parsedPage == null ? "" : parsedPage.url(),
                 meta == null ? "" : meta.optString("url", ""),
@@ -874,7 +896,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 false,
                 summary.toString(),
                 readable,
-                false,
+                nativeBrowser,
                 parsedPage,
                 visibleText,
                 base == null ? -1 : base.primaryWindowId,
@@ -883,6 +905,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (JSONException ignored) {
             return base;
         }
+    }
+
+    private static boolean currentBrowserPage(ScreenSnapshot screen) {
+        ScreenSnapshot live = ownedSnapshot(NATIVE_BROWSER_PACKAGE, screen.appLabel, AlphaContextRegistryService.currentActiveContextJson());
+        return screen.browserPage != null && screen.browserPage.equals(live.browserPage);
     }
 
     private static BrowserPageSnapshot parseBrowserPageSnapshot(
@@ -1221,7 +1248,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject snapshot = root.optJSONObject("snapshot");
             if (snapshot != null && snapshot.optBoolean("sensitive", false)) return true;
             String route = root.optString("route", "").trim();
-            if ("/browser/private".equals(route)) return true;
+            if ("/browser/private".equals(route) || "/browser/sensitive".equals(route)) return true;
         } catch (JSONException ignored) {
         }
         return false;
@@ -1952,8 +1979,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaNativeScreen.Description description =
                 seeScreen && notes != null && !hasUserAttachments ? readResidentNotes(channel, epoch, notes, turnCurrent) : null;
             if (!turnCurrent.getAsBoolean()) return;
-            if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                JSONObject shown = description.metadata().optJSONObject("screen");
+            JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
+            boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
+            boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
+                && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && namedPhoneUse(prompt) == null
+                && (coreScreen == null || (shown != null && "browser-page".equals(shown.optString("layer"))));
+            BooleanSupplier pageCurrent = () -> leaseSourceCurrent.getAsBoolean() && currentBrowserPage(screen)
+                && (description == null || description.current().getAsBoolean());
+            if (!pageQuestion && !readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
                     String convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
@@ -1990,10 +2023,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 pendingForkContext = "";
             }
             JSONObject payload = null;
-            if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
+            if (pageQuestion) {
+                if (pageCurrent.getAsBoolean()) {
+                    payload = existingTurnPayload(prompt, screen, true, true, userAttachments, quotedText, forkContext);
+                }
+            } else if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 payload = buildDescriptionPayload(prompt, description.metadata(), quotedText, forkContext);
             } else if (!readingScreen || !ownedScreen || hasUserAttachments) {
-                var visible = screen != null && screen.prepared != null && !screen.prepared.isCurrent() ? screen.withoutContent() : screen;
+                var visible = browser || (screen != null && screen.prepared != null && !screen.prepared.isCurrent())
+                    ? screen.withoutContent() : screen;
                 payload = existingTurnPayload(prompt, visible, seeScreen, readingScreen, userAttachments, quotedText, forkContext);
             }
             if (!turnCurrent.getAsBoolean()) return;
@@ -2017,6 +2055,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                 Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
+                if (pageQuestion && !pageCurrent.getAsBoolean()) {
+                    finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                    return;
+                }
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
@@ -2435,7 +2477,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         List<AlphaOverlayAttachments.AttachmentItem> safeUser =
             userAttachments == null ? List.of() : userAttachments;
         boolean hasUserAttachments = !safeUser.isEmpty();
-        boolean shareScreen = seeScreen && screen != null && screen.canShare() && !screen.ownedDirectActionApp;
+        boolean shareScreen = seeScreen && screen != null && screen.canShare()
+            && (!screen.ownedDirectActionApp || (NATIVE_BROWSER_PACKAGE.equals(screen.packageName)
+                && screen.browserPage != null && !isActiveContextSensitive()));
         if (readingScreen && !shareScreen && !hasUserAttachments) {
             return null;
         }
@@ -2644,6 +2688,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     static boolean shouldAttachScreenVisual(String prompt, ScreenSnapshot screen) {
         if (screen == null || !screen.canShare() || prompt == null || prompt.isBlank()) return false;
+        if (NATIVE_BROWSER_PACKAGE.equals(screen.packageName) && screen.browserPage == null) return false;
         String lower = prompt.toLowerCase(Locale.ROOT).replace('\u2019', '\'');
         if (lower.contains("on screen")
             || lower.contains("on my screen")
@@ -2692,6 +2737,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         AlphaAccessibilityService.CapturedObservation live = screenObservation.get();
         return live != null && live.protection == AlphaControlPolicy.ScreenProtection.ScreenClear
             && canCaptureForegroundScreen(screen, live.packageName)
+            && (!NATIVE_BROWSER_PACKAGE.equals(screen.packageName) || !isActiveContextSensitive())
             && !AlphaControlPolicy.isBlockedTarget(live.packageName, live.activityName);
     }
 

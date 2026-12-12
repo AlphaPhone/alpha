@@ -687,12 +687,12 @@ describe("Account", () => {
     await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
     expect(scene.agentConsentCalls).toEqual([
-      { gmailChanges: true, calendarEdits: false },
-      { gmailChanges: true, calendarEdits: true },
+      { gmailChanges: true, calendarEdits: false, driveChanges: false },
+      { gmailChanges: true, calendarEdits: true, driveChanges: false },
     ]);
 
     // spec/app/account/google.md, "Story: Connect a Google account"
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, signIn, origin: "ByOwner", now: untimed })));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => g.tab.open);
     expect(scene.openedExternalUrls.some((u) => u.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))).toBe(true);
     expect(scene.googleConnectRedirectUrls).toEqual([
@@ -721,7 +721,7 @@ describe("Account", () => {
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed })));
     await vi.waitFor(() => {
       expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]);
     });
@@ -752,19 +752,19 @@ describe("Account", () => {
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
     scene.googleConnectStatus = 503;
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
     expect(scene.openedExternalUrls).toEqual([]);
 
     scene.googleConnectStatus = 200;
     scene.googleConnectAuthUrl = "https://evil.example/oauth";
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
     expect(scene.openedExternalUrls).toEqual([]);
 
     scene.googleConnectAuthUrl = "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test";
     scene.openExternalFails = true;
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
     expect(scene.openedExternalUrls).toEqual([]);
 
@@ -781,7 +781,7 @@ describe("Account", () => {
   });
 
   it("explains that connecting Google needs an Alpha account while keeping the local model separate, and hides the hint once signed in (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
-    const signedOutHint = "Sign in to your Alpha account to connect Google for Gmail and Calendar. Your on-device AI model stays separate.";
+    const signedOutHint = "Sign in to your Alpha account to connect Google for Gmail, Calendar, and Drive. Your on-device AI model stays separate.";
     onTestFinished(() => {
       shownSection.set(undefined);
     });
@@ -2409,7 +2409,7 @@ describe("Account", () => {
     await openAccountSheet(alpha);
     await confirmPanelSignOut();
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
-    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: false, calendarEdits: false });
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: false, calendarEdits: false, driveChanges: false });
 
     scene.agentConsentCalls.length = 0;
     scene.userId = "user-b";
@@ -2419,8 +2419,8 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
     const accountBAccess = await runtime.runPromise(Access.Machine.use((m) => m.get()));
-    expect(Access.shown(accountBAccess)).toEqual({ mail: false, calendar: false });
-    expect(scene.agentConsentCalls.some((call) => call.gmailChanges || call.calendarEdits)).toBe(false);
+    expect(Access.shown(accountBAccess)).toEqual({ mail: false, calendar: false, drive: false });
+    expect(scene.agentConsentCalls.some((call) => call.gmailChanges || call.calendarEdits || call.driveChanges)).toBe(false);
 
     await confirmPanelSignOut();
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
@@ -2432,7 +2432,7 @@ describe("Account", () => {
     await completeEmailOtpSignIn(runtime, "a@alpha.test", "123456");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
-    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true });
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true, driveChanges: false });
   });
 
   it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {

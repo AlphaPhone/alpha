@@ -33,6 +33,12 @@ enum class FlashMode(val label: String, val wireId: String) {
         OFF -> AUTO
     }
 
+    fun nextFor(cameraMode: CameraMode): FlashMode = when {
+        cameraMode != CameraMode.VIDEO -> next()
+        this == ON -> OFF
+        else -> ON
+    }
+
     companion object {
         fun fromWire(raw: String?): FlashMode? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "auto" -> AUTO
@@ -135,6 +141,7 @@ data class CameraUiState(
     val recordingElapsedSec: Long = 0L,
     val countdownRemainingSec: Int? = null,
     val shutterFlashTick: Long = 0L,
+    internal val previewRevision: Long = 0L,
     val focusIndicator: FocusIndicator? = null,
     val lastCapturedMedia: LastCapturedMedia? = null,
     val secureSessionMediaUris: List<String> = emptyList(),
@@ -276,8 +283,17 @@ class CameraStore(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
+    private inline fun editPreview(change: (CameraUiState) -> CameraUiState) {
+        _uiState.update { before ->
+            val after = change(before)
+            if (before.mode == after.mode && before.lens == after.lens && before.zoomRatio == after.zoomRatio &&
+                before.flashMode == after.flashMode
+            ) after else after.copy(previewRevision = before.previewRevision + 1)
+        }
+    }
+
     fun applyLaunchIntent(parsed: ParsedCameraIntent) {
-        _uiState.update { state ->
+        editPreview { state ->
             state.copy(
                 launchMode = parsed.launchMode,
                 mode = parsed.initialMode,
@@ -341,7 +357,7 @@ class CameraStore(
         val current = _uiState.value
         if (current.isModeLocked) return false
         if (current.mode == mode) return true
-        _uiState.update {
+        editPreview {
             it.copy(
                 mode = mode,
                 detectedCode = if (mode == CameraMode.PHOTO) it.detectedCode else null,
@@ -355,7 +371,7 @@ class CameraStore(
     fun switchLens(): Boolean {
         val current = _uiState.value
         if (!current.canSwitchLens) return false
-        _uiState.update {
+        editPreview {
             it.copy(
                 lens = it.lens.flipped(),
                 zoomRatio = 1.0f.coerceIn(it.minZoomRatio, it.maxZoomRatio),
@@ -372,7 +388,7 @@ class CameraStore(
         if (current.isRecordingVideo || current.isSavingPdf || current.countdownRemainingSec != null) return false
         if (lens == CameraLens.BACK && !current.hasBackCamera) return false
         if (lens == CameraLens.FRONT && !current.hasFrontCamera) return false
-        _uiState.update {
+        editPreview {
             it.copy(
                 lens = lens,
                 zoomRatio = 1.0f.coerceIn(it.minZoomRatio, it.maxZoomRatio),
@@ -385,15 +401,15 @@ class CameraStore(
 
     fun cycleFlash(): FlashMode {
         var nextMode = FlashMode.AUTO
-        _uiState.update { state ->
-            nextMode = state.flashMode.next()
+        editPreview { state ->
+            nextMode = state.flashMode.nextFor(state.mode)
             state.copy(flashMode = nextMode, statusMessage = "Flash: ${nextMode.label}")
         }
         return nextMode
     }
 
     fun setFlash(mode: FlashMode) {
-        _uiState.update { it.copy(flashMode = mode, statusMessage = "Flash: ${mode.label}") }
+        editPreview { it.copy(flashMode = mode, statusMessage = "Flash: ${mode.label}") }
     }
 
     fun cycleTimer(): TimerOption {
@@ -507,7 +523,7 @@ class CameraStore(
 
     fun setZoomRatio(requestedRatio: Float): Float {
         var applied = 1.0f
-        _uiState.update { state ->
+        editPreview { state ->
             applied = requestedRatio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
             state.copy(zoomRatio = applied)
         }
@@ -659,7 +675,6 @@ object CameraContextBuilder {
             !state.hasCameraPermission -> "Camera permission required"
             state.isRecordingVideo -> "Recording video ${CameraFormatters.formatRecordingDuration(state.recordingElapsedSec)}"
             state.mode == CameraMode.SCAN -> "Document scan (${state.scannedPages.size} pages, ${state.documentFilter.label})"
-            state.detectedCode != null -> "Detected ${state.detectedCode.kind.badgeLabel}: ${state.detectedCode.title}"
             state.countdownRemainingSec != null -> "Timer countdown ${state.countdownRemainingSec}s"
             else -> "${state.mode.label} mode (${state.lens.label} lens, ${CameraFormatters.formatZoomLabel(state.zoomRatio)})"
         }
@@ -667,7 +682,6 @@ object CameraContextBuilder {
             view = "camera",
             route = "/camera/${state.mode.wireId}",
             screen = screen,
-            focusedEntityId = state.lastSavedPdfUri ?: state.lastCapturedMedia?.uriString,
             summary = summary,
             sensitive = state.launchMode.isSecure,
             metadata = buildMap {
@@ -679,9 +693,6 @@ object CameraContextBuilder {
                 put("recording", state.isRecordingVideo.toString())
                 put("scannedPages", state.scannedPages.size.toString())
                 put("permissionGranted", state.hasCameraPermission.toString())
-                state.detectedCode?.let { code ->
-                    put("detectedCodeKind", code.kind.wireId)
-                }
             },
         )
     }

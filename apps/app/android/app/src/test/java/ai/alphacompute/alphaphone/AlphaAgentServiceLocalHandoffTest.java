@@ -38,6 +38,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -407,12 +408,13 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
-    public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
-        UnavailableVoiceBundle.requested.set(false);
+    public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() throws Exception {
+        UnavailableVoiceBundle.requested = new CompletableFuture<>();
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
-        assertTrue(UnavailableVoiceBundle.requested.get());
+        assertNotEquals("Voice asset installation must not block the service caller",
+            Thread.currentThread(), UnavailableVoiceBundle.requested.get(5, TimeUnit.SECONDS));
         assertTrue(runner.isActive());
 
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
