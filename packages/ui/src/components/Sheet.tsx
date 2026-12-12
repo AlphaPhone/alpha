@@ -3,7 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 import { LayerCompanionContext, useLayerSurface } from "../lib/layers.tsx";
-import { aboveDock, aboveDockFootPadding, sheetGesture, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
+import { aboveDock, aboveDockFootPadding, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 import { DialogOverlay } from "./Dialog.tsx";
 
@@ -63,7 +63,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
     <DialogPrimitive.Portal container={surface.container}>
       {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", overDock && aboveDock, overlayClassName)} />}
       <DialogPrimitive.Content
-        {...sheetGesture}
+        data-alpha-sheet="" data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease"
         {...(description ? {} : { "aria-describedby": undefined })}
         className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding],
           !placed && companion && companionHeight, className)}
