@@ -127,6 +127,37 @@ class MapsGuidanceTest {
     }
 
     @Test
+    fun startingTheResidentForTheSameOwnerKeepsIncomingDirectionsButRetiresTheOldFrame() = runTest {
+        val resident = owner('a')
+        var session: ResidentSession? = null
+        val visits = MapsVisits({ session }, { resident.ownerScope })
+        val initial = visits.current.value
+        val gate = CompletableDeferred<Unit>()
+        delay = gate
+        store.setLocationPermissionGranted(true)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=0,0.01"))) { start }
+        }
+        assertTrue(state.isLoadingRoute)
+        val pin = requireNotNull(state.selectedPlace)
+        session = resident
+        assertTrue(visits.workIsCurrent())
+        assertFalse(visits.accepts(initial))
+        assertTrue(visits.refresh(store) { error("starting the resident cancelled manual directions") })
+        assertFalse(visits.accepts(initial))
+        assertTrue(visits.accepts(visits.current.value))
+        gate.complete(Unit)
+        pending.await()
+        assertEquals(pin, state.selectedPlace)
+        assertEquals(route, state.activeRoute)
+        assertFalse(state.isNavigating)
+        session = owner('a', 2)
+        assertFalse(visits.workIsCurrent())
+        assertTrue(visits.refresh(store) {})
+        assertEquals(MapsUiState(), state)
+    }
+
+    @Test
     fun disconnectAndSameOwnerRebindRejectLateLocationAndRouteWork() = runTest {
         var session: ResidentSession? = owner('a')
         val visits = MapsVisits({ session }, { null })

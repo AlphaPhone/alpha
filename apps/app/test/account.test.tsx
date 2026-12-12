@@ -773,10 +773,24 @@ describe("Account", () => {
     expect(screenRunNow({ type: "screen_press", label: "Confirm disconnect" }, false,
       screenVisit(review, "Press Confirm disconnect"))).toBe("ControlNotRun");
     expect(scene.disconnectedGrantIds).toEqual([]);
+    // spec/app/account/google.md, "Only a disconnect the readback confirmed leaves an account's sync paused"
+    scene.googleManagementUnavailable = true;
+    await press("Confirm disconnect");
+    await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && !g.review.showing);
+    const unconfirmed = await runtime.runPromise(Google.Machine.use((m) => m.get()));
+    expect([unconfirmed.note, unconfirmed.list.status, unconfirmed.paused]).toEqual(["Unconfirmed", "Failed", firstId]);
+    const shelf = () => runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
+    expect(shelf()).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
+    scene.googleManagementUnavailable = false;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await vi.waitFor(() => expect(shelf().pausedSyncAccounts).toEqual([]));
+    await press("Disconnect");
     await press("Confirm disconnect");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
-    const shelfAfter = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
+    const shelfAfter = shelf();
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });

@@ -18,6 +18,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -309,7 +310,7 @@ class HybridMapsRemoteService(
         val nominatimJson = httpGateway.getText(url)
         requireCurrent(started)
         if (!nominatimJson.isNullOrBlank()) {
-            val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson)
+            val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson, near)
             return MapsSearchOutcome(
                 places = places,
                 source = MapsDataSource.OPENSTREETMAP,
@@ -368,15 +369,17 @@ object MapsJsonCodec {
         return """{"from":{"latitude":${String.format(Locale.US, "%.6f", from.latitude)},"longitude":${String.format(Locale.US, "%.6f", from.longitude)}},"to":{"latitude":${String.format(Locale.US, "%.6f", to.latitude)},"longitude":${String.format(Locale.US, "%.6f", to.longitude)}},"mode":"${mode.wireName}"}"""
     }
 
+    private const val SEARCH_HALF_SPAN = 0.25
+
     fun buildNominatimSearchUrl(query: String, near: GeoPoint?): String {
         val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
         val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
-        if (near == null) return base
-        val delta = 0.25
-        val left = MapsProjection.normalizeLongitude(near.longitude - delta)
-        val right = MapsProjection.normalizeLongitude(near.longitude + delta)
-        val top = MapsProjection.clampLatitude(near.latitude + delta)
-        val bottom = MapsProjection.clampLatitude(near.latitude - delta)
+        if (near == null || !near.valid()) return base
+        val left = near.longitude - SEARCH_HALF_SPAN
+        val right = near.longitude + SEARCH_HALF_SPAN
+        if (left < -180.0 || right > 180.0) return base
+        val top = (near.latitude + SEARCH_HALF_SPAN).coerceAtMost(90.0)
+        val bottom = (near.latitude - SEARCH_HALF_SPAN).coerceAtLeast(-90.0)
         return String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
     }
 
@@ -426,16 +429,17 @@ object MapsJsonCodec {
         )
     }
 
-    fun parseNominatimSearchResponse(json: String): List<MapPlace> {
-        return splitTopLevelObjects(json).mapNotNull { obj ->
+    fun parseNominatimSearchResponse(json: String, near: GeoPoint?): List<MapPlace> {
+        val places = splitTopLevelObjects(json).mapNotNull { obj ->
             val lat = (BinderJsonCodec.extractStringField(obj, "lat")?.toDoubleOrNull()
                 ?: extractNumberField(obj, "lat")) ?: return@mapNotNull null
             val lon = (BinderJsonCodec.extractStringField(obj, "lon")?.toDoubleOrNull()
                 ?: extractNumberField(obj, "lon")) ?: return@mapNotNull null
+            val point = GeoPoint(lat, lon).takeIf { it.valid() } ?: return@mapNotNull null
             val displayName = BinderJsonCodec.extractStringField(obj, "display_name").orEmpty()
             val name = BinderJsonCodec.extractStringField(obj, "name")
                 ?.takeIf { it.isNotBlank() }
-                ?: displayName.substringBefore(',').trim().ifBlank { MapsProjection.formatCoordinates(GeoPoint(lat, lon)) }
+                ?: displayName.substringBefore(',').trim().ifBlank { MapsProjection.formatCoordinates(point) }
             val address = if (displayName.startsWith("$name,")) {
                 displayName.removePrefix("$name,").trim()
             } else {
@@ -450,11 +454,17 @@ object MapsJsonCodec {
                 name = name,
                 address = address,
                 category = category.replace('_', ' '),
-                point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lon)),
+                point = point,
                 providerId = "osm-nominatim",
                 source = MapsDataSource.OPENSTREETMAP,
             )
         }
+        if (near == null || !near.valid()) return places
+        val (local, distant) = places.partition {
+            abs(it.point.latitude - near.latitude) <= SEARCH_HALF_SPAN &&
+                abs(MapsProjection.normalizeLongitude(it.point.longitude - near.longitude)) <= SEARCH_HALF_SPAN
+        }
+        return local + distant
     }
 
     fun parseCloudRouteResponse(json: String, requestedMode: TravelMode): RoutePlan? {

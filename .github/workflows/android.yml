@@ -145,24 +145,6 @@ jobs:
           path: apps/app/android/alpha-native/**/build/reports/tests/
           if-no-files-found: ignore
           retention-days: 3
-      - name: Archive the Settings provider for a Core device replay
-        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
-        uses: actions/upload-artifact@v5
-        with:
-          name: alpha-native-settings-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/app/android/alpha-native/alpha-os-settings/build/outputs/apk/debug/alpha-os-settings-debug.apk
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-      - name: Archive native companion APKs for a Core device replay
-        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
-        uses: actions/upload-artifact@v5
-        with:
-          name: alpha-native-companion-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/app/android/alpha-native/alpha-apps/*/build/outputs/apk/debug/*-debug.apk
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
 
   build:
     needs: changes
@@ -327,6 +309,48 @@ jobs:
           }
           process.stdout.write(`${JSON.stringify({ testMocks: manifest.testMocks, version: manifest.version, abis: manifest.results.map((r) => ({ mode: r.mode, abis: r.abis })) }, null, 2)}\n`);
           NODE
+      - name: Build and verify the lab companions with the Core debug certificate
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
+        run: |
+          test -s apps/app/android/.android-user/debug.keystore
+          (cd apps/app/android/alpha-native && ./gradlew --no-daemon --build-cache assembleDebug)
+          node --input-type=module - <<'NODE'
+          import { globSync, readFileSync } from "node:fs";
+          import { readSingleApkSignerSha256 } from "./packages/cli/src/commands/pixel-native-suite.ts";
+          const verifier = process.env.ANDROID_HOME + "/build-tools/36.0.0/apksigner";
+          const core = JSON.parse(readFileSync("apps/app/artifacts/apk-manifest.json", "utf8")).results[0];
+          const native = "apps/app/android/alpha-native";
+          const companions = globSync(native + "/alpha-apps/*/build/outputs/apk/debug/*-debug.apk");
+          if (!companions.some((file) => file.startsWith(native + "/alpha-apps/clock/"))) {
+            throw new Error("Core replay needs the Clock APK");
+          }
+          const settings = native + "/alpha-os-settings/build/outputs/apk/debug/alpha-os-settings-debug.apk";
+          for (const file of [settings, ...companions]) {
+            if (readSingleApkSignerSha256(file, verifier) !== core.signerSha256) {
+              throw new Error(file + " and Core have different debug signers");
+            }
+          }
+          NODE
+      - name: Archive the Settings provider for a Core device replay
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        uses: actions/upload-artifact@v5
+        with:
+          name: alpha-native-settings-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/alpha-os-settings/build/outputs/apk/debug/alpha-os-settings-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Archive native companion APKs for a Core device replay
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        uses: actions/upload-artifact@v5
+        with:
+          name: alpha-native-companion-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/alpha-apps/*/build/outputs/apk/debug/*-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
       - uses: actions/upload-artifact@v5
         if: github.event_name != 'pull_request'
         with:

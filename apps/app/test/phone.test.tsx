@@ -205,22 +205,21 @@ describe("Phone on an Alpha image", () => {
     world.telephony.calls.push({ id: 4, number: "+14155550123", name: "New caller", date: 1_700_000_350_000, type: "incoming" });
     await tab("Recents");
     await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Recents" && s.recents.status === "Loaded" && s.rows === 3);
-    expect(button("Call New caller")).toBeDefined();
-    await tab("Keypad");
-    await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
-    world.telephony.callLog = "denied";
-    await tab("Recents");
+    const returnWithoutCallLogAccess = async () => {
+      expect(button("Call New caller")).toBeDefined();
+      await tab("Keypad");
+      await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
+      world.telephony.callLog = "denied";
+      await tab("Recents");
+    };
+    await returnWithoutCallLogAccess();
     await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Recents" && s.recents.status === "Failed" && s.log.grant === "Denied" && s.rows === 0);
     expect(button("Call New caller")).toBeUndefined();
     expect(button("Retry call history")).toBeUndefined();
     // spec/app/phone/index.md, "Story: Give Alpha the call log"
     await press("Allow");
     await until(alpha, alpha.runtime, Phone, (s) => s.log.asked && s.log.grant === "Granted" && s.recents.status === "Loaded");
-    expect(button("Call New caller")).toBeDefined();
-    await tab("Keypad");
-    await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
-    world.telephony.callLog = "denied";
-    await tab("Recents");
+    await returnWithoutCallLogAccess();
     await until(alpha, alpha.runtime, Phone, (s) => s.recents.status === "Failed" && s.log.grant === "Denied");
     expect(button("Allow")).toBeUndefined();
     expect(button("Open Settings")).toBeDefined();

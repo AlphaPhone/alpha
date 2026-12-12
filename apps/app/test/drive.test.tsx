@@ -960,21 +960,20 @@ describe("Alpha Phone Google Drive app", () => {
       readOnlyDriveAccount(),
       { ...readOnlyDriveAccount("work@alpha.test", "grant-work"), grantedCapabilities: ["google.basic_identity"] },
     ];
-    await rt.runPromise(syncDriveAccounts());
-    expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
-    expect(await rt.runPromise(readOfflinePin(workKey, file.id))).toBeUndefined();
-    expect(await rt.runPromise(readOfflinePin(personalKey, file.id))).toEqual(entry);
-    expect(await rt.runPromise(readOfflinePin(otherOwnerKey, file.id))).toEqual(entry);
+    const expectOnlyWorkPinRemoved = async () => {
+      await rt.runPromise(syncDriveAccounts());
+      expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
+      expect(await rt.runPromise(readOfflinePin(workKey, file.id))).toBeUndefined();
+      expect(await rt.runPromise(readOfflinePin(personalKey, file.id))).toEqual(entry);
+      expect(await rt.runPromise(readOfflinePin(otherOwnerKey, file.id))).toEqual(entry);
+    };
+    await expectOnlyWorkPinRemoved();
     world.drive.accounts = [readOnlyDriveAccount(), fullDriveAccount("work@alpha.test", "grant-work")];
     await rt.runPromise(syncDriveAccounts());
     expect(driveCacheKey(owner?.cacheId, store.accountByNumber(workAccNum))).toBe(workKey);
     expect(await rt.runPromise(saveOfflinePin(workKey, entry))).toBe(true);
     world.drive.accounts = [readOnlyDriveAccount()];
-    await rt.runPromise(syncDriveAccounts());
-    expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
-    expect(await rt.runPromise(readOfflinePin(workKey, file.id))).toBeUndefined();
-    expect(await rt.runPromise(readOfflinePin(personalKey, file.id))).toEqual(entry);
-    expect(await rt.runPromise(readOfflinePin(otherOwnerKey, file.id))).toEqual(entry);
+    await expectOnlyWorkPinRemoved();
 
     await closeAll();
 
