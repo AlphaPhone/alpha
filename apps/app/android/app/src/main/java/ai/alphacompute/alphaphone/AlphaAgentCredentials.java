@@ -55,6 +55,7 @@ final class AlphaAgentCredentials implements AgentCredentials {
 
  static Owner owner(Context context) {
   try {
+   if (!AlphaApplication.credentialsReady(context)) return null;
    var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
    if (!(reader instanceof DeviceCredentialStore store)) return null;
    var state = store.state();

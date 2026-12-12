@@ -71,6 +71,7 @@ public final class AlphaAgentService extends AgentService {
   private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static volatile AlphaAgentCredentials.Owner stoppedOwner;
+  private static volatile boolean stopUntilOwnerKnown;
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -148,7 +149,7 @@ public final class AlphaAgentService extends AgentService {
 
   /** True when a non-expired Eliza Cloud device credential is held in custody. */
   public static boolean hasCloudCredentials(Context context) {
-    if (context == null) return false;
+    if (context == null || !AlphaApplication.credentialsReady(context)) return false;
     try {
       CredentialReader.Credential active = DeviceCustody
         .reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN)
@@ -178,6 +179,15 @@ public final class AlphaAgentService extends AgentService {
   /** Unified resident agent status across both zero-cloud local runner and Cloud {@link AgentService}. */
   public static JSONObject status(Context context) {
     if (context == null) return AgentService.status(null);
+    if (!AlphaApplication.credentialsReady(context)) {
+      try {
+        return new JSONObject().put("available", true).put("state", "failed").put("epoch", 0)
+            .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT).put("failure", "credential")
+            .put("error", "Credential storage is unavailable. Unlock the phone. Alpha will retry automatically.");
+      } catch (JSONException impossible) {
+        throw new IllegalStateException(impossible);
+      }
+    }
     Context appContext = context.getApplicationContext();
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
     if (runner.isActive() || shouldUseLocalRunner(appContext)) {
@@ -278,6 +288,16 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static boolean held(Context context) {
+    if (!AlphaApplication.credentialsReady(context)) return true;
+    if (stopUntilOwnerKnown) {
+      synchronized (AI_MODE_LOCK) {
+        if (stopUntilOwnerKnown) {
+          stoppedOwner = AlphaAgentCredentials.owner(context);
+          stopUntilOwnerKnown = stoppedOwner == null;
+          return true;
+        }
+      }
+    }
     var owner = stoppedOwner;
     if (owner == null) return false;
     var current = AlphaAgentCredentials.owner(context);
@@ -288,6 +308,7 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
       stoppedOwner = AlphaAgentCredentials.owner(context);
+      stopUntilOwnerKnown = stoppedOwner == null;
       cancelPendingStartModeSyncLocked();
       stopAgent(context);
     }
@@ -306,8 +327,9 @@ public final class AlphaAgentService extends AgentService {
 
   /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
   public static void startAgent(Context context) {
-    if (context == null) return;
+    if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      stopUntilOwnerKnown = false;
       stoppedOwner = null;
       startConfigured(context, false);
     }
@@ -341,8 +363,9 @@ public final class AlphaAgentService extends AgentService {
 
   /** Restarts the resident agent in the currently active AI mode. */
   public static void restartAgent(Context context) {
-    if (context == null) return;
+    if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      stopUntilOwnerKnown = false;
       stoppedOwner = null;
       startConfigured(context, true);
     }
@@ -433,6 +456,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static void launchLocalRunner(Context context, boolean restart) {
+    if (!AlphaApplication.credentialsReady(context)) return;
     Context appContext = context.getApplicationContext();
     RuntimeUpdatePause.beforeStart();
     AlphaControlRuntimeBridge.attach(appContext);

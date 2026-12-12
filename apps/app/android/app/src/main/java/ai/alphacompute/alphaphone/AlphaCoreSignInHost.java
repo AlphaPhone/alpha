@@ -112,6 +112,10 @@ public final class AlphaCoreSignInHost {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        if (!AlphaApplication.credentialsReady(appContext)) {
+            reject.accept("unavailable", "Credential storage is unavailable. Unlock the phone and try again.");
+            return;
+        }
         if ("openSignIn".equals(methodName)) {
             openSignInSurface(callingPackage, resolve, reject);
             return;

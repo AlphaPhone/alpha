@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
+import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
@@ -23,9 +24,19 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.core.content.ContextCompat;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public final class AlphaApplication extends Application {
  private CredentialReader.Subscription listening;
+ private volatile CredentialStartup credentialStartup;
+ private BroadcastReceiver credentialWake;
+
+ static boolean credentialsReady(Context context) {
+  if (!(context.getApplicationContext() instanceof AlphaApplication app)) return true;
+  var startup = app.credentialStartup;
+  return startup != null && startup.ready;
+ }
 
  @Override protected void attachBaseContext(android.content.Context base) {
   super.attachBaseContext(base);
@@ -42,13 +53,83 @@ public final class AlphaApplication extends Application {
   if (main) LauncherUpdateScheduler.ensureScheduled(this);
   if (main) AlphaLegacyAgentArchive.putBack(this);
   if (main) LegacyMessagingGrants.erase(this);
-  AlphaAgentCredentials credentials = new AlphaAgentCredentials(this);
-  AgentService.useCredentials(credentials);
+  AlphaNotificationChannels.describe(this);
+  // AgentCredentials.NONE means the upstream supervisor does not require sign-in.
+  AgentService.useCredentials(new AgentCredentials() {
+   @Override public Active current() { return null; }
+   @Override public StorageKey storageKey(Account account, long epoch) { return null; }
+  });
+  var startup = new CredentialStartup(
+   () -> DeviceCustody.reader(this, BuildConfig.CLOUD_API_ORIGIN),
+   reader -> watchCredentials(main, reader),
+   () -> {
+    if (credentialWake != null) {
+     unregisterReceiver(credentialWake);
+     credentialWake = null;
+    }
+    if (!main || !AlphaAgentService.isUnlockedForegroundUser(this)) return;
+    if (BuildConfig.ALPHA_CORE_HEADLESS || AlphaAgentService.shouldUseLocalRunner(this)) {
+     try {
+      AlphaAgentService.ensureAgentStarted(this);
+     } catch (IllegalStateException deferred) {
+      android.util.Log.w("AlphaApplication", "Resident start deferred after credential recovery");
+     }
+    }
+   });
+  credentialStartup = startup;
+  startup.run();
+  if (!startup.ready) {
+   var actions = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
+   actions.addAction(Intent.ACTION_USER_PRESENT);
+   credentialWake = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) { startup.run(); }
+   };
+   ContextCompat.registerReceiver(this, credentialWake, actions, ContextCompat.RECEIVER_NOT_EXPORTED);
+  }
+ }
+
+ // Main-thread only. Retry the read, never registration or any key deletion or reset.
+ static final class CredentialStartup implements Runnable {
+  private final Supplier<CredentialReader> open;
+  private final Consumer<CredentialReader> install;
+  private final Runnable recovered;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private long retryDelay;
+  private volatile boolean ready;
+
+  CredentialStartup(Supplier<CredentialReader> open, Consumer<CredentialReader> install, Runnable recovered) {
+   this.open = open;
+   this.install = install;
+   this.recovered = recovered;
+  }
+
+  @Override public void run() {
+   if (ready) return;
+   handler.removeCallbacks(this);
+   CredentialReader reader;
+   try {
+    reader = open.get();
+    // A readable journal may point at an unreadable or missing key.
+    var active = reader.current();
+    if (active != null && active.value().isBlank()) throw new IllegalStateException("Empty credential");
+   } catch (RuntimeException unavailable) {
+    if (retryDelay == 0L) android.util.Log.w("AlphaApplication", "Credential storage unavailable, retrying");
+    retryDelay = retryDelay == 0L ? 2_000L : Math.min(300_000L, retryDelay * 3);
+    handler.postDelayed(this, retryDelay);
+    return;
+   }
+   ready = true;
+   install.accept(reader);
+   if (retryDelay != 0L) recovered.run();
+  }
+ }
+
+ private void watchCredentials(boolean main, CredentialReader reader) {
+  AgentService.useCredentials(new AlphaAgentCredentials(this));
   if (main) {
    AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
    AgentService.observe(AlphaAgentService::retireStaleBridges);
   }
-  CredentialReader reader = credentials.reader();
   HostedDigestDelivery digests = main ? HostedDigestDelivery.start(this, reader) : null;
   InboxNoticeDelivery inbox = main ? InboxNoticeDelivery.get(this) : null;
   if (inbox != null) inbox.resume();
@@ -98,7 +179,6 @@ public final class AlphaApplication extends Application {
     widgets.custodyChanged();
    }, refresh), actions, ContextCompat.RECEIVER_NOT_EXPORTED);
   }
-  AlphaNotificationChannels.describe(this);
  }
 
  static final class Expiry implements Runnable {

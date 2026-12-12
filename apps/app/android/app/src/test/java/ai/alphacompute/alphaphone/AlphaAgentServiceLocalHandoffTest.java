@@ -253,15 +253,122 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
     }
 
+    private static final class Journal implements DeviceCredentialStore.Slots {
+        final Map<String, String> values = new LinkedHashMap<>();
+        boolean locked;
+        boolean full;
+
+        @Override public String read(String slot) {
+            if (locked) throw new IllegalStateException("test-only private failure");
+            return values.get(slot);
+        }
+        @Override public void write(String slot, String value) {
+            if (full) throw new IllegalStateException("test-only private failure");
+            values.put(slot, value);
+        }
+        @Override public void remove(String slot) { values.remove(slot); }
+
+        DeviceCredentialStore open(java.util.function.LongSupplier now) {
+            return new DeviceCredentialStore(this, DeviceCredentialStore.authorityDigest(BuildConfig.CLOUD_API_ORIGIN), now);
+        }
+    }
+
+    @Test
+    public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
+        Journal journal = new Journal();
+        var store = journal.open(System::currentTimeMillis);
+        signIn(store, "alice", "first");
+        String record = journal.values.keySet().stream().filter(key -> key.endsWith(":credential")).findFirst().orElseThrow();
+        String key = journal.values.keySet().stream().filter(name -> name.endsWith(":key:1")).findFirst().orElseThrow();
+        String saved = journal.values.put(record, "{broken");
+        var installed = new AtomicLong();
+        var resumed = new AtomicLong();
+        var startup = new AlphaApplication.CredentialStartup(() -> journal.open(System::currentTimeMillis), reader -> {
+            assertEquals("alice", reader.current().account().userId());
+            installed.incrementAndGet();
+        }, resumed::incrementAndGet);
+        startup.run();
+        assertEquals(0L, installed.get());
+        assertEquals("{broken", journal.values.get(record));
+        journal.values.put(record, saved);
+        String secret = journal.values.remove(key);
+        startup.run();
+        assertEquals(0L, installed.get());
+        journal.values.put(key, "{broken");
+        startup.run();
+        assertEquals(0L, installed.get());
+        assertEquals(0L, resumed.get());
+        journal.values.put(key, secret);
+        startup.run();
+        startup.run();
+        assertEquals(1L, installed.get());
+        assertEquals(1L, resumed.get());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void unreadableStorageBlocksOwnerAndSignOutAndBacksOffUntilWritesSucceed() {
+        Journal journal = new Journal();
+        journal.locked = true;
+        var reads = new AtomicLong();
+        var installed = new AtomicLong();
+        var resumed = new AtomicLong();
+        var startup = new AlphaApplication.CredentialStartup(() -> {
+            reads.incrementAndGet();
+            return journal.open(System::currentTimeMillis);
+        }, reader -> {
+            assertEquals(null, reader.current());
+            installed.incrementAndGet();
+        }, resumed::incrementAndGet);
+        AlphaApplication alpha = new AlphaApplication();
+        alpha.attachBaseContext(new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return alpha; }
+        });
+        ReflectionHelpers.setField(alpha, "credentialStartup", startup);
+        startup.run();
+        JSONObject state = AlphaAgentService.suiteStatus(alpha);
+        assertEquals("failed", state.optString("state"));
+        assertEquals("credential", state.optString("failure"));
+        assertFalse(state.has("ownerScope") || state.has("alertOwnerScope"));
+        assertFalse(state.toString().contains("private failure"));
+        assertEquals(null, AlphaAgentCredentials.owner(alpha));
+        // Changing the configured mode triggers its own wake-up using the supplied application.
+        assertTrue(AlphaPreferencesProvider.writeForCore(alpha, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.ensureAgentStarted(alpha);
+        AlphaAgentService.startAgent(alpha);
+        AlphaAgentService.restartAgent(alpha);
+        assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+        var refusal = new AtomicReference<String>();
+        new AlphaCoreSignInHost(alpha).dispatch("settings", "signOut", new JSONObject(),
+            result -> org.junit.Assert.fail("unavailable storage cannot confirm sign-out"), (code, detail) -> refusal.set(code));
+        assertEquals("unavailable", refusal.get());
+        AlphaAgentService.stopForOwner(alpha);
+        var main = Shadows.shadowOf(android.os.Looper.getMainLooper());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(1L, reads.get());
+        journal.locked = false;
+        journal.full = true;
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(2L, reads.get());
+        assertEquals(0L, installed.get());
+        journal.full = false;
+        main.idleFor(java.time.Duration.ofSeconds(5));
+        assertEquals(2L, reads.get());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(3L, reads.get());
+        assertEquals(1L, installed.get());
+        assertEquals(1L, resumed.get());
+        assertTrue(AlphaApplication.credentialsReady(alpha));
+        AlphaAgentService.ensureAgentStarted(alpha);
+        assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+        AlphaAgentService.startAgent(app);
+        assertTrue(AlphaLocalAgentRunner.shared(app).isActive());
+    }
+
     @Test
     public void expiryFollowsTheLatestCredentialWithoutRepeatingRetirementOnWake() {
         AtomicLong now = new AtomicLong(System.currentTimeMillis());
-        var slots = new LinkedHashMap<String, String>();
-        var store = new DeviceCredentialStore(new DeviceCredentialStore.Slots() {
-            @Override public String read(String slot) { return slots.get(slot); }
-            @Override public void write(String slot, String value) { slots.put(slot, value); }
-            @Override public void remove(String slot) { slots.remove(slot); }
-        }, DeviceCredentialStore.authorityDigest(BuildConfig.CLOUD_API_ORIGIN), now::get);
+        var store = new Journal().open(now::get);
         var retired = new AtomicLong();
         var expiry = new AlphaApplication.Expiry(store, retired::incrementAndGet);
         signIn(store, "alice", "first");
