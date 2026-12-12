@@ -314,7 +314,12 @@ class WorkflowsLogicTest {
     @Test
     fun screenActionsContextAndAgentOpenSupportMountedPanelsAndLocalDrafts() = runTest {
         val probe = FakeWorkflowsProbe(isConnected = false) { null }
-        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        val schedule = RoutineItem("quiet", AutomationKind.SCHEDULED_TASK, "Evening", "", enabled = false)
+        val cache = InMemoryWorkflowsCachePersistence().apply {
+            saveRoutines(listOf(schedule, schedule.copy(id = "active", enabled = true),
+                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER)))
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
         val frames = WorkflowsScreenFrames()
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
@@ -405,6 +410,8 @@ class WorkflowsLogicTest {
         render(home)
         assertEquals(true, done.await())
         assertEquals(WorkflowFilters(kind = OgKindFilter.SCHEDULES, status = OgStatusFilter.PAUSED), store.uiState.value.filters)
+        assertEquals(listOf(schedule), store.uiState.value.filteredRoutines)
+        assertEquals("1", WorkflowsContextBuilder.fromState(store.uiState.value).metadata["routinesCount"])
         assertNull(store.uiState.value.filterDraft)
         assertEquals(false, actions.perform(assistant, frame(), doneId, ScreenInput.Press))
         assertTrue(probe.requests.isEmpty())
@@ -460,6 +467,21 @@ class WorkflowsLogicTest {
         assertTrue(WorkflowsAgentOpenHandler.apply(store, verified) { openedId = it })
         assertTrue(replied)
         assertEquals("monthly-statement", openedId)
+        val beforeRoute = act("Filter workflows")
+        render(choices)
+        assertEquals(true, beforeRoute.await())
+        val pending = act("Active")
+        render(choices)
+        assertEquals(true, pending.await())
+        val oldDone = offer().targets.single { it.label == "Done" }.id
+        val approvalsLink = VerifiedAgentOpen("alpha://workflows/approvals", null, 0, null, null)
+        assertTrue(WorkflowsAgentOpenHandler.apply(store, approvalsLink) {})
+        render(home)
+        val afterRoute = act("Filter workflows")
+        render(choices)
+        assertEquals(true, afterRoute.await())
+        assertEquals(setOf("Approvals"), selected())
+        assertEquals(false, actions.perform(assistant, frame(), oldDone, ScreenInput.Press))
         assertFalse(WorkflowsAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://other/x", null, 0, null, null)) {})
     }
 

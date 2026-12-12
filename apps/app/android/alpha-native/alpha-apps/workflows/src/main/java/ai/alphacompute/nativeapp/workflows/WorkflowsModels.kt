@@ -172,13 +172,23 @@ data class WorkflowsUiState(
     val filteredRoutines: List<RoutineItem>
         get() {
             val q = searchQuery.trim().lowercase(Locale.ROOT)
-            val active = routines.filterNot { it.removed }
-            if (q.isEmpty()) return active
-            return active.filter {
-                it.name.lowercase(Locale.ROOT).contains(q) ||
-                    it.description.lowercase(Locale.ROOT).contains(q) ||
-                    it.instructions.lowercase(Locale.ROOT).contains(q) ||
-                    it.scheduleSummary.lowercase(Locale.ROOT).contains(q)
+            return routines.filter { routine ->
+                val kind = when (filters.kind) {
+                    OgKindFilter.ALL -> true
+                    OgKindFilter.WORKFLOWS -> routine.kind == AutomationKind.WORKFLOW
+                    OgKindFilter.PROMPTS -> routine.kind == AutomationKind.TRIGGER
+                    OgKindFilter.SCHEDULES -> routine.kind == AutomationKind.SCHEDULED_TASK
+                }
+                val status = when (filters.status) {
+                    OgStatusFilter.ALL -> true
+                    OgStatusFilter.ACTIVE -> routine.enabled
+                    OgStatusFilter.PAUSED -> !routine.enabled
+                }
+                !routine.removed && kind && status && (q.isEmpty() ||
+                    routine.name.lowercase(Locale.ROOT).contains(q) ||
+                    routine.description.lowercase(Locale.ROOT).contains(q) ||
+                    routine.instructions.lowercase(Locale.ROOT).contains(q) ||
+                    routine.scheduleSummary.lowercase(Locale.ROOT).contains(q))
             }
         }
 }

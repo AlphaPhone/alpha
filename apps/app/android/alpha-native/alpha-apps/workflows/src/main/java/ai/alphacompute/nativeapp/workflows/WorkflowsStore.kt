@@ -32,11 +32,10 @@ class WorkflowsStore(
         _uiState.update { it.copy(agentLive = live) }
     }
 
+    private fun WorkflowsUiState.atList() = copy(panel = WorkflowsPanel.LIST, filterDraft = null)
+
     fun showPanel(panel: WorkflowsPanel) {
-        _uiState.update { state ->
-            val dismiss = state.showsFilters && panel == WorkflowsPanel.LIST
-            state.copy(panel = panel, filterDraft = if (dismiss) null else state.filterDraft)
-        }
+        _uiState.update { if (panel == WorkflowsPanel.LIST) it.atList() else it.copy(panel = panel) }
     }
 
     internal fun pickFilters(before: WorkflowsUiState, picks: WorkflowFilters): WorkflowsUiState? {
@@ -120,8 +119,7 @@ class WorkflowsStore(
         val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
         val existingLogs = _uiState.value.runLogs.filter { it.automationId == routineId }
         _uiState.update {
-            it.copy(
-                panel = WorkflowsPanel.LIST,
+            it.atList().copy(
                 selectedRoutineId = routineId,
                 selectedRoutineLogs = existingLogs,
                 isLoadingDetail = true,
@@ -179,8 +177,7 @@ class WorkflowsStore(
 
     fun closeRoutineDetail() {
         _uiState.update {
-            it.copy(
-                panel = WorkflowsPanel.LIST,
+            it.atList().copy(
                 selectedRoutineId = null,
                 selectedRoutineLogs = emptyList(),
                 isLoadingDetail = false,
@@ -291,8 +288,7 @@ class WorkflowsStore(
 
     fun openNewTriggerEditor(initialName: String = "", initialInstructions: String = "") {
         _uiState.update {
-            it.copy(
-                panel = WorkflowsPanel.LIST,
+            it.atList().copy(
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = null,
                     displayName = initialName,
@@ -313,8 +309,7 @@ class WorkflowsStore(
         } ?: return false
         val parsed = WorkflowScheduleCodec.parseCronPreset(existing.cronExpression)
         _uiState.update {
-            it.copy(
-                panel = WorkflowsPanel.LIST,
+            it.atList().copy(
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = existing.id,
                     editingRevision = existing.revision,
@@ -456,16 +451,17 @@ object WorkflowsContextBuilder {
                 summary = "Workflow filters",
             )
         }
+        val count = state.filteredRoutines.size
         return ForegroundContextSnapshot(
             view = "workflows",
             route = "/workflows/${state.activeTab.name.lowercase()}",
             screen = "workflows-list",
             summary = AlphaContextContract.sanitizeSummary(
-                "Workflows (${state.activeTab.label}): ${state.filteredRoutines.size} routines, ${state.approvals.size} pending approvals",
+                "Workflows (${state.activeTab.label}): $count routines, ${state.approvals.size} pending approvals",
             ),
             metadata = mapOf(
                 "tab" to state.activeTab.name.lowercase(),
-                "routinesCount" to state.filteredRoutines.size.toString(),
+                "routinesCount" to count.toString(),
                 "approvalsCount" to state.approvals.size.toString(),
                 "runLogsCount" to state.runLogs.size.toString(),
             ),

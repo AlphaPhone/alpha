@@ -303,23 +303,8 @@ private fun OgWorkflowsHomeView(
 ) {
     val kindFilter = uiState.filters.kind
     val statusFilter = uiState.filters.status
-    val visibleRoutines = remember(uiState.filteredRoutines, kindFilter, statusFilter) {
+    val visibleRoutines = remember(uiState.routines, uiState.filters, uiState.searchQuery) {
         uiState.filteredRoutines
-            .filter { routine ->
-                when (kindFilter) {
-                    OgKindFilter.ALL -> true
-                    OgKindFilter.WORKFLOWS -> routine.kind == AutomationKind.WORKFLOW
-                    OgKindFilter.PROMPTS -> routine.kind == AutomationKind.TRIGGER
-                    OgKindFilter.SCHEDULES -> routine.kind == AutomationKind.SCHEDULED_TASK
-                }
-            }
-            .filter { routine ->
-                when (statusFilter) {
-                    OgStatusFilter.ALL -> true
-                    OgStatusFilter.ACTIVE -> routine.enabled
-                    OgStatusFilter.PAUSED -> !routine.enabled
-                }
-            }
             .sortedWith(compareByDescending<RoutineItem> { it.enabled }.thenBy { it.name.lowercase() })
     }
 
