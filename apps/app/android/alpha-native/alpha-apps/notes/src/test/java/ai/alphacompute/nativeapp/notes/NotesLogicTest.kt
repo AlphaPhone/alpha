@@ -507,7 +507,7 @@ class NotesLogicTest {
         var menuReceipt = CompletableDeferred<NotesScreenFrame?>()
         val frames = NotesScreenFrames { state, control ->
             when (control) {
-                NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS ->
+                NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS, NotesScreenControl.OPTIONS_DRAWN ->
                     menuReceipt.await()?.let { it.state === state && control in it.visible } == true
                 is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
                 is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
@@ -523,8 +523,20 @@ class NotesLogicTest {
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())
-        assertEquals(listOf("New note"), list.targets.map { it.label })
-        assertTrue(perform(list.id("New note"), ScreenInput.Press))
+        assertEquals(listOf("Notes options", "New note"), list.targets.map { it.label })
+        val toolbar = placed
+        val options = async(start = CoroutineStart.UNDISPATCHED) { perform(list.id("Notes options"), ScreenInput.Press) }
+        frames.listCoverChanged(NotesListMode.OPTIONS, true)
+        placed = toolbar + NotesScreenControl.NEW_FOLDER + NotesScreenControl.TRASH
+        menuReceipt.complete(frame())
+        assertTrue(options.await())
+        assertEquals(listOf("New folder", "Recently deleted"), requireNotNull(offer()).targets.map { it.label })
+        store.showListMode(NotesListMode.LIST)
+        frames.listCoverChanged(NotesListMode.OPTIONS, false)
+        placed = toolbar
+        menuReceipt = CompletableDeferred()
+        assertFalse(perform(list.id("New note"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
         val noteId = requireNotNull(store.uiState.value.editingNoteId)
         assertTrue(persistence.loadAll().any { it.id == noteId })
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.MORE_OPTIONS, NotesScreenControl.TITLE)
