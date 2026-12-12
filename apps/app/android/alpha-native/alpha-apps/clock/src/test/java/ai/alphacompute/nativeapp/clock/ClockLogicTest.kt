@@ -619,6 +619,14 @@ class ClockLogicTest {
             assertEquals(true, find.await())
         }
         findIndia()
+        val coveredCity = offer().targets.single { it.label == secondCity }.id
+        rendered(results - secondCity)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), coveredCity, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == secondCity })
+        assertTrue(offer().targets.any { it.label == firstCity })
+        rendered(results)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), coveredCity, ScreenInput.Press))
+        assertTrue(store.uiState.value.worldCities.isEmpty())
         val oldQuery = offer().targets.single { it.label == firstCity }.id
         store.updateCitySearch("Japan")
         store.updateCitySearch("India")
