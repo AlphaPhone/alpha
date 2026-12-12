@@ -824,7 +824,10 @@ data class SanitizedPageText(
 )
 
 object BrowserPageTextSanitizer {
-    const val MAX_TEXT_CHARS = AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS
+    const val MAX_SCAN_CHARS = 48_000
+    const val MAX_REVIEW_CHARS = 4_000
+    const val UNVERIFIED_NOTICE = "Unverified text reported by the page:\n"
+    private val automaticLimit = AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS - UNVERIFIED_NOTICE.length
 
     private val SECRET_PATTERN = Regex(
         """(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|bearer[\s_-]*token|client[\s_-]*secret|secret[\s_-]*key|private[\s_-]*key|seed[\s_-]*phrase|recovery[\s_-]*(?:code|key|phrase)s?|backup[\s_-]*codes?|one[\s-]*time[\s-]*(?:password|code)|verification[\s-]*code|security[\s-]*code|password|passcode)\s*(?:is\s*)?[:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.""",
@@ -835,8 +838,13 @@ object BrowserPageTextSanitizer {
     fun sensitiveDraft(text: String): Boolean =
         SECRET_PATTERN.containsMatchIn(text) || OTP_DIGITS_PATTERN.containsMatchIn(text)
 
-    fun sanitize(rawText: String, truncatedByExtractor: Boolean = false): SanitizedPageText {
-        val (cleaned, cutFirst) = AlphaContextContract.sanitizeMultilineText(rawText, MAX_TEXT_CHARS)
+    fun sanitize(
+        rawText: String,
+        truncatedByExtractor: Boolean = false,
+        limit: Int = automaticLimit,
+    ): SanitizedPageText {
+        if (rawText.length > MAX_SCAN_CHARS) return SanitizedPageText("", truncated = false, sensitiveWithheld = true)
+        val (cleaned, cutFirst) = AlphaContextContract.sanitizeMultilineText(rawText, MAX_SCAN_CHARS)
         if (cleaned.isEmpty()) {
             return SanitizedPageText(
                 text = "",
@@ -844,7 +852,9 @@ object BrowserPageTextSanitizer {
                 sensitiveWithheld = false,
             )
         }
-        if (SECRET_PATTERN.containsMatchIn(cleaned) || (cutFirst && SECRET_PATTERN.containsMatchIn(rawText))) {
+        if (cutFirst || SECRET_PATTERN.containsMatchIn(cleaned) ||
+            (cleaned != rawText && SECRET_PATTERN.containsMatchIn(rawText))
+        ) {
             return SanitizedPageText(
                 text = "",
                 truncated = false,
@@ -852,10 +862,10 @@ object BrowserPageTextSanitizer {
             )
         }
         val redacted = OTP_DIGITS_PATTERN.replace(cleaned, "[number]")
-        val (bounded, cutSecond) = AlphaContextContract.sanitizeMultilineText(redacted, MAX_TEXT_CHARS)
+        val (bounded, cutSecond) = AlphaContextContract.sanitizeMultilineText(redacted, limit)
         return SanitizedPageText(
             text = bounded,
-            truncated = truncatedByExtractor || cutFirst || cutSecond,
+            truncated = truncatedByExtractor || cutSecond,
             sensitiveWithheld = false,
         )
     }
@@ -893,7 +903,7 @@ object BrowserContextBuilder {
         val host = active.displayHost
         val title = active.publishedTitle.orEmpty().ifBlank { host }
         val (text, clipped) = AlphaContextContract.sanitizeMultilineText(
-            if (active.pageText.isBlank()) "" else "Unverified text reported by the page:\n" + active.pageText,
+            if (active.pageText.isBlank()) "" else BrowserPageTextSanitizer.UNVERIFIED_NOTICE + active.pageText,
         )
         return ForegroundContextSnapshot(
             view = "browser",

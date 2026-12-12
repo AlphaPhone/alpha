@@ -30,7 +30,7 @@ object AlphaContextContract {
     const val MAX_SNAPSHOT_BYTES: Int = 32_768
     const val MAX_BROWSER_PAGE_URL_CHARS: Int = 2_048
     const val MAX_BROWSER_PAGE_TITLE_CHARS: Int = 300
-    const val MAX_BROWSER_PAGE_TEXT_CHARS: Int = 4_000
+    const val MAX_BROWSER_PAGE_TEXT_CHARS: Int = 6_000
     const val MIN_LEASE_MS: Long = 1_000L
     const val DEFAULT_LEASE_MS: Long = 120_000L
     const val MAX_LEASE_MS: Long = 300_000L
@@ -108,8 +108,12 @@ object AlphaContextContract {
         if (joined.length <= maxChars) {
             return joined to false
         }
-        val cut = trimTrailingHighSurrogate(joined.take(maxChars)).trimEnd()
-        return cut to true
+        val cut = "\n[…]\n"
+        if (maxChars < cut.length + 4) return trimTrailingHighSurrogate(joined.take(maxChars)).trimEnd() to true
+        val headChars = (maxChars - cut.length) / 2
+        val head = trimTrailingHighSurrogate(joined.take(headChars)).trimEnd()
+        val tail = joined.takeLast(maxChars - cut.length - headChars).dropWhile { it.isLowSurrogate() || it.isWhitespace() }
+        return head + cut + tail to true
     }
 
     /** The canonical page address without its query, so sign-in codes, tokens and signatures never leave the phone. */

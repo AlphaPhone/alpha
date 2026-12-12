@@ -84,7 +84,7 @@ object BrowserPageExtractionCodec {
           const omit='input,select,textarea,button,form,iframe,frame,nav,script,style,noscript,template,'+
                      '[hidden],[aria-hidden="true"],[contenteditable],[role="navigation"],[role="textbox"]';
           const visible=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
-          const lines=[],cap=8000;
+          const lines=[],cap=${BrowserPageTextSanitizer.MAX_SCAN_CHARS};
           let length=0,visited=0;
           for(let node;node=visible.nextNode();){
             if(++visited>10000||late())return {withheld:'sensitive-page'};
@@ -92,13 +92,17 @@ object BrowserPageExtractionCodec {
             if(!parent||parent.closest(omit)||parent.isContentEditable||!shown(parent))continue;
             const text=node.data.trim();
             if(!text)continue;
-            lines.push(text.slice(0,cap-length));
-            length+=text.length+1;
-            if(length>=cap)return {text:lines.join('\n'),truncated:true};
+            length+=text.length+(lines.length?1:0);
+            if(length>cap)return {withheld:'sensitive-page'};
+            lines.push(text);
           }
+          if(late())return {withheld:'sensitive-page'};
           return {text:lines.join('\n'),truncated:false};
         })()
     """.trimIndent()
+
+    fun completeScan(rawResult: String?): ExtractedPagePayload? =
+        parseEvaluateJavascriptResult(rawResult)?.takeUnless { it.truncated }
 
     fun parseEvaluateJavascriptResult(rawResult: String?): ExtractedPagePayload? {
         if (rawResult.isNullOrBlank() || rawResult.length > 65_536) return null
@@ -114,7 +118,7 @@ object BrowserPageExtractionCodec {
         }
         val text = json.opt("text") as? String ?: return null
         val truncated = json.opt("truncated") as? Boolean ?: return null
-        if (text.length > 8_000 || json.length() != 2) return null
+        if (text.length > BrowserPageTextSanitizer.MAX_SCAN_CHARS || json.length() != 2) return null
         return ExtractedPagePayload(text, truncated, false)
     }
 }
@@ -503,7 +507,7 @@ class BrowserWebViewPool(
             runCatching {
                 view.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
                     if (!result.isActive) return@evaluateJavascript
-                    result.resume(if (current()) BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) else null)
+                    result.resume(if (current()) BrowserPageExtractionCodec.completeScan(raw) else null)
                 }
             }.onFailure { if (result.isActive) result.resume(null) }
         }
@@ -526,7 +530,7 @@ class BrowserWebViewPool(
                 if (AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
                     return@evaluateJavascript
                 }
-                val parsed = BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) ?: return@evaluateJavascript
+                val parsed = BrowserPageExtractionCodec.completeScan(raw) ?: return@evaluateJavascript
                 onPageTextExtracted(tabId, expectedCanonical, "", false, parsed.sensitiveWithheld)
             }
         }

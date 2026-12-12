@@ -24,7 +24,7 @@ internal data class BrowserReviewWords(
 ) {
     fun draft(): String? {
         if (question.isBlank() || excerpt.isBlank() || question.length > 1000 ||
-            excerpt.length > BrowserPageTextSanitizer.MAX_TEXT_CHARS
+            excerpt.length > BrowserPageTextSanitizer.MAX_REVIEW_CHARS
         ) return null
         val draft = question + "\n\n" + excerpt
         return draft.takeUnless(BrowserPageTextSanitizer::sensitiveDraft)
@@ -41,7 +41,9 @@ internal class BrowserExcerptReview(private val read: suspend (BrowserTab) -> Ex
     private suspend fun checked(page: BrowserTab): SanitizedPageText? {
         val content = BrowserReadDeadline().read { read(page) } ?: return null
         if (content.sensitiveWithheld) return null
-        return BrowserPageTextSanitizer.sanitize(content.text, content.truncated).takeUnless { it.sensitiveWithheld }
+        return BrowserPageTextSanitizer.sanitize(
+            content.text, content.truncated, BrowserPageTextSanitizer.MAX_REVIEW_CHARS,
+        ).takeUnless { it.sensitiveWithheld }
     }
 
     suspend fun review(page: BrowserTab): String? {
@@ -66,7 +68,7 @@ internal class BrowserExcerptReview(private val read: suspend (BrowserTab) -> Ex
         val editing = current.value?.takeIf { it.visit === visit } ?: return
         val words = editing.words ?: return
         if (question != null && question.length > 1000 ||
-            excerpt != null && excerpt.length > BrowserPageTextSanitizer.MAX_TEXT_CHARS
+            excerpt != null && excerpt.length > BrowserPageTextSanitizer.MAX_REVIEW_CHARS
         ) return
         current.value = editing.copy(words = words.copy(
             question = question ?: words.question, excerpt = excerpt ?: words.excerpt,

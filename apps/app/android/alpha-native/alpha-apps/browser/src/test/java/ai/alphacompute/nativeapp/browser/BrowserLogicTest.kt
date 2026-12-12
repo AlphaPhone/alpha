@@ -963,6 +963,54 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun aFullPageIsCheckedBeforeKeepingBothEndsAndRedactingNumbers() {
+        val root = "Heading 135790 " + "a".repeat(11_000)
+        val end = "b".repeat(9_000) + " 246810 Final paragraph"
+        val payload = requireNotNull(BrowserPageExtractionCodec.completeScan(
+            """{"text":"$root$end","truncated":false}""",
+        ))
+        val clean = BrowserPageTextSanitizer.sanitize(payload.text)
+        assertFalse(clean.sensitiveWithheld)
+        assertTrue(clean.truncated)
+        assertTrue(clean.text.startsWith("Heading [number]"))
+        assertTrue(clean.text.endsWith("[number] Final paragraph"))
+        assertTrue(clean.text.contains("\n[…]\n"))
+        assertEquals(6_000, (BrowserPageTextSanitizer.UNVERIFIED_NOTICE + clean.text).length)
+
+        val secret = BrowserPageTextSanitizer.sanitize(root + " pa\u200Bssword = hidden " + end)
+        assertTrue(secret.sensitiveWithheld)
+        assertEquals("", secret.text)
+        val oversized = "x".repeat(BrowserPageTextSanitizer.MAX_SCAN_CHARS + 1)
+        assertTrue(BrowserPageTextSanitizer.sanitize(oversized).sensitiveWithheld)
+        assertNull(BrowserPageExtractionCodec.completeScan("""{"text":"$oversized","truncated":false}"""))
+        assertNull(BrowserPageExtractionCodec.completeScan("""{"text":"partial","truncated":true}"""))
+    }
+
+    @Test
+    fun aLongExplicitReviewPreservesBothEndsWithinTheSmallerDraftLimit() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.com/docs"
+        store.onWebPageFinished(id, url, "Docs", false, false)
+        store.onWebPageTextExtracted(id, url, "Docs")
+        val page = requireNotNull(store.uiState.value.activeTab)
+        val review = BrowserExcerptReview {
+            ExtractedPagePayload("First " + "a".repeat(9_000) + " Last", false, false)
+        }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { review.review(page) }
+        val shown = requireNotNull(review.state.value)
+        val words = requireNotNull(shown.words)
+        assertTrue(words.truncated)
+        assertTrue(words.excerpt.startsWith("First "))
+        assertTrue(words.excerpt.endsWith(" Last"))
+        assertEquals(4_000, words.excerpt.length)
+        review.edit(shown.visit, question = "q".repeat(1_000))
+        review.edit(shown.visit, excerpt = words.excerpt + "x")
+        assertTrue(review.confirm(requireNotNull(review.state.value)))
+        assertEquals("q".repeat(1_000) + "\n\n" + words.excerpt, pending.await())
+    }
+
+    @Test
     fun pageExtractionCodecParsesDirectAndStringEncodedPayloadsAndSensitiveWithhold() {
         val direct = requireNotNull(
             BrowserPageExtractionCodec.parseEvaluateJavascriptResult(
