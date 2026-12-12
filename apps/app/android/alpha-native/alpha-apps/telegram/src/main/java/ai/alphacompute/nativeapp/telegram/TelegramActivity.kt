@@ -147,7 +147,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             LaunchedEffect(connectionState.mode, isActivityResumed) {
                 if (connectionState.mode == TransportMode.BINDER_LIVE && isActivityResumed && store === residentStore) {
                     store.setResumed(true)
-                    store.refreshStatusAndData(refreshOpenChat = pendingIntent?.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN)
+                    val incoming = pendingIntent
+                    val opening = incoming?.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN ||
+                        incoming?.data?.scheme.equals("tg", ignoreCase = true)
+                    store.refreshStatusAndData(refreshOpenChat = !opening)
                     binderReadyForQueuedIntents = true
                 } else {
                     binderReadyForQueuedIntents = false
@@ -558,6 +561,6 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         }
         val parsed = TelegramIntentParser.parse(intent.action, intent.dataString) ?: return
         intent.data = null
-        store.handleDeepLink(parsed)
+        store.handleDeepLink(parsed, ::current)
     }
 }

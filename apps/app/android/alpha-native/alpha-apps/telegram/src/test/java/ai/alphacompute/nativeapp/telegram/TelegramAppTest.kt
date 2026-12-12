@@ -1007,6 +1007,104 @@ class TelegramAppTest {
         assertNull(store.uiState.value.status?.qrUrl)
     }
 
+    private fun publicLink(uri: String) =
+        requireNotNull(TelegramIntentParser.parse("android.intent.action.VIEW", uri))
+
+    @Test
+    fun publicLinksPreserveExistingWorkAndDoNotAcknowledgeChatHistory() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-public")))
+        store.refreshStatusAndData()
+        val link = publicLink("tg://user?id=2&text=Replacement")
+        assertFalse(store.handleDeepLink(link) { false })
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(store.handleDeepLink(link) { true })
+        assertEquals("user:2", store.uiState.value.loadedChatId)
+        assertEquals("Replacement", store.uiState.value.composerText)
+        store.updateComposer("Owner edit")
+        assertFalse(store.handleDeepLink(link) { true })
+        assertEquals("Owner edit", store.uiState.value.composerText)
+        store.updateComposer("")
+        val media = TelegramPendingMedia(TelegramMediaKind.FILE, "text/plain", "sample.txt", byteArrayOf(1))
+        assertTrue(store.stageMedia(media))
+        assertFalse(store.handleDeepLink(link) { true })
+        assertFalse(store.handleDeepLink(publicLink("tg://resolve?domain=sam_alpha")) { true })
+        assertEquals(media, store.uiState.value.pendingMedia)
+        assertEquals("user:2", store.uiState.value.activeChatId)
+        store.clearPendingMedia()
+        store.refreshStatusAndData()
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+        store.openChat("user:2")
+        assertEquals(listOf("user:2@20"), probe.readCalls)
+    }
+
+    @Test
+    fun delayedPublicLookupCannotReplaceOwnerEditsOrFollowAnObsoleteVisit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-link-resolve")))
+        store.refreshStatusAndData()
+        store.openChat("user:2", markAsRead = false)
+        var current = true
+        suspend fun resolve(uri: String, during: suspend () -> Unit) {
+            val lookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.resolveGate = lookup
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.handleDeepLink(publicLink(uri)) { current }
+            }
+            assertFalse(pending.isCompleted)
+            during()
+            lookup.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals("user:2", store.uiState.value.activeChatId)
+        }
+        val named = "tg://resolve?domain=sam_alpha&text=For+Sam"
+        resolve(named) { store.updateComposer("Mine") }
+        assertEquals("Mine", store.uiState.value.composerText)
+        store.updateComposer("")
+        resolve(named) {
+            store.updateComposer("Changed my mind")
+            store.updateComposer("")
+        }
+        resolve("tg://resolve?phone=123456789&text=For+Sam") { current = false }
+        current = true
+        resolve(named) {
+            store.setResumed(false)
+            store.setResumed(true)
+            store.refreshStatusAndData()
+        }
+        probe.historyPage = """{"messages":[{"id":42,"chat":"user:55","text":"Fixture"}]}"""
+        assertTrue(store.handleDeepLink(publicLink(named)) { true })
+        assertEquals("user:55", store.uiState.value.loadedChatId)
+        assertEquals("For Sam", store.uiState.value.composerText)
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
+    @Test
+    fun publicDraftWaitsForLiveHistoryAndNeverReplacesAnEditDuringLoad() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-link-history")))
+        store.refreshStatusAndData()
+        val link = publicLink("tg://openmessage?user_id=2&text=Incoming")
+        for (edit in listOf(false, true)) {
+            var current = true
+            val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.historyGate = history
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.handleDeepLink(link) { current }
+            }
+            assertTrue(store.uiState.value.loadingMessages)
+            assertEquals("", store.uiState.value.composerText)
+            if (edit) store.updateComposer("Keep") else current = false
+            history.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals(if (edit) "Keep" else "", store.uiState.value.composerText)
+        }
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun agentNavigationPreservesDraftsAndChecksHistoryWithoutReadingOrSending() = runTest {
