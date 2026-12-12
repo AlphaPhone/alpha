@@ -31,6 +31,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -162,11 +164,15 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 accountState.loaded,
                 accountState.isSignedIn,
                 osState.localAi.loaded,
-                osState.localAi.installedCount,
+                osState.localAi.activeModel,
+                osState.localAi.activeStatus,
+                osState.localAi.mode,
+                osState.localAi.brokerConnected,
+                osState.localAi.engineAvailable,
                 providerKeysState.hasSavedLlmKey,
             ) {
                 val alreadyConfigured = accountState.isSignedIn ||
-                    osState.localAi.installedCount > 0 ||
+                    readyChatModel(osState.localAi) != null ||
                     providerKeysState.hasSavedLlmKey
                 if (autoLaunched && !provisionMode && !resumedFromBrowserReturn && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
                     viewModel.markAlreadyConfiguredAndSuppressFirstBoot()
@@ -184,6 +190,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 themeMode = AlphaThemeMode.InkDark,
                 systemDarkTheme = true,
             ) {
+                val reviewed = accountState.signIn
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
                     accountState = accountState,
@@ -211,7 +218,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                         when (option) {
                             OobeAiOption.ALPHA_CLOUD -> viewModel.selectAiEngine(LocalAiMode.CLOUD)
                             OobeAiOption.BYOK -> viewModel.selectAiEngine(LocalAiMode.OWN_KEY)
-                            OobeAiOption.LOCAL_AI -> viewModel.selectAiEngine(LocalAiMode.LOCAL)
+                            OobeAiOption.LOCAL_AI -> viewModel.refreshLocalAiStatus()
                         }
                     },
                     onChoosePlan = viewModel::chooseBillingPlan,
@@ -235,12 +242,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onDownloadLocalModel = viewModel::downloadLocalAiModel,
                     onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
-                    onActivateLocalModel = { modelId ->
-                        viewModel.setLocalAiMode(LocalAiMode.LOCAL, modelId)
-                        viewModel.activateLocalAiModel(modelId)
-                    },
+                    onActivateLocalModel = viewModel::activateLocalAiModel,
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
-                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed) },
                     onRequestMicPermission = {
                         if (!viewModel.openOobeMicPermissionSettings()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -1328,7 +1332,7 @@ private fun PowerYourAiStepContent(
                     },
                     badge = if (accountState.isSignedIn) "Signed in" else "Cloud",
                     badgeTone = if (accountState.isSignedIn) StatusTone.Ok else StatusTone.Active,
-                    selected = oobeState.selectedAiOption != OobeAiOption.BYOK,
+                    selected = oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD,
                     onClick = { onSelectAiOption(OobeAiOption.ALPHA_CLOUD) },
                 ) {
                     if (!accountState.isSignedIn) {
@@ -1522,6 +1526,53 @@ private fun PowerYourAiStepContent(
                                 onSaveVoiceKey = onSaveVoiceKey,
                                 onRemoveVoiceKey = onRemoveVoiceKey,
                             )
+                        }
+                    }
+                }
+            }
+
+            item {
+                val model = selectRecommendedLocalModel(localAiState.models)
+                val ready = readyChatModel(localAiState)
+                val supported = localAiState.loaded && localAiState.brokerConnected && localAiState.engineAvailable
+                val selected = oobeState.selectedAiOption == OobeAiOption.LOCAL_AI
+                AiEngineChoiceCard(
+                    icon = Icons.Rounded.Memory,
+                    title = "On this phone",
+                    subtitle = when {
+                        !supported -> "Connect to Alpha Core to check local model support."
+                        model == null -> "No compatible chat model is available."
+                        else -> "${model.displayName} · ${LocalAiJsonParser.formatBytes(model.sizeBytes)}"
+                    },
+                    badge = if (ready == null) "Local" else "Active",
+                    badgeTone = if (ready == null) StatusTone.Neutral else StatusTone.Ok,
+                    selected = selected,
+                    onClick = { onSelectAiOption(OobeAiOption.LOCAL_AI) },
+                ) {
+                    if (selected) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val prompt = localAiState.meteredPrompt
+                            when {
+                                prompt != null -> {
+                                    Text("Connect to Wi-Fi to download during setup. You can review cellular downloads later in Settings.")
+                                    TextButton(onClick = { onDismissMeteredPrompt(prompt) }) { Text("Dismiss") }
+                                }
+                                !supported || model == null -> TextButton(onClick = onRefreshLocalAi) { Text("Check again") }
+                                model.isDownloading -> {
+                                    Text("${model.displayName} · ${model.percent}%")
+                                    OutlinedButton(onClick = { onCancelLocalDownload(model.id) }, enabled = !localAiState.busy) {
+                                        Text("Cancel download")
+                                    }
+                                }
+                                ready != null -> Text("Using ${ready.displayName} on this phone")
+                                model.installed -> OutlinedButton(onClick = { onActivateLocalModel(model.id) }, enabled = !localAiState.busy) {
+                                    Text("Verify and use model")
+                                }
+                                else -> OutlinedButton(onClick = { onDownloadLocalModel(model.id, false) }, enabled = !localAiState.busy) {
+                                    Text(if (model.isPartial) "Resume on Wi-Fi" else "Download on Wi-Fi")
+                                }
+                            }
+                            localAiState.errorMessage?.let { Text(it) }
                         }
                     }
                 }
@@ -1834,11 +1885,7 @@ private fun AllSetStepContent(
     onBack: () -> Unit,
     onFinishAndGoHome: () -> Unit,
 ) {
-    val engineSummary = when (oobeState.selectedAiOption) {
-        OobeAiOption.BYOK -> providerKeysState.savedLlm?.let { "${it.providerLabel} (${it.model})" }
-            ?: "Own API key"
-        else -> accountState.plan?.planDisplayName ?: "Alpha Cloud"
-    }
+    val engineSummary = configuredEngine(oobeState.selectedAiOption, accountState, providerKeysState, localAiState)
 
     Column(
         modifier = Modifier
@@ -1849,7 +1896,9 @@ private fun AllSetStepContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 24.dp),
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -1869,7 +1918,7 @@ private fun AllSetStepContent(
             }
 
             Text(
-                text = "You're all set",
+                text = "Phone setup complete",
                 style = MaterialTheme.typography.headlineLarge,
                 color = ComposeColor.White,
                 fontWeight = FontWeight.SemiBold,
@@ -1877,7 +1926,11 @@ private fun AllSetStepContent(
             )
 
             Text(
-                text = "Alpha is ready on your home screen. Hold power or tap Ask Alpha anytime.",
+                text = if (engineSummary == null) {
+                    "You can use your phone now. Finish AI setup in Alpha OS Settings before asking Alpha for a reply."
+                } else {
+                    "Hold power or tap Ask Alpha on your home screen."
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MutedText,
                 textAlign = TextAlign.Center,
@@ -1890,7 +1943,7 @@ private fun AllSetStepContent(
                         if (oobeState.securityStatus.deviceSecure) "Protected" else "Not set",
                     )
                     HorizontalDivider(color = HairlineBorder)
-                    SummaryKeyValueRow("AI engine", engineSummary)
+                    SummaryKeyValueRow("AI engine", engineSummary ?: "Setup pending")
                     HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow(
                         "Account",
@@ -2114,10 +2167,33 @@ private fun WizardBottomBar(
     }
 }
 
+internal fun readyChatModel(state: LocalAiState): LocalAiModelItem? =
+    state.activeModel?.takeIf {
+        state.loaded && state.brokerConnected && state.engineAvailable && state.mode == LocalAiMode.LOCAL &&
+            state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel
+    }
+
+internal fun configuredEngine(
+    option: OobeAiOption,
+    account: AccountBillingUiState,
+    keys: ProviderKeysUiState,
+    local: LocalAiState,
+): String? = when (option) {
+    OobeAiOption.LOCAL_AI -> readyChatModel(local)?.displayName
+    OobeAiOption.BYOK -> keys.savedLlm?.takeIf {
+        keys.activeMode == LocalAiMode.OWN_KEY && keys.coreBridgeSynced && local.mode == LocalAiMode.OWN_KEY
+    }?.let { "${it.providerLabel} (${it.model})" }
+    OobeAiOption.ALPHA_CLOUD -> if (account.isSignedIn && account.agentConnected && local.mode == LocalAiMode.CLOUD) {
+        account.plan?.planDisplayName ?: "Alpha Cloud"
+    } else null
+}
+
 internal fun selectRecommendedLocalModel(models: List<LocalAiModelItem>): LocalAiModelItem? {
-    if (models.isEmpty()) return null
-    return models.firstOrNull { it.id.contains("gemma-4-e2b", ignoreCase = true) }
-        ?: models.firstOrNull { it.recommended && it.isChatModel }
-        ?: models.firstOrNull { it.isChatModel }
-        ?: models.first()
+    val eligible = models.filter { it.isChatModel && it.fit.fitsRam && (it.installed || it.fit.fitsDisk) }
+    return eligible.firstOrNull { it.active && it.installed }
+        ?: eligible.firstOrNull { it.isDownloading }
+        ?: eligible.firstOrNull { it.installed }
+        ?: eligible.firstOrNull { it.id.contains("gemma-4-e2b", ignoreCase = true) }
+        ?: eligible.firstOrNull { it.recommended }
+        ?: eligible.firstOrNull()
 }

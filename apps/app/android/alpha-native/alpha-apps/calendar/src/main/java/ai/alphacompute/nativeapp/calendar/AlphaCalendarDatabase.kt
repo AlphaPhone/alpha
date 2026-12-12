@@ -6,9 +6,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 interface LocalCalendarEventStore {
-    fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>
+    fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
     fun readEventById(eventId: String): CalendarEvent? = null
-    fun upsertEvent(event: CalendarEvent): CalendarEvent
+    fun upsertEvent(event: CalendarEvent): CalendarEvent?
     fun deleteEvent(eventId: String): Boolean
 }
 
@@ -27,7 +27,7 @@ class InMemoryLocalCalendarEventStore : LocalCalendarEventStore {
     override fun readEventById(eventId: String): CalendarEvent? {
         val cleaned = eventId.trim()
         if (cleaned.isEmpty()) return null
-        return events[cleaned] ?: events.values.firstOrNull { it.id == cleaned || it.eventId == cleaned }
+        return events.values.singleOrNull { it.id == cleaned || it.eventId == cleaned }
     }
 
     override fun upsertEvent(event: CalendarEvent): CalendarEvent {
@@ -77,17 +77,27 @@ class AndroidLocalCalendarEventStore(
         onCreate(db)
     }
 
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent> {
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? =
+        query("start_epoch_ms < ? AND end_epoch_ms > ?", arrayOf(windowEndMs.toString(), windowStartMs.toString()))
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return null
+        return query("id = ? OR event_id = ?", arrayOf(cleaned, cleaned), limit = "2")?.singleOrNull()
+    }
+
+    private fun query(selection: String, args: Array<String>, limit: String? = null): List<CalendarEvent>? {
         val result = mutableListOf<CalendarEvent>()
         runCatching {
             readableDatabase.query(
                 TABLE_LOCAL_EVENTS,
                 COLUMNS,
-                "start_epoch_ms < ? AND end_epoch_ms > ?",
-                arrayOf(windowEndMs.toString(), windowStartMs.toString()),
+                selection,
+                args,
                 null,
                 null,
                 "start_epoch_ms ASC",
+                limit,
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val startMs = cursor.getLong(7)
@@ -117,58 +127,11 @@ class AndroidLocalCalendarEventStore(
                     )
                 }
             }
-        }
+        }.getOrElse { return null }
         return result
     }
 
-    override fun readEventById(eventId: String): CalendarEvent? {
-        val cleaned = eventId.trim()
-        if (cleaned.isEmpty()) return null
-        var matched: CalendarEvent? = null
-        runCatching {
-            readableDatabase.query(
-                TABLE_LOCAL_EVENTS,
-                COLUMNS,
-                "id = ? OR event_id = ?",
-                arrayOf(cleaned, cleaned),
-                null,
-                null,
-                null,
-                "1",
-            ).use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val startMs = cursor.getLong(7)
-                    val rawEndMs = cursor.getLong(8)
-                    val allDay = cursor.getInt(9) == 1
-                    val safeEnd = if (rawEndMs > startMs) {
-                        rawEndMs
-                    } else if (allDay) {
-                        startMs + 86_400_000L
-                    } else {
-                        startMs + 3_600_000L
-                    }
-                    matched = CalendarEvent(
-                        id = cursor.getString(0),
-                        eventId = cursor.getString(1),
-                        calendarId = cursor.getString(2),
-                        calendarName = cursor.getString(3).ifBlank { "Device Calendar" },
-                        source = CalendarSource.DEVICE,
-                        title = cursor.getString(4).ifBlank { "(No title)" },
-                        description = cursor.getString(5),
-                        location = cursor.getString(6),
-                        startEpochMs = startMs,
-                        endEpochMs = safeEnd,
-                        isAllDay = allDay,
-                        recurrenceRule = cursor.getString(10)?.takeIf { it.isNotBlank() },
-                        editable = true,
-                    )
-                }
-            }
-        }
-        return matched
-    }
-
-    override fun upsertEvent(event: CalendarEvent): CalendarEvent {
+    override fun upsertEvent(event: CalendarEvent): CalendarEvent? {
         val values = ContentValues().apply {
             put("id", event.id)
             put("event_id", event.eventId)
@@ -183,15 +146,15 @@ class AndroidLocalCalendarEventStore(
             put("recurrence_rule", event.recurrenceRule)
             put("updated_at_ms", System.currentTimeMillis())
         }
-        runCatching {
+        val rowId = runCatching {
             writableDatabase.insertWithOnConflict(
                 TABLE_LOCAL_EVENTS,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
-        }
-        return event
+        }.getOrNull() ?: return null
+        return event.takeIf { rowId != -1L }
     }
 
     override fun deleteEvent(eventId: String): Boolean {

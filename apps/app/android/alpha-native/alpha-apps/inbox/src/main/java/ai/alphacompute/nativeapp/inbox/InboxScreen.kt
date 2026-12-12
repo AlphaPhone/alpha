@@ -177,6 +177,7 @@ internal fun InboxScreen(
     onDismissPendingDraft: () -> Unit = {},
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
+    onNoticeSettings: () -> Unit,
     onOpenLink: (String) -> Unit,
     onAskAlphaAboutMessage: (MailSummary) -> Unit,
     onClearNotice: () -> Unit,
@@ -209,9 +210,11 @@ internal fun InboxScreen(
             InboxComposeView(
                 draft = uiState.composeDraft,
                 pendingReplacement = uiState.pendingComposeDraft,
+                canReplace = uiState.composeSender == null || uiState.composeAccount != null,
                 fromEmail = uiState.composeAccount?.email,
-                senderChoices = if (uiState.composeAccountId == null && uiState.accounts.size > 1) uiState.accounts else emptyList(),
+                senderChoices = uiState.senderChoices,
                 isSending = uiState.isSending,
+                canSend = uiState.composeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
                 snackbarHostState = snackbarHostState,
                 onSelectSender = onSelectAccount,
                 onUpdateDraft = onUpdateDraft,
@@ -240,6 +243,7 @@ internal fun InboxScreen(
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
                 onRetryLoad = { uiState.selectedMessageId?.let(onOpenMessage) },
+                onAskAlpha = onAskAlphaAboutMessage,
             )
         }
         else -> {
@@ -263,6 +267,7 @@ internal fun InboxScreen(
                 onOpenCompose = onOpenCompose,
                 onConnectGoogle = onConnectGoogle,
                 onOpenSettings = onOpenSettings,
+                onNoticeSettings = onNoticeSettings,
             )
         }
     }
@@ -318,6 +323,7 @@ private fun InboxListView(
     onOpenCompose: () -> Unit,
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
+    onNoticeSettings: () -> Unit,
 ) {
     val showSearchField = uiState.showsSearch
     val isDisconnected = uiState.disconnected
@@ -443,6 +449,15 @@ private fun InboxListView(
                                         },
                                     )
                                 }
+                            }
+                            if (uiState.activeAccount != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Mail notifications") },
+                                    onClick = {
+                                        onNoticeSettings()
+                                        onMenuOpen(false)
+                                    },
+                                )
                             }
                             DropdownMenuItem(
                                 text = { Text("Account settings") },
@@ -1011,6 +1026,7 @@ private fun InboxMessageViewer(
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
     onRetryLoad: () -> Unit,
+    onAskAlpha: (MailSummary) -> Unit,
 ) {
     val activeSummary = uiState.activeSummary
     val inTrash = uiState.folder == MailFolder.TRASH || activeSummary?.labels?.contains("TRASH") == true
@@ -1164,7 +1180,8 @@ private fun InboxMessageViewer(
                 items(uiState.threadMessages, key = { it.summary.id }) { msg ->
                     MessageBodySection(
                         msg = msg,
-                        loadRemoteImages = uiState.loadRemoteImages || msg.summary.id in uiState.shownImageMessageIds,
+                        loadRemoteImages = uiState.canLoadMessageImages(msg),
+                        allowRemoteAvatars = uiState.loadRemoteImages,
                         downloadingAttachmentKey = uiState.downloadingAttachmentKey,
                         remoteImageLoader = remoteImageLoader,
                         avatarLoader = avatarLoader,
@@ -1172,6 +1189,13 @@ private fun InboxMessageViewer(
                         onOpenLink = onOpenLink,
                         onDownloadAttachment = { att -> onDownloadAttachment(msg.summary.id, att) },
                     )
+                    if (msg.summary.id == uiState.selectedMessageId && msg.summary.draftId == null) {
+                        TextButton(
+                            enabled = !uiState.isLoadingThread && !uiState.isOperating &&
+                                uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
+                            onClick = { onAskAlpha(msg.summary) },
+                        ) { Text("Ask Alpha about this email") }
+                    }
                 }
                 if (uiState.threadMessages.isEmpty() && activeSummary != null) {
                     item(key = "message-preview-fallback") {
@@ -1328,6 +1352,7 @@ private sealed interface MessageBodyRendering {
 private fun MessageBodySection(
     msg: MailFullMessage,
     loadRemoteImages: Boolean,
+    allowRemoteAvatars: Boolean,
     downloadingAttachmentKey: String?,
     remoteImageLoader: InboxRemoteImageLoader,
     avatarLoader: InboxSenderAvatarLoader,
@@ -1354,7 +1379,7 @@ private fun MessageBodySection(
             receivedAt = msg.summary.receivedAt,
             to = msg.summary.to,
             avatarLoader = avatarLoader,
-            allowRemoteAvatars = loadRemoteImages,
+            allowRemoteAvatars = allowRemoteAvatars,
             cc = msg.summary.cc,
         )
 
@@ -1922,9 +1947,11 @@ private fun RemoteMessageImageItem(
 private fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
+    canReplace: Boolean,
     fromEmail: String?,
     senderChoices: List<GoogleMailAccount>,
     isSending: Boolean,
+    canSend: Boolean,
     snackbarHostState: SnackbarHostState,
     onSelectSender: (String) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
@@ -1944,7 +1971,7 @@ private fun InboxComposeView(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onConfirmReplaceDraft) {
+                TextButton(onClick = onConfirmReplaceDraft, enabled = canReplace) {
                     Text("Replace draft")
                 }
             },
@@ -1984,7 +2011,7 @@ private fun InboxComposeView(
                     actions = {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
+                            enabled = canSend && !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,

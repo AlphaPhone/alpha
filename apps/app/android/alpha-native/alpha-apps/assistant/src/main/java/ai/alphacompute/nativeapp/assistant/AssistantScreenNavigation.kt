@@ -45,13 +45,14 @@ internal enum class AssistantNavigationControl(
 }
 
 class AssistantNavigationFrame internal constructor(
+    internal val visit: Any,
     internal val state: AssistantUiState,
     internal val panel: AssistantPanel,
     internal val controls: Set<AssistantScreenControl>,
 )
 
 internal class AssistantScreenNavigation(
-    private val currentState: () -> AssistantUiState,
+    private val currentState: () -> AssistantUiState?,
     private val changeComposer: (String) -> Unit,
     private val changeVoicePrompt: (AssistantUiState, String) -> Boolean,
     private val canStartThread: () -> Boolean,
@@ -59,7 +60,8 @@ internal class AssistantScreenNavigation(
     private val onRendered: (AssistantNavigationFrame?) -> Unit,
 ) {
     private val placements = mutableMapOf<AssistantScreenControl, () -> Boolean>()
-    private val rendered = MutableStateFlow<AssistantNavigationFrame?>(null)
+    private data class Presentation(val visit: Any, val frame: AssistantNavigationFrame?)
+    private val rendered = MutableStateFlow(Presentation(Any(), null))
     private var drawnState: AssistantUiState? = null
     private var shownPanel: () -> AssistantPanel? = { null }
     private var press: suspend (AssistantNavigationControl) -> Boolean = { false }
@@ -92,6 +94,11 @@ internal class AssistantScreenNavigation(
         current()
     }
 
+    fun retire() {
+        rendered.value = Presentation(Any(), null)
+        onRendered(null)
+    }
+
     fun current(): AssistantNavigationFrame? {
         val state = drawnState?.takeIf { it === currentState() }
         val panel = if (state == null) null else shownPanel()?.takeUnless {
@@ -107,14 +114,14 @@ internal class AssistantScreenNavigation(
                 else -> true
             } && drawn()
         }.keys
-        val before = rendered.value
+        val (visit, before) = rendered.value
         val frame = when {
             state == null || panel == null || controls.isEmpty() -> null
             before != null && before.state === state && before.panel == panel && before.controls == controls -> before
-            else -> AssistantNavigationFrame(state, panel, controls)
+            else -> AssistantNavigationFrame(visit, state, panel, controls)
         }
         onRendered(frame)
-        rendered.value = frame
+        if (before !== frame) rendered.value = Presentation(visit, frame)
         return frame
     }
 
@@ -124,8 +131,7 @@ internal class AssistantScreenNavigation(
                 is AssistantNavigationControl -> ScreenControl.Button(control.label) {
                     if (current() !== frame) return@Button false
                     if (!press(control)) return@Button false
-                    rendered.first { destination -> destination.matches(frame, control.to) }
-                    if (current().matches(frame, control.to)) true else null
+                    confirm(frame) { it.matches(frame, control.to) }
                 }
                 AssistantNewThreadControl -> ScreenControl.Button(control.label) {
                     if (current() !== frame) return@Button false
@@ -133,11 +139,10 @@ internal class AssistantScreenNavigation(
                         ?: return@Button false
                     if (!press(AssistantNavigationControl.CLOSE_THREADS)) return@Button null
                     current()
-                    rendered.first { destination ->
+                    val destination = awaitFrame(frame) { destination ->
                         destination != null && (!destination.state.showsNewThread(frame.state, created) ||
                             destination.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls)
                     }
-                    val destination = current()
                     if (destination?.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls &&
                         destination.state.showsNewThread(frame.state, created)
                     ) true else null
@@ -145,17 +150,28 @@ internal class AssistantScreenNavigation(
                 AssistantComposerControl -> ScreenControl.Field(control.label, multiline = true) { value ->
                     if (current() !== frame || value.isBlank()) return@Field false
                     changeComposer(value)
-                    rendered.first { destination -> destination.showsDraft(frame, value) }
-                    if (current().showsDraft(frame, value)) true else null
+                    confirm(frame) { it.showsDraft(frame, value) }
                 }
                 AssistantVoicePromptControl -> ScreenControl.Field(control.label, multiline = true) { value ->
                     if (current() !== frame || value.isBlank() || !changeVoicePrompt(frame.state, value)) return@Field false
-                    val written = currentState().voiceInput?.takeIf { it.transcript == value } ?: return@Field null
-                    rendered.first { destination -> destination.showsVoicePrompt(frame, written) }
-                    if (current().showsVoicePrompt(frame, written)) true else null
+                    val written = currentState()?.voiceInput?.takeIf { it.transcript == value } ?: return@Field null
+                    confirm(frame) { it.showsVoicePrompt(frame, written) }
                 }
             }
         })
+
+    private suspend fun awaitFrame(
+        source: AssistantNavigationFrame,
+        ready: (AssistantNavigationFrame?) -> Boolean,
+    ): AssistantNavigationFrame? {
+        if (rendered.first { it.visit !== source.visit || ready(it.frame) }.visit !== source.visit) return null
+        return current()?.takeIf { it.visit === source.visit }
+    }
+
+    private suspend fun confirm(
+        source: AssistantNavigationFrame,
+        matches: (AssistantNavigationFrame?) -> Boolean,
+    ): Boolean? = if (matches(awaitFrame(source, matches))) true else null
 
     private fun AssistantUiState.showsNewThread(before: AssistantUiState, created: AssistantThread): Boolean =
         canStartEmptyThread && voiceVisit == before.voiceVisit && activeThreadId == created.id &&

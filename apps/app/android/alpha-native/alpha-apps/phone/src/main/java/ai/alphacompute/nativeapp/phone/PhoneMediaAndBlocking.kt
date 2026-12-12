@@ -1,6 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
-import ai.alphacompute.nativeapp.common.canonicalPhoneDigits
+import ai.alphacompute.nativeapp.common.canonicalPhoneKey
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import android.content.ContentValues
 import android.content.Context
@@ -60,7 +60,7 @@ data class BlockedNumberEntry(
 )
 
 object PhoneBlockingUtils {
-    fun normalizeDigits(phoneNumber: String): String = canonicalPhoneDigits(phoneNumber)
+    fun normalizeDigits(phoneNumber: String): String = canonicalPhoneKey(phoneNumber).orEmpty()
 
     fun numbersMatch(first: String, second: String): Boolean {
         val target = normalizeDigits(first)

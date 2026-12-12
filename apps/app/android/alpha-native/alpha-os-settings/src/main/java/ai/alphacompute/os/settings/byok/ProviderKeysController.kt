@@ -184,8 +184,8 @@ class HttpProviderKeyVerifier(
             val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
             if (!"https".equals(uri.scheme, ignoreCase = true)) return null
             if (uri.host.isNullOrBlank()) return null
-            if (!uri.userInfo.isNullOrBlank()) return null
-            if (!uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) return null
+            if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
+            if (uri.port != -1 && uri.port !in 1..65535) return null
             return trimmed
         }
     }
@@ -311,6 +311,17 @@ data class ProviderKeysUiState(
     val errorMessage: String? = null,
     val coreBridgeSynced: Boolean = false,
 ) {
+    fun matchesEndpoint(providerId: String, baseUrl: String): Boolean =
+        providerId == llmProviderId && HttpProviderKeyVerifier.validateHttpsBaseUrl(llmBaseUrl)?.let {
+            it == HttpProviderKeyVerifier.validateHttpsBaseUrl(baseUrl)
+        } == true
+
+    val matchingLlm: SavedLlmKeySummary?
+        get() = savedLlm?.takeIf { matchesEndpoint(it.providerId, it.baseUrl) }
+
+    val matchingVoice: SavedVoiceKeySummary?
+        get() = savedVoice?.takeIf { it.providerId == voiceProviderId }
+
     val hasSavedLlmKey: Boolean
         get() = savedLlm != null
 
@@ -320,11 +331,14 @@ data class ProviderKeysUiState(
     val hubStatusPill: String
         get() = when (activeMode) {
             LocalAiMode.OWN_KEY -> if (savedLlm != null) "Own key" else "Setup"
-            else -> "Cloud"
+            LocalAiMode.LOCAL -> "Local"
+            LocalAiMode.CLOUD -> "Cloud"
         }
 
     val hubSummaryLine: String
         get() = when {
+            activeMode == LocalAiMode.LOCAL -> "On-device AI selected"
+            activeMode == LocalAiMode.OWN_KEY && savedLlm == null -> "Save a provider key to finish setup"
             activeMode == LocalAiMode.OWN_KEY && savedLlm != null ->
                 "${savedLlm.providerLabel} (${savedLlm.model}) - ${savedLlm.maskedKey}"
             savedLlm != null ->
@@ -353,7 +367,10 @@ class ProviderKeysController(
     private var activeJob: Job? = null
 
     fun start(initialMode: LocalAiMode = LocalAiMode.CLOUD) {
-        val loaded = runCatching { keyStore.load() }.getOrDefault(ByokStoredConfig())
+        val loaded = runCatching { keyStore.load() }.getOrElse {
+            _state.value = ProviderKeysUiState(errorMessage = "Saved keys are unavailable. Unlock your device and try again.")
+            return
+        }
         val llmSummary = loaded.llm?.toSummary()
         val voiceSummary = loaded.voice?.toSummary()
         val defaultLlmPreset = loaded.llm?.let { ByokPresets.findLlm(it.providerId) }
@@ -419,10 +436,12 @@ class ProviderKeysController(
     }
 
     fun selectLlmProvider(providerId: String) {
+        if (activeJob?.isActive == true) return
         val preset = ByokPresets.findLlm(providerId) ?: return
         _state.update { current ->
             current.copy(
                 llmProviderId = preset.id,
+                llmApiKeyInput = if (current.llmProviderId == preset.id) current.llmApiKeyInput else "",
                 llmBaseUrl = if (preset.editableBaseUrl && current.llmProviderId == preset.id) {
                     current.llmBaseUrl
                 } else {
@@ -440,14 +459,24 @@ class ProviderKeysController(
     }
 
     fun updateLlmBaseUrl(url: String) {
-        _state.update { it.copy(llmBaseUrl = url, llmVerifiedMessage = null, errorMessage = null) }
+        if (activeJob?.isActive == true) return
+        _state.update {
+            it.copy(
+                llmBaseUrl = url,
+                llmApiKeyInput = if (it.llmBaseUrl == url || it.matchesEndpoint(it.llmProviderId, url)) it.llmApiKeyInput else "",
+                llmVerifiedMessage = null,
+                errorMessage = null,
+            )
+        }
     }
 
     fun updateLlmModel(model: String) {
+        if (activeJob?.isActive == true) return
         _state.update { it.copy(llmModel = model, llmVerifiedMessage = null, errorMessage = null) }
     }
 
     fun updateLlmApiKeyInput(key: String) {
+        if (activeJob?.isActive == true) return
         _state.update { it.copy(llmApiKeyInput = key, llmVerifiedMessage = null, errorMessage = null) }
     }
 
@@ -649,10 +678,12 @@ class ProviderKeysController(
     }
 
     fun selectVoiceProvider(providerId: String) {
+        if (activeJob?.isActive == true) return
         val preset = ByokPresets.findVoice(providerId) ?: return
         _state.update { current ->
             current.copy(
                 voiceProviderId = preset.id,
+                voiceApiKeyInput = if (current.voiceProviderId == preset.id) current.voiceApiKeyInput else "",
                 voiceModelId = preset.defaultModelId,
                 voiceVoiceId = preset.defaultVoiceId,
                 voiceVerifiedMessage = null,
@@ -662,14 +693,17 @@ class ProviderKeysController(
     }
 
     fun updateVoiceModelId(modelId: String) {
+        if (activeJob?.isActive == true) return
         _state.update { it.copy(voiceModelId = modelId, voiceVerifiedMessage = null, errorMessage = null) }
     }
 
     fun updateVoiceVoiceId(voiceId: String) {
+        if (activeJob?.isActive == true) return
         _state.update { it.copy(voiceVoiceId = voiceId, voiceVerifiedMessage = null, errorMessage = null) }
     }
 
     fun updateVoiceApiKeyInput(key: String) {
+        if (activeJob?.isActive == true) return
         _state.update { it.copy(voiceApiKeyInput = key, voiceVerifiedMessage = null, errorMessage = null) }
     }
 
@@ -825,13 +859,19 @@ class ProviderKeysController(
     private fun resolveEffectiveLlmKey(state: ProviderKeysUiState): String {
         val typed = state.llmApiKeyInput.trim()
         if (typed.isNotEmpty()) return typed
-        return runCatching { keyStore.load().llm?.apiKey.orEmpty() }.getOrDefault("")
+        if (state.matchingLlm == null) return ""
+        return runCatching {
+            keyStore.load().llm?.takeIf { state.matchesEndpoint(it.providerId, it.baseUrl) }?.apiKey.orEmpty()
+        }.getOrDefault("")
     }
 
     private fun resolveEffectiveVoiceKey(state: ProviderKeysUiState): String {
         val typed = state.voiceApiKeyInput.trim()
         if (typed.isNotEmpty()) return typed
-        return runCatching { keyStore.load().voice?.apiKey.orEmpty() }.getOrDefault("")
+        if (state.matchingVoice == null) return ""
+        return runCatching {
+            keyStore.load().voice?.takeIf { it.providerId == state.voiceProviderId }?.apiKey.orEmpty()
+        }.getOrDefault("")
     }
 
     private fun ByokLlmCredentials.toSummary(): SavedLlmKeySummary {

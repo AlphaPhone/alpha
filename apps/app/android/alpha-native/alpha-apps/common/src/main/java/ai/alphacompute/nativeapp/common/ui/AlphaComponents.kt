@@ -14,12 +14,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,7 +47,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +79,7 @@ fun AlphaEditorialTitle(
         color = MaterialTheme.colorScheme.onBackground,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
     )
 }
 
@@ -88,10 +94,10 @@ fun AlphaSearchTriggerPill(
 ) {
     Row(
         modifier = modifier
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp)
             .semantics { contentDescription = accessibilityLabel },
         verticalAlignment = Alignment.CenterVertically,
@@ -105,6 +111,7 @@ fun AlphaSearchTriggerPill(
         )
         Text(
             text = placeholder,
+            modifier = Modifier.clearAndSetSemantics {},
             fontSize = 15.sp,
             color = contentColor,
             maxLines = 1,
@@ -133,6 +140,7 @@ fun <T> AlphaSegmentedFilterRail(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
+                .selectableGroup()
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -141,8 +149,9 @@ fun <T> AlphaSegmentedFilterRail(
                 val isSelected = item == selected
                 val badge = badgeOf(item)
                 Surface(
+                    selected = isSelected,
                     onClick = { onSelect(item) },
-                    modifier = itemModifier(item),
+                    modifier = itemModifier(item).semantics { role = Role.RadioButton },
                     shape = CircleShape,
                     color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
                     tonalElevation = 0.dp,
@@ -226,6 +235,7 @@ fun ContactMonogramAvatar(
     ) {
         Text(
             text = initials,
+            modifier = Modifier.clearAndSetSemantics {},
             color = fg,
             fontSize = fontSize,
             fontWeight = FontWeight.SemiBold,
@@ -234,19 +244,17 @@ fun ContactMonogramAvatar(
     }
 }
 
-/**
- * OG Alpha borderless pill search bar (`46.dp` height, `surfaceContainerHigh`, zero clutter).
- */
 @Composable
 fun MaterialPillSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
-    onPlaced: (MountedSearchPill, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
+    onPlaced: (MountedSearchPill, Boolean) -> Unit = { _, _ -> },
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val focus = LocalFocusManager.current
     val currentQuery by rememberUpdatedState(query)
     val clearQuery by rememberUpdatedState(newValue = { onQueryChange("") })
     val placement = remember { SearchPillPlacement() }
@@ -257,7 +265,7 @@ fun MaterialPillSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp),
+            .heightIn(min = 48.dp),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
@@ -274,7 +282,7 @@ fun MaterialPillSearchBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
                 )
@@ -288,7 +296,7 @@ fun MaterialPillSearchBar(
                 if (query.isEmpty()) {
                     Text(
                         text = placeholder,
-                        modifier = Modifier.onGloballyPositioned {
+                        modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
                             placement.placeholder = it
                             reportPlacement(mount, true)
                         },
@@ -311,11 +319,17 @@ fun MaterialPillSearchBar(
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-                        placement.field = it
-                        reportPlacement(mount, true)
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                    decorationBox = { field ->
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = placeholder }
+                        .onGloballyPositioned {
+                            placement.field = it
+                            reportPlacement(mount, true)
+                        },
                 )
             }
 
@@ -377,6 +391,6 @@ fun AlphaSectionLabel(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier = modifier.semantics { heading() }.padding(horizontal = 20.dp, vertical = 8.dp),
     )
 }

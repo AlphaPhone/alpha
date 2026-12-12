@@ -133,7 +133,7 @@ class OgOverlayParityTest {
     fun seeScreenPreferenceSyncParsesAllTypesAndGatesContextFailClosed() {
         assertEquals("content://ai.alphacompute.os.settings.theme/active", SeeScreenPreferenceSync.URI_STRING)
         assertEquals("see_screen_enabled", SeeScreenPreferenceSync.COLUMN_SEE_SCREEN_ENABLED)
-        assertTrue(SeeScreenPreferenceSync.parseSeeScreenEnabled(null))
+        assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled(null))
         assertTrue(SeeScreenPreferenceSync.parseSeeScreenEnabled(1))
         assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled(0))
         assertTrue(SeeScreenPreferenceSync.parseSeeScreenEnabled("true"))
@@ -141,7 +141,8 @@ class OgOverlayParityTest {
         assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled("false"))
         assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled("0"))
         assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled("off"))
-        assertTrue(SeeScreenPreferenceSync.parseSeeScreenEnabled("unknown"))
+        assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled("unknown"))
+        assertFalse(SeeScreenPreferenceSync.parseSeeScreenEnabled(-1))
 
         val normalCtx = ActiveAppContext(
             appName = "Browser",
@@ -159,6 +160,12 @@ class OgOverlayParityTest {
         val disabled = AssistSheetReducer.setSeeScreenEnabled(withCtx, false)
         assertFalse(disabled.seeScreenEnabled)
         assertNull(disabled.effectiveActiveContext)
+        assertNull(AssistSheetReducer.setSeeScreenEnabled(disabled, true).effectiveActiveContext)
+        val replacement = normalCtx.copy(webUri = "https://example.com/new-page")
+        val nextPage = AssistSheetReducer.withForegroundContext(withCtx, replacement)
+        assertEquals(replacement, nextPage.effectiveActiveContext)
+        assertEquals(1, nextPage.contexts.size)
+        assertNull(AssistSheetReducer.withForegroundContext(nextPage, replacement.copy(isSensitive = true)).effectiveActiveContext)
 
         val sensitiveCtx = normalCtx.copy(isSensitive = true, pillLabel = "Private tab")
         val withSensitive = AssistSheetReducer.withForegroundContext(AssistSheetState.defaultState(), sensitiveCtx)

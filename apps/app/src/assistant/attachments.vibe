@@ -151,6 +151,7 @@ export function sameBinding(left: Composer.Binding | undefined, right: Composer.
   return left?.owner === right.owner && left.conversation === right.conversation
 }
 
+// spec/app/assistant/attachments.md, "Story: See what I sent"
 // spec/app/assistant/attachments.md, "An attachment opens in place over the conversation and closes back to it, never opening a view"
 export effect function previewFile(file: Attached): void!!(Talk | Picker.Machine) {
   if (!images.includes(file.mimeType)) return

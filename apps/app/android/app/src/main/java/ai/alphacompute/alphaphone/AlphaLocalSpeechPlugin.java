@@ -67,8 +67,24 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private final AtomicInteger consecutiveLocalSpeechEvents = new AtomicInteger();
  private final AlphaDebugAudioFeed.InjectionListener debugInjectionListener = this::handleDebugLocalInjection;
 
+ enum Storage {
+  RENDERER("alpha-cloud"), OVERLAY("alpha-overlay"), SHEET("alpha-sheet"), BROKER("alpha-broker");
+
+  final String recordingPrefix;
+  final String playbackPrefix;
+
+  Storage(String prefix) {
+   recordingPrefix = prefix + "-voice-";
+   playbackPrefix = prefix + "-tts-";
+  }
+ }
+
  public AlphaLocalSpeechPlugin() {
-  super("alpha-cloud-voice-", "alpha-cloud-tts-");
+  this(Storage.RENDERER);
+ }
+
+ AlphaLocalSpeechPlugin(Storage storage) {
+  super(storage.recordingPrefix, storage.playbackPrefix);
  }
 
  @Override public void load() {

@@ -55,6 +55,9 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await setAskFirst(alpha, false);
   await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Reminders" })));
 
+  await expect.poll(() => seeScreen(document)?.controls
+    .filter(({ control }) => control.role === "button" && original.includes(control.label))
+    .map(({ control }) => [control.label, control.value])).toEqual(original.map((label) => [label, "0"]));
   await page.getByRole("button", { name: "New list", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New list", exact: true });
   const name = editor.getByRole("textbox", { name: "Name", exact: true });

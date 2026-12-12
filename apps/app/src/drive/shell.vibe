@@ -26,6 +26,7 @@ import { accountShelfSnapshot, accountShelfUpdates } from "../account/bridge.vib
 import {
   Cloud,
   Device,
+  type OfflinePinnedEntry,
   WiFi,
   base64ToBytes,
   clearOfflinePins,
@@ -49,7 +50,7 @@ import {
   mimeForTypeFilter,
   modifiedBoundsOf,
 } from "./mapping.ts"
-import { DriveStore, type DriveStoreSnapshot } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, driveOwnerFor, driveStoreFor } from "./store.vibe"
 
 module web {
   /** Whether the browser reports network connectivity when WiFi bridge is unavailable. @throws {never} */
@@ -75,10 +76,6 @@ type DrivePorts = Cloud | Device | KeyValueStore.KeyValueStore | Time | DriveSto
 
 function scopeOf(account: ClientDriveAccount | undefined): DriveScopeContext {
   return account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
-}
-
-function cacheKeyFor(sessionId: number, account: ClientDriveAccount | undefined): string | null {
-  return driveCacheKey(sessionId > 0 ? String(sessionId) : "owner", account)
 }
 
 function failureOfError(error: unknown): SpecFailure {
@@ -115,46 +112,29 @@ export effect function syncDriveAccounts(preferredAccountNum?: number): void!!(C
   const store = try DriveStore
   const machine = try Drive.Machine
   const session = try Session.Machine
-  const online = try isOnlineNow()
-  const ses = try session.get()
-  const confirmedSignedOut = ses.known && ses.account === 0
-  if (confirmedSignedOut) {
-    try store.clearAccountScoped()
-    try store.update((now) => ({ ...now, accounts: [], activeAccountNum: 0 }))
+  const currentRefresh = store.beginAccountRefresh()
+  const owner = driveOwnerFor(try session.get(), accountShelfSnapshot().identity)
+  if (!currentRefresh()) return
+  const previous = store.snapshot()
+  if (owner === undefined || (previous.owner !== undefined &&
+      (previous.owner.authority !== owner.authority || previous.owner.signIn !== owner.signIn))) {
+    try store.clearAccountScoped(true)
     const cur = try machine.get()
-    if (Drive.canAccountUpdated(cur, false, 0, { read: false, write: false }, online)) {
-      try contained(machine.send({ type: "accountUpdated", signedIn: false, account: 0, grant: { read: false, write: false }, online }, From.owner), "sync drive signed out")
+    if (Drive.canAccountUpdated(cur, false, 0, { read: false, write: false }, cur.online)) {
+      try contained(machine.send({ type: "accountUpdated", signedIn: false, account: 0, grant: { read: false, write: false }, online: cur.online }, From.owner), "retire previous drive owner")
     }
-    return
+    if (owner === undefined) return
   }
-
-  let accounts: ClientDriveAccount[] = store.snapshot().accounts.slice()
-  if (online) {
-    const client = cloudDriveClient(cloud)
-    const fetched = client.driveAccounts("owner") catch () => undefined
-    if (fetched !== undefined) {
-      accounts = fetched
-    } else {
-      const shelf = accountShelfSnapshot()
-      if (shelf.googleAccounts.length > 0) {
-        accounts = shelf.googleAccounts.map((acc) => ({
-          configured: true,
-          connected: true,
-          reason: "",
-          connectionId: acc.grantId || `conn-${acc.id}`,
-          grantedCapabilities: [
-            "google.basic_identity",
-            ...(acc.driveRead ? ["google.drive.read"] : []),
-            ...(acc.driveWrite ? ["google.drive.write"] : []),
-          ],
-          label: acc.email || `Google #${acc.id}`,
-          email: acc.email || null,
-        }))
-      }
-    }
+  const stillCurrent = effect {
+    const current = driveOwnerFor(try session.get(), accountShelfSnapshot().identity)
+    return currentRefresh() && current?.authority === owner.authority && current.signIn === owner.signIn
   }
-
-  const connected = accounts.filter((acc) => acc.connected)
+  const online = try isOnlineNow()
+  if (!(try stillCurrent)) return
+  const fetched = online ? (cloudDriveClient(cloud).driveAccounts("owner") catch () => undefined) : undefined
+  if (!(try stillCurrent)) return
+  const accounts = online ? (fetched ?? []) : store.snapshot().accounts
+  const connected = accounts.filter((acc) => acc.connected && !!acc.connectionId?.trim())
   const previousNum = preferredAccountNum ?? store.snapshot().activeAccountNum
   let activeAccount = connected.find((acc) => store.accountNumber(acc.connectionId ?? acc.email ?? acc.label) === previousNum)
   if (activeAccount === undefined) {
@@ -164,37 +144,50 @@ export effect function syncDriveAccounts(preferredAccountNum?: number): void!!(C
   const grant = grantOfAccount(activeAccount)
   const switched = activeNum !== store.snapshot().activeAccountNum
   const prevAccount = store.accountByNumber(store.snapshot().activeAccountNum)
+  const writeLost = !grant.write && driveAccountIsWritable(prevAccount)
   if (switched || !grant.read) {
-    const prevKey = cacheKeyFor(ses.account, prevAccount)
-    if (prevKey !== null && !grant.read) try clearOfflinePins(prevKey)
     try store.clearAccountScoped()
+  } else if (writeLost) {
+    try store.setStagedShare(undefined)
+    try store.setStagedMutation(undefined)
+    try store.setStagedUpload(undefined)
+    try store.update((now) => ({ ...now, writeGeneration: now.writeGeneration + 1, activeUploadName: null }))
   }
-  let offlineFileIds: string[] = []
-  let offlineCacheBytes = 0
-  const activeKey = cacheKeyFor(ses.account, activeAccount)
-  if (activeKey !== null && grant.read) {
-    const pins = try listOfflinePins(activeKey)
-    offlineFileIds = pins.map((p) => p.file.id)
-    offlineCacheBytes = pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0)
-    try store.rememberFiles(pins.map((p) => p.file))
+  if (fetched !== undefined && previous.owner?.authority === owner.authority && previous.owner.signIn === owner.signIn) {
+    const readable = new Set(connected.filter((account) => driveAccountIsReadable(account)).map((account) => driveCacheKey(owner.cacheId, account)))
+    for (const account of previous.accounts) {
+      const key = driveCacheKey(owner.cacheId, account)
+      if (key === null || readable.has(key)) continue
+      const cleared = try store.pinWrites.withPermits(1)(effect {
+        if (!(try stillCurrent)) return false
+        return try clearOfflinePins(key)
+      })
+      if (!(try stillCurrent)) return
+      if (!cleared) try store.update((now) => ({ ...now, lastNotice: "Could not clear the previous offline cache" }))
+    }
   }
-  try store.update((now) => ({
-    ...now,
-    accounts: connected,
-    activeAccountNum: activeNum,
-    offlineFileIds,
-    offlineCacheBytes,
-  }))
+  if (!(try stillCurrent)) return
+  try store.update((now) => ({ ...now, owner, accounts: connected, activeAccountNum: activeNum }))
   const cur = try machine.get()
   const effectiveSignedIn = activeNum > 0
   if (Drive.canAccountUpdated(cur, effectiveSignedIn, activeNum, grant, online)) {
     try contained(machine.send({ type: "accountUpdated", signedIn: effectiveSignedIn, account: activeNum, grant, online }, From.owner), "sync drive accounts")
   }
+  const activeKey = driveCacheKey(owner.cacheId, activeAccount)
+  const scoped = driveStoreFor(store, activeNum)
+  if (activeKey === null || !scoped) return
+  try scoped.pinWrites.withPermits(1)(effect {
+    if (!scoped.isCurrent() || !(try stillCurrent)) return
+    const visit = (try machine.get()).pinVisit
+    const pins = try listOfflinePins(activeKey)
+    if (!(try stillCurrent)) return
+    try publishOfflinePins(scoped, activeNum, visit, pins, false)
+  })
 }
 
 effect function listingStillCurrent(accountNum: number, ticket: number): boolean!!Drive.Machine {
   const cur = try (try Drive.Machine).get()
-  return cur.account === accountNum && cur.listing.ticket === ticket
+  return cur.account === accountNum && Drive.canListingAnswered(cur, ticket)
 }
 
 effect function commitListingFiles(
@@ -213,23 +206,67 @@ effect function commitListingFiles(
   return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: nextPageToken !== null, failure: "NoFailure" }
 }
 
-effect function resolveOfflineTarget(accountNum: number, itemNum: number) {
-  const store = try DriveStore
-  const session = try Session.Machine
-  const ses = try session.get()
+/** A cache removal belongs to the Google grant and uninterrupted owner visit shown in Settings. */
+export effect function clearDriveCache(reviewed: DriveStoreSnapshot, visit: number): void!!(KeyValueStore.KeyValueStore | DriveStore | Drive.Machine) {
+  const store = driveStoreFor(try DriveStore, reviewed.activeAccountNum)
+  if (!store || !reviewed.owner) return
+  const current = store.snapshot()
+  if (reviewed.readGeneration !== current.readGeneration || reviewed.owner.authority !== current.owner?.authority ||
+      reviewed.owner.signIn !== current.owner.signIn) return
+  const cacheKey = driveCacheKey(reviewed.owner.cacheId, store.accountByNumber(reviewed.activeAccountNum))
+  if (cacheKey === null) return
+  try store.pinWrites.withPermits(1)(effect {
+    if (!store.isCurrent() || !(try pinVisitCurrent(reviewed.activeAccountNum, visit))) return
+    if (try clearOfflinePins(cacheKey)) {
+      try publishOfflinePins(store, reviewed.activeAccountNum, visit, [], true, "Cleared offline cache")
+    } else {
+      try publishOfflinePins(store, reviewed.activeAccountNum, visit, try listOfflinePins(cacheKey), false, "Could not clear offline cache")
+    }
+  })
+}
+
+effect function pinVisitCurrent(accountNum: number, visit: number): boolean!!Drive.Machine {
+  const d = try (try Drive.Machine).get()
+  return d.account === accountNum && d.grant.read && d.pinVisit === visit
+}
+
+effect function resolveOfflineTarget(accountNum: number, itemNum: number, visit: number) {
+  if (!(try pinVisitCurrent(accountNum, visit))) return undefined
+  const store = driveStoreFor(try DriveStore, accountNum)
+  if (!store) return undefined
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
-  const cacheKey = cacheKeyFor(ses.account, account)
+  const cacheKey = driveCacheKey(store.snapshot().owner?.cacheId, account)
   return { store, account, file, cacheKey }
 }
 
-effect function refreshOfflinePinsState(store: DriveStore.Shape, cacheKey: string, lastNotice: string): void!!(KeyValueStore.KeyValueStore) {
-  const pins = try listOfflinePins(cacheKey)
+effect function publishOfflinePins(
+  store: DriveStore.Shape & { readonly isCurrent: () => boolean },
+  account: number,
+  visit: number,
+  entries: readonly OfflinePinnedEntry[] | undefined,
+  cleared: boolean,
+  notice?: string,
+): void!!Drive.Machine {
+  const machine = try Drive.Machine
+  if (!store.isCurrent() || !(try pinVisitCurrent(account, visit))) return
+  if (entries === undefined) {
+    try store.update((now) => ({ ...now, lastNotice: notice ?? "Could not verify offline files" }))
+    return
+  }
+  const offlineFileIds = entries.map((entry) => entry.file.id)
+  const pins = offlineFileIds.map(store.fileNumber)
+  if (!(try contained(machine.send({ type: "offlinePinsRead", account, visit, pins, cleared }, From.owner), "confirm offline files"))) return
+  if (!store.isCurrent()) return
+  const files = entries.map((entry) => entry.file)
+  try store.rememberFiles(files.filter((file) => !store.fileById(file.id)))
+  const current = try machine.get()
   try store.update((now) => ({
     ...now,
-    offlineFileIds: pins.map((p) => p.file.id),
-    offlineCacheBytes: pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
-    lastNotice,
+    files: current.drawerView === "OfflineView" && !current.searching ? files : now.files,
+    offlineFileIds,
+    offlineCacheBytes: entries.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
+    lastNotice: notice ?? now.lastNotice,
   }))
 }
 
@@ -248,36 +285,30 @@ effect function createDriveFileAndRemember(
 
 effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): Event!!DrivePorts {
   const cloud = try Cloud
-  const store = try DriveStore
-  const session = try Session.Machine
-  const ses = try session.get()
+  const store = driveStoreFor(try DriveStore, fx.account)
+  if (!store || !(try listingStillCurrent(fx.account, fx.ticket))) {
+    return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "GrantRevoked" }
+  }
   const account = store.accountByNumber(fx.account)
   const scope = scopeOf(account)
-  const cacheKey = cacheKeyFor(ses.account, account)
+  const cacheKey = driveCacheKey(store.snapshot().owner?.cacheId, account)
 
-  if (fx.offlineCache || fx.drawerView === "OfflineView") {
-    const pins = cacheKey === null ? [] : try listOfflinePins(cacheKey)
-    const files = pins.map((p) => p.file)
-    if (!(try listingStillCurrent(fx.account, fx.ticket))) {
-      return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "NoFailure" }
-    }
-    try store.rememberFiles(files)
-    try store.update((now) => ({
-      ...now,
-      files,
-      sharedDrives: [],
-      nextPageToken: null,
-      offlineFileIds: files.map((f) => f.id),
-      offlineCacheBytes: pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
-    }))
-    return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: false, failure: "NoFailure" }
+  if (fx.offlineCache) {
+    return try store.pinWrites.withPermits(1)(effect {
+      const pins = cacheKey === null ? undefined : try listOfflinePins(cacheKey)
+      if (!pins || !store.isCurrent()) {
+        return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "ServerError" } as const
+      }
+      return try commitListingFiles(fx, store, pins.map((p) => p.file), null, { sharedDrives: [] })
+    })
   }
 
   const client = cloudDriveClient(cloud)
   const snap = store.snapshot()
   const pageToken = fx.cursor > 0 ? (snap.nextPageToken ?? undefined) : undefined
 
-  if (fx.drawerView === "StorageView") {
+  const filtering = fx.query.trim() !== "" || fx.filters.typeFilter !== "AnyType" || fx.filters.person > 0 || fx.filters.modified !== "AnyTime"
+  if (!filtering && fx.drawerView === "StorageView") {
     const about = client.getAbout(scope) catch () => null
     const page = client.listFiles({
       trashed: false,
@@ -292,13 +323,13 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     return try commitListingFiles(fx, store, page.files, page.nextPageToken, { about: about ?? store.snapshot().about })
   }
 
-  if (fx.drawerView === "NoDrawerView" && fx.tab === "FilesTab" && fx.filesRoot === "SharedDrivesRoot" && fx.folder === 0 && fx.query === "") {
+  if (fx.drawerView === "NoDrawerView" && fx.tab === "FilesTab" && fx.filesRoot === "SharedDrivesRoot" && fx.folder === 0 && !filtering) {
     const drivesPage = client.listDrives({ pageSize: fx.pageSize, ...(pageToken ? { pageToken } : {}) }, scope) catch (error) => ({ error })
     if ("error" in drivesPage) {
       return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(drivesPage.error) }
     }
     const nextDrives = fx.cursor > 0 ? [...store.snapshot().sharedDrives, ...drivesPage.drives] : [...drivesPage.drives]
-    for (const d of nextDrives) store.fileNumber(d.id)
+    if (store.isCurrent()) for (const d of nextDrives) store.fileNumber(d.id)
     return try commitListingFiles(fx, store, [], drivesPage.nextPageToken, { sharedDrives: nextDrives })
   }
 
@@ -318,14 +349,17 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
   const commentsByFile = new Map(snap.commentsByFile)
   if (fx.drawerView === "NoDrawerView" && fx.tab === "HomeTab" && fx.homeSection === "ActivitySection" && fx.cursor === 0) {
     for (const file of page.files.slice(0, 6)) {
+      if (!store.isCurrent() || !(try listingStillCurrent(fx.account, fx.ticket))) break
       const props = client.listAccessProposals(file.id, { pageSize: 10 }, scope) catch () => null
-      if (props !== null && props.accessProposals.length > 0) proposalsByFile.set(file.id, props.accessProposals)
+      if (props !== null) proposalsByFile.set(file.id, props.accessProposals)
       const comms = client.listComments(file.id, { pageSize: 10 }, scope) catch () => null
-      if (comms !== null && comms.comments.length > 0) commentsByFile.set(file.id, comms.comments)
+      if (comms !== null) commentsByFile.set(file.id, comms.comments)
     }
   }
 
-  return try commitListingFiles(fx, store, page.files, page.nextPageToken, { about, proposalsByFile, commentsByFile })
+  const mime = mimeForTypeFilter(fx.filters.typeFilter)
+  const matches = mime?.endsWith("/") ? page.files.filter((f) => f.mimeType.startsWith(mime)) : page.files
+  return try commitListingFiles(fx, store, matches, page.nextPageToken, { about, proposalsByFile, commentsByFile })
 }
 
 function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveStore.Shape, nowMs: number): DriveListFilter {
@@ -349,7 +383,7 @@ function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveS
       ...(pageToken ? { pageToken } : {}),
       ...(trimmed !== "" ? { fullTextContains: trimmed } : { orderBy: driveOrderByOf(fx.sortKey, fx.sortDir) }),
       ...(mime !== undefined && !mime.endsWith("/") ? { mimeType: mime } : {}),
-      ...(snap.personFilterEmail ? { ownerEmail: snap.personFilterEmail } : {}),
+      ...(fx.filters.person > 0 && snap.personFilterEmail ? { ownerEmail: snap.personFilterEmail } : {}),
       ...bounds,
     }
   }
@@ -406,9 +440,11 @@ effect function requestWriteConsentEffect(accountNum: number): void!!DrivePorts 
   }))
 }
 
-effect function cacheOfflineEffect(accountNum: number, itemNum: number): void!!DrivePorts {
+effect function cacheOfflineEffect(accountNum: number, itemNum: number, visit: number): void!!DrivePorts {
   const cloud = try Cloud
-  const { store, account, file, cacheKey } = try resolveOfflineTarget(accountNum, itemNum)
+  const target = try resolveOfflineTarget(accountNum, itemNum, visit)
+  if (!target) return
+  const { store, account, file, cacheKey } = target
   if (file === undefined || cacheKey === null) return
   const client = cloudDriveClient(cloud)
   const scope = scopeOf(account)
@@ -428,16 +464,36 @@ effect function cacheOfflineEffect(accountNum: number, itemNum: number): void!!D
       mimeType = payload.mimeType
     }
   }
+  if (!store.isCurrent()) return
+  if (!contentBase64 && file.size !== 0) {
+    try store.update((now) => ({ ...now, lastNotice: "Could not save this file offline" }))
+    return
+  }
   const cachedAt = try (try Time).now()
-  const saved = try saveOfflinePin(cacheKey, { file, contentBase64, mimeType, cachedAt })
-  if (saved) try refreshOfflinePinsState(store, cacheKey, `"${file.name}" available offline`)
+  try store.pinWrites.withPermits(1)(effect {
+    if (!store.isCurrent() || !(try pinVisitCurrent(accountNum, visit))) return
+    const saved = try saveOfflinePin(cacheKey, { file, contentBase64, mimeType, cachedAt })
+    const pins = saved ? try listOfflinePins(cacheKey) : undefined
+    if (pins?.some((pin) => pin.file.id === file.id)) {
+      try publishOfflinePins(store, accountNum, visit, pins, false, `"${file.name}" available offline`)
+    } else {
+      try store.update((now) => ({ ...now, lastNotice: "Could not save this file offline" }))
+    }
+  })
 }
 
-effect function removeOfflineEffect(accountNum: number, itemNum: number): void!!DrivePorts {
-  const { store, file, cacheKey } = try resolveOfflineTarget(accountNum, itemNum)
+effect function removeOfflineEffect(accountNum: number, itemNum: number, visit: number): void!!DrivePorts {
+  const target = try resolveOfflineTarget(accountNum, itemNum, visit)
+  if (!target) return
+  const { store, file, cacheKey } = target
   if (file === undefined || cacheKey === null) return
-  try removeOfflinePin(cacheKey, file.id)
-  try refreshOfflinePinsState(store, cacheKey, `Removed offline copy of "${file.name}"`)
+  try store.pinWrites.withPermits(1)(effect {
+    if (!store.isCurrent() || !(try pinVisitCurrent(accountNum, visit))) return
+    const removed = try removeOfflinePin(cacheKey, file.id)
+    const pins = try listOfflinePins(cacheKey)
+    const confirmed = removed && pins !== undefined && !pins.some((pin) => pin.file.id === file.id)
+    try publishOfflinePins(store, accountNum, visit, pins, false, confirmed ? `Removed offline copy of "${file.name}"` : "Could not remove offline copy")
+  })
 }
 
 effect function copyLinkEffect(itemNum: number): void!!DrivePorts {
@@ -469,14 +525,21 @@ effect function runMutationEffect(
   dest: number,
 ): Event!!DrivePorts {
   const cloud = try Cloud
-  const store = try DriveStore
+  const store = driveStoreFor(try DriveStore, accountNum, true)
+  const drive = try (try Drive.Machine).get()
+  if (!store || drive.account !== accountNum || !Drive.canMutationEnded(drive, attemptId)) {
+    return { type: "mutationEnded", attemptId, confirmed: false, known: true }
+  }
   const account = store.accountByNumber(accountNum)
   const scope = scopeOf(account)
   const client = cloudDriveClient(cloud)
   const staged = store.stagedMutation()
   try store.setStagedMutation(undefined)
 
-  const destFileId = staged?.folderId ?? (dest > 0 ? store.fileIdByNumber(dest) : undefined)
+  const destFileId = dest > 0 ? store.fileIdByNumber(dest) : undefined
+  if ((dest > 0 && !destFileId) || targets.some((id) => store.fileByNumber(id) === undefined)) {
+    return { type: "mutationEnded", attemptId, confirmed: false, known: true }
+  }
   const parents = destFileId ? [destFileId] : undefined
   const runOp = effect {
     if (kind === "CreateFolder") {
@@ -491,7 +554,7 @@ effect function runMutationEffect(
     }
     if (kind === "AddShortcut") {
       const targetFile = targets[0] !== undefined ? store.fileByNumber(targets[0]) : undefined
-      const targetId = staged?.targetFileId ?? targetFile?.id
+      const targetId = targetFile?.id
       if (!targetId) throw new MissingTarget({ detail: "missing shortcut target" })
       const created = try client.createShortcut({ name: staged?.name || targetFile?.name || "Shortcut", targetId, ...(parents ? { parents } : {}) }, scope)
       try store.rememberFiles([created])
@@ -500,7 +563,7 @@ effect function runMutationEffect(
     }
     for (const num of targets) {
       const file = store.fileByNumber(num)
-      if (file === undefined) continue
+      if (!store.isCurrent() || file === undefined) throw new MissingTarget({ detail: "account or file changed" })
       if (kind === "RenameItem") {
         const updated = try client.updateFile(file.id, { name: staged?.name ?? file.name }, scope)
         try store.rememberFiles([updated])
@@ -511,7 +574,7 @@ effect function runMutationEffect(
         try store.rememberFiles([updated])
         try store.update((now) => ({ ...now, files: now.files.map((f) => f.id === updated.id ? updated : f), lastNotice: nextStar ? "Added to Starred" : "Removed from Starred" }))
       } else if (kind === "MoveItem") {
-        const addParent = staged?.addParentId ?? destFileId ?? "root"
+        const addParent = destFileId ?? "root"
         const removeParents = staged?.removeParentId ? [staged.removeParentId] : file.parents.length > 0 ? file.parents : undefined
         const updated = try client.updateFile(file.id, { addParents: [addParent], ...(removeParents ? { removeParents } : {}) }, scope)
         try store.rememberFiles([updated])
@@ -546,43 +609,60 @@ function runUploadStream(
   attemptId: number,
   accountNum: number,
   folderNum: number,
-  _source: UploadSource,
+  source: UploadSource,
+  sizeBytes: number,
+  chunkQuantum: number,
 ): Stream.Stream<Event, never, DrivePorts> {
   return Stream.callback<Event, never, DrivePorts>((queue) => Effect.forkScoped(effect {
     const cloud = try Cloud
-    const store = try DriveStore
-    const account = store.accountByNumber(accountNum)
-    const scope = scopeOf(account)
-    const client = cloudDriveClient(cloud)
-    const staged = store.stagedUpload()
-    if (staged === undefined) {
+    const store = driveStoreFor(try DriveStore, accountNum, true)
+    const dm = try Drive.Machine
+    const active = try dm.get()
+    const staged = store?.stagedUpload()
+    const folderId = folderNum > 0 ? store?.fileIdByNumber(folderNum) : undefined
+    if (!store || !staged || staged.cancelled || staged.bytes.byteLength !== sizeBytes || active.uploadSource !== source
+      || active.account !== accountNum || !Drive.canUploadEnded(active, attemptId)
+      || (folderNum > 0 && !folderId) || (staged.folderId !== undefined && staged.folderId !== folderId)) {
       Queue.offerUnsafe(queue, { type: "uploadEnded", attemptId, confirmed: false, known: true })
       Queue.endUnsafe(queue)
       return
     }
-    const folderId = staged.folderId ?? (folderNum > 0 ? store.fileIdByNumber(folderNum) : undefined)
+    const scope = scopeOf(store.accountByNumber(accountNum))
+    const client = cloudDriveClient(cloud)
+    const currentUpload = () => {
+      const current = store.stagedUpload()
+      return store.isCurrent() && current?.bytes === staged.bytes && !current.cancelled
+        && Drive.canUploadEnded(Effect.runSync(dm.get()), attemptId)
+    }
     try store.update((now) => ({ ...now, activeUploadName: staged.name }))
     const uploaded = try Effect.result(uploadDriveBytes(client, {
       name: staged.name,
       mimeType: staged.mimeType,
       bytes: staged.bytes,
+      chunkQuantum,
       ...(folderId ? { parents: [folderId] } : {}),
       idempotencyKey: `alpha-upload-${attemptId}`,
       ...(staged.sessionToken ? { existingSessionToken: staged.sessionToken } : {}),
       startOffset: staged.uploadedBytes,
       onSession: (sessionToken) => {
+        if (!currentUpload()) return
         const cur = store.stagedUpload()
         if (cur !== undefined) Effect.runSync(store.setStagedUpload({ ...cur, sessionToken }))
       },
       onProgress: (percent, uploadedBytes) => {
+        if (!currentUpload()) return
         const cur = store.stagedUpload()
         if (cur !== undefined) Effect.runSync(store.setStagedUpload({ ...cur, uploadedBytes }))
         if (percent > 0 && percent <= 100) {
           Queue.offerUnsafe(queue, { type: "uploadProgressed", attemptId, progress: percent })
         }
       },
-      isCancelled: () => store.stagedUpload()?.cancelled === true,
+      isCancelled: () => !currentUpload(),
     }, scope))
+    if (!currentUpload()) {
+      Queue.endUnsafe(queue)
+      return
+    }
     if (Result.isSuccess(uploaded)) {
       try store.setStagedUpload(undefined)
       try store.rememberFiles([uploaded.success])
@@ -607,7 +687,11 @@ effect function runDownloadEffect(
   viaLongOp: boolean,
 ): Event!!DrivePorts {
   const cloud = try Cloud
-  const store = try DriveStore
+  const store = driveStoreFor(try DriveStore, accountNum, false)
+  const drive = try (try Drive.Machine).get()
+  if (!store || drive.account !== accountNum || !Drive.canDownloadEnded(drive, attemptId)) {
+    return { type: "downloadEnded", attemptId, confirmed: false, known: true, err: "GrantRevoked" }
+  }
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
   if (file === undefined) return { type: "downloadEnded", attemptId, confirmed: false, known: true, err: "ServerError" }
@@ -617,19 +701,17 @@ effect function runDownloadEffect(
   const { mimeType, ext } = exportMimeAndExt(format)
 
   const res = try Effect.result(effect {
-    if (viaLongOp && isWorkspace) {
-      const payload = try client.downloadWorkspaceFile(file.id, { mimeType }, scope)
-      const bytes = base64ToBytes(payload.dataBase64)
-      triggerBrowserDownload(ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)
-      return
-    }
     if (isWorkspace) {
-      const payload = try client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope)
+      const payload = viaLongOp
+        ? try client.downloadWorkspaceFile(file.id, { mimeType }, scope)
+        : try client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope)
+      if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
       const bytes = base64ToBytes(payload.dataBase64)
       triggerBrowserDownload(ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)
       return
     }
     const payload = try client.getFileContent(file.id, { acknowledgeAbuse }, scope)
+    if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
     const bytes = base64ToBytes(payload.dataBase64)
     triggerBrowserDownload(file.name, bytes, payload.mimeType || file.mimeType)
   })
@@ -638,7 +720,7 @@ effect function runDownloadEffect(
     try store.update((now) => ({ ...now, lastNotice: `Downloaded "${file.name}"` }))
     return { type: "downloadEnded", attemptId, confirmed: true, known: true, err: "NoFailure" }
   }
-  if (!acknowledgeAbuse && isDriveAbuseWarning(res.failure)) {
+  if (!isWorkspace && !acknowledgeAbuse && isDriveAbuseWarning(res.failure)) {
     return { type: "downloadAbuseFlagged", attemptId }
   }
   if (isDriveExportTooLarge(res.failure)) {
@@ -650,16 +732,22 @@ effect function runDownloadEffect(
 
 effect function commitTrashEffect(attemptId: number, accountNum: number, targets: readonly number[]): Event!!DrivePorts {
   const cloud = try Cloud
-  const store = try DriveStore
+  const store = driveStoreFor(try DriveStore, accountNum, true)
+  const drive = try (try Drive.Machine).get()
+  if (!store || drive.account !== accountNum || !Drive.canTrashEnded(drive, attemptId)) {
+    return { type: "trashEnded", attemptId, confirmed: false, known: true }
+  }
   const account = store.accountByNumber(accountNum)
   const scope = scopeOf(account)
   const client = cloudDriveClient(cloud)
   const res = try Effect.result(effect {
+    if (targets.some((id) => store.fileByNumber(id) === undefined)) throw new MissingTarget({ detail: "missing trash target" })
     const trashedIds = new Set<string>()
     for (const num of targets) {
       const file = store.fileByNumber(num)
-      if (file === undefined) continue
+      if (!store.isCurrent() || file === undefined) throw new MissingTarget({ detail: "account or file changed" })
       const updated = try client.updateFile(file.id, { trashed: true }, scope)
+      if (updated.id !== file.id || !updated.trashed) throw new MissingTarget({ detail: "unconfirmed trash result" })
       try store.rememberFiles([updated])
       trashedIds.add(updated.id)
     }
@@ -677,14 +765,14 @@ function carryDrive(fx: Out): Job<Event, DrivePorts, SentBy<DriveActor>> {
   return match (fx) {
     when { tag: "FetchListing" }: answer("drive-listing", fetchListingEffect(fx), { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "ServerError" }, From.owner);
     when { tag: "RequestWriteConsent", let account }: run("drive-write-consent", requestWriteConsentEffect(account), From.owner);
-    when { tag: "CacheOfflineItem", let account, let item }: run(`drive-offline-cache:${item}`, cacheOfflineEffect(account, item), From.owner);
-    when { tag: "RemoveOfflineItem", let account, let item }: run(`drive-offline-remove:${item}`, removeOfflineEffect(account, item), From.owner);
+    when { tag: "CacheOfflineItem", let account, let item, let visit }: run(`drive-offline:${item}`, cacheOfflineEffect(account, item, visit), From.owner);
+    when { tag: "RemoveOfflineItem", let account, let item, let visit }: run(`drive-offline:${item}`, removeOfflineEffect(account, item, visit), From.owner);
     when { tag: "CopyWebViewLink", let item }: run("drive-copy-link", copyLinkEffect(item), From.owner);
     when { tag: "HandOffItem", let item, let printMode }: run("drive-handoff", handOffEffect(item, printMode), From.owner);
     when { tag: "RunMutation", let attempt, let account, let kind, let targets, let dest }:
       answer("drive-mutation", runMutationEffect(attempt, account, kind, targets, dest), { type: "mutationEnded", attemptId: attempt, confirmed: false, known: false }, From.owner);
-    when { tag: "RunUpload", let attempt, let account, let folder, let source }:
-      stream("drive-upload", runUploadStream(attempt, account, folder, source), { type: "uploadEnded", attemptId: attempt, confirmed: false, known: false }, From.owner);
+    when { tag: "RunUpload", let attempt, let account, let folder, let source, let sizeBytes, let chunkQuantum }:
+      stream("drive-upload", runUploadStream(attempt, account, folder, source, sizeBytes, chunkQuantum), { type: "uploadEnded", attemptId: attempt, confirmed: false, known: false }, From.owner);
     when { tag: "RunDownload", let attempt, let account, let item, let kind, let format, let acknowledgeAbuse }:
       answer("drive-download", runDownloadEffect(attempt, account, item, kind, format, acknowledgeAbuse, false), { type: "downloadEnded", attemptId: attempt, confirmed: false, known: false, err: "ServerError" }, From.owner);
     when { tag: "RunLongDownload", let attempt, let account, let item, let kind, let format }:
@@ -706,19 +794,18 @@ function driveTimers(state: Drive.Drive): ReadonlyArray<Due<Event, SentBy<DriveA
 }
 
 const syncOnLaunchAndChanges = started(effect {
-  try syncDriveAccounts()
   const session = try Session.Machine
   const google = try GoogleLinks.Machine
   const device = try Device
   const shell = try Shell
   const triggers = Stream.mergeAll([
-    Stream.as(Stream.drop(session.changes, 1), undefined),
+    Stream.as(session.changes, undefined),
     Stream.as(Stream.drop(google.changes, 1), undefined),
     Stream.as(accountShelfUpdates, undefined),
     Stream.as(Stream.filter(device.visible, (visible) => visible), undefined),
     Stream.as(Stream.filter(Stream.changes(Stream.map(shell.changes, (s) => showing(s, "Drive"))), (shown) => shown), undefined),
   ], { concurrency: "unbounded" })
-  try Stream.runForEach(triggers, () => syncDriveAccounts())
+  try Stream.runDrain(Stream.switchMap(triggers, () => Stream.fromEffect(syncDriveAccounts())))
 }, "sync drive accounts and connectivity")
 
 /** Drive main browser machine layer + account/connectivity sync. */

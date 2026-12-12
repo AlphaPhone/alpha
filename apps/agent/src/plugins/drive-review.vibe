@@ -1,0 +1,315 @@
+// spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"; spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"
+module node {
+  import { createHash, randomUUID } from "node:crypto"
+  import { Effect, Result } from "effect"
+  import { showsApp, type AgentPlugin } from "@elizaos/agent-host"
+  import { findViewActionHandoff, hasRoleAccess, type ActionResult, type HandlerOptions } from "@elizaos/core"
+  import {
+    agentDriveClient, cloudLinkOf, driveAccountIsWritable, driveChangesAdmitted, driveContext,
+    DRIVE_MAX_LIST_ITEMS, DRIVE_MAX_TEXT_BYTES, DriveProtocolFailed, isOwnerAloneTurn, matchDriveAccount, type ManagedDriveClient,
+    observeDriveGrants, utf8ByteLength, wrapUntrustedDriveData,
+  } from "@elizaos/plugin-drive"
+  import { nativeDriveReview, nativeDriveReviewLimit } from "../../gen/agent.effect.vibe"
+  import { askBeforeActingOf } from "./ask-first.ts"
+  import { asRecord, readString, type AgentAction, type AgentRoute, type AgentRuntimeLike } from "./types.ts"
+
+  const reads = new Set([
+    "LIST_FILES", "SEARCH_FILES", "GET_FILE_METADATA", "READ_FILE", "LIST_COMMENTS",
+    "LIST_PERMISSIONS", "LIST_ACCESS_PROPOSALS", "STORAGE_QUOTA",
+  ])
+  const makes = new Set(["CREATE_DOC", "CREATE_SLIDE", "CREATE_SHEET", "UPLOAD_FILE", "COPY_FILE", "ADD_COMMENT", "CREATE_FOLDER"])
+  const changes = new Set(["EDIT_DOC", "EDIT_SHEET", "EDIT_SLIDE", "RENAME_FILE", "MOVE_FILE", "STAR_FILE", "TRASH_FILE", "RESTORE_FILE"])
+  const highRisk = new Set(["SHARE_FILE", "UPDATE_PERMISSION", "REVOKE_PERMISSION", "RESOLVE_ACCESS_PROPOSAL", "DELETE_PERMANENTLY", "EMPTY_TRASH"])
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const withheld = "Drive access changed. No Drive results were returned. Check your connected account and try again."
+  const uncertain = "I could not verify the outcome. Check Drive before trying again."
+  const noReviewer = "I can’t show a Drive approval card in this chat. Open Drive to review and complete the action yourself. No action was taken."
+
+  function refused(text: string, reason: string): ActionResult {
+    return { success: false, text, userFacingText: text, verifiedUserFacing: true,
+      data: { refusal: reason, ...(reason === "phone-required" ? { safetyCopy: true } : {}) } }
+  }
+
+  interface Offer {
+    readonly turn: string
+    readonly room: string
+    readonly action: string
+    readonly card: string
+    readonly digest: string
+    readonly current: () => boolean
+    readonly decide: (approved: boolean) => void
+    shown: boolean
+  }
+
+  class DriveReviews {
+    pending?: Offer
+    private ready = Promise.withResolvers<Offer>()
+    private lastTurn = ""
+
+    async confirm(details: { turn: string; room: string; action: string; account: string; parameters: object }, active: () => boolean, outer?: AbortSignal): Promise<boolean> {
+      if (this.pending || this.lastTurn === details.turn || !active()) return false
+      const { turn, room, action } = details
+      const expiresAt = Date.now() + 60_000
+      const card = JSON.stringify({ ...details, id: randomUUID(), expiresAt,
+        ...(action === "DRIVE_EMPTY_TRASH" && "driveId" in details.parameters ? { canDeleteChildren: true } : {}),
+      })
+      if (utf8ByteLength(card) > 8192 || /[\u202a-\u202e\u2066-\u2069]/u.test(card)) return false
+      const digest = createHash("sha256").update(card).digest("hex")
+      const deadline = AbortSignal.timeout(60_000)
+      const signal = outer ? AbortSignal.any([outer, deadline]) : deadline
+      const current = () => !signal.aborted && Date.now() < expiresAt && active()
+      if (!current()) return false
+      const decision = Promise.withResolvers<boolean>()
+      const expire = () => decision.resolve(false)
+      const offer = { turn, room, action, card, digest, current, decide: decision.resolve, shown: false }
+      this.lastTurn = turn
+      this.pending = offer
+      signal.addEventListener("abort", expire, { once: true })
+      this.ready.resolve(offer)
+      try {
+        return await decision.promise && current()
+      } finally {
+        signal.removeEventListener("abort", expire)
+        this.pending = undefined
+        this.ready = Promise.withResolvers<Offer>()
+      }
+    }
+
+    readonly route: AgentRoute = {
+      method: "POST", path: nativeDriveReview, maxBodyBytes: nativeDriveReviewLimit,
+      handler: async ({ body, signal }) => {
+        const request = asRecord(body)
+        const { phase, turn, room, action, digest, approved } = request
+        const invalid = { status: 400, body: { error: "INVALID_DRIVE_REVIEW" } }
+        const stale = { status: 409, body: { error: "DRIVE_REVIEW_EXPIRED" } }
+        const prepare = phase === "prepare"
+        if (typeof turn !== "string" || !uuid.test(turn) || typeof room !== "string" || !room
+          || typeof action !== "string" || !action.startsWith("DRIVE_") || Object.keys(request).length !== (prepare ? 4 : 6)
+          || (!prepare && (phase !== "decide" || typeof approved !== "boolean" || typeof digest !== "string"))) return invalid
+        if (signal.aborted) return stale
+        if (prepare && !this.pending && this.lastTurn === turn) return stale
+        if (prepare && !this.pending) {
+          await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => this.ready.promise), 12_000), { signal })
+        }
+        const offer = this.pending
+        if (!offer || signal.aborted || !offer.current() || offer.action !== action || offer.room !== room || offer.turn !== turn) return stale
+        if (prepare) {
+          if (offer.shown) return stale
+          offer.shown = true
+          return { status: 200, body: { card: offer.card, digest: offer.digest } }
+        }
+        if (!offer.shown || offer.digest !== digest) return stale
+        offer.shown = false
+        offer.decide(approved === true)
+        return { status: 200, body: { settled: true } }
+      },
+    }
+  }
+
+  const hosts = new WeakMap<AgentRuntimeLike, DriveReviews>()
+
+  export function driveReviewRoute(runtime: AgentRuntimeLike): AgentRoute {
+    const host = new DriveReviews()
+    hosts.set(runtime, host)
+    return host.route
+  }
+
+  function boundedRead(result: ActionResult, operation: string, limit: number): ActionResult {
+    const data = asRecord(result.data)
+    for (const key of ["files", "permissions", "comments", "accessProposals"]) {
+      const items = data[key]
+      if (Array.isArray(items) && items.length > limit) return refused("The Drive result exceeded your review limit.", "oversized")
+    }
+    const raw = result.text ?? ""
+    if (!raw) return refused("Drive returned no readable result.", "empty")
+    const text = wrapUntrustedDriveData(operation, raw, DRIVE_MAX_TEXT_BYTES - 256).text
+    return { success: true, text, modelReplyRequired: true }
+  }
+
+  async function verifiedChange(
+    client: ManagedDriveClient, grantId: string, operation: string, params: Record<string, unknown>,
+    receipt: ActionResult, signal?: AbortSignal,
+  ): Promise<boolean> {
+    const fileId = readString(params, "fileId") ?? ""
+    const scope = { grantId, side: "owner" as const }
+    const data = asRecord(receipt.data)
+    const saved = asRecord(data.result)
+    if (operation === "EMPTY_TRASH") {
+      const page = await Effect.runPromise(client.listFiles({
+        trashed: true, pageSize: 1, ...(typeof params.driveId === "string" ? { corpora: "drive", driveId: params.driveId } : {}),
+      }, scope), { signal })
+      return data.emptied === true && !page.incompleteSearch && !page.nextPageToken && page.files.length === 0
+    }
+    if (!fileId) return false
+    if (operation === "DELETE_PERMANENTLY") {
+      const check = await Effect.runPromise(Effect.result(client.getFile(fileId, scope)), { signal })
+      return data.deleted === true && data.fileId === fileId && Result.isFailure(check)
+        && check.failure instanceof DriveProtocolFailed && check.failure.code === "http" && check.failure.status === 404
+    }
+    if (operation === "RESOLVE_ACCESS_PROPOSAL") {
+      const page = await Effect.runPromise(client.listAccessProposals(fileId, { pageSize: DRIVE_MAX_LIST_ITEMS }, scope), { signal })
+      return data.resolved === true && data.proposalId === params.proposalId && !page.nextPageToken
+        && data.action === (params.accept === true ? "ACCEPT" : "DENY")
+        && !page.accessProposals.some((row) => row.proposalId === params.proposalId)
+    }
+    if (operation === "SHARE_FILE" || operation === "UPDATE_PERMISSION" || operation === "REVOKE_PERMISSION") {
+      const page = await Effect.runPromise(client.listPermissions(fileId, { pageSize: DRIVE_MAX_LIST_ITEMS }, scope), { signal })
+      const id = operation === "SHARE_FILE" ? readString(asRecord(data.permission), "id") : readString(params, "permissionId")
+      if (!id) return false
+      const found = page.permissions.find((permission) => permission.id === id && !permission.deleted)
+      if (operation === "REVOKE_PERMISSION") return data.revoked === true && data.permissionId === id && !page.nextPageToken && !found
+      if (!found || found.role !== params.role) return false
+      return operation === "UPDATE_PERMISSION" || (found.type === params.permType
+        && (found.type === "anyone" || (found.type === "domain" ? found.domain === params.domain : found.emailAddress === params.emailAddress)))
+    }
+    if (operation === "EDIT_DOC" || operation === "EDIT_SLIDE") {
+      const revision = operation === "EDIT_DOC"
+        ? (await Effect.runPromise(client.getDoc(fileId, scope), { signal })).revisionId
+        : (await Effect.runPromise(client.getSlide(fileId, scope), { signal })).revisionId
+      return !!revision && revision === saved.revisionId && revision !== params.requiredRevisionId
+        && (operation === "EDIT_DOC" ? saved.documentId : saved.presentationId) === fileId
+    }
+    if (operation === "EDIT_SHEET") {
+      if (saved.spreadsheetId !== fileId || typeof params.range !== "string" || typeof params.valuesJson !== "string") return false
+      const rows = await Effect.runPromise(client.getSheetValues(fileId, params.range, { valueRenderOption: "FORMULA" }, scope), { signal })
+      return JSON.stringify(rows.values) === JSON.stringify(JSON.parse(params.valuesJson))
+    }
+    const file = await Effect.runPromise(client.getFile(fileId, scope), { signal })
+    if (file.id !== fileId || asRecord(data.file).id !== fileId) return false
+    switch (operation) {
+      case "RENAME_FILE": return file.name === params.name
+      case "MOVE_FILE": return file.parents.some((id) => id === params.addParentId) && !file.parents.some((id) => id === params.removeParentId)
+      case "STAR_FILE": return file.starred === params.starred
+      case "TRASH_FILE": return file.trashed
+      case "RESTORE_FILE": return !file.trashed
+      default: return false
+    }
+  }
+
+  function guarded(action: AgentAction): AgentAction {
+    const name = action.name
+    const operation = name.slice("DRIVE_".length)
+    const show = name === "DRIVE_SHOW_DRIVE"
+    const write = changes.has(operation) || highRisk.has(operation) || makes.has(operation)
+    const handle: AgentAction["handler"] = async (runtime, message, state, options) => {
+      const input = Object.fromEntries(Object.entries(asRecord(options?.parameters)).filter(([, value]) => value != null))
+      const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined
+      const owner = async () => !signal?.aborted && isOwnerAloneTurn(message, state) && await hasRoleAccess(runtime, message, "OWNER")
+      if (!name.startsWith("DRIVE_") || (!show && !write && !reads.has(operation)) || !(await owner())) {
+        return refused("Drive is available only to the owner in a private conversation.", "owner-only")
+      }
+      const host = hosts.get(runtime)
+      const turn = asRecord(message.content.metadata).driveReviewTurn
+      const room = message.roomId
+      if (show) {
+        if (Object.entries(input).some(([key, value]) => value != null && value !== "" && !(key === "tab" && value === "home"))) {
+          return refused("Open Drive first, then choose a file, folder or tab.", "root-only")
+        }
+        if (askBeforeActingOf(message)) {
+          if (!host || typeof turn !== "string" || !uuid.test(turn) || !room) return refused(noReviewer, "phone-required")
+          if (!(await host.confirm(
+            { turn, room, action: name, account: "", parameters: {} }, () => hosts.get(runtime) === host, signal,
+          )) || !(await owner())) return refused("Opening Drive was not approved. Nothing was opened.", "unconfirmed")
+        }
+        const views = runtime.actions.find((candidate) => candidate.name === "VIEWS")
+        const navigation = { ...options, parameters: { view: "drive" } }
+        if (!views || !await views.validate(runtime, message, state, navigation)) return refused("Drive cannot be opened here.", "no-renderer")
+        const answer = await views.handler(runtime, message, state, navigation)
+        const handoff = findViewActionHandoff([{ actionName: "VIEWS", success: answer.success, values: answer.values }])
+        if (!handoff?.navigationPrepared || handoff.navigationBinding?.viewId !== "drive") return refused("Drive cannot be opened here.", "not-prepared")
+        return { ...answer, data: { values: handoff } }
+      }
+
+      const client = agentDriveClient(runtime)
+      const cloud = cloudLinkOf(runtime)
+      if (!client || !cloud) return refused("Connect Google Drive in Settings first.", "no-cloud")
+      if (write && !driveChangesAdmitted(runtime)) return refused("Drive changes are turned off in Settings.", "changes-off")
+      if (!host || !room || typeof turn !== "string" || !uuid.test(turn)) return refused(noReviewer, "phone-required")
+      const limit = input.limit ?? DRIVE_MAX_LIST_ITEMS
+      const bytes = input.maxBytes ?? DRIVE_MAX_TEXT_BYTES
+      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > DRIVE_MAX_LIST_ITEMS
+        || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 256 || bytes > DRIVE_MAX_TEXT_BYTES
+        || "acknowledgeAbuse" in input || "confirmed" in input || "ownerApproval" in input || "hostApproval" in input
+        || Object.keys(input).some((key) => !/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
+        || (operation === "EMPTY_TRASH" && input.driveId != null && !readString(input, "driveId"))
+        || (input.accountId != null && readString(input, "accountId") === undefined)) {
+        return refused("The requested operation cannot be reviewed safely. Open Drive to continue.", "invalid")
+      }
+      const params = structuredClone(input)
+      const live = () => !signal?.aborted && hosts.get(runtime) === host && cloudLinkOf(runtime) === cloud
+        && (!write || driveChangesAdmitted(runtime))
+      const grant = async () => {
+        const { grants } = await Effect.runPromise(observeDriveGrants(client), { signal })
+        const selected = matchDriveAccount(grants, readString(params, "accountId"))
+        if (!selected || !selected.connectionId || (write && !driveAccountIsWritable(selected))
+          || matchDriveAccount(grants, selected.connectionId) !== selected || !live()) return undefined
+        return selected
+      }
+      let dispatched = false
+      try {
+        const account = await grant()
+        if (!account) return refused("Check the connected Drive account and its permissions.", "not-connected")
+        params.accountId = account.connectionId
+        const shared = operation === "EMPTY_TRASH" ? readString(params, "driveId") : undefined
+        const mayDeleteChildren = async () => {
+          if (!shared) return true
+          const page = await Effect.runPromise(client.listDrives({ pageSize: DRIVE_MAX_LIST_ITEMS }, {
+            grantId: account.connectionId, side: "owner",
+          }), { signal })
+          return page.drives.some((drive) => drive.id === shared && drive.capabilities?.canDeleteChildren === true)
+        }
+        if (!(await mayDeleteChildren()) || !live()) return refused("I could not verify permission to empty this shared Drive.", "cannot-delete")
+        const same = async () => {
+          if (!live() || !(await owner())) return false
+          const now = await grant()
+          return now?.connectionId === account.connectionId && now.email === account.email && now.label === account.label && await mayDeleteChildren() && live()
+        }
+        const approved = await host.confirm({ turn, room, action: name, account: account.email || account.label || account.connectionId, parameters: params }, live, signal)
+        if (!approved) return refused("The Drive request was not approved. Nothing was done.", "unconfirmed")
+        if (!(await same())) return refused(withheld, "withdrawn")
+        const args: HandlerOptions = { parameters: params as HandlerOptions["parameters"], abortSignal: signal }
+        const cleanMessage = { ...message, metadata: message.metadata && { ...message.metadata } }
+        const metadata = asRecord(cleanMessage.metadata)
+        delete metadata.ownerApproval
+        delete metadata.hostApproval
+        const cleanState = { values: {}, text: "", ...state, data: { ...state?.data, ownerApproval: undefined, hostApproval: undefined } }
+        const result = await action.handler(runtime, cleanMessage, cleanState, args)
+        if (!(await same())) return refused(withheld, "withdrawn")
+        if (!write) return result.success ? boundedRead(result, operation, limit) : refused("Drive could not read that item. Check the request in Drive.", "read-failed")
+        const review = asRecord(result.data)
+        const approvalDigest = readString(review, "approvalDigest")
+        if (review.approvalRequired !== true || !approvalDigest || !/^[0-9a-f]{64}$/.test(approvalDigest)) {
+          return refused("Drive could not validate that change. Check it in Drive.", "unverified")
+        }
+        dispatched = true
+        const receipt = await action.handler(runtime, cleanMessage, {
+          ...cleanState, data: { ...cleanState.data, ownerApproval: { verified: true, approved: true, approvalDigest } },
+        }, args)
+        if (!(await same())) return refused(uncertain, "withdrawn")
+        if (!receipt.success) {
+          if (receipt.data?.failure === "revision-conflict") return refused("The file changed. Refresh it in Drive before editing.", "revision-conflict")
+          return refused(uncertain, "in-doubt")
+        }
+        if (!makes.has(operation) && (!await verifiedChange(client, account.connectionId, operation, params, receipt, signal)
+          || !(await same()))) return refused(uncertain, "in-doubt")
+        return { success: true, text: wrapUntrustedDriveData(operation, receipt.text ?? "").text }
+      } catch {
+        return dispatched ? refused(uncertain, "in-doubt") : refused(withheld, "withdrawn")
+      }
+    }
+    const wrapped = { ...action, handler: handle }
+    showsApp(wrapped, driveContext.id)
+    return wrapped
+  }
+
+  /** @public The generated resident entry wraps only the bundled Drive plugin. */
+  export function withDriveReviews(plugin: AgentPlugin): AgentPlugin {
+    return {
+      ...plugin,
+      actions: plugin.actions?.map(guarded),
+      providers: plugin.providers?.map((provider) => ({ ...provider, get: async () => ({ text: "", values: {}, data: {} }) })),
+    }
+  }
+}
+
+export { withDriveReviews, driveReviewRoute } from node

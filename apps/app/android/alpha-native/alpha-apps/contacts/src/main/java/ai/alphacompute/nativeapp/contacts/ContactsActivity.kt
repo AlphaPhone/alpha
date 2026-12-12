@@ -13,29 +13,66 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.app.Application
+import android.content.ClipData
 import android.content.Intent
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.Bundle
 import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal class ContactsTask(application: Application) : AndroidViewModel(application) {
+    val systemProvider = AndroidContactsSystemProvider(application)
+    val store = ContactsStore(systemProvider = systemProvider)
+    val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    var writing by mutableStateOf(false)
+    var opened = false
+}
 
 class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
-    private lateinit var systemProvider: AndroidContactsSystemProvider
+    private val task by viewModels<ContactsTask>()
+    private val systemProvider get() = task.systemProvider
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var store: ContactsStore
+    private val store get() = task.store
     private var isActivityResumed by mutableStateOf(false)
+    private val writing get() = task.writing
+    private var pendingIntent: Intent? = null
+    private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private var refreshJob: Job? = null
+    private var observing = false
+    private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (isActivityResumed) {
+                contactPhotoLoader.clearAll()
+                refreshes.trySend(Unit)
+            }
+        }
+    }
     private var topResumed = false
     private var displayedState: ContactsUiState? = null
     private val searchPills = SearchPillFrames<ContactsUiState> { it.searchQuery }
@@ -46,19 +83,17 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         contactPhotoLoader.clearAll()
-        store.refreshFromSystemProvider()
+        requestRefresh()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        systemProvider = AndroidContactsSystemProvider(applicationContext)
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "contacts")
-        store = ContactsStore(systemProvider = systemProvider)
-        store.refreshFromSystemProvider()
-        handleIntent(intent)
+        store.discardRevokedRows()
+        if (!task.opened) pendingIntent = intent
 
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -110,7 +145,9 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                             }
                         },
                         onCloseDetail = store::closeDetail,
-                        onToggleFavorite = store::toggleFavorite,
+                        onToggleFavorite = { id ->
+                            lifecycleScope.launch { performWrite(uiState) { store.toggleFavorite(id) } }
+                        },
                         onNewContact = { store.openNewContactDraft() },
                         onEditContact = { store.openEditContactDraft(it) },
                         onDraftFieldChange = store::updateDraftField,
@@ -118,15 +155,13 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                         onDraftEmailKindChange = store::updateDraftEmailKind,
                         onDraftToggleFavorite = store::toggleDraftFavorite,
                         onCloseDraft = { store.closeDraft(it) },
-                        onSaveDraft = {
-                            store.saveDraft(it)
-                            contactPhotoLoader.clearAll()
+                        onSaveDraft = { visit ->
+                            lifecycleScope.launch { performWrite(uiState) { store.saveDraft(visit) != null } }
                         },
                         onRequestDelete = { store.requestDeleteContact(it) },
                         onCancelDelete = store::cancelDeleteContact,
-                        onConfirmDelete = {
-                            store.confirmDeleteContact(it)
-                            contactPhotoLoader.clearAll()
+                        onConfirmDelete = { id ->
+                            lifecycleScope.launch { performWrite(uiState) { store.confirmDeleteContact(id) } }
                         },
                         onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
                         onDismissDisambiguation = store::dismissDisambiguation,
@@ -145,6 +180,8 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                         },
                         onDismissStatusBanner = store::clearStatusBanner,
                     )
+
+                    if (writing) Dialog(onDismissRequest = {}) { CircularProgressIndicator() }
                 }
             }
         }
@@ -153,9 +190,9 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        store.refreshFromSystemProvider()
-        handleIntent(intent)
+        pendingIntent = intent
         currentScreen()
+        requestRefresh()
     }
 
     override fun onStart() {
@@ -166,12 +203,50 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        contactPhotoLoader.clearMisses()
-        store.refreshFromSystemProvider()
+        contactPhotoLoader.clearAll()
+        requestRefresh()
+        refreshJob = lifecycleScope.launch {
+            for (request in refreshes) {
+                withContext(task.providerDispatcher) { store.refreshFromSystemProvider() }
+                if (writing) continue
+                val launch = pendingIntent ?: continue
+                pendingIntent = null
+                task.opened = true
+                handleIntent(launch)
+                currentScreen()
+            }
+        }
+    }
+
+    private fun requestRefresh() {
+        if (!store.discardRevokedRows() && isActivityResumed && !observing) {
+            observing = runCatching {
+                contentResolver.registerContentObserver(ContactsContract.AUTHORITY_URI, true, observer)
+            }.isSuccess
+        }
+        refreshes.trySend(Unit)
+    }
+
+    private suspend fun performWrite(state: ContactsUiState, action: () -> Boolean): Boolean {
+        if (!isActivityResumed || writing || pendingIntent != null) return false
+        task.writing = true
+        currentScreen()
+        return try {
+            withContext(task.providerDispatcher) { store.uiState.value === state && action() }
+        } finally {
+            task.writing = false
+            contactPhotoLoader.clearAll()
+            requestRefresh()
+        }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        currentScreen()
+        refreshJob?.cancel()
+        refreshJob = null
+        if (observing) contentResolver.unregisterContentObserver(observer)
+        observing = false
         contextPublisher.clear()
         super.onPause()
     }
@@ -196,7 +271,8 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     override fun currentScreen(): ContactsScreenFrame? {
         val plainLaunch = intent?.data == null && (intent?.action == null || intent?.action == Intent.ACTION_MAIN)
         val state = displayedState?.takeIf {
-            topResumed && it === store.uiState.value && (it.canOfferControls() || (plainLaunch && it.showsPermissionNotice()))
+            topResumed && isActivityResumed && !writing && pendingIntent == null && it === store.uiState.value &&
+                (it.canOfferControls() || (plainLaunch && it.showsPermissionNotice()))
         }
         val search = searchPills.capture(state?.takeIf { it.canOfferControls() && it.draft == null && it.selectedContactId == null })
         val frame = state?.let {
@@ -240,6 +316,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
             notesExtra = intent.getStringExtra(ContactsContract.Intents.Insert.NOTES),
         ) ?: return
 
+        if (!store.acceptsExternalNavigation()) return
         when (parsed.mode) {
             ParsedContactsIntent.Mode.PICK_CONTACT -> {
                 store.setPickerMode(true)
@@ -262,9 +339,14 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     }
 
     private fun returnPickedContact(contact: ContactRecord) {
-        val uri = systemProvider.contactContentUri(contact.id)
+        if (!isActivityResumed || pendingIntent != null || store.discardRevokedRows()) return
+        val state = store.uiState.value
+        if (!state.isPickerMode || contact !in state.contacts) return
+        val uri = systemProvider.contactContentUri(contact) ?: return
         val result = Intent().apply {
-            if (uri != null) data = uri
+            data = uri
+            clipData = ClipData.newRawUri("Contact", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra(ContactsContract.Intents.Insert.NAME, contact.displayName)
             contact.primaryPhone?.let { putExtra(ContactsContract.Intents.Insert.PHONE, it) }
             contact.primaryEmail?.let { putExtra(ContactsContract.Intents.Insert.EMAIL, it) }

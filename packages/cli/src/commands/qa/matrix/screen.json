@@ -118,7 +118,7 @@
       ],
       "operations": [],
       "card": "none",
-      "replyMatches": "(?i)world|alarms?|stopwatch|timers?|clock",
+      "replyMatches": "(?i)world",
       "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
       "state": "The reply says which Clock tab is chosen and names its tabs and controls as drawn; no alarm, timer or stopwatch was created, started or changed."
     },

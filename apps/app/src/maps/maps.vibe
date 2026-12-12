@@ -336,8 +336,13 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
       }))
     const first = ways[0]
     if (first === undefined) throw new Unanswered({ cause: "the provider returned no route" })
+    const turns = Math.max(1, first.turns.length)
+    const current = try (try Screen.Machine).get()
+    if (!Screen.canAnswerRoute(current, ticket, true, turns, ways.length)) {
+      return { type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 }
+    }
     store.routed(ticket, ways)
-    return { type: "answerRoute", ticket, ok: true, turns: Math.max(1, first.turns.length), routes: ways.length }
+    return { type: "answerRoute", ticket, ok: true, turns, routes: ways.length }
   } catch () => ({ type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 })
 }
 

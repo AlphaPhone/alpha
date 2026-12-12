@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
+import ai.alphacompute.nativeipc.PlayInstallPhase
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -88,6 +89,8 @@ internal fun HubScreen(
     }
 
     val playSummary = when {
+        !state.sandboxedPlay.supportsChanges -> "Sandboxed Play unavailable"
+        state.sandboxedPlay.phase == PlayInstallPhase.UNINSTALLING -> "Removing Google Play…"
         state.sandboxedPlay.isFullyInstalled -> "Installed in user sandbox"
         state.sandboxedPlay.isBusy -> "Installing Google Play..."
         else -> "Optional sandboxed Google services"
@@ -140,12 +143,37 @@ internal fun HubScreen(
             }
         }
 
+        item(key = "resident_agent") {
+            SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubLink.RESIDENT_AGENT.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.RESIDENT_AGENT, onLinkPlaced, onLinkRemoved),
+                        summary = if (state.agent.connectedViaBinder) state.agent.runtimeStatusLabel else "Not connected",
+                        leadingIcon = Icons.Rounded.Settings,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.RESIDENT_AGENT) },
+                    )
+                }
+            }
+        }
+
         item(key = "ai_security_header") {
             SettingsSectionHeader(title = "AI & security")
         }
 
         item(key = "ai_security_group") {
             SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubLink.LOCAL_AI.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.LOCAL_AI, onLinkPlaced, onLinkRemoved),
+                        summary = "Manage on-device models",
+                        leadingIcon = Icons.Rounded.Tune,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.LOCAL_AI) },
+                    )
+                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubLink.PROVIDER_KEYS.label,
@@ -215,7 +243,7 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Notifications",
+                        title = SettingsHubLink.NOTIFICATIONS.label,
                         modifier = Modifier.trackLink(SettingsHubLink.NOTIFICATIONS, onLinkPlaced, onLinkRemoved),
                         summary = notificationsSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
@@ -297,7 +325,7 @@ internal fun HubScreen(
                         else -> "Debian terminal environment"
                     }
                     SettingsActionRow(
-                        title = "Linux Terminal",
+                        title = SettingsHubLink.LINUX_TERMINAL.label,
                         modifier = Modifier.trackLink(SettingsHubLink.LINUX_TERMINAL, onLinkPlaced, onLinkRemoved),
                         summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,

@@ -6,16 +6,23 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
-import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import android.view.View
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,12 +33,27 @@ import org.junit.Test
 
 class BrowserLogicTest {
 
+    private fun BrowserStore.onWebPageFinished(
+        tabId: String,
+        url: String,
+        title: String?,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+    ) {
+        val existing = uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val load = if (existing.isLoading && url == existing.url) BrowserLoad(tabId, existing.navigationGeneration, url)
+            else requireNotNull(onWebPageStarted(tabId, url))
+        assertTrue(onWebPageFinished(load, url, title, canGoBack, canGoForward, BrowserUrlEngine.isSecureUrl(url)))
+    }
+
     private fun createStore(
         persistence: BrowserPersistence = InMemoryBrowserPersistence(),
         clock: () -> Long = { 1_764_700_000_000L },
         askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
+        sessions: StateFlow<ResidentSession?> = MutableStateFlow(null),
     ): BrowserStore {
         val probe = object : BinderBrokerProbe {
+            override val ownerSession = sessions
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() = Unit
         }
@@ -43,6 +65,72 @@ class BrowserLogicTest {
             nowMs = clock,
             askAlphaDispatcher = askAlphaDispatcher,
         )
+    }
+
+    @Test
+    fun tabLimitRefusesAgentAndExternalPagesWithoutOverwritingCurrentTab() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        repeat(7) { assertNotNull(store.openUrlInNewTab("https://example.org/$it")) }
+        val before = store.uiState.value.activeTab
+        assertEquals(8, store.uiState.value.tabs.size)
+        assertNull(store.openUrlInNewTab("https://example.org/extra"))
+        assertNull(store.openNewTab(isPrivate = true))
+        val search = VerifiedAgentOpen("alpha://browser/search?q=late", "id", 1, "nonce", null)
+        assertFalse(BrowserAgentOpenHandler.apply(store, search))
+        assertEquals(before, store.uiState.value.activeTab)
+        assertEquals(8, createStore(db).uiState.value.tabs.size)
+        store.closeTab(requireNotNull(before).id)
+        assertNotNull(store.openNewTab(isPrivate = true))
+    }
+
+    @Test
+    fun clearClosesNormalTabsAndDropsOldCallbacksButRetainsBookmarksAndLivePrivateTabs() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = requireNotNull(store.openUrlInNewTab("https://example.org/page"))
+        store.onWebPageFinished(id, "https://example.org/page", "Example", false, false)
+        assertTrue(store.toggleBookmarkForActiveTab())
+        val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
+        val active = store.uiState.value.activeTab
+        val request = requireNotNull(store.clearAllBrowsingData())
+        assertNull(store.clearAllBrowsingData())
+        assertNull(store.openNewTab())
+        assertTrue(db.loadTabs().isEmpty())
+        store.finishClearingData(request - 1, true)
+        assertTrue(store.uiState.value.clearing)
+        store.finishClearingData(request, true)
+        assertFalse(store.uiState.value.clearing)
+        store.onWebPageFinished(id, "https://example.org/page", "Page", false, false)
+        val restored = createStore(db).uiState.value
+        assertTrue(restored.tabs.single().isBlank)
+        assertTrue(restored.history.isEmpty())
+        assertEquals("https://example.org/page", restored.bookmarks.single().url)
+        assertEquals(privateId, store.uiState.value.activeTabId)
+        assertTrue(store.uiState.value.privateTabs.single() === active)
+        assertTrue(store.uiState.value.normalTabs.isEmpty())
+    }
+
+    @Test
+    fun clearingNormalPageRetainsOtherPrivatePagesAndFailedErasePreservesTheSession() {
+        val store = createStore()
+        val privateId = store.openUrlInNewTab("https://private.example.org/", isPrivate = true)
+        assertNotNull(store.openUrlInNewTab("https://example.org/"))
+        val request = requireNotNull(store.clearAllBrowsingData())
+        store.finishClearingData(request, true)
+        assertTrue(store.uiState.value.normalTabs.single().isBlank)
+        assertEquals(privateId, store.uiState.value.privateTabs.single().id)
+        assertFalse(requireNotNull(store.uiState.value.activeTab).isPrivate)
+
+        val failedDb = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun clearHistoryAndTabs() = error("DB unavailable")
+        }
+        val failed = createStore(failedDb)
+        assertTrue(failed.navigateActiveTab("https://example.org/"))
+        val prior = failed.uiState.value.tabs
+        assertNull(failed.clearAllBrowsingData())
+        assertFalse(failed.uiState.value.clearing)
+        assertEquals(prior, failed.uiState.value.tabs)
     }
 
     @Test
@@ -90,7 +178,7 @@ class BrowserLogicTest {
         val normalTabId = store.uiState.value.activeTabId
         store.onWebPageFinished(normalTabId, "https://developer.android.com/compose", "Compose Docs", true, false)
 
-        val privateId = store.openNewTab(isPrivate = true)
+        val privateId = requireNotNull(store.openNewTab(isPrivate = true))
         assertTrue(store.navigateActiveTab("https://private.example.org/account"))
         store.onWebPageFinished(privateId, "https://private.example.org/account", "Private Account", false, false)
 
@@ -137,29 +225,347 @@ class BrowserLogicTest {
         assertTrue(store.uiState.value.history.isEmpty())
     }
 
-    // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/address.md, "Story: Find in page"; spec/app/browser/address.md, "Story: Go where I typed"
+    @Test
+    fun historyRangesAreInclusiveAndAllTimeIsExplicit() {
+        val now = 1_780_000_000_000L
+        for ((range, minutes) in listOf(
+            BrowserHistoryRange.FIFTEEN_MINUTES to 15,
+            BrowserHistoryRange.HOUR to 60,
+            BrowserHistoryRange.DAY to 1_440,
+            BrowserHistoryRange.WEEK to 10_080,
+            BrowserHistoryRange.YEAR to 525_600,
+        )) {
+            val cutoff = now - minutes * 60_000L
+            val window = requireNotNull(range.window(now))
+            assertTrue(cutoff in window)
+            assertFalse(cutoff - 1 in window)
+            assertTrue(now in window)
+            assertFalse(now + 1 in window)
+        }
+        assertNull(BrowserHistoryRange.ALL.window(now))
+    }
+
+    @Test
+    fun clearingOnlySelectedVisitsRetainsLaterVisitsBookmarksAndOpenTabsWithoutTriggeringSiteClear() {
+        val db = InMemoryBrowserPersistence()
+        var now = 1_780_000_000_000L
+        val store = createStore(db, clock = { now })
+        val tab = store.uiState.value.activeTabId
+        fun visit(path: String) = store.onWebPageFinished(tab, "https://example.org/$path", "Example", false, false)
+        visit("older")
+        now += 16 * 60_000L
+        visit("chosen")
+        assertTrue(store.toggleBookmarkForActiveTab())
+        visit("repeated")
+        val saved = db.loadBookmarks()
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        val ticket = requireNotNull(store.reviewHistory(BrowserHistoryRange.FIFTEEN_MINUTES))
+        assertEquals(2, ticket.count)
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertNull(store.clearAllBrowsingData())
+        visit("repeated")
+        visit("later")
+        val tabs = db.loadTabs()
+        val normal = store.uiState.value.tabs
+        assertTrue(store.confirmHistoryReview(ticket))
+        assertFalse(store.confirmHistoryReview(ticket))
+        assertEquals(listOf("later", "repeated", "older"), db.loadHistory().map { it.url.substringAfterLast('/') })
+        assertEquals(db.loadHistory(), store.uiState.value.history)
+        assertEquals(saved, db.loadBookmarks())
+        assertEquals(tabs, db.loadTabs())
+        assertEquals(normal, store.uiState.value.tabs)
+        assertEquals(0L, store.uiState.value.allDataClearNonce)
+        assertFalse(store.uiState.value.clearing)
+        val all = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertTrue(store.confirmHistoryReview(all))
+        assertTrue(db.loadHistory().isEmpty())
+        assertEquals(tabs, db.loadTabs())
+        assertEquals(saved, db.loadBookmarks())
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertNotNull(store.clearAllBrowsingData())
+        assertTrue(db.loadTabs().isEmpty())
+        assertEquals(saved, db.loadBookmarks())
+    }
+
+    @Test
+    fun historyEraseRequiresTheSameReviewOwnerAndSectionAndFailedWritesDoNotErase() {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun deleteHistoryEntries(ids: Set<String>) = error("Read only")
+        }
+        db.recordHistory(HistoryEntry("one", "https://example.org/", "Example", 1L))
+        val store = createStore(db, sessions = sessions)
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertNull(store.reviewHistory(BrowserHistoryRange.YEAR))
+        val cancel = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.cancelHistoryReview(cancel)
+        val replacement = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertFalse(store.confirmHistoryReview(cancel))
+        sessions.value = session(2, "b")
+        assertFalse(store.confirmHistoryReview(replacement))
+        val old = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.setActiveSheet(BrowserSheet.NONE)
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertFalse(store.confirmHistoryReview(old))
+        val blocked = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertFalse(store.confirmHistoryReview(blocked))
+        assertEquals("Could not clear history.", store.uiState.value.statusBanner)
+        assertEquals("one", db.loadHistory().single().id)
+        assertEquals(db.loadHistory(), store.uiState.value.history)
+    }
+
+    @Test
+    fun unreadStorageDoesNotOverwriteSavedTabsOrPretendAHistoryOrBookmarkWriteSucceeded() {
+        var writes = 0
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadTabs(): List<PersistedTabEntry> = error("Cannot open")
+            override fun loadHistory(): List<HistoryEntry> = error("Cannot read")
+            override fun recordHistory(entry: HistoryEntry) { writes++ }
+            override fun upsertBookmark(entry: BookmarkEntry) { writes++ }
+            override fun replaceTabs(tabs: List<PersistedTabEntry>) { writes++ }
+            override fun clearHistoryAndTabs() { writes++ }
+        }
+        val store = createStore(db)
+        assertTrue(store.navigateActiveTab("https://example.org/"))
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Example", false, false)
+        assertEquals(BrowserLibraryStatus.FAILED, store.uiState.value.libraryStatus)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertNull(store.clearAllBrowsingData())
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun failedWritesLeaveTheVisibleLibraryAndSessionIntact() {
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun recordHistory(entry: HistoryEntry) = error("Full")
+            override fun upsertBookmark(entry: BookmarkEntry) = error("Full")
+            override fun replaceTabs(tabs: List<PersistedTabEntry>) = error("Full")
+        }
+        val store = createStore(db)
+        val url = "https://example.org/"
+        assertTrue(store.navigateActiveTab(url))
+        store.onWebPageFinished(store.uiState.value.activeTabId, url, "Example", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertTrue(store.uiState.value.history.isEmpty())
+        assertTrue(store.uiState.value.bookmarks.isEmpty())
+        assertEquals(url, store.uiState.value.activeTab?.url)
+        assertEquals("Could not save bookmark.", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun libraryRequiresAShownSecureNormalPageAndRetainsOnlyTheNewestHundredVisits() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        assertTrue(store.navigateActiveTab("https://example.org/"))
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertFalse(store.navigateActiveTab("https://user:secret@example.org/"))
+        store.onWebPageFinished(id, "http://example.org/", "Insecure", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        repeat(100) { i ->
+            store.onWebPageFinished(id, "https://example.org/$i", "Page", false, false)
+            assertTrue(store.toggleBookmarkForActiveTab())
+        }
+        store.onWebPageFinished(id, "https://example.org/100", "Next", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertEquals(100, db.loadBookmarks().size)
+        assertEquals(100, db.loadHistory().size)
+        assertEquals("https://example.org/100", db.loadHistory().first().url)
+        assertEquals("https://example.org/1", db.loadHistory().last().url)
+        val privateId = requireNotNull(store.openNewTab(true))
+        store.onWebPageFinished(privateId, "https://example.org/99", "Private", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertEquals(100, db.loadBookmarks().size)
+        assertEquals(100, db.loadHistory().size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun libraryRetryIsVisibleOnlyForAnOrdinaryFailedReadAndWaitsForTheNewResult() = runTest {
+        val reply = CompletableDeferred<BrowserLibraryRead>()
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadBookmarks(): List<BookmarkEntry> = error("Read unavailable")
+            override suspend fun retryLibrary() = reply.await()
+        }
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        store.onWebPageFinished(id, url, "Example", false, false)
+        store.onWebPageTextExtracted(id, url, "Example")
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame, frames) }
+        val caller = Any()
+        fun frame() = frames.capture(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(caller, frame()))
+        assertEquals("browser-library", offer().layer)
+        val retry = offer().targets.single { it.label == "Retry" }
+        val press = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(caller, frame(), retry.id, ScreenInput.Press)
+        }
+        assertFalse(press.isCompleted)
+        assertEquals(BrowserLibraryStatus.RETRYING, store.uiState.value.libraryStatus)
+        assertFalse(store.retryLibrary(store.uiState.value))
+        assertFalse(offer().targets.any { it.label == "Retry" })
+        reply.complete(BrowserLibraryRead(BrowserLibraryStatus.READY,
+            history = listOf(HistoryEntry("1", url, "Local history title", 123))))
+        runCurrent()
+        assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
+        assertFalse(press.isCompleted)
+        val ready = requireNotNull(frame()).state
+        frames.libraryDrawn(ready.copy())
+        runCurrent()
+        assertFalse(press.isCompleted)
+        frames.libraryDrawn(ready)
+        assertEquals(true, press.await())
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+        assertEquals("Local history title", store.uiState.value.history.single().title)
+        assertEquals("browser-history", offer().layer)
+        assertFalse(offer().toString().contains("Local history title"))
+        assertFalse(offer().toString().contains("example.org"))
+        assertFalse(offer().targets.any { it.label == "Retry" })
+        store.setActiveSheet(BrowserSheet.MENU)
+        val library = offer().targets.single { it.label == "Library" }
+        val reopen = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(caller, frame(), library.id, ScreenInput.Press)
+        }
+        frame()
+        assertEquals(true, reopen.await())
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun librarySuccessRequiresTheExactDrawnSectionInTheSameVisit() = runTest {
+        for (change in listOf("never-drawn", "covered", "reapproved", "after-draw", "owner", "section")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+                override fun loadHistory(): List<HistoryEntry> = error("Try again")
+                override suspend fun retryLibrary() = BrowserLibraryRead(BrowserLibraryStatus.READY)
+            }
+            val store = createStore(db, sessions = sessions)
+            store.setActiveSheet(BrowserSheet.BOOKMARKS)
+            val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+            val failed = requireNotNull(frames.capture(store.uiState.value))
+            val press = async(start = CoroutineStart.UNDISPATCHED) {
+                store.retryLibraryControl(failed.state, frames)
+            }
+            val ready = requireNotNull(frames.capture(store.uiState.value)).state
+            assertEquals(BrowserLibraryStatus.READY, ready.libraryStatus)
+            assertFalse(press.isCompleted)
+            when (change) {
+                "covered" -> {
+                    val token = Any()
+                    frames.coverChanged(token, true)
+                    frames.coverChanged(token, false)
+                    frames.capture(ready)
+                }
+                "reapproved" -> {
+                    frames.capture(null)
+                    frames.capture(ready)
+                }
+                "after-draw" -> {
+                    frames.libraryDrawn(ready)
+                    frames.capture(null)
+                    frames.capture(ready)
+                }
+                "owner" -> sessions.value = session(2, "b")
+                "section" -> store.setActiveSheet(BrowserSheet.HISTORY)
+            }
+            if (change != "never-drawn") frames.libraryDrawn(ready)
+            assertNull(change, press.await())
+        }
+    }
+
+    @Test
+    fun retryRefusesChangedOwnerSectionPageAndExpiredOrCancelledRequests() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var reply = CompletableDeferred<BrowserLibraryRead>()
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadHistory(): List<HistoryEntry> = error("Unavailable")
+            override suspend fun retryLibrary() = reply.await()
+        }
+        val store = createStore(db, sessions = sessions)
+        val recovered = BrowserLibraryRead(BrowserLibraryStatus.READY,
+            history = listOf(HistoryEntry("secret", "https://example.org/", "Prior library", 123)))
+        for (change in listOf("owner", "section", "navigation", "revoked", "timeout", "cancelled")) {
+            store.setActiveSheet(BrowserSheet.BOOKMARKS)
+            reply = CompletableDeferred()
+            val retry = async(start = CoroutineStart.UNDISPATCHED) { store.retryLibrary(store.uiState.value) }
+            when (change) {
+                "owner" -> sessions.value = session(2, "b")
+                "section" -> {
+                    store.setActiveSheet(BrowserSheet.HISTORY)
+                    store.setActiveSheet(BrowserSheet.BOOKMARKS)
+                }
+                "navigation" -> store.navigateActiveTab("https://example.org/new")
+                "revoked" -> store.cancelLibraryRead()
+                "timeout" -> assertFalse(retry.await())
+                "cancelled" -> {
+                    retry.cancel()
+                    retry.join()
+                }
+            }
+            reply.complete(recovered)
+            if (!retry.isCancelled) assertFalse(change, retry.await())
+            assertEquals(change, BrowserLibraryStatus.FAILED, store.uiState.value.libraryStatus)
+            assertTrue(change, store.uiState.value.history.isEmpty())
+        }
+        reply = CompletableDeferred(recovered)
+        assertTrue(store.retryLibrary(store.uiState.value))
+    }
+
+    @Test
+    fun damagedBookmarksRequireAnExactOwnerReviewAndNeverOfferRecoveryToAlpha() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val invalid = BookmarkEntry("bad", "file:///unavailable", "Damaged", 1)
+        db.upsertBookmark(invalid)
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        store.onWebPageFinished(id, url, "Example", false, false)
+        store.onWebPageTextExtracted(id, url, "Example")
+        store.setActiveSheet(BrowserSheet.BOOKMARKS)
+        val state = store.uiState.value
+        assertEquals(BrowserLibraryStatus.DAMAGED, state.libraryStatus)
+        assertFalse(store.retryLibrary(state))
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val controls = requireNotNull(store.browserScreenSurface(requireNotNull(frames.capture(state)), frames))
+        assertEquals(setOf("Bookmarks", "History", "Back to page"), controls.controls.map { it.label }.toSet())
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertFalse(store.replaceDamagedBookmarks(state))
+        store.setActiveSheet(BrowserSheet.BOOKMARKS)
+        db.upsertBookmark(BookmarkEntry("new", url, "New entry", 2))
+        assertFalse(store.replaceDamagedBookmarks(store.uiState.value))
+        assertEquals(2, db.loadBookmarks().size)
+        assertFalse(store.retryLibrary(store.uiState.value))
+        assertEquals(BrowserLibraryStatus.DAMAGED, store.uiState.value.libraryStatus)
+        assertTrue(store.replaceDamagedBookmarks(store.uiState.value))
+        assertTrue(db.loadBookmarks().isEmpty())
+        assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
+    }
+
     @Test
     fun screenActionsFollowRenderedBrowserLayersAndKeepAddressDraftsUnsubmitted() = runTest {
         val persistence = InMemoryBrowserPersistence()
         val store = createStore(persistence)
         val assistant = Any()
-        val frames = BrowserScreenFrames()
-        frames.foregroundChanged(true)
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
         var drawing: SearchPillDrawing? = null
         val field = MountedSearchPill { drawing }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame ->
-            store.browserScreenSurface(frame, frames, store::setActiveSheet) { store.openNewTab(editAddress = true) }
+            store.browserScreenSurface(frame, frames)
         }
-        fun offer() = actions.offer(assistant, frames.current(store.uiState.value))
+        fun offer() = actions.offer(assistant, frames.capture(store.uiState.value))
         fun render() {
             val query = store.uiState.value.activeTab?.homeQuery.orEmpty()
             drawing = SearchPillDrawing(query, clearVisible = query.isNotEmpty(), emptyHintVisible = query.isEmpty())
-            frames.rendered(store.uiState.value)
+            frames.capture(store.uiState.value)
         }
         suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
             val target = requireNotNull(offer()).targets.single { it.label == label }
             val reply = async(start = CoroutineStart.UNDISPATCHED) {
-                actions.perform(assistant, frames.current(store.uiState.value), target.id, input)
+                actions.perform(assistant, frames.capture(store.uiState.value), target.id, input)
             }
             assertFalse(reply.isCompleted)
             render()
@@ -172,9 +578,9 @@ class BrowserLogicTest {
         frames.homePlaced(tabId, field, true)
         val homeSearch = requireNotNull(offer()).targets.single { it.label == BROWSER_HOME_SEARCH }
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            actions.perform(assistant, frames.current(store.uiState.value), homeSearch.id, ScreenInput.Fill("local query"))
+            actions.perform(assistant, frames.capture(store.uiState.value), homeSearch.id, ScreenInput.Fill("local query"))
         }
-        frames.rendered(store.uiState.value)
+        frames.capture(store.uiState.value)
         assertFalse(pending.isCompleted)
         render()
         assertEquals(true, pending.await())
@@ -185,26 +591,28 @@ class BrowserLogicTest {
         assertFalse(BrowserContextBuilder.fromState(store.uiState.value, true).toBoundedSnapshotJson().contains("local query"))
         assertEquals("", createStore(persistence).uiState.value.activeTab?.homeQuery)
         val staleClear = requireNotNull(offer()).targets.single { it.label == "Clear search" }
-        val privateTab = store.openNewTab(isPrivate = true)
+        val privateTab = requireNotNull(store.openNewTab(isPrivate = true))
         store.updateHomeQuery(privateTab, "private query")
         render()
         assertNull(offer())
         store.selectTab(tabId)
         render()
         assertEquals("local query", store.uiState.value.activeTab?.homeQuery)
-        assertEquals(false, actions.perform(assistant, frames.current(store.uiState.value), staleClear.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), staleClear.id, ScreenInput.Press))
         act("Clear search")
         assertEquals("", store.uiState.value.activeTab?.homeQuery)
         assertFalse(requireNotNull(offer()).targets.any { it.label == "Clear search" })
         val again = requireNotNull(offer()).targets.single { it.label == BROWSER_HOME_SEARCH }
         val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
-            actions.perform(assistant, frames.current(store.uiState.value), again.id, ScreenInput.Fill("unsent"))
+            actions.perform(assistant, frames.capture(store.uiState.value), again.id, ScreenInput.Fill("unsent"))
         }
         frames.foregroundChanged(false)
-        frames.foregroundChanged(true)
         render()
         assertNull(interrupted.await())
         store.closeTab(privateTab)
+        render()
+        assertNull(offer())
+        frames.foregroundChanged(true)
         render()
         act("Edit address")
         assertFalse(requireNotNull(offer()).targets.any { it.label == BROWSER_HOME_SEARCH })
@@ -248,7 +656,7 @@ class BrowserLogicTest {
         fun stepLabels() = requireNotNull(offer()).targets.map { it.label }.filter { it.endsWith(" match") }
         fun step(label: String) = async(start = CoroutineStart.UNDISPATCHED) {
             val target = requireNotNull(offer()).targets.single { it.label == label }
-            actions.perform(assistant, frames.current(store.uiState.value), target.id, ScreenInput.Press)
+            actions.perform(assistant, frames.capture(store.uiState.value), target.id, ScreenInput.Press)
         }
         assertTrue(stepLabels().isEmpty())
         val firstSearch = findCommand().seq
@@ -332,6 +740,114 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun directBrowserControlsFollowMountedMenuLibraryAndFindWithoutReadingPageOrRecords() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/guide"
+        store.onWebPageFinished(id, url, "Private page title", false, false)
+        store.onWebPageTextExtracted(id, url, "Page text")
+        val assistant = Any()
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame, frames) }
+        fun current() = frames.capture(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(assistant, current()))
+        fun labels() = offer().targets.map { it.label }.toSet()
+        suspend fun perform(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val action = offer().targets.single { it.label == label }
+            val result = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(assistant, current(), action.id, input)
+            }
+            current()
+            return result.await()
+        }
+
+        assertEquals(true, perform("Menu"))
+        assertEquals("browser-menu", offer().layer)
+        assertEquals(setOf("Library", "Close menu", "Find in page", "New tab"), labels())
+        assertEquals(true, perform("Library"))
+        assertEquals(BrowserSheet.BOOKMARKS, store.uiState.value.activeSheet)
+        assertEquals(setOf("Bookmarks", "History", "Back to page"), labels())
+        assertEquals(true, perform("History"))
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+        assertFalse(offer().toString().contains("Private page title"))
+        assertFalse(offer().toString().contains("example.org"))
+        val historyButton = offer().targets.single { it.label == "Bookmarks" }
+        val confirmation = Any()
+        frames.coverChanged(confirmation, true)
+        assertNull(actions.offer(assistant, current()))
+        frames.coverChanged(confirmation, false)
+        assertFalse(actions.perform(assistant, current(), historyButton.id, ScreenInput.Press) == true)
+        assertEquals(true, perform("Bookmarks"))
+        assertEquals(true, perform("Back to page"))
+        assertEquals(true, perform("Menu"))
+        assertEquals(true, perform("Find in page"))
+        assertEquals("browser-find", offer().layer)
+        assertEquals(setOf("Find in page", "Close find in page"), labels())
+        assertEquals(false, perform("Find in page", ScreenInput.Fill("Code 839201")))
+        assertEquals(true, perform("Find in page", ScreenInput.Fill("A local query")))
+        assertEquals("A local query", store.uiState.value.findState.query)
+        store.onFindMatchesUpdated(id, requireNotNull(store.uiState.value.activeTab?.lastCommand).seq, 2, 6)
+        assertFalse(offer().toString().contains("local query"))
+        val moves = setOf("Find in page", "Previous match", "Next match", "Close find in page")
+        assertEquals(moves, labels())
+        for ((label, ordinal) in listOf("Previous match" to 1, "Previous match" to 6, "Next match" to 1)) {
+            val action = offer().targets.single { it.label == label }
+            val operation = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(assistant, current(), action.id, ScreenInput.Press)
+            }
+            val step = requireNotNull(store.uiState.value.activeTab?.lastCommand)
+            assertEquals(BrowserNavAction.FindNext(label == "Next match"), step.action)
+            assertEquals(setOf("Find in page", "Close find in page"), labels())
+            store.onFindMatchesUpdated(id, step.seq - 1, ordinal, 6)
+            current()
+            assertFalse(operation.isCompleted)
+            store.onFindMatchesUpdated(id, step.seq, ordinal, 6)
+            assertFalse(operation.isCompleted)
+            assertEquals(moves, labels())
+            assertEquals(true, operation.await())
+            assertEquals(ordinal, store.uiState.value.findState.activeMatchOrdinal)
+        }
+        assertEquals(true, perform("Close find in page"))
+        assertFalse(store.uiState.value.findState.active)
+        assertEquals(true, perform("Menu"))
+        assertEquals(true, perform("Close menu"))
+        assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun menuControlsRefuseStaleTabsUncommittedSensitiveAndEditingSurfaces() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/guide"
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        fun surface() = frames.capture(store.uiState.value)?.let { store.browserScreenSurface(it, frames) }
+        store.onWebPageStarted(id, url)
+        assertNull(surface())
+        store.onWebPageFinished(id, url, "Guide", false, false)
+        assertNull(surface())
+        store.onWebPageTextExtracted(id, url, "Page text")
+        val old = requireNotNull(surface()).controls.single { it.label == "Menu" }
+            as ai.alphacompute.nativeapp.common.screen.ScreenControl.Button
+        store.setEditingOmnibox(true)
+        assertEquals("browser-address", surface()?.layer)
+        assertEquals(false, old.press())
+        store.updateOmniboxText("Code 839201")
+        assertNull(surface())
+        store.setEditingOmnibox(false)
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertEquals("browser-tabs", surface()?.layer)
+        store.setTabSwitcherPrivateFilter(true)
+        assertNull(surface())
+        store.setActiveSheet(BrowserSheet.MENU)
+        store.onWebPageTextExtracted(id, url, "", sensitiveWithheld = true)
+        assertNull(surface())
+        store.onWebPageFinished(id, "https://example.org/checkout", "Checkout", false, false)
+        assertNull(surface())
+        store.openNewTab(isPrivate = true)
+        assertNull(surface())
+    }
+
+    @Test
     fun intentParserAndAgentOpenHandleViewWebSearchAndDeepLinks() = runTest {
         val viewIntent = requireNotNull(BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, "https://alpha.dev/os", null))
         assertEquals("https://alpha.dev/os", viewIntent.url)
@@ -365,17 +881,27 @@ class BrowserLogicTest {
         assertFalse(BrowserAgentOpenHandler.apply(store, rejected))
         assertEquals(false to "RouteRefused", replies.last())
 
-        val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
-        assertTrue(prompt.contains("https://alphacompute.ai"))
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai", "")
+        assertTrue(store.uiState.value.activeTab?.canAskAlpha == true)
 
-        assertFalse(store.askAlphaAboutActivePage())
+        assertFalse(store.openFixtureDraft())
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
     }
+
+    private fun draftDispatcher(add: BrowserDraftTicket) = BrowserAskAlphaDispatcher { add }
+
+    private suspend fun BrowserStore.openFixtureDraft(page: BrowserTab? = uiState.value.activeTab) =
+        askAlphaAboutActivePage(page) { "My question\n\nEdited excerpt" }
+
+    private fun session(epoch: Long = 1L, owner: String = "a"): ResidentSession =
+        requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""))
 
     @Test
     fun askAlphaRoutesThroughPlatformOverlayBridgeWithoutCallingForbiddenChatRoutes() = runTest {
         val recordedBrokerPaths = mutableListOf<String>()
         val probe = object : BinderBrokerProbe {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(session())
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -392,23 +918,219 @@ class BrowserLogicTest {
         }
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
-        val overlayCalls = mutableListOf<Triple<String, String, Boolean>>()
-        val dispatcher = object : BrowserAskAlphaDispatcher {
-            override suspend fun openOverlay(entrySource: String, initialPrompt: String, startVoice: Boolean): Boolean {
-                overlayCalls += Triple(entrySource, initialPrompt, startVoice)
-                return true
-            }
+        val overlayCalls = mutableListOf<String>()
+        val dispatcher = draftDispatcher { currentPrompt ->
+            overlayCalls += requireNotNull(currentPrompt())
+            assertNull(currentPrompt())
+            true
         }
         val store = BrowserStore(transport = transport, askAlphaDispatcher = dispatcher)
         assertTrue(store.navigateActiveTab("https://alphacompute.ai/docs"))
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "Alpha Docs", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "")
 
-        assertTrue(store.askAlphaAboutActivePage())
+        assertTrue(store.openFixtureDraft())
         assertEquals(1, overlayCalls.size)
-        assertEquals("browser", overlayCalls.single().first)
-        assertTrue(overlayCalls.single().second.contains("https://alphacompute.ai/docs"))
-        assertFalse(overlayCalls.single().third)
+        assertEquals("My question\n\nEdited excerpt", overlayCalls.single())
         assertFalse(recordedBrokerPaths.any { it.startsWith("/api/conversations") || it.startsWith("/api/chat") })
+        val reviewed = store.uiState.value.activeTab
+        assertNotNull(store.reviewedPage(reviewed))
+        val id = store.uiState.value.activeTabId
+        val current = requireNotNull(store.onWebPageStarted(id, "https://example.org"))
+        store.onWebProgressChanged(id, 100)
+        assertNull(store.reviewedPage(store.uiState.value.activeTab))
+        store.onWebPageFinished(id, "https://example.org", "Example", true, false)
+        assertFalse(store.openFixtureDraft(reviewed))
+        assertNull(store.reviewedPage(reviewed))
+        store.onWebNavigationError(id, "Offline")
+        assertFalse(store.onWebPageFinished(current, "https://example.org", "Example", true, false, true))
+        assertNull(store.reviewedPage(store.uiState.value.activeTab))
+        assertFalse(store.openFixtureDraft())
+        val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
+        store.onWebPageFinished(privateId, "https://private.example.org", "Private", false, false)
+        assertFalse(store.openFixtureDraft())
+        assertEquals(1, overlayCalls.size)
+    }
+
+    @Test
+    fun delayedBrokerNeverReceivesAnOldPageEvenIfTheSameTabOrOwnerReturns() = runTest {
+        for (change in listOf("tab", "reload", "sensitive", "menu", "epoch", "owner", "disconnect", "rebind")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val ready = CompletableDeferred<Unit>()
+            var calls = 0
+            val dispatcher = draftDispatcher { read ->
+                ready.await()
+                calls++
+                read() != null
+            }
+            val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+            val id = store.uiState.value.activeTabId
+            val url = "https://example.org/story"
+            store.onWebPageFinished(id, url, "Story", false, false)
+            store.onWebPageTextExtracted(id, url, "Story")
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.openFixtureDraft() }
+            when (change) {
+                "tab" -> {
+                    store.openNewTab(isPrivate = true)
+                    store.selectTab(id)
+                }
+                "reload" -> {
+                    store.onWebPageStarted(id, url)
+                    store.onWebPageFinished(id, url, "Story", false, false)
+                }
+                "sensitive" -> store.onWebPageTextExtracted(id, url, "", false, true)
+                "menu" -> store.setActiveSheet(BrowserSheet.MENU)
+                "epoch" -> sessions.value = session(2)
+                "owner" -> sessions.value = session(owner = "b")
+                "disconnect" -> sessions.value = null
+                "rebind" -> sessions.value = session()
+            }
+            ready.complete(Unit)
+            assertFalse(change, pending.await())
+            assertEquals(change, 1, calls)
+            assertNull(change, store.uiState.value.statusBanner)
+        }
+    }
+
+    @Test
+    fun cancelledAndFailedBindsRetireThePromptAndNeverDispatchAFallback() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(null)
+        val ready = CompletableDeferred<Unit>()
+        var lookup: (() -> String?)? = null
+        var attempts = 0
+        val dispatcher = draftDispatcher { read ->
+            attempts++
+            lookup = read
+            ready.await()
+            false
+        }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Page", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://example.org/", "")
+        assertFalse(store.openFixtureDraft())
+        assertEquals(0, attempts)
+        sessions.value = session()
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.openFixtureDraft() }
+        val abandoned = requireNotNull(lookup)
+        opening.cancel()
+        assertNull(abandoned())
+        opening.join()
+        ready.complete(Unit)
+        assertFalse(store.openFixtureDraft())
+        assertEquals(2, attempts)
+        assertNull(requireNotNull(lookup)())
+        assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun aPageDraftUsesOnlyPublicHttpsAndDoesNotRepeatAddressSecretsInItsTitle() {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        for (url in listOf("http://example.org/", "https://example.org/checkout", "https://vault.example.org/")) {
+            store.onWebPageFinished(id, url, "Secret", false, false)
+            assertFalse(store.uiState.value.activeTab?.canAskAlpha == true)
+        }
+        val url = "https://example.org/docs?token=private#secret"
+        store.onWebPageFinished(id, url, url, false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val snapshot = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+        assertEquals("https://example.org/docs", snapshot.browserPage?.url)
+        val draft = snapshot.toBoundedSnapshotJson()
+        assertFalse(draft.contains("private"))
+        assertFalse(draft.contains("secret"))
+    }
+
+    @Test
+    fun aDraftMustBePinnedToTheVerifiedOwnerBeforeReadingAndNoOlderBrokerCanOpenIt() = runTest {
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val loading = CompletableDeferred<BrowserDraftTicket?>()
+        val dispatcher = BrowserAskAlphaDispatcher {
+            assertTrue(it === owner)
+            loading.await()
+        }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.askAlphaAboutActivePage(store.uiState.value.activeTab) { error("No stale review") }
+        }
+        sessions.value = session(2)
+        loading.complete(BrowserDraftTicket { error("No stale draft") })
+        assertFalse(pending.await())
+        val legacy = createStore(askAlphaDispatcher = BrowserAskAlphaDispatcher { null }, sessions = sessions)
+        val other = legacy.uiState.value.activeTabId
+        legacy.onWebPageFinished(other, url, "Story", false, false)
+        legacy.onWebPageTextExtracted(other, url, "")
+        assertFalse(legacy.askAlphaAboutActivePage(legacy.uiState.value.activeTab) { error("Missing ticket") })
+    }
+
+    @Test
+    fun freshReviewTransfersOnlyTheWordsConfirmedAndRejectsAnOlderCardOrRepeatedTap() = runTest {
+        val calls = mutableListOf<String>()
+        val dispatcher = draftDispatcher { read -> calls.add(requireNotNull(read())) }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = MutableStateFlow(session()))
+        val url = "https://example.com/docs"
+        val id = store.uiState.value.activeTabId
+        store.onWebPageFinished(id, url, "Unrelated title", false, false)
+        store.onWebPageTextExtracted(id, url, "Earlier copy")
+        var reads = 0
+        val review = BrowserExcerptReview {
+            reads++
+            ExtractedPagePayload("Fresh text", true, false)
+        }
+        val request = async(start = CoroutineStart.UNDISPATCHED) {
+            store.askAlphaAboutActivePage(store.uiState.value.activeTab, review::review)
+        }
+        val initial = requireNotNull(review.state.value)
+        assertEquals("Fresh text", initial.words?.excerpt)
+        assertTrue(initial.words?.truncated == true)
+        assertFalse(review.confirm(initial))
+        review.edit(initial.visit, question = "My  question?", excerpt = "Edited  excerpt")
+        assertFalse(review.confirm(initial))
+        assertTrue(calls.isEmpty())
+        val ready = requireNotNull(review.state.value)
+        assertTrue(review.confirm(ready))
+        assertFalse(review.confirm(ready))
+        assertTrue(request.await())
+        assertEquals(listOf("My  question?\n\nEdited  excerpt"), calls)
+        assertEquals(2, reads)
+        assertNull(review.state.value)
+    }
+
+    @Test
+    fun changedSensitiveMissingAndTimedOutReadsNeverHandOverTheExcerpt() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.com/docs"
+        store.onWebPageFinished(id, url, "Docs", false, false)
+        store.onWebPageTextExtracted(id, url, "Docs")
+        val page = requireNotNull(store.uiState.value.activeTab)
+        for (reason in listOf("changed", "secret", "sensitive", "missing", "timeout", "cancel")) {
+            var count = 0
+            val review = BrowserExcerptReview {
+                if (++count == 1) ExtractedPagePayload("Public", false, false) else when (reason) {
+                    "changed" -> ExtractedPagePayload("Edited in the page", false, false)
+                    "secret" -> ExtractedPagePayload("password: secret", false, false)
+                    "sensitive" -> ExtractedPagePayload("", false, true)
+                    "timeout" -> CompletableDeferred<ExtractedPagePayload?>().await()
+                    else -> null
+                }
+            }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { review.review(page) }
+            val card = requireNotNull(review.state.value)
+            review.edit(card.visit, question = "password: secret")
+            assertFalse(review.confirm(requireNotNull(review.state.value)))
+            review.edit(card.visit, question = "Question?")
+            if (reason == "cancel") pending.cancel() else {
+                assertTrue(review.confirm(requireNotNull(review.state.value)))
+                assertNull(reason, pending.await())
+            }
+            pending.join()
+            assertNull(review.state.value)
+        }
     }
 
     @Test
@@ -428,6 +1150,8 @@ class BrowserLogicTest {
         store.toggleDesktopMode()
         assertTrue(store.uiState.value.activeTab!!.isDesktopMode)
         assertTrue(db.loadTabs().single().isDesktopMode)
+        val id = store.uiState.value.activeTabId
+        store.onWebPageFinished(id, "https://developer.android.com", "Android", false, false)
 
         store.openFindInPage()
         assertTrue(store.uiState.value.findState.active)
@@ -436,7 +1160,7 @@ class BrowserLogicTest {
         val seq = requireNotNull(store.uiState.value.activeTab?.lastCommand).seq
         store.onFindMatchesUpdated("retired-tab", seq, 5, 8)
         assertEquals(0, store.uiState.value.findState.numberOfMatches)
-        store.onFindMatchesUpdated(store.uiState.value.activeTabId, seq, 2, 7)
+        store.onFindMatchesUpdated(id, seq, 2, 7)
         assertEquals(2, store.uiState.value.findState.activeMatchOrdinal)
         assertEquals(7, store.uiState.value.findState.numberOfMatches)
         store.closeFindInPage()
@@ -445,10 +1169,110 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun findAcceptsOnlyTheIssuingTabAndCurrentQueryOrStep() {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        store.onWebPageFinished(id, url, "Example", false, false)
+        fun ticket() = requireNotNull(store.uiState.value.activeTab?.lastCommand).seq
+        fun find() = store.uiState.value.findState
+        store.openFindInPage()
+        store.updateFindQuery("first")
+        val first = ticket()
+        store.onFindMatchesUpdated(id, first, 2, 3)
+        assertEquals(3, find().numberOfMatches)
+        store.updateFindQuery("second")
+        val second = ticket()
+        assertEquals(0, find().numberOfMatches)
+        assertFalse(store.uiState.value.activeTab?.lastCommand.toString().contains("second"))
+        store.findNext(true)
+        assertEquals(second, ticket())
+        store.onFindMatchesUpdated(id, first, 1, 3)
+        store.onFindMatchesUpdated("another-tab", second, 1, 3)
+        store.onFindMatchesUpdated(id, second, 0, 2)
+        store.onFindMatchesUpdated(id, second, 2, 1)
+        store.onFindMatchesUpdated(id, second, 0, -1)
+        assertTrue(find().searching)
+        store.onFindMatchesUpdated(id, second, 1, 2)
+        store.onFindMatchesUpdated(id, second, 1, 4)
+        assertEquals(2, find().numberOfMatches)
+        store.findNext(true)
+        val step = ticket()
+        store.onFindMatchesUpdated(id, step, 2, 4)
+        assertEquals(1, find().activeMatchOrdinal)
+        store.onFindMatchesUpdated(id, step, 2, 2)
+        assertEquals(2, find().activeMatchOrdinal)
+        store.updateFindQuery("")
+        store.onFindMatchesUpdated(id, step, 1, 2)
+        assertEquals(FindInPageState(active = true), find())
+        store.updateFindQuery("again")
+        val pending = ticket()
+        store.closeFindInPage()
+        store.openFindInPage()
+        store.onFindMatchesUpdated(id, pending, 1, 2)
+        assertEquals(FindInPageState(active = true), find())
+    }
+
+    @Test
+    fun findRequiresAShownPageAndCannotSurviveNavigationOrTabChanges() {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        fun begin(): Long {
+            store.openFindInPage()
+            store.updateFindQuery("needle")
+            assertTrue(store.uiState.value.findState.searching)
+            return requireNotNull(store.uiState.value.activeTab?.lastCommand).seq
+        }
+        store.setActiveSheet(BrowserSheet.MENU)
+        store.openFindInPage()
+        assertEquals(BrowserSheet.MENU, store.uiState.value.activeSheet)
+        assertTrue(store.uiState.value.statusBanner.orEmpty().contains("Load a page"))
+        assertFalse(store.uiState.value.findState.active)
+        store.onWebPageFinished(id, url, "Example", false, false)
+        val old = begin()
+        val other = requireNotNull(store.openNewTab(false))
+        store.onWebPageFinished(other, url, "Second", false, false)
+        val next = begin()
+        store.onWebPageStarted(id, url)
+        store.onFindMatchesUpdated(id, old, 1, 3)
+        assertTrue(store.uiState.value.findState.searching)
+        store.onFindMatchesUpdated(other, next, 0, 0)
+        assertFalse(store.uiState.value.findState.searching)
+        store.selectTab(id)
+        store.openFindInPage()
+        assertFalse(store.uiState.value.findState.active)
+        store.onWebPageFinished(id, url, "Example", false, false)
+        val reloaded = begin()
+        store.onWebPageStarted(id, url)
+        store.onFindMatchesUpdated(id, reloaded, 2, 3)
+        assertEquals(FindInPageState(), store.uiState.value.findState)
+        store.onWebPageFinished(id, url, "Example", false, false)
+        begin()
+        store.onWebPageFinished(id, url + "other", "Changed", false, false)
+        assertFalse(store.uiState.value.findState.active)
+        begin()
+        store.navigateActiveTab(url)
+        store.updateFindQuery("delayed edit")
+        assertEquals(FindInPageState(), store.uiState.value.findState)
+        assertTrue(store.uiState.value.activeTab?.lastCommand?.action is BrowserNavAction.LoadUrl)
+        store.onWebPageFinished(id, url, "Example", false, false)
+        begin()
+        store.onWebProgressChanged(id, 15)
+        assertTrue(store.uiState.value.findState.active)
+        store.onWebPageStarted(id, url)
+        assertFalse(store.uiState.value.findState.active)
+        store.onWebPageFinished(id, url, "Example", false, false)
+        begin()
+        store.onWebNavigationError(id, "Navigation failed")
+        assertFalse(store.uiState.value.findState.active)
+    }
+
+    @Test
     fun closingLastTabOpensFreshBlankTabAndClosingLastPrivateTriggersClear() {
         val store = createStore()
         val firstId = store.uiState.value.activeTabId
-        val secondId = store.openNewTab(isPrivate = false)
+        val secondId = requireNotNull(store.openNewTab(isPrivate = false))
         assertEquals(2, store.uiState.value.normalTabs.size)
 
         store.closeTab(secondId)
@@ -457,7 +1281,7 @@ class BrowserLogicTest {
         assertEquals(1, store.uiState.value.tabs.size)
         assertTrue(store.uiState.value.activeTab!!.isBlank)
 
-        val privId = store.openNewTab(isPrivate = true)
+        val privId = requireNotNull(store.openNewTab(isPrivate = true))
         val beforeClear = store.uiState.value.privateDataClearNonce
         store.closeTab(privId)
         assertEquals(beforeClear + 1, store.uiState.value.privateDataClearNonce)
@@ -501,8 +1325,11 @@ class BrowserLogicTest {
         assertNull(withheld.browserPage)
         assertFalse(withheld.toBoundedSnapshotJson().contains("browserPage"))
         assertFalse(withheld.toBoundedSnapshotJson().contains("illustrative examples"))
+        assertFalse(withheld.toBoundedSnapshotJson().contains("example.com"))
+        assertFalse(withheld.toBoundedSnapshotJson().contains("Example Domain"))
+        assertTrue(page.text.startsWith("Unverified text reported by the page:"))
 
-        val privateId = store.openNewTab(isPrivate = true)
+        val privateId = requireNotNull(store.openNewTab(isPrivate = true))
         assertTrue(store.navigateActiveTab("https://secret-article.example.org/story"))
         store.onWebPageFinished(privateId, "https://secret-article.example.org/story", "Secret Story", false, false)
         store.onWebPageTextExtracted(
@@ -538,6 +1365,134 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun stopRetiresTheLoadAndEveryLateCallbackBeforeWebViewCanRespond() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/page"
+        fun page() = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(store.navigateActiveTab(url))
+        val seq = requireNotNull(page().lastCommand).seq
+        assertFalse(page().isSecure)
+        val first = requireNotNull(store.onWebPageStarted(id, url, seq))
+        assertTrue(first.matches(page()))
+        assertFalse(first.toString().contains(url))
+        store.onWebProgressChanged(id, 100, first)
+        assertTrue(page().isLoading)
+        assertFalse(page().isSecure)
+        store.reloadOrStop()
+        val stopped = page()
+        assertFalse(first.matches(stopped))
+        assertTrue(stopped.stopped)
+        assertFalse(stopped.isLoading)
+        assertFalse(stopped.isSecure)
+        assertFalse(stopped.shareable)
+        assertNull(store.onWebPageStarted(id, url, seq))
+        store.onWebProgressChanged(id, 10, first)
+        store.onWebTitleChanged(id, "Stale", first)
+        store.onWebNavigationError(id, "Stale", first)
+        assertFalse(store.onWebPageFinished(first, url, "Stale", false, false, true))
+        store.onWebPageTextExtracted(id, url, "Stale")
+        assertEquals(stopped, page())
+        assertTrue(db.loadHistory().isEmpty())
+        store.reloadOrStop()
+        val retry = requireNotNull(page().lastCommand)
+        assertEquals(BrowserNavAction.LoadUrl(url), retry.action)
+        assertNull(store.onWebPageStarted(id, url, seq))
+        val second = requireNotNull(store.onWebPageStarted(id, url, retry.seq))
+        assertFalse(store.onWebPageFinished(first, url, "Stale", false, false, true))
+        assertTrue(store.onWebPageFinished(second, url, "Fresh", false, false, true))
+        assertFalse(store.onWebPageFinished(second, url, "Duplicate", false, false, true))
+        assertTrue(page().isSecure)
+        assertEquals("Fresh", db.loadHistory().single().title)
+        store.onWebNavigationError(id, "Late error", second)
+        assertTrue(page().isSecure)
+    }
+
+    @Test
+    fun secureMarkRequiresACommittedHttpsCertificateAndDoesNotSurviveRestoreErrorOrReload() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        fun page() = requireNotNull(store.uiState.value.activeTab)
+        val http = requireNotNull(store.onWebPageStarted(id, "http://example.org/"))
+        assertTrue(store.onWebPageFinished(http, "http://example.org/", "HTTP", false, false, true))
+        assertFalse(page().isSecure)
+        val unverified = requireNotNull(store.onWebPageStarted(id, url))
+        assertTrue(store.onWebPageFinished(unverified, url, "Unverified", false, false, false))
+        store.onWebPageTextExtracted(id, url, "Unverified")
+        assertFalse(page().isSecure)
+        assertFalse(page().canAskAlpha)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        val old = requireNotNull(store.onWebPageStarted(id, url))
+        val newer = requireNotNull(store.onWebPageStarted(id, url))
+        assertFalse(store.onWebPageFinished(old, url, "Earlier", false, false, true))
+        store.onWebNavigationError(id, "Older", old)
+        assertTrue(store.onWebPageFinished(newer, url, "Verified", false, false, true))
+        store.onWebPageTextExtracted(id, url, "Verified")
+        assertTrue(page().isSecure)
+        assertTrue(page().canAskAlpha)
+        val restored = requireNotNull(createStore(db).uiState.value.activeTab)
+        assertTrue(restored.isLoading)
+        assertFalse(restored.isSecure)
+        assertTrue(store.reloadActiveTab())
+        assertFalse(page().isSecure)
+        assertFalse(page().shareable)
+        assertTrue(page().pageText.isEmpty())
+        val failed = requireNotNull(store.onWebPageStarted(id, url))
+        store.onWebNavigationError(id, "Could not load", failed)
+        assertFalse(store.onWebPageFinished(failed, url, "Late", false, false, true))
+        assertFalse(page().isSecure)
+        assertEquals("Could not load", page().errorMessage)
+        assertEquals("Verified", db.loadHistory().first().title)
+    }
+
+    @Test
+    fun onlyAFinishedCheckedHttpsPageInFrontPublishesItsAddressAndContents() {
+        val store = createStore()
+        val tab = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/article"
+        fun denied() {
+            val snapshot = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+            assertTrue(snapshot.sensitive)
+            assertNull(snapshot.browserPage)
+            val payload = snapshot.toBoundedSnapshotJson()
+            for (word in listOf("reader", "story", "private")) assertFalse(word, payload.contains(word))
+        }
+        store.navigateActiveTab(url)
+        store.onWebPageTextExtracted(tab, url, "private")
+        denied()
+        store.onWebPageFinished(tab, url, "story", false, false)
+        denied()
+        assertFalse(store.uiState.value.activeTab?.canAskAlpha == true)
+        store.onWebPageTextExtracted(tab, url, "public")
+        assertNotNull(BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true).browserPage)
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        denied()
+        store.setActiveSheet(BrowserSheet.NONE)
+        store.setEditingOmnibox(true)
+        denied()
+        store.setEditingOmnibox(false)
+        store.onWebTitleChanged(tab, "password: private")
+        denied()
+        store.onWebTitleChanged(tab, "story")
+        store.onWebPageTextExtracted(tab, url, "x".repeat(4100) + " api_key: private")
+        denied()
+        store.onWebPageTextExtracted(tab, url, "ordinary")
+        denied()
+        store.onWebPageStarted(tab, url)
+        store.onWebNavigationError(tab, "private")
+        store.onWebPageTextExtracted(tab, url, "ordinary")
+        denied()
+        val http = "http://reader.example.org/"
+        store.onWebPageStarted(tab, http)
+        store.onWebPageFinished(tab, http, "story", false, false)
+        store.onWebPageTextExtracted(tab, http, "private")
+        denied()
+    }
+
+    @Test
     fun sensitivePagesUnsafeSchemesAndCredentialContentAreStrictlyWithheld() {
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("file:///etc/passwd"))
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("content://media/external/file/1"))
@@ -549,7 +1504,7 @@ class BrowserLogicTest {
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://auth.example.com/start"))
         assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://example.com/taco-night"))
         assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://id.wikipedia.org/wiki/Taco"))
-        assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("http://example.com/recipe"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("http://example.com/recipe"))
 
         val store = createStore()
         assertTrue(store.navigateActiveTab("https://accounts.google.com/signin"))
@@ -601,6 +1556,309 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun onlyTheTopResumedPaneGetsAVisitWithEitherCallbackOrder() {
+        val visits = mutableListOf<String>()
+        val gate = BrowserTopVisit({ visits += "open" }, { visits += "close" })
+        gate.resume()
+        gate.foreground(false)
+        assertFalse(gate.active)
+        assertTrue(visits.isEmpty())
+        gate.foreground(true)
+        gate.foreground(true)
+        gate.resume()
+        assertTrue(gate.active)
+        assertEquals(listOf("open"), visits)
+        gate.foreground(false)
+        gate.foreground(false)
+        assertFalse(gate.active)
+        gate.foreground(true)
+        gate.pause()
+        gate.pause()
+        assertEquals(listOf("open", "close", "open", "close"), visits)
+        gate.foreground(true)
+        assertFalse(gate.active)
+        gate.resume()
+        assertTrue(gate.active)
+        gate.pause()
+        gate.resume()
+        assertFalse(gate.active)
+        assertEquals(6, visits.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun switchingPanesRetiresReadsAndRechecksConsentWhileTheActivityRemainsResumed() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(id, url, "Headline", false, false)
+        store.onWebPageTextExtracted(id, url, "Story")
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        var choices = 0
+        var publications = 0
+        var activeReview = false
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, readChoice = { ++choices == 1 },
+            publish = { publications++; shown = it }, clear = { shown = null }, revokeReview = { activeReview = false },
+        )
+        val gate = BrowserTopVisit(sharing::resume, sharing::pause)
+        gate.resume()
+        runCurrent()
+        assertEquals(0, choices)
+        gate.foreground(true)
+        runCurrent()
+        val page = requireNotNull(shown?.browserPage)
+        val result = CompletableDeferred<ExtractedPagePayload>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            sharing.freshPage(owner.ownerScope, owner.epoch, id, page.revision, page.url) { result.await() }
+        }
+        activeReview = true
+        gate.foreground(false)
+        assertNull(shown)
+        assertFalse(activeReview)
+        store.onWebTitleChanged(id, "Changed behind another app")
+        runCurrent()
+        assertEquals(1, publications)
+        gate.foreground(true)
+        runCurrent()
+        assertEquals(2, choices)
+        assertNull(shown)
+        result.complete(ExtractedPagePayload("Stale reply", false, false))
+        assertNull(pending.await())
+        assertEquals(1, publications)
+        gate.pause()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aNewSharingChoiceClearsThePageBeforeAnyReadAndRevokesOldCallbacksOnPause() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "article")
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val reads = mutableListOf<CompletableDeferred<Boolean>>()
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { CompletableDeferred<Boolean>().also { reads += it }.await() },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        sharing.resume()
+        runCurrent()
+        reads.single().complete(true)
+        runCurrent()
+        assertNotNull(shown?.browserPage)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(sharing.permits(page))
+        sharing.withholdForDraft()
+        assertNull(shown)
+        sharing.releaseDraft()
+        assertNotNull(shown?.browserPage)
+        sharing.choiceChanged()
+        assertFalse(sharing.permits(page))
+        assertNull(shown)
+        runCurrent()
+        sharing.choiceChanged()
+        runCurrent()
+        reads[2].complete(false)
+        reads[1].complete(true)
+        runCurrent()
+        assertNull(shown)
+        sharing.choiceChanged()
+        runCurrent()
+        sharing.pause()
+        sharing.choiceChanged()
+        reads[3].complete(true)
+        runCurrent()
+        assertNull(shown)
+        assertEquals(4, reads.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun ownerChangeWithdrawsEveryPriorTabUntilAFreshCheckAndSameOwnerReconnectReadsConsentAgain() = runTest {
+        val store = createStore()
+        val first = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(first, url, "Story", false, false)
+        store.onWebPageTextExtracted(first, url, "story")
+        val second = requireNotNull(store.openNewTab())
+        store.onWebPageFinished(second, url, "Article", false, false)
+        store.onWebPageTextExtracted(second, url, "article")
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var reads = 0
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { reads++; true },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        runCurrent()
+        assertEquals(second, shown?.browserPage?.tabId)
+        sessions.value = null
+        runCurrent()
+        assertNull(shown)
+        sessions.value = session(2)
+        runCurrent()
+        assertEquals(second, shown?.browserPage?.tabId)
+        assertEquals(2, reads)
+        sessions.value = session(3, "b")
+        runCurrent()
+        assertNull(shown?.browserPage)
+        store.selectTab(first)
+        runCurrent()
+        assertNull(shown?.browserPage)
+        store.onWebPageStarted(first, url)
+        store.onWebPageFinished(first, url, "New story", false, false)
+        store.onWebPageTextExtracted(first, url, "fresh")
+        runCurrent()
+        assertEquals(first, shown?.browserPage?.tabId)
+        assertTrue(requireNotNull(shown?.browserPage).text.contains("fresh"))
+        sharing.pause()
+        assertNull(shown)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun anOldDocumentFinishingItsFieldCheckAfterAnOwnerChangeDoesNotBecomeShareable() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/page"
+        store.onWebPageStarted(id, url)
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, readChoice = { true },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        runCurrent()
+        sessions.value = session(2, "b")
+        runCurrent()
+        store.onWebPageFinished(id, url, "Old page", false, false)
+        store.onWebPageTextExtracted(id, url, "Delayed result")
+        runCurrent()
+        val prior = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(prior.canAskAlpha)
+        assertFalse(sharing.permitsReview(prior))
+        assertNull(shown?.browserPage)
+        assertFalse(requireNotNull(shown).toBoundedSnapshotJson().contains("Delayed result"))
+        store.onWebPageStarted(id, url)
+        store.onWebPageFinished(id, url, "New page", false, false)
+        store.onWebPageTextExtracted(id, url, "Fresh result")
+        runCurrent()
+        assertTrue(sharing.permits(requireNotNull(store.uiState.value.activeTab)))
+        assertTrue(requireNotNull(shown?.browserPage).text.contains("Fresh result"))
+        sharing.pause()
+    }
+
+    @Test
+    fun pageReadBudgetIncludesMainThreadDelayAndRejectsLateResultsAndClockRollback() = runTest {
+        var now = 1_000L
+        val deadline = BrowserReadDeadline { now }
+        now = 2_499L
+        assertEquals(1L, deadline.remaining())
+        assertEquals("in time", deadline.read { "in time" })
+        assertNull(deadline.read { now++; "too late" })
+        assertNull(deadline.read<String> { error("Already expired") })
+        now = 999L
+        assertNull(deadline.read<String> { error("Clock moved backwards") })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onlyAnExplicitReadWithTheSameLiveGrantAndPageReturnsText() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val sharing = BrowserPageSharing(backgroundScope, sessions, store.uiState, { true }, {}, {})
+        var reads = 0
+        suspend fun read(scope: String = owner.ownerScope, epoch: Long = owner.epoch, tab: String = id,
+            revision: String = "1", address: String = url) = sharing.freshPage(scope, epoch, tab, revision, address) {
+            reads++
+            ExtractedPagePayload("Updated paragraph", false, false)
+        }
+        assertNull(read())
+        sharing.resume()
+        runCurrent()
+        assertNull(read(scope = "other"))
+        assertNull(read(epoch = 2))
+        assertNull(read(tab = "other"))
+        assertNull(read(revision = "2"))
+        assertNull(read(address = url + "?secret"))
+        assertEquals(0, reads)
+        assertFalse(BrowserPageExtractionCodec.PAGE_FIELD_CHECK_SCRIPT.contains("createTreeWalker"))
+        assertTrue(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT.contains("createTreeWalker"))
+        val first = requireNotNull(read())
+        assertTrue(first.contains("Unverified text"))
+        assertTrue(first.contains("Updated paragraph"))
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+        sharing.withholdForDraft()
+        assertNull(read())
+        sharing.releaseDraft()
+        for (change in listOf("consent", "navigation", "epoch")) {
+            val pending = CompletableDeferred<ExtractedPagePayload?>()
+            val delayed = async(start = CoroutineStart.UNDISPATCHED) {
+                sharing.freshPage(owner.ownerScope, owner.epoch, id, "1", url) { pending.await() }
+            }
+            assertNull(read())
+            when (change) {
+                "consent" -> sharing.choiceChanged()
+                "navigation" -> {
+                    store.setActiveSheet(BrowserSheet.HISTORY)
+                    store.setActiveSheet(BrowserSheet.NONE)
+                }
+                "epoch" -> sessions.value = session(2)
+            }
+            runCurrent()
+            pending.complete(ExtractedPagePayload("Stale", false, false))
+            assertNull(change, delayed.await())
+        }
+        sharing.pause()
+        assertEquals(1, reads)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun revokedReadDoesNotBlockAFreshGrantOrCompleteItsRequest() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val owner = session()
+        val sharing = BrowserPageSharing(backgroundScope, MutableStateFlow(owner), store.uiState, { true }, {}, {})
+        sharing.resume()
+        runCurrent()
+        fun read(reply: CompletableDeferred<ExtractedPagePayload?>) = async(start = CoroutineStart.UNDISPATCHED) {
+            sharing.freshPage(owner.ownerScope, owner.epoch, id, "1", url) { reply.await() }
+        }
+        val old = CompletableDeferred<ExtractedPagePayload?>()
+        val stale = read(old)
+        sharing.choiceChanged()
+        runCurrent()
+        val fresh = CompletableDeferred<ExtractedPagePayload?>()
+        val next = read(fresh)
+        assertTrue(next.isActive)
+        old.complete(ExtractedPagePayload("old", false, false))
+        assertNull(stale.await())
+        assertNull(read(CompletableDeferred()).await())
+        fresh.complete(ExtractedPagePayload("fresh", false, false))
+        assertTrue(requireNotNull(next.await()).contains("fresh"))
+        sharing.pause()
+    }
+
+    @Test
     fun theOwnersSavedSharesDecideWhetherTheBrowserPageIsShared() {
         assertTrue(AlphaShareChoices.browserPageAllowed("""{"askFirst":false,"images":true,"shares":["AgentLocation","BrowserPage"]}""", null))
         assertFalse(AlphaShareChoices.browserPageAllowed("""{"askFirst":true,"images":false,"shares":["AgentLocation"]}""", null))
@@ -609,6 +1867,190 @@ class BrowserLogicTest {
         assertTrue(AlphaShareChoices.browserPageAllowed(null, null))
         assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":false}"""))
         assertTrue(AlphaShareChoices.browserPageAllowed(null, """{"agentLocationEnabled":false}"""))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateReviewNeedsTwoSeparateOwnerChoicesAndOnlyTheEditedWordsLeaveBrowser() = runTest {
+        val calls = mutableListOf<String>()
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db, sessions = sessions, askAlphaDispatcher = draftDispatcher { take ->
+            calls.add(requireNotNull(take()))
+            assertNull(take())
+            true
+        })
+        val url = "https://reader.example.org/docs"
+        val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(id, url, "Private document title", false, false)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        assertFalse(page.canAskAlpha)
+        assertTrue(page.canReviewForChat)
+        assertFalse(store.openFixtureDraft())
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        assertNull(frames.capture(store.uiState.value))
+        var reads = 0
+        val editor = BrowserExcerptReview {
+            reads++
+            ExtractedPagePayload("Review this " + url, false, false)
+        }
+        assertNull(editor.review(page))
+        val request = async(start = CoroutineStart.UNDISPATCHED) { store.reviewForChat(page, editor) { true } }
+        val warning = requireNotNull(editor.state.value)
+        assertTrue(warning.requestPermission)
+        assertNull(warning.words)
+        assertEquals(0, reads)
+        assertTrue(editor.confirm(warning))
+        assertFalse(editor.confirm(warning))
+        runCurrent()
+        assertEquals(1, reads)
+        val shown = requireNotNull(editor.state.value)
+        assertTrue(shown.words?.privateTab == true)
+        editor.edit(shown.visit, question = "What does this mean?")
+        assertFalse(editor.confirm(requireNotNull(editor.state.value)))
+        assertTrue(calls.isEmpty())
+        editor.edit(shown.visit, excerpt = "Only this excerpt")
+        assertTrue(editor.confirm(requireNotNull(editor.state.value)))
+        assertTrue(request.await())
+        assertEquals(2, reads)
+        assertEquals(listOf("What does this mean?\n\nOnly this excerpt"), calls)
+        assertNull(editor.state.value)
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+        assertTrue(db.loadHistory().isEmpty())
+        assertTrue(db.loadTabs().none { it.url == url })
+        val hidden = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+        assertTrue(hidden.sensitive)
+        assertNull(hidden.browserPage)
+        assertFalse(hidden.toBoundedSnapshotJson().contains("reader.example.org"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateReviewRejectsDenialCancellationAccountChangeOrRevocationWithoutHandingOff() = runTest {
+        for (scenario in listOf("core", "settings", "cancel", "account", "sensitive", "revoke", "navigation")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val store = createStore(sessions = sessions, askAlphaDispatcher = BrowserAskAlphaDispatcher {
+                if (scenario == "core") null else BrowserDraftTicket { error("No private handoff") }
+            })
+            val url = "https://reader.example.org/docs"
+            val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+            store.onWebPageFinished(id, url, "Page", false, false)
+            val page = requireNotNull(store.uiState.value.activeTab)
+            var permission = scenario != "settings"
+            var reads = 0
+            val editor = BrowserExcerptReview {
+                reads++
+                ExtractedPagePayload("Review", false, scenario == "sensitive")
+            }
+            val request = async(start = CoroutineStart.UNDISPATCHED) { store.reviewForChat(page, editor) { permission } }
+            if (scenario == "core" || scenario == "settings") {
+                assertFalse(request.await())
+                assertEquals(0, reads)
+                if (scenario == "core") assertTrue(store.uiState.value.statusBanner.orEmpty().contains("Private excerpt"))
+                continue
+            }
+            val warning = requireNotNull(editor.state.value)
+            if (scenario == "cancel") {
+                request.cancel()
+                request.join()
+                assertNull(editor.state.value)
+                assertFalse(editor.confirm(warning))
+                assertEquals(0, reads)
+                continue
+            }
+            if (scenario == "account") sessions.value = session(2L, "b")
+            assertTrue(editor.confirm(warning))
+            runCurrent()
+            if (scenario == "revoke" || scenario == "navigation") {
+                val shown = requireNotNull(editor.state.value)
+                editor.edit(shown.visit, question = "Why?")
+                if (scenario == "revoke") permission = false else store.navigateActiveTab("https://example.org/next")
+                assertTrue(editor.confirm(requireNotNull(editor.state.value)))
+            }
+            assertFalse(scenario, request.await())
+            assertEquals(scenario, if (scenario == "account") 0 else 1, reads)
+            assertNull(editor.state.value)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateTabNeverAnswersAutomaticPageReadsEvenWithAnApprovedOwner() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val url = "https://reader.example.org/docs"
+        val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(id, url, "Page", false, false)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { true }, publish = { assertTrue(it.sensitive) }, clear = {},
+        )
+        sharing.resume()
+        runCurrent()
+        assertTrue(sharing.permitsReview(page))
+        assertFalse(sharing.permits(page))
+        assertNull(sharing.freshPage(session().ownerScope, 1L, id, "0", url) { error("No automatic private read") })
+        sessions.value = session(2L, "b")
+        runCurrent()
+        assertFalse(sharing.permitsReview(page))
+        store.onWebPageStarted(id, url)
+        store.onWebPageFinished(id, url, "Reloaded private tab", false, false)
+        runCurrent()
+        assertFalse(sharing.permitsReview(requireNotNull(store.uiState.value.activeTab)))
+        val newId = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(newId, url, "New private tab", false, false)
+        runCurrent()
+        assertTrue(sharing.permitsReview(requireNotNull(store.uiState.value.activeTab)))
+        sharing.pause()
+    }
+
+    @Test
+    fun aFullPageIsCheckedBeforeKeepingBothEndsAndRedactingNumbers() {
+        val root = "Heading 135790 " + "a".repeat(11_000)
+        val end = "b".repeat(9_000) + " 246810 Final paragraph"
+        val payload = requireNotNull(BrowserPageExtractionCodec.completeScan(
+            """{"text":"$root$end","truncated":false}""",
+        ))
+        val clean = BrowserPageTextSanitizer.sanitize(payload.text)
+        assertFalse(clean.sensitiveWithheld)
+        assertTrue(clean.truncated)
+        assertTrue(clean.text.startsWith("Heading [number]"))
+        assertTrue(clean.text.endsWith("[number] Final paragraph"))
+        assertTrue(clean.text.contains("\n[…]\n"))
+        assertEquals(6_000, (BrowserPageTextSanitizer.UNVERIFIED_NOTICE + clean.text).length)
+
+        val secret = BrowserPageTextSanitizer.sanitize(root + " pa\u200Bssword = hidden " + end)
+        assertTrue(secret.sensitiveWithheld)
+        assertEquals("", secret.text)
+        val oversized = "x".repeat(BrowserPageTextSanitizer.MAX_SCAN_CHARS + 1)
+        assertTrue(BrowserPageTextSanitizer.sanitize(oversized).sensitiveWithheld)
+        assertNull(BrowserPageExtractionCodec.completeScan("""{"text":"$oversized","truncated":false}"""))
+        assertNull(BrowserPageExtractionCodec.completeScan("""{"text":"partial","truncated":true}"""))
+    }
+
+    @Test
+    fun aLongExplicitReviewPreservesBothEndsWithinTheSmallerDraftLimit() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.com/docs"
+        store.onWebPageFinished(id, url, "Docs", false, false)
+        store.onWebPageTextExtracted(id, url, "Docs")
+        val page = requireNotNull(store.uiState.value.activeTab)
+        val review = BrowserExcerptReview {
+            ExtractedPagePayload("First " + "a".repeat(9_000) + " Last", false, false)
+        }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { review.review(page) }
+        val shown = requireNotNull(review.state.value)
+        val words = requireNotNull(shown.words)
+        assertTrue(words.truncated)
+        assertTrue(words.excerpt.startsWith("First "))
+        assertTrue(words.excerpt.endsWith(" Last"))
+        assertEquals(4_000, words.excerpt.length)
+        review.edit(shown.visit, question = "q".repeat(1_000))
+        review.edit(shown.visit, excerpt = words.excerpt + "x")
+        assertTrue(review.confirm(requireNotNull(review.state.value)))
+        assertEquals("q".repeat(1_000) + "\n\n" + words.excerpt, pending.await())
     }
 
     @Test
@@ -641,6 +2083,13 @@ class BrowserLogicTest {
 
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult("null"))
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(""))
+        for (bad in listOf(
+            """{"text":"a","truncated":"false"}""",
+            """{"text":"a","truncated":false}{"withheld":"sensitive-page"}""",
+            """{"truncated":true,"nested":{"text":"hidden"}}""",
+            """{"text":"a","truncated":false,"withheld":"unknown"}""",
+            """{"text":"a"}""",
+        )) assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(bad))
     }
 
     @Test
@@ -670,6 +2119,11 @@ class BrowserLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, res, _ -> backReply = res },
         )
+        val before = store.uiState.value.activeTab?.lastCommand
+        val unavailableBack = VerifiedAgentOpen("alpha://browser/back", "id", 2, "nonce", null)
+        assertFalse(BrowserAgentOpenHandler.apply(store, unavailableBack))
+        assertEquals(before, store.uiState.value.activeTab?.lastCommand)
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/docs", "Docs", true, true)
         assertTrue(BrowserAgentOpenHandler.apply(store, backOpen))
         assertEquals(BrowserNavAction.GoBack, store.uiState.value.activeTab?.lastCommand?.action)
         assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
@@ -813,40 +2267,57 @@ class BrowserLogicTest {
     }
 
     @Test
-    fun faviconCodecParsesExtractedUrlsAndBuildsSafeCandidates() {
-        assertEquals(
-            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
-            BrowserFaviconCodec.parseExtractedFaviconUrl("\"https:\\/\\/en.wikipedia.org\\/static\\/apple-touch\\/wikipedia.png\""),
-        )
-        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("\"javascript:alert(1)\""))
-        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("null"))
-        assertEquals("en.wikipedia.org", BrowserFaviconCodec.normalizeHost("https://www.en.wikipedia.org/wiki/Android"))
-        assertNull(BrowserFaviconCodec.normalizeHost("evil host/path"))
+    fun siteInitialsUseOnlyTheDisplayedLabelAndPreserveUnicode() {
+        assertEquals("E", siteInitial(" example.org"))
+        assertEquals("🦊", siteInitial("🦊 Site"))
+        assertEquals("?", siteInitial("  "))
+        assertEquals("?", siteInitial("\u200fhidden"))
+    }
 
-        val withIcon = BrowserFaviconCodec.candidateUrlsForHost(
-            "https://en.wikipedia.org/wiki/Main_Page",
-            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
+    @Test
+    fun recentSitesKeepOriginsSeparateAndNeverShowInPrivateTabs() {
+        val urls = listOf(
+            "https://example.org/first", "https://EXAMPLE.ORG:443/duplicate", "https://www.example.org/host",
+            "https://example.org:8443/port", "http://example.org/insecure", "https://name@example.org/",
         )
+        val saved = urls.mapIndexed { i, url -> BookmarkEntry("$i", url, "Saved", i.toLong()) }
+        val history = listOf(HistoryEntry("h", "https://example.org/second", "Second", 1))
+        assertTrue(browserRecentSites(true, saved, history).isEmpty())
         assertEquals(
             listOf(
-                "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
-                "https://en.wikipedia.org/apple-touch-icon.png",
-                "https://en.wikipedia.org/favicon.ico",
+                "example.org" to urls[0],
+                "www.example.org" to urls[2],
+                "example.org:8443" to urls[3],
+                "http://example.org" to urls[4],
             ),
-            withIcon,
+            browserRecentSites(false, saved, history),
         )
+        val many = (1..20).map { HistoryEntry("$it", "https://site$it.example.org/", "Page", 1) }
+        assertEquals(8, browserRecentSites(false, emptyList(), many).size)
+    }
 
-        val skippingSvg = BrowserFaviconCodec.candidateUrlsForHost(
-            "https://github.com/AlphaPhone",
-            "https://github.githubassets.com/favicons/favicon.svg",
-        )
-        assertEquals(
-            listOf(
-                "https://github.com/apple-touch-icon.png",
-                "https://github.com/favicon.ico",
-            ),
-            skippingSvg,
-        )
+    @Test
+    fun legacyIconCleanupRemovesOnlyGeneratedFilesAndRecoversAfterInterruption() {
+        val root = kotlin.io.path.createTempDirectory("browser-cache").toFile()
+        try {
+            val icons = root.resolve("browser_favicons")
+            assertTrue(LegacyBrowserIcons.clear(root))
+            assertFalse(icons.exists())
+            assertTrue(icons.mkdir())
+            val good = icons.resolve("a".repeat(64) + ".png").apply { writeText("generated") }
+            val pending = icons.resolve("favicon12345.tmp").apply { writeText("interrupted") }
+            val unrelated = icons.resolve("other.png").apply { writeText("other") }
+            assertFalse(LegacyBrowserIcons.clear(root))
+            assertFalse(good.exists())
+            assertFalse(pending.exists())
+            assertEquals("other", unrelated.readText())
+            assertTrue(unrelated.delete())
+            assertTrue(LegacyBrowserIcons.clear(root))
+            assertFalse(icons.exists())
+            assertTrue(LegacyBrowserIcons.clear(root))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

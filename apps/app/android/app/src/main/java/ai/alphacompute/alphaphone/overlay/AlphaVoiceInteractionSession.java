@@ -1,17 +1,18 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaPageInsets;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
+import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import android.app.ActivityOptions;
-import android.app.KeyguardManager;
 import android.app.assist.AssistContent;
 import android.app.assist.AssistStructure;
 import android.content.ComponentName;
@@ -65,6 +66,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private static final int MAX_ASSIST_TEXT_CHARS = 4_096;
     private static final int MAX_ASSIST_NODES = 256;
     private static final int FALLBACK_BAR_HEIGHT_DP = 88;
+    private static final String SCREEN_REFRESH = "ai.alphacompute.screenRefresh";
     private static final String CAMERA_RETARGET = "ai.alphacompute.cameraRetarget";
     private static final long CAMERA_RETARGET_MS = 2_000;
 
@@ -95,9 +97,21 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
     }
 
+    record ScreenRefresh(String nonce, String owner, long requestedAt, BooleanSupplier current, boolean shown) {
+        boolean live(long now) {
+            return now >= requestedAt && now - requestedAt < 2000 && current.getAsBoolean();
+        }
+
+        boolean accepts(long start, long end, long now, ComponentName component) {
+            return shown && live(now) && start > 0 && start >= requestedAt && end >= start && now >= end
+                && component != null && owner.equals(component.getPackageName())
+                && !AlphaControlPolicy.isBlockedTarget(owner, component.getClassName());
+        }
+    }
+
     private record CameraOrigin(ActivityId camera, ActivityId borrowedPhotos) {}
 
-    private static boolean hasUnprotectedCameraWindow(AssistStructure structure) {
+    private static boolean hasUnprotectedWindow(AssistStructure structure) {
         int windows = structure.getWindowNodeCount();
         if (windows == 0) return false;
         for (int index = 0; index < windows; index++) {
@@ -172,11 +186,19 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         nativeScreen.cancelCameraTransition();
     }
 
+    static boolean admitsAssist(boolean admittedEntry, int flags) {
+        return (flags & SHOW_WITH_ASSIST) != 0 && (admittedEntry || (flags & SHOW_SOURCE_ASSIST_GESTURE) != 0);
+    }
+
+    static AlphaFloatingOverlayController.PillAction activation(AlphaFloatingOverlayController.AssistEntry entry) {
+        return entry == null ? AlphaFloatingOverlayController.PillAction.TYPE : entry.action();
+    }
+
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             preparedExternalScreen = null;
             setUiEnabled(false);
-            if (args != null && args.containsKey(CAMERA_RETARGET)) {
+            if (args != null && (args.containsKey(CAMERA_RETARGET) || args.containsKey(SCREEN_REFRESH))) {
                 super.onPrepareShow(args, showFlags);
                 return;
             }
@@ -184,7 +206,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
             if (token == null) {
                 controller.cancelAssistEntry();
-                preparedExternalScreen = controller.prepareExternalScreen();
+                if (admitsAssist(false, showFlags) && AlphaFloatingOverlayService.isForegroundPrimaryUser(getContext())) {
+                    preparedExternalScreen = controller.prepareExternalScreen();
+                }
             } else if (!controller.hasAssistEntry(token)) {
                 super.onPrepareShow(args, showFlags);
                 return;
@@ -197,7 +221,17 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     @Override public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
+        if (isDeviceLocked()) {
+            preparedExternalScreen = null;
+            hide();
+            return;
+        }
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            if (args != null && args.containsKey(SCREEN_REFRESH)) {
+                CoreAssistVisit visit = coreAssistVisit;
+                if (visit != null) visit.refreshShown(args, showFlags);
+                return;
+            }
             if (args != null && args.containsKey(CAMERA_RETARGET)) {
                 CoreAssistVisit visit = coreAssistVisit;
                 if (visit != null) visit.retargetShown(args, showFlags);
@@ -208,14 +242,18 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             AlphaFloatingOverlayController.AssistEntry entry = token == null ? null : controller.takeAssistEntry(token);
             var openingScreen = entry == null ? preparedExternalScreen : entry.openingScreen();
             preparedExternalScreen = null;
-            if (token != null && entry == null) return;
-            String query = entry != null || args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
-            AlphaFloatingOverlayController.PillAction action = entry != null ? entry.action()
-                : args != null && args.getBoolean(AlphaVoiceInteractionService.EXTRA_START_VOICE, false)
-                    ? AlphaFloatingOverlayController.PillAction.TALK : AlphaFloatingOverlayController.PillAction.TYPE;
+            if (token != null && entry == null) {
+                if (coreAssistVisit == null && !controller.hasPendingAssistEntry()) hide();
+                return;
+            }
+            if (isDeviceLocked() || !AlphaFloatingOverlayService.isForegroundPrimaryUser(getContext())) {
+                hide();
+                return;
+            }
+            String query = entry == null ? null : entry.initialQuery();
+            AlphaFloatingOverlayController.PillAction action = activation(entry);
             AlphaFloatingOverlayService.start(getContext());
-            if (Build.VERSION.SDK_INT >= 33 && (entry != null || (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0)
-                && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
+            if (Build.VERSION.SDK_INT >= 33 && admitsAssist(entry != null, showFlags)) {
                 if (entry != null && entry.source() == AlphaFloatingOverlayController.AssistSource.QUICK_SETTINGS) {
                     closeSystemDialogs();
                 }
@@ -342,7 +380,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     final class CoreAssistVisit {
         private volatile boolean admittedOwnedApp;
         private boolean localAssistant;
+        private boolean localBrowser;
         private boolean acceptsInitialAssist = true;
+        private ScreenRefresh screenRefresh;
         private CameraRetarget cameraRetarget;
         private CameraOrigin cameraOrigin;
         private Consumer<AlphaNativeScreen.Description> describeAfterRetarget;
@@ -369,7 +409,57 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 && AlphaFloatingOverlayController.shared(getContext()).allowsCameraRetarget(this);
         }
 
+        boolean retireUnderlyingScreen() {
+            if (!open() || cameraRetarget != null || nativeScreen.cameraHandoffPending()) return false;
+            screenRefresh = null;
+            acceptsInitialAssist = false;
+            cameraOrigin = null;
+            admittedOwnedApp = false;
+            localBrowser = false;
+            localAssistant = false;
+            nativeScreen.forgetForeground();
+            return true;
+        }
+
+        void refreshOwnedScreen(String owner, BooleanSupplier current) {
+            if (!open() || !current.getAsBoolean() || !AlphaNativeScreen.isOwnedScreenPackage(owner)
+                || cameraRetarget != null || AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(owner)) return;
+            try {
+                if (!retargetAllowed()) return;
+                ScreenRefresh pending = new ScreenRefresh(UUID.randomUUID().toString(), owner,
+                    SystemClock.uptimeMillis(), current, false);
+                screenRefresh = pending;
+                Bundle args = new Bundle();
+                args.putString(SCREEN_REFRESH, pending.nonce());
+                show(args, SHOW_WITH_ASSIST);
+            } catch (RuntimeException unavailable) {
+                screenRefresh = null;
+            }
+        }
+
+        private void refreshShown(Bundle args, int flags) {
+            ScreenRefresh pending = screenRefresh;
+            if (pending == null || pending.shown() || !pending.nonce().equals(args.getString(SCREEN_REFRESH))) return;
+            screenRefresh = (flags & SHOW_WITH_ASSIST) != 0 && pending.live(SystemClock.uptimeMillis()) && retargetAllowed()
+                ? new ScreenRefresh(pending.nonce(), pending.owner(), pending.requestedAt(), pending.current(), true) : null;
+        }
+
+        private void acceptRefresh(AssistState state) {
+            ScreenRefresh pending = screenRefresh;
+            if (pending == null || !pending.shown()) return;
+            screenRefresh = null;
+            AssistStructure structure = state.getAssistStructure();
+            if (structure == null || state.getCount() != 1 || state.getActivityId() == null || !retargetAllowed()) return;
+            ComponentName component = structure.getActivityComponent();
+            if (!pending.accepts(structure.getAcquisitionStartTime(), structure.getAcquisitionEndTime(),
+                SystemClock.uptimeMillis(), component) || !nativeScreen.isSignedOwnedActivity(component)
+                || !hasUnprotectedWindow(structure)) return;
+            admittedOwnedApp = nativeScreen.seeForeground(state.getActivityId(), component, 1) != null
+                && nativeScreen.foregroundAvailable();
+        }
+
         private void retargetCamera(AlphaNativeScreen.CameraArrival arrival) {
+            screenRefresh = null;
             try {
                 if (!retargetAllowed()) return;
                 ActivityId expected = arrival.destination() == AlphaNativeScreen.CameraDestination.CAMERA && cameraOrigin != null
@@ -440,7 +530,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (state.getCount() != 1 || activity == null || activity.equals(pending.arrival().source())
                 || !pending.arrival().destination().component.equals(component)
                 || (pending.expectedActivity() != null && !pending.expectedActivity().equals(activity))
-                || !hasUnprotectedCameraWindow(structure)) {
+                || !hasUnprotectedWindow(structure)) {
                 cancelCameraRetarget();
                 return;
             }
@@ -468,6 +558,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
         boolean currentLocalAssistant(String packageName) {
             return open() && localAssistant && nativeScreen.currentLocalAssistant(packageName);
+        }
+
+        boolean localBrowser() {
+            return open() && localBrowser;
+        }
+
+        void browserControl(AlphaNativeScreen.BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
+            if (localBrowser()) nativeScreen.browserControl(command, live, reply);
         }
 
         void localAssistantControl(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
@@ -502,8 +600,19 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onHandleAssist(AssistState state) {
         super.onHandleAssist(state);
         CoreAssistVisit visit = coreAssistVisit;
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            AlphaAccessibilityService.clearAssistWebUri();
+            if (visit == null || !visit.open() || !AlphaFloatingOverlayService.isForegroundPrimaryUser(getContext())
+                || isDeviceLocked() || !AlphaFloatingOverlayController.shared(getContext()).isSeeScreenEnabled()) {
+                nativeScreen.forgetForeground();
+                return;
+            }
+        }
         if (visit != null && !visit.acceptsInitialAssist) {
-            if (state.isFocused()) visit.acceptCameraRetarget(state);
+            if (state.isFocused()) {
+                if (visit.screenRefresh != null) visit.acceptRefresh(state);
+                else visit.acceptCameraRetarget(state);
+            }
             return;
         }
         if (!state.isFocused()) {
@@ -520,11 +629,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
-                visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
+                visit.localBrowser = AlphaNativeScreen.BROWSER_ACTIVITY.equals(component) && ownedView != null;
+                visit.admittedOwnedApp = !AlphaNativeScreen.BROWSER_ACTIVITY.equals(component)
+                    && (ownedView != null || nativeScreen.isSignedOwnedActivity(component));
                 visit.localAssistant = nativeScreen.isSignedLocalAssistant(component);
             }
-            if (component != null
+            if (state.getCount() == 1 && component != null
                 && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())
+                && !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(component.getPackageName())
                 && !AlphaNativeScreen.isOwnedScreenPackage(component.getPackageName())
                 && !AlphaControlPolicy.isBlockedTarget(component.getPackageName(), component.getClassName())) {
                 AssistContent content = state.getAssistContent();
@@ -533,7 +645,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     AlphaControlRuntimeBridge.forwardAssistWebUri(component.getPackageName(), headlessWebUri);
                 }
             }
-            if (ownedView != null && visit != null && !visit.localAssistant()) webViewPool.prewarmCoreEngine();
+            if (ownedView != null && visit != null && !visit.localAssistant() && !visit.localBrowser()) {
+                webViewPool.prewarmCoreEngine();
+            }
             return;
         }
         String packageName = component == null ? null : component.getPackageName();
@@ -634,10 +748,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         if (payloadJson != null && payloadJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
+        Context ctx = getContext();
+        AlphaAgentService.Session session = AlphaAgentService.servingSession(ctx);
+        if (session == null) return false;
         IAlphaActionCallback.Stub callback = null;
         if (claimId != null && !claimId.isEmpty()) {
             callback = new IAlphaActionCallback.Stub() {
                 @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
+                    if (id != null && !claimId.equals(id)) return;
                     JSONObject receipt = new JSONObject();
                     try {
                         receipt.put("claimId", id == null ? claimId : id)
@@ -647,12 +765,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     } catch (JSONException ignored) {
                         return;
                     }
-                    AlphaOverlayHostPlugin.emitActionResult(receipt);
-                    webViewPool.emitActionResult(receipt);
+                    mainHandler.post(() -> {
+                        if (!session.equals(AlphaAgentService.servingSession(ctx))) return;
+                        AlphaOverlayHostPlugin.emitActionResult(receipt);
+                        webViewPool.emitActionResult(receipt);
+                    });
                 }
             };
         }
-        Context ctx = getContext();
         android.content.pm.PackageManager packages = ctx.getPackageManager();
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
@@ -673,6 +793,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
                 continue;
             }
+            if (!AlphaCorePluginDispatch.scopeAgentOpen(ctx, intent, session)) return false;
             try {
                 Bundle options = null;
                 if (Build.VERSION.SDK_INT >= 34) {
@@ -879,8 +1000,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     private boolean isDeviceLocked() {
-        KeyguardManager keyguard = getContext().getSystemService(KeyguardManager.class);
-        return keyguard != null && (keyguard.isDeviceLocked() || keyguard.isKeyguardLocked());
+        return !AlphaIpcContract.isInteractiveAndUnlocked(getContext());
     }
 
     private static String extractAssistSummary(AssistStructure structure, StringBuilder out, int[] visited) {

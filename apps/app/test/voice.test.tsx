@@ -4,6 +4,7 @@ import { readTurnContext } from "@elizaos/agent";
 import { type Context, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
@@ -3915,15 +3916,53 @@ describe('Rejoin spoken domains in dictation (spec/app/voice/dictation.md, "Stor
 });
 
 describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation")', () => {
-  it("forgets the Cloud account as soon as Session signs out without requiring a background/foreground cycle", async () => {
-    const world = { ...scene(), phone: true, signedIn: true };
+  function withAccount(world: Scene) {
     localStorage.clear();
     const appLayer = Layer.provideMerge(
-      whole(together(shell, Session.machine(), voicing)),
+      whole(together(shell, Session.machine(), Plan.machine(), voicing)),
       fakeWorld(world),
-    ) as unknown as Layer.Layer<Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine | Session.Machine>;
+    ) as unknown as Layer.Layer<Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine | Session.Machine | Plan.Machine>;
     const runtime = ManagedRuntime.make(appLayer);
     opened.push(runtime);
+    return runtime;
+  }
+
+  // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  it("applies a live speech refusal only to the sign-in that opened the relay, even before the bridge reports a changed key", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.onDevice = false;
+    world.voice.localReady = false;
+    world.voice.liveCaptureAvailable = false;
+    const runtime = withAccount(world);
+    const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
+    const plan = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    const start = async () => {
+      await sendVoice(runtime, { type: "startTalking", now: untimed });
+      await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+      expect(world.voice.activeMicSession).toBeDefined();
+      return world.voice.activeMicSession ?? "";
+    };
+    const refuse = async (sessionId: string) => {
+      world.voice.emitCloud?.({ sessionId, type: "error", code: "insufficient_credits" });
+      await until(runtime, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
+      expect((await getVoice(runtime)).failure).toBe("NoFailure");
+    };
+    await sendSession({ type: "restart" });
+    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: "org:u1:cred1", endsAt: world.now + 86_400_000 });
+    await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.consent && s.warmed);
+    const original = await start();
+    await sendSession({ type: "adopt" });
+    await sendSession({ type: "signInRead", ticket: 2, ok: true, account: 1, authority: "org:u1:cred2", endsAt: world.now + 86_400_000 });
+    const before = await plan();
+    await refuse(original);
+    expect(await plan()).toEqual(before);
+    await refuse(await start());
+    expect(await plan()).toMatchObject({ standing: "Declined", refusal: "AllowanceUsed" });
+  });
+
+  it("forgets the Cloud account as soon as Session signs out without requiring a background/foreground cycle", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const runtime = withAccount(world);
 
     await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.key > 0);
     const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));

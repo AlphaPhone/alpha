@@ -24,6 +24,31 @@ then `check`).
 > calendar, mail, notes, files, workflows, maps and browser, to hold my own
 > Slack and Telegram accounts, to remember our conversation when it
 > restarts, and to be reachable from the page only where the page needs it.
+> My local conversations, widget summaries and Google permissions stay
+> with my account. A reply from a previous account or a previous agent
+> process cannot appear in my current session.
+
+### An unreadable credential store pauses startup and preserves the current account
+
+If the phone cannot read the credential journal or its active key, it
+withholds both cloud and local startup. It keeps the journal and key and
+declines sign-out until the store can be read. It retries after two seconds,
+then triples the delay between attempts up to five minutes. Unlocking the
+phone also prompts a retry. Recovery respects the foreground user, the
+selected agent mode and an explicit Stop. Only the owner can resume a
+stopped session. An empty readable store still allows an unsigned local
+session.
+
+```quint
+pure def residentRetrySeconds(previous: int): int =
+  if (previous <= 0) 2 else if (previous >= 100) 300 else previous * 3
+pure def residentMayRecover(readable: bool, unlockedOwner: bool, stopped: bool): bool =
+  readable and unlockedOwner and not(stopped)
+pure def lawResidentRetryBounded(previous: int): bool =
+  residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
+pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
+  (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
 
 ### The agent is Alpha, made by Alpha Compute, with a system prompt
 
@@ -159,7 +184,7 @@ Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
-deferring remaining actions, rare device operations, and the 25 registered
+deferring remaining actions, rare device operations, and the 27 registered
 volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
@@ -193,7 +218,11 @@ view group (maps, browser) (`packages/agent/src/runtime/core-plugins.ts` there,
 `@elizaos/plugin-personal-assistant` (whose reminders, goals and todos are
 its own subpaths now), `-calendar`, `-inbox`, `-notes`, `-files`,
 `-workflow`, `-maps` and `-browser`, and the pack carries each in the same
-group. Notes exports no plugin, only a module the entry builds
+group. The core group also bundles `@elizaos/plugin-drive`. Alpha applies
+the [Drive approval rules](../app/drive/agent.md) at registration. Both
+Drive providers stay empty, including on owner turns, so the model cannot
+read account details or recent files by requesting background context.
+Notes exports no plugin, only a module the entry builds
 (`notesModule`), so it is hosted rather than bundled. Alpha opens Notes
 with three days of Trash retention. The wallet is eliza's `walletModule`,
 hosted the same way: the old phone's agent never loaded a wallet (the
@@ -319,6 +348,11 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
 `SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
+The 30 promoted `DRIVE_*` actions cover navigation, eight reads and 21
+mutations. Copying as a shortcut uses `DRIVE_COPY_FILE`. Every data read
+or change requires an owner tap on the exact, current phone review card.
+`DECIDE_PENDING_REVIEW` cannot settle that card. A write also requires a
+writable grant and the owner's live Drive changes permission.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -579,6 +613,26 @@ pure def nextDueDate(d: Recurrence::CivilDate, dow: int, repeat: Recurrence::Rep
   Recurrence::nextOccurrence(d, dow, repeat)
 ```
 
+### Deleting a Calendar event from chat requires the first private owner reply to the exact question
+
+Alpha asks about one occurrence, in the current account and conversation.
+The first owner reply to that question can approve it for thirty minutes,
+under the same event, source and version. Calendar's rule in
+`spec/app/calendar/sharing.md`, "Story: Delete only after I said yes",
+accepts only a yes or the whole title. A planner's account of the answer
+cannot authorize a deletion. Unavailable history, another reply, a change
+of account or event, a restart, and a declined question leave the event
+alone. Connected calendars keep their own approval and write checks.
+
+```quint
+import sharing as CalendarSharing from "../app/calendar/sharing"
+
+pure val calendarConfirmationLimit = 1800000
+
+pure def calendarDeleteAllowed(elapsed: int, first: bool, reply: CalendarSharing::Reply, same: bool): bool =
+  elapsed >= 0 and elapsed < calendarConfirmationLimit and CalendarSharing::deleteConfirmed(first, reply, same)
+```
+
 ### The agent merges the phone's Clock by the kit's merge rules
 
 When the phone sends its Clock, an incoming alarm or timer replaces the
@@ -655,6 +709,9 @@ would refuse to start. So the host file names Home and Alpha's other apps, in th
 phone lists them (`apps/app/src/shell/order.ts`), and eliza's agent service
 writes them into the launch (`spec/os/agentService/config.md`). Each id is
 the app's name in lower case, which the phone's renderer opens as that app.
+Drive uses `drive` with the alias `google drive`. The native handoff opens
+the root Drive activity in Files. A request for a particular account, file,
+tab or folder cannot be substituted for a request to open the root.
 Clock's four tabs follow Clock as views of their own, by a path inside
 Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
 Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
@@ -713,7 +770,7 @@ Files' Trash trash, Assistant ask alpha, Ask Alpha chats previous chats,
 chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
-The launch names 45 views, within the 48 eliza's launch allows.
+The launch names 46 views, within Eliza’s limit of 48.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
@@ -1393,8 +1450,8 @@ service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
-status, results and acknowledgement, this cleanup, the five control routes
-and the two recap review routes.
+status, results and acknowledgement, this cleanup, the five control routes,
+the Drive review and the two recap review routes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
@@ -1416,6 +1473,18 @@ pure val nativeControlRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
 )
+```
+
+### The native route inventory includes the phone's private Drive review
+
+Only the native table admits `POST /api/alpha-runtime/drive-review`.
+A phone turn may prepare and decide its current Drive offer, using a
+request of at most 1,024 bytes. A page cannot request an offer or
+approve one. The host must carry exactly this inventory.
+
+```quint
+pure val nativeDriveReview = "/api/alpha-runtime/drive-review"
+pure val nativeDriveReviewLimit = 1024
 pure val nativeRoutes: List[Route] = List(
   { method: Get, path: "/api/alpha-speech/scope", stream: false },
   { method: Post, path: "/api/asr/local-inference/live", stream: false },
@@ -1429,6 +1498,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
+  { method: Post, path: nativeDriveReview, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )
@@ -1740,6 +1810,9 @@ public title in the launcher. For example, Inbox calls its list **Inbox**
 in the native app and **Message list** in the launcher. On the Drive
 page a matching tab and heading can name the visible public section,
 without exposing a folder name or the owner's search. The answer can
+identify a selected tab when its label and selected state match the
+current tab in the description. “What am I looking at?” asks for a
+read-only description when the phone shares its screen. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body
@@ -1768,6 +1841,13 @@ The phone still checks the current view, any required review and the
 outcome before it reports a change.
 
 ```quint
+pure def localScreenFactAllowed(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
+  sameTurn and clear and toolFree and index > 0 and index <= count
+
+pure def lawLocalScreenFactsAreCurrentAndBounded(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
+  localScreenFactAllowed(sameTurn, clear, toolFree, index, count) implies
+    (sameTurn and clear and toolFree and count > 0 and index >= 1 and index <= count)
+
 pure val localTextProvider: str = "alpha-local-llm"
 pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
 pure def lawLocalModeNeverUnpins(localMode: bool, transport: bool): bool =

@@ -1,21 +1,16 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
-import org.json.JSONException
-import org.json.JSONObject
 
 /** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
 object AlphaShareChoices {
-    private const val PREFERENCES_URI = "content://ai.alphacompute.alphaphone.preferences"
-    private const val METHOD_SNAPSHOT = "snapshot"
-    private const val RESULT_SNAPSHOT = "snapshot"
-    private const val KEY_CHOICES = "alpha.preferences"
-    private const val KEY_PREVIOUS_CHOICES = "alpha.browser.device.v1"
-    private val SHARES = Regex(""""shares"\s*:\s*\[([^\]]*)]""")
-    private val IMAGES = Regex(""""images"\s*:\s*(true|false)""")
-    private val PREVIOUS_BROWSER_PAGE = Regex(""""agentBrowserPageEnabled"\s*:\s*(true|false)""")
+    private const val KEY_CHOICES = AlphaIpcContract.KEY_PREFERENCES
+    private const val KEY_PREVIOUS_CHOICES = AlphaIpcContract.KEY_LEGACY_PREFERENCES
 
     /** Whether the phone read that the owner turned on Load images in Settings; an unanswered read loads none. */
     fun readImagesAllowed(context: Context): Boolean {
@@ -26,8 +21,7 @@ object AlphaShareChoices {
     /** Decodes Load images as Settings does: a new phone loads them, an unreadable document loads none. */
     fun imagesAllowed(choices: String?): Boolean {
         if (choices == null) return true
-        if (!choices.trimStart().startsWith("{")) return false
-        return IMAGES.find(choices)?.groupValues?.get(1) == "true"
+        return SettingsJson.parseObject(choices)?.bool("images") == true
     }
 
     /** Whether the phone read that Ask before Alpha acts is enabled; an unanswered or unreadable read asks first. */
@@ -39,11 +33,7 @@ object AlphaShareChoices {
     /** Decodes Ask before Alpha acts as Core does: a new phone acts without asking, an unreadable document asks first. */
     fun askBeforeActing(choices: String?): Boolean {
         if (choices == null) return false
-        return try {
-            JSONObject(choices).opt("askFirst") != false
-        } catch (unreadable: JSONException) {
-            true
-        }
+        return SettingsJson.parseObject(choices)?.bool("askFirst") != false
     }
 
     /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */
@@ -55,16 +45,23 @@ object AlphaShareChoices {
     /** Decodes the saved choices as the launcher does: a new phone allows the page, an unreadable document allows nothing. */
     fun browserPageAllowed(choices: String?, previousChoices: String?): Boolean {
         if (choices != null) {
-            val shares = SHARES.find(choices)?.groupValues?.get(1) ?: return false
-            return shares.contains("\"BrowserPage\"")
+            val shares = SettingsJson.parseObject(choices)?.arr("shares")?.items ?: return false
+            return shares.all { it is SettingsJsonValue.Str } && SettingsJsonValue.Str("BrowserPage") in shares
         }
         if (previousChoices == null) return true
-        if (!previousChoices.trimStart().startsWith("{")) return false
-        return PREVIOUS_BROWSER_PAGE.find(previousChoices)?.groupValues?.get(1) != "false"
+        val previous = SettingsJson.parseObject(previousChoices) ?: return false
+        return previous.get("agentBrowserPageEnabled") == null || previous.bool("agentBrowserPageEnabled") == true
     }
 
     private fun readSnapshot(context: Context): Bundle? = runCatching {
-        context.contentResolver.call(Uri.parse(PREFERENCES_URI), METHOD_SNAPSHOT, null, null)
-            ?.getBundle(RESULT_SNAPSHOT)
+        val reply = context.contentResolver.call(
+            Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING),
+            AlphaIpcContract.PREF_METHOD_SNAPSHOT,
+            null,
+            null,
+        ) ?: return null
+        val snapshot = reply.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT) ?: return null
+        val activeKey = if (snapshot.containsKey(KEY_CHOICES)) KEY_CHOICES else KEY_PREVIOUS_CHOICES
+        snapshot.takeUnless { it.containsKey(activeKey) && it.getString(activeKey) == null }
     }.getOrNull()
 }

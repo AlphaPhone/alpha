@@ -49,9 +49,17 @@ export function RunControls({ runtime, row, owner }: RunControlsProps) {
   return (
     <section aria-label="Run controls" className="flex flex-col gap-2 empty:hidden">
       {(runs.can({ type: "stopRun" }) || state.reading.status === "Failed") && <div className="mt-3 flex flex-wrap gap-2">
-        {runs.can({ type: "stopRun" }) && <Button variant="secondary" data-story='spec/app/workflows/runs.md, "Story: Stop a run"' data-quint="stopRun" onClick={() => send({ type: "stopRun" })}><Square aria-hidden />Stop run</Button>}
+        {runs.can({ type: "stopRun" }) && <Button variant="secondary" onClick={() => send({ type: "stopRun" })}
+          data-story='spec/app/workflows/runs.md, "Story: Stop a run"' data-quint="stopRun"><Square aria-hidden />Stop run</Button>}
         {state.reading.status === "Failed" && <Button variant="secondary" onClick={() => send({ type: "readLatest" })}>Refresh run status</Button>}
       </div>}
+      {state.target === state.latest.id && state.target > 0 && (
+        state.latest.status === "Stopped" ? <span role="status">Run stopped</span>
+        : state.latest.status !== "Running" ? null
+        : state.stop.outcome === "Sent" ? <Spinner size="sm" label="Asking to stop" />
+        : state.stop.outcome === "Confirmed" ? <span role="status">Stop requested</span>
+        : <Alert variant="warn" role="status">Stop unconfirmed. You can try again.</Alert>
+      )}
       {state.request.live && <Spinner size="sm" label="Starting run" />}
       {runs.can({ type: "checkRun" }) && <Alert variant="warn" role="status">
         Start unconfirmed

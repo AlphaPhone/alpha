@@ -1,5 +1,5 @@
 name: release-pixel
-run-name: Pixel 10a ${{ inputs.legacy_ota == 'original-v1508-v1532' && 'retained v1508 to v1532 OTA' || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
+run-name: Pixel 10a ${{ (inputs.legacy_ota == 'original-v1508-v1532' || inputs.legacy_ota == 'field') && format('retained {0} OTA', inputs.legacy_ota) || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
 on:
   workflow_dispatch:
     inputs:
@@ -273,7 +273,7 @@ jobs:
           [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]]
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 *.apk)
+          mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 -- *.apk)
           (( ${#apks[@]} >= 22 )) || { echo "Expected Headless Core plus 21 pure-native suite APKs (>= 22), found ${#apks[@]}" >&2; exit 1; }
           for name in "${apks[@]}"; do
             cert_output=$("$apksigner" verify --print-certs "$suite_dir/$name")
@@ -299,9 +299,10 @@ jobs:
             --arg sourceSha "$SUITE_SHA" \
             --arg signerSha256 "$expected_signer" \
             --arg headlessCoreApk "alpha-core-headless-release.apk" \
+            --arg suiteChecksumsSha256 "$(sha256sum "$suite_dir/SHA256SUMS.txt" | cut -d ' ' -f 1)" \
             --arg headlessCoreSha256 "$headless_sha" \
             --argjson apkCount "${#apks[@]}" \
-            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$apkCount}' \
+            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$suiteChecksumsSha256,$apkCount}' \
             > "$suite_dir/suite-receipt.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: inputs.native_ui
@@ -323,16 +324,21 @@ jobs:
       attempt: ${{ steps.attempt.outputs.number }}
 
   retained-pair:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota == 'original-v1508-v1532'
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota != '' && inputs.legacy_ota != 'none'
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Admit the historical pair on its protected release lane
+      - name: Admit reviewed signed archives on the private incremental lane
         env:
-          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
+          LEGACY_OTA: ${{ inputs.legacy_ota }}
+          RETAINED_INPUTS: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
         run: |
-          if [[ "$ORIGINAL_PAIR" != true ]]; then
-            echo "The original signed releases require purpose=release and the original OS inputs." >&2
+          if [[ "$LEGACY_OTA" != original-v1508-v1532 ]]; then
+            echo "The pinned signer supports only the original-v1508-v1532 private incremental." >&2
+            exit 1
+          fi
+          if [[ "$RETAINED_INPUTS" != true ]]; then
+            echo "A private incremental requires purpose=release and its reviewed original OS inputs." >&2
             exit 1
           fi
 

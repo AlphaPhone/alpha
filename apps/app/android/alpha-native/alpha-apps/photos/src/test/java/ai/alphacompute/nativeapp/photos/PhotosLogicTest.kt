@@ -14,6 +14,103 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhotosLogicTest {
+    @Test
+    fun reusedUriCannotKeepThePreviousImageOrExifVisible() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        val original = sampleItems.first().copy(modifiedVersion = 7)
+        val changed = original.copy(modifiedVersion = 8)
+        assertFalse(original.bitmapKey(360) == changed.bitmapKey(360))
+        store.replaceItems(listOf(original))
+        store.openViewer(original.uriString)
+        store.setInfoSheetOpen(true)
+        val request = store.uiState.value.infoRequest
+        store.replaceItems(listOf(original.copy()))
+        assertEquals(original, store.uiState.value.activeViewerItem)
+        store.replaceItems(listOf(changed))
+        store.setLoadedExif(request, original.uriString, PhotoExifMetadata(cameraMake = "old"))
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        assertNull(store.uiState.value.activeExif)
+    }
+
+    @Test
+    fun narrowingLibraryAccessDropsPrivateViewsAndPreservesSeparateOpenItem() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openAlbum("camera")
+        store.openViewer(sampleItems.first().uriString)
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.selectedAlbumId)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isLoadingExif)
+        store.replaceItems(sampleItems.take(1))
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        assertTrue(store.uiState.value.items.isEmpty())
+        val explicit = sampleItems.first().copy(uriString = "content://sender/one")
+        store.openExternalViewItem(explicit)
+        store.setPermissionState(PhotosPermissionState.DENIED, externalReadGranted = true)
+        store.replaceItems(sampleItems)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertEquals(explicit, store.uiState.value.activeViewerItem)
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.DENIED, externalReadGranted = false)
+        assertNull(store.uiState.value.externalViewItem)
+        assertNull(store.uiState.value.activeViewerUri)
+        assertNull(store.uiState.value.activeExif)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+    }
+
+    @Test
+    fun pendingAgentHandoffCannotOverrideLaterNavigationEvenAfterReturningToLibrary() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        val revision = store.navigationRevision
+        store.selectTab(PhotosTab.VIDEOS)
+        store.selectTab(PhotosTab.ALL)
+        store.replaceItems(sampleItems)
+        var rejected: String? = null
+        val target = VerifiedAgentOpen("alpha://photos/newest", "claim", 1, "nonce", null) { _, _, _, error -> rejected = error }
+        assertFalse(PhotosAgentOpenHandler.apply(store, target, revision))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, rejected)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(PhotosAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://photos/invalid", "claim", 2, "n", null)))
+        val beforeTools = store.navigationRevision
+        store.setToolsOpen(true)
+        store.setSearchExpanded(true)
+        val previous = VerifiedAgentOpen("alpha://photos/newest", "claim", 3, "n", null)
+        assertFalse(PhotosAgentOpenHandler.apply(store, previous, beforeTools))
+        assertNull(store.uiState.value.activeViewerItem)
+    }
+
+    @Test
+    fun metadataCanFinishOnlyTheOpenInfoSheet() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        val uri = sampleItems.first().uriString
+        store.openViewer(uri)
+        store.setInfoSheetOpen(true)
+        val old = store.uiState.value.infoRequest
+        store.stepViewer(1)
+        store.setInfoSheetOpen(true)
+        val metadata = PhotoExifMetadata(cameraMake = "test")
+        store.setLoadedExif(old, uri, metadata)
+        assertNull(store.uiState.value.activeExif)
+        store.openViewer(uri)
+        store.setInfoSheetOpen(true)
+        store.setLoadedExif(old, uri, metadata)
+        assertNull(store.uiState.value.activeExif)
+        store.setLoadedExif(store.uiState.value.infoRequest, uri, metadata)
+        assertEquals(metadata, store.uiState.value.activeExif)
+        store.replaceItems(emptyList())
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        assertNull(store.uiState.value.activeExif)
+    }
+
     private val sampleItems = listOf(
         PhotoItem(
             id = 1L,

@@ -16,6 +16,7 @@ import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
+import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
 import { accountMachines } from "../src/account/account.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { accountProfile } from "../src/account/profile.vibe";
@@ -318,14 +319,16 @@ describe("Account story specifications", () => {
     expect(Plan.aiOn(member)).toBe(true);
     expect(Plan.canOpenFunding(member, signIn, "ByOwner")).toBe(false);
 
-    const refused = await runtime.runPromise(
-      Plan.Machine.use((m) => m.send({ type: "billingRefused", refusal: "AllowanceUsed", signIn, forSignIn: signIn })),
-    );
-    expect(refused.state.standing).toBe("Declined");
-    expect(refused.state.refusal).toBe("AllowanceUsed");
-    expect(Plan.aiOn(refused.state)).toBe(false);
-    expect(Plan.canOpenFunding(refused.state, signIn, "ByAgent")).toBe(false);
-    expect(Plan.canOpenFunding(refused.state, signIn, "ByCard")).toBe(true);
+    const chargedTo = await runtime.runPromise(allowanceOwner());
+    expect(chargedTo).toBe(signIn);
+    expect(await runtime.runPromise(allowanceSpent(chargedTo + 1))).toBe(false);
+    expect(await runtime.runPromise(Plan.Machine.use((m) => m.get()))).toEqual(member);
+    expect(await runtime.runPromise(allowanceSpent(chargedTo))).toBe(true);
+    const refused = await wait(Plan.Machine, (s) => s.standing === "Declined");
+    expect(refused.refusal).toBe("AllowanceUsed");
+    expect(Plan.aiOn(refused)).toBe(false);
+    expect(Plan.canOpenFunding(refused, signIn, "ByAgent")).toBe(false);
+    expect(Plan.canOpenFunding(refused, signIn, "ByCard")).toBe(true);
 
     const fundingOpen = await runtime.runPromise(
       Plan.Machine.use((m) => m.send({ type: "openFunding", signIn, origin: "ByCard" })),
@@ -537,6 +540,20 @@ describe("Account story specifications", () => {
     const loaded = await wait(Session.Machine, (s) => s.known && s.account > 0);
     expect(loaded.authority).not.toBe("");
 
+    const shelf = await runtime.runPromise(AccountShelf);
+    const identity = shelf.snapshot().identity;
+    expect(identity).toBeDefined();
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await wait(SignIn.Machine, (s) => s.readiness.status === "Loaded");
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({
+      type: "sendCode", method: "Email", address: "owner@example.test", now: untimed, online: true,
+    })));
+    const code = await wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeDefined();
+    await runtime.runPromise(shelf.setPendingSignIn({ ...identity!, account: loaded.account, method: "Email", created: false }));
+    await runtime.runPromise(shelf.setRecordsToken("recovery"));
+    await runtime.runPromise(shelf.setInvoiceUrl("https://example.test/invoice"));
+
     const erased = await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
     expect(erased.state.account).toBe(0);
     expect(erased.state.authority).toBe("");
@@ -544,6 +561,18 @@ describe("Account story specifications", () => {
     expect(erased.state.known).toBe(true);
     expect(erased.state.work).toBe("Resting");
     expect(Session.onHome(erased.state)).toBe(false);
+    expect(shelf.snapshot().identity).toBeUndefined();
+    expect(await runtime.runPromise(shelf.pendingSignIn())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.recordsToken())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.latestNativeAttempt())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeUndefined();
+    const closed = await runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect(closed).toMatchObject({ step: "Closed", sentTo: "", address: "" });
+    expect(SignIn.canVerified(closed, code.ticket, "Passed", loaded.account)).toBe(false);
+    expect(Session.canSignInRead(erased.state, loaded.store.ticket, loaded.account)).toBe(false);
+    expect(Session.canSignInStored(erased.state, loaded.ticket)).toBe(false);
+    expect(Session.canSignedOut(erased.state, loaded.ticket)).toBe(false);
   });
 
   it('offers email before method discovery finishes, blocks agent-initiated opens, and honors offline guards (spec/app/account/signIn.md, "Story: Choose how to sign in")', async () => {

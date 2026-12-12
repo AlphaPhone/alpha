@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Keep AOSP LatinIME installed as a disabled-until-used recovery fallback so
-         InputMethodManagerService selects preinstalled HeliBoard (helium314.keyboard)
-         as the default first-boot IME while allowing instant manual switch to LatinIME. -->
     <string-array name="config_disabledUntilUsedPreinstalledImes" translatable="false">
         <item>com.android.inputmethod.latin</item>
     </string-array>

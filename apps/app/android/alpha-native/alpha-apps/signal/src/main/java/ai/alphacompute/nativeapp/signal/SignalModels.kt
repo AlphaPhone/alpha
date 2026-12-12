@@ -88,6 +88,7 @@ data class SignalStatus(
     val accountMode: String? = null,
     val transferMethod: String? = null,
     val transferSasCode: String? = null,
+    val transferTicket: Long? = null,
     val transferUri: String? = null,
     val resendAt: Long = 0L,
     val pinTriesLeft: Int = 0,
@@ -96,6 +97,7 @@ data class SignalStatus(
     val qrExpiresAt: Long = 0L,
     val serverNowMs: Long = 0L,
     val troubleCode: String? = null,
+    val credentialRevision: Long? = null,
 ) {
     val parsedStage: SignalAuthStage?
         get() = SignalAuthStage.fromWire(authStage)
@@ -149,6 +151,9 @@ data class SignalChat(
     val isPendingRequest: Boolean
         get() = requestState.equals("PendingRequest", ignoreCase = true) || requestState.equals("pending", ignoreCase = true)
 
+    val canWrite: Boolean
+        get() = !blocked && requestState == "Accepted" && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
+
     val isSafetyChanged: Boolean
         get() = safetyState.equals("Changed", ignoreCase = true)
 
@@ -166,12 +171,22 @@ data class SignalAttachment(
     val caption: String? = null,
     val cdnNumber: Int = 0,
     val cached: Boolean = false,
+    val voiceNote: Boolean = false,
 ) {
+    val isVoiceMessage: Boolean
+        get() = voiceNote && contentType.startsWith("audio/", ignoreCase = true)
+
     val isImage: Boolean
         get() = contentType.startsWith("image/", ignoreCase = true)
 
     val displayName: String
-        get() = fileName?.takeIf { it.isNotBlank() } ?: if (isImage) "Photo" else "Attachment"
+        get() = fileName?.takeIf { it.isNotBlank() } ?: when {
+            isVoiceMessage && contentType == "audio/ogg" -> "voice-note.ogg"
+            isVoiceMessage && contentType == "audio/aac" -> "voice-note.aac"
+            isVoiceMessage -> "Voice message"
+            isImage -> "Photo"
+            else -> "Attachment"
+        }
 }
 
 data class PendingSignalAttachment(
@@ -181,6 +196,7 @@ data class PendingSignalAttachment(
     val bytes: ByteArray,
     val width: Int = 0,
     val height: Int = 0,
+    val voiceNote: Boolean = false,
 ) {
     val sizeBytes: Int
         get() = bytes.size
@@ -196,6 +212,7 @@ data class PendingSignalAttachment(
             fileName == other.fileName &&
             width == other.width &&
             height == other.height &&
+            voiceNote == other.voiceNote &&
             bytes.contentEquals(other.bytes)
     }
 
@@ -205,6 +222,7 @@ data class PendingSignalAttachment(
         result = 31 * result + fileName.hashCode()
         result = 31 * result + width
         result = 31 * result + height
+        result = 31 * result + voiceNote.hashCode()
         result = 31 * result + bytes.contentHashCode()
         return result
     }
@@ -292,12 +310,13 @@ data class SignalMessage(
 
     val previewLabel: String
         get() {
-            if (deletedForEveryone) {
+            if (isDeleted) {
                 return if (isOutbound) "You deleted this message." else "This message was deleted."
             }
             if (text.isNotBlank()) return text
             val first = attachments.firstOrNull() ?: return ""
             return when {
+                first.isVoiceMessage -> "[Voice message]"
                 first.isImage -> if (attachments.size > 1) "[Photos]" else "[Photo]"
                 !first.fileName.isNullOrBlank() -> "[File: ${first.fileName}]"
                 else -> "[File]"
@@ -339,6 +358,7 @@ data class SignalSafetyNumber(
     val chatId: String,
     val digits: String,
     val state: String,
+    val fingerprint: String,
     val verifiedAt: Long = 0L,
 ) {
     val digitGroups: List<String>
@@ -373,18 +393,28 @@ data class SignalSendProposal(
     val opKind: String = "SendText",
     val targetMsg: Long = 0L,
 ) {
+    val canEditDraft: Boolean
+        get() = opKind == "SendText" || opKind == "SendMessage"
+
+    val approveLabel: String
+        get() = when (opKind) {
+            "SendText", "SendMessage", "ReplyText", "ReplyMessage" -> "Approve & Send"
+            else -> "Approve"
+        }
+
     val displayActionHeading: String
         get() = when (opKind) {
-            "SendText" -> "Suggested message"
-            "ReplyText" -> "Suggested reply"
+            "SendText", "SendMessage" -> "Suggested message"
+            "ReplyText", "ReplyMessage" -> "Suggested reply"
             "ForwardMsg" -> "Forward message"
-            "React" -> "Suggested reaction"
-            "EditMsg" -> "Suggested edit"
-            "DeleteMsg" -> "Delete message"
+            "React", "ReactMessage" -> "Suggested reaction"
+            "EditMsg", "EditMessage" -> "Suggested edit"
+            "DeleteMsg", "DeleteMessage" -> "Delete message"
             "SetTimer" -> "Disappearing messages"
             "ManageChat" -> "Chat update"
             "ManageGroup" -> "Group update"
-            "VerifySafety" -> "Verify safety number"
+            "VerifySafety", "VerifySafetyNumber" -> "Verify safety number"
+            "ManageDevices" -> "Manage devices"
             "LinkCompanion" -> "Link device"
             "UnlinkDevice" -> "Unlink device"
             "ChangePolicy" -> "Ask Alpha settings"
@@ -398,6 +428,12 @@ data class ParsedSignalIntent(
 )
 
 object SignalIntentParser {
+    fun isPairingLink(action: String?, raw: String?): Boolean {
+        if (action != "android.intent.action.VIEW") return false
+        val uri = runCatching { URI(raw?.trim().orEmpty()) }.getOrNull() ?: return false
+        return "sgnl".equals(uri.scheme, ignoreCase = true) && "linkdevice".equals(uri.host, ignoreCase = true)
+    }
+
     fun parse(action: String?, dataUri: String?): ParsedSignalIntent? {
         if (action != "android.intent.action.VIEW") return null
         val raw = dataUri?.trim().orEmpty()
@@ -405,8 +441,8 @@ object SignalIntentParser {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         if (!"sgnl".equals(uri.scheme, ignoreCase = true)) return null
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
         if (host == "linkdevice") return null
+        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
         val target = query["p"] ?: query["phone"] ?: query["u"] ?: query["chat"] ?: query["id"]
         val text = query["text"]?.trim().orEmpty()
         return if (target.isNullOrBlank() && text.isEmpty()) {

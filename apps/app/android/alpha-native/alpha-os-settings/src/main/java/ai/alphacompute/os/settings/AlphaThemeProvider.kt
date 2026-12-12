@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
 import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
@@ -10,6 +11,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
+import android.os.UserManager
 
 /**
  * Read-only ContentProvider exposing the active [AlphaThemeMode] and shared overlay
@@ -20,6 +23,22 @@ import android.net.Uri
 class AlphaThemeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method != NotificationDigestPolicy.METHOD || arg != null) return null
+        val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        if (reader != SettingsProviderReader.OVERLAY) return null
+        return runCatching {
+            if (ctx.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
+            val packages = extras?.getStringArray(NotificationDigestPolicy.PACKAGES)?.asList() ?: return null
+            val decision = digestDecisions(reader, packages, AndroidSettingsPreferenceStore(ctx)) ?: return null
+            Bundle().apply {
+                putBooleanArray(NotificationDigestPolicy.ALLOWED, decision.allowed)
+                putBoolean(NotificationDigestPolicy.SMART_BUNDLES, decision.smartBundles)
+            }
+        }.getOrNull()
+    }
+
     override fun query(
         uri: Uri,
         projection: Array<out String>?,
@@ -29,19 +48,15 @@ class AlphaThemeProvider : ContentProvider() {
     ): Cursor? {
         if (!matchesSupportedPath(uri.path)) return null
         val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        val columns = readableProjection(reader, projection) ?: return null
         val prefs = runCatching { AndroidSettingsPreferenceStore(ctx) }.getOrNull()
         val mode = if (prefs != null) {
             runCatching { resolvePersistedThemeMode(prefs) }.getOrDefault(AlphaThemeMode.Default)
         } else {
             AlphaThemeMode.Default
         }
-        val seeScreenEnabled = if (prefs != null) {
-            runCatching { resolvePersistedSeeScreenEnabled(prefs) }.getOrDefault(DEFAULT_SEE_SCREEN_ENABLED)
-        } else {
-            DEFAULT_SEE_SCREEN_ENABLED
-        }
-
-        val columns = resolveProjection(projection)
+        val seeScreenEnabled = COLUMN_SEE_SCREEN_ENABLED in columns && resolvePersistedSeeScreenEnabled(prefs)
         val row = buildRowValues(columns, mode, seeScreenEnabled)
         return MatrixCursor(columns, 1).apply {
             addRow(row)
@@ -102,17 +117,19 @@ class AlphaThemeProvider : ContentProvider() {
             return AlphaThemeContract.parseThemeMode(rawId, AlphaThemeMode.Default)
         }
 
-        fun resolvePersistedSeeScreenEnabled(prefs: SettingsPreferenceStore): Boolean =
-            prefs.getBoolean(PREF_KEY_SEE_SCREEN_ENABLED, DEFAULT_SEE_SCREEN_ENABLED)
+        fun resolvePersistedSeeScreenEnabled(prefs: SettingsPreferenceStore?): Boolean =
+            runCatching { prefs?.getBoolean(PREF_KEY_SEE_SCREEN_ENABLED, DEFAULT_SEE_SCREEN_ENABLED) == true }
+                .getOrDefault(false)
 
         fun persistSeeScreenEnabled(
             prefs: SettingsPreferenceStore,
             enabled: Boolean,
             onChanged: () -> Unit = {},
         ): Boolean {
-            prefs.putBoolean(PREF_KEY_SEE_SCREEN_ENABLED, enabled)
+            runCatching { prefs.putBoolean(PREF_KEY_SEE_SCREEN_ENABLED, enabled) }
+            val observed = resolvePersistedSeeScreenEnabled(prefs)
             onChanged()
-            return enabled
+            return observed
         }
 
         fun seeScreenColumnValue(enabled: Boolean): Int = if (enabled) 1 else 0
@@ -125,6 +142,37 @@ class AlphaThemeProvider : ContentProvider() {
             CURRENT_URI?.let { uri ->
                 runCatching { resolver.notifyChange(uri, null) }
             }
+        }
+
+        internal fun digestDecisions(
+            reader: SettingsProviderReader,
+            packages: List<String>,
+            prefs: SettingsPreferenceStore,
+        ): NotificationDigestPolicy.Decision? = runCatching {
+            if (reader != SettingsProviderReader.OVERLAY || !NotificationDigestPolicy.valid(packages)) return null
+            if (!prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)) {
+                return NotificationDigestPolicy.Decision(BooleanArray(packages.size), smartBundles = false)
+            }
+            val excluded = prefs.getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
+                .mapTo(mutableSetOf()) { it.trim() }
+            val allowed = BooleanArray(packages.size) { packages[it] !in excluded }
+            NotificationDigestPolicy.Decision(
+                allowed, smartBundles = allowed.any { it } && prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true),
+            )
+        }.getOrNull()
+
+        internal fun readableProjection(
+            reader: SettingsProviderReader,
+            projection: Array<out String>?,
+        ): Array<String>? = when (reader) {
+            SettingsProviderReader.PROVISION -> null
+            SettingsProviderReader.THEME_CLIENT, SettingsProviderReader.ASSISTANT -> {
+                val theme = AlphaThemeContract.COLUMN_THEME_MODE
+                if (projection.isNullOrEmpty()) arrayOf(theme)
+                else resolveProjection(projection).takeIf { columns -> columns.all { it == theme } }
+            }
+            SettingsProviderReader.CORE, SettingsProviderReader.SETTINGS, SettingsProviderReader.OVERLAY ->
+                resolveProjection(projection)
         }
 
         fun resolveProjection(projection: Array<out String>?): Array<String> =

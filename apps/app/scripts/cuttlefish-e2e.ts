@@ -5,6 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { Effect } from "effect";
+import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
+import heliBoard from "../aosp/heliboard/heliboard-pin.json" with { type: "json" };
+import { NATIVE_SUITE_APKS } from "./native-suite-apks.ts";
 
 const pauseMs = (ms: number): Promise<void> => Effect.runPromise(Effect.sleep(ms));
 
@@ -14,6 +17,7 @@ export interface CuttlefishE2eOptions {
   readonly outDir: string;
   readonly adbPath: string;
   readonly askInput: boolean;
+  readonly nativeFirstBoot: boolean;
   readonly skipLocalSelfTest: boolean;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -245,6 +249,7 @@ const USAGE = [
   "  --adb <path>               Explicit adb binary path (default: auto-detect or 'adb')",
   "  --min-version-code <n>     Minimum expected versionCode for all 19 APKs (default: 711)",
   "  --timeout-ms <ms>          Per-stage self-test poll timeout in ms (default: 240000)",
+  "  --native-first-boot        Read-only native userdebug Cuttlefish inventory and defaults (--serial or ANDROID_SERIAL)",
   "  --ask-input                Check the public Alpha launcher’s Send button with the real keyboard open",
   "  --skip-local-self-test     Skip Stage 5 AlphaLocalSelfTestReceiver voice/llm/agent stages",
   "  --dry-run                  Print structured 7-stage execution plan as JSON without calling adb",
@@ -276,6 +281,7 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
   let outDir = "";
   let adbPath = resolveDefaultAdbPath();
   let askInput = false;
+  let nativeFirstBoot = false;
   let skipLocalSelfTest = false;
   let dryRun = false;
   let help = false;
@@ -286,6 +292,10 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
     const arg = argv[index] ?? "";
     if (arg === "--help" || arg === "-h") {
       help = true;
+      continue;
+    }
+    if (arg === "--native-first-boot") {
+      nativeFirstBoot = true;
       continue;
     }
     if (arg === "--ask-input") {
@@ -331,13 +341,17 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
         throw new Error(`Unknown argument: ${arg}`);
     }
   }
+  if (nativeFirstBoot) {
+    if (askInput || skipLocalSelfTest) throw new Error("--native-first-boot cannot run other stages");
+    if (!serial) serial = process.env.ANDROID_SERIAL?.trim() ?? "";
+  }
   if (!help && !dryRun) {
     if (!serial) throw new Error("--serial is required");
     if (!outDir) throw new Error("--out is required");
   }
   if (!outDir) outDir = resolve("/tmp/alpha-cuttlefish-e2e");
   if (!serial) serial = "127.0.0.1:16520";
-  return { serial, outDir, adbPath, askInput, skipLocalSelfTest, dryRun, help, minVersionCode, timeoutMs };
+  return { serial, outDir, adbPath, askInput, nativeFirstBoot, skipLocalSelfTest, dryRun, help, minVersionCode, timeoutMs };
 }
 
 /** Reads the 19-app Alpha NEXT suite manifest from `apps/app/android/suite/apps.json`. */
@@ -928,6 +942,7 @@ export function renderContactSheetHtml(report: CuttlefishE2eReport): string {
 
 /** Builds a dry-run JSON plan enumerating all 7 stages and 19 Alpha NEXT packages without calling `adb`. */
 export function buildDryRunPlan(options: CuttlefishE2eOptions, apps: readonly SuiteAppDef[]): Readonly<Record<string, unknown>> {
+  if (options.nativeFirstBoot) return { mode: "dry-run", serial: options.serial, stages: ["native-first-boot"], totalSuiteApps: NATIVE_SUITE_APKS.length + 1 };
   if (options.askInput) return { mode: "dry-run", serial: options.serial, stages: ["public-launcher-ask-input"] };
   return {
     schemaVersion: 1,
@@ -1034,6 +1049,100 @@ async function dismissPermissionDialogs(adb: AdbClient): Promise<number> {
     await pauseMs(700);
   }
   return dismissed;
+}
+
+const NATIVE_ROLES = {
+  HOME: "com.android.launcher3",
+  ASSISTANT: CORE_PACKAGE,
+  DIALER: "ai.alphacompute.native.phone",
+  SMS: "ai.alphacompute.native.messages",
+  BROWSER: "ai.alphacompute.native.browser",
+  NOTES: "ai.alphacompute.native.notes",
+};
+
+function canonicalComponent(value: string): string {
+  return value.replace(/^([\w.]+)\/\./, "$1/$1.");
+}
+
+/** Checks the first-boot image policy on a fresh Cuttlefish guest without granting access or collecting notification content. */
+export function checkNativeFirstBoot(serial: string, shell: (command: string) => string): StageOutcome {
+  const start = Date.now();
+  const read = (command: string) => shell(command).trim();
+  const port = /^127\.0\.0\.1:(\d{1,5})$/.exec(serial)?.[1];
+  if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error("Expected a loopback Cuttlefish serial");
+  if (read("getprop ro.product.name") !== "alpha_cf_x86_64_phone"
+      || read("getprop ro.product.device") !== "vsoc_x86_64_only"
+      || read("getprop ro.build.type") !== "userdebug"
+      || !/^Alpha\/alpha_cf_x86_64_phone\/vsoc_x86_64_only:[^\s:]+:userdebug\/test-keys$/.test(read("getprop ro.build.fingerprint"))
+      || read("getprop sys.boot_completed") !== "1"
+      || read("am get-current-user") !== "0") throw new Error("Expected a booted Alpha Cuttlefish userdebug guest on user 0");
+
+  const checks: Record<string, boolean> = {};
+  checks.enforcing = read("getenforce") === "Enforcing";
+  const installed = read("cmd package list packages --user 0 -U -f -s | grep -F 'ai.alphacompute.'").split(/\r?\n/);
+  const uids = new Set<string>();
+  const apps = [
+    { applicationId: CORE_PACKAGE, partition: "product", privileged: true, moduleName: "AlphaPhone", apkName: "AlphaPhone.apk" },
+    ...NATIVE_SUITE_APKS,
+  ];
+  for (const app of apps) {
+    const apk = `/${app.partition}/${app.privileged ? "priv-app" : "app"}/${app.moduleName}/${app.apkName}`;
+    const prefix = `package:${apk}=${app.applicationId} uid:`;
+    const rows = installed.filter((line) => line.startsWith(prefix));
+    const uid = rows[0]?.slice(prefix.length);
+    const matches = rows.length === 1 && uid !== undefined && /^\d+$/.test(uid) && Number(uid) >= 10000 && !uids.has(uid);
+    checks[app.moduleName] = matches;
+    if (matches) uids.add(uid);
+  }
+  for (const name of Object.values(headlessRuntime)) {
+    const file = `/product/priv-app/AlphaPhone/lib/x86_64/${name}`;
+    checks[name] = name === headlessRuntime.resident
+      ? parseFileMode(read(`ls -l ${file}`)).is0755
+      : read(`test -s ${file} && echo present`) === "present";
+  }
+
+  for (const [role, holder] of Object.entries(NATIVE_ROLES)) {
+    checks[role] = read(`cmd role get-role-holders --user 0 android.app.role.${role}`) === holder;
+  }
+  const home = parseResolvedActivityComponent(read("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
+  checks.launcher = home?.startsWith(`${NATIVE_ROLES.HOME}/`) === true;
+  const secure = (key: string) => read(`settings --user 0 get secure ${key}`);
+  const resource = (key: string) => read(`cmd overlay lookup --user 0 android android:string/config_default${key}`);
+  const autofill = `${CORE_PACKAGE}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`;
+  checks.lockNotifications = secure("lock_screen_show_notifications") === "1";
+  checks.privatePreviewsHidden = secure("lock_screen_allow_private_notifications") === "0";
+  checks.assistantDefault = resource("Assistant") === CORE_PACKAGE;
+  checks.autofillDefault = resource("AutofillService") === autofill;
+  checks.autofillSelected = secure("autofill_service") === autofill;
+  checks.dndDefault = resource("DndAccessPackages").split(":").includes(CORE_PACKAGE);
+  checks.listenerDefault = resource("ListenerAccessPackages") === CORE_PACKAGE;
+  const listener = `${CORE_PACKAGE}/${CORE_PACKAGE}.AlphaNotificationListener`;
+  checks.listenerSetting = secure("enabled_notification_listeners").split(":").map(canonicalComponent).includes(listener);
+  const approvals = read("dumpsys notification | sed -n '/^    Allowed notification listeners:$/,/^    Has user set:$/p'");
+  checks.listenerApproved = approvals.split(/\r?\n/).some((line) => {
+    const components = /^\s*(\S+) \(user: 0 isPrimary: true(?: isUserChanged: (?:true|false))?\)$/.exec(line)?.[1];
+    return components?.split(":").map(canonicalComponent).includes(listener);
+  });
+  checks.recognizer = canonicalComponent(secure("voice_recognition_service")) === `${CORE_PACKAGE}/${CORE_PACKAGE}.overlay.AlphaRecognitionService`;
+  checks.accessibility = secure("accessibility_enabled") === "1" && secure("enabled_accessibility_services").split(":").includes(ACCESSIBILITY_COMPONENT);
+  const methods = read("ime list -a -s").split(/\s+/).map(canonicalComponent);
+  const keyboard = heliBoard.release.imeComponent;
+  checks.keyboardInstalled = methods.includes(keyboard);
+  checks.keyboardSelected = canonicalComponent(secure("default_input_method")) === keyboard;
+  checks.keyboardEnabled = read("ime list -s").split(/\s+/).map(canonicalComponent).includes(keyboard);
+  checks.keyboardFallback = methods.includes(canonicalComponent(heliBoard.release.fallbackImeComponent));
+  checks.dictationInstalled = methods.includes(`${CORE_PACKAGE}/${CORE_PACKAGE}.AlphaKeyboardDictationService`);
+
+  const failures = Object.keys(checks).filter((name) => !checks[name]);
+  return {
+    stage: "native-first-boot",
+    ok: failures.length === 0,
+    skipped: false,
+    durationMs: Date.now() - start,
+    summary: `${Object.keys(checks).length} native first-boot checks, ${failures.length} failed`,
+    details: { serial, checks },
+    failures,
+  };
 }
 
 function runStage1OsInventory(
@@ -2421,12 +2530,20 @@ async function main(): Promise<void> {
     process.stdout.write(`${USAGE}\n`);
     return;
   }
-  const apps = loadSuiteApps();
   if (options.dryRun) {
-    process.stdout.write(`${JSON.stringify(buildDryRunPlan(options, apps), null, 2)}\n`);
+    const plan = buildDryRunPlan(options, options.nativeFirstBoot ? [] : loadSuiteApps());
+    process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
     return;
   }
   mkdirSync(options.outDir, { recursive: true });
+  if (options.nativeFirstBoot) {
+    const result = checkNativeFirstBoot(options.serial, createAdbClient(options).shellSafe);
+    const report = `${JSON.stringify(result, null, 2)}\n`;
+    writeFileSync(join(options.outDir, "native-first-boot.json"), report);
+    process.stdout.write(report);
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
   const report = options.askInput ? await checkPublicLauncherInput(createAdbClient(options), options.outDir) : await runCuttlefishE2e(options);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (!report.ok) {

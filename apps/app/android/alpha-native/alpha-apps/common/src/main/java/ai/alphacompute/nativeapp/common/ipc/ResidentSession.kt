@@ -1,0 +1,98 @@
+package ai.alphacompute.nativeapp.common.ipc
+
+import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.ipc.IAlphaEventCallback
+import android.os.IBinder
+import android.os.RemoteException
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** Stable cache scope, with a new session identity on every change of owner, epoch or binding. */
+class ResidentSession private constructor(
+    val ownerScope: String,
+    val epoch: Long,
+    val signalLoopback: Boolean,
+) {
+    companion object {
+        private val ownerPattern = Regex("[0-9a-f]{64}")
+        internal val unavailable: StateFlow<ResidentSession?> = MutableStateFlow(null)
+
+        fun read(status: String?, previous: ResidentSession? = null): ResidentSession? {
+            val json = status?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+            if (json.opt("state") != "running") return null
+            val owner = json.opt("ownerScope") as? String ?: return null
+            val epoch = when (val number = json.opt("epoch")) {
+                is Long -> number
+                is Int -> number.toLong()
+                else -> return null
+            }
+            if (epoch <= 0L || !ownerPattern.matches(owner)) return null
+            val loopback = json.opt("signalBackend") == "android-loopback"
+            if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
+                return previous
+            }
+            return ResidentSession(owner, epoch, loopback)
+        }
+    }
+}
+
+/** Observes the signed broker's status on an existing client binding. */
+class ResidentSessions {
+    private val current = MutableStateFlow<ResidentSession?>(null)
+    val session = current.asStateFlow()
+    private val alerts = MutableStateFlow<AlertSession?>(null)
+    val alertSession = alerts.asStateFlow()
+    private var observer: Job? = null
+    private var active: String? = null
+    private var sequence = 0L
+
+    @Synchronized
+    fun bind(service: IBinder?) {
+        active = null
+        observer?.cancel()
+        current.value = null
+        alerts.value = null
+        sequence = 0L
+        if (service == null) return
+        val id = UUID.randomUUID().toString()
+        active = id
+        observer = CoroutineScope(Dispatchers.IO).launch {
+            val broker = IAlphaAgentBroker.Stub.asInterface(service) ?: return@launch
+            val callback = object : IAlphaEventCallback.Stub() {
+                override fun onEvent(subId: String, index: Long, eventJson: String?) {
+                    if (id == subId) update(id, index, eventJson)
+                }
+
+                override fun onEnd(subId: String, kind: String?, failCode: String?) {
+                    if (id == subId) update(id, Long.MAX_VALUE, null)
+                }
+            }
+            try {
+                broker.subscribeEvents(id, "status", "", callback)
+                awaitCancellation()
+            } catch (_: RemoteException) {
+                update(id, Long.MAX_VALUE, null)
+            } catch (_: SecurityException) {
+                update(id, Long.MAX_VALUE, null)
+            } finally {
+                runCatching { broker.unsubscribeEvents(id) }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun update(id: String, index: Long, status: String?) {
+        if (id != active || index <= sequence) return
+        sequence = index
+        current.value = ResidentSession.read(status, current.value)
+        alerts.value = AlertSession.read(status, current.value)
+    }
+}

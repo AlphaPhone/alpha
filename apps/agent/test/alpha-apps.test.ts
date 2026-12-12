@@ -1224,6 +1224,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.settings")).toBe(true);
     const alwaysBlockedNative = new Set([
       "ai.alphacompute.native.assistant",
+      "ai.alphacompute.native.calendar",
       "ai.alphacompute.os.overlay",
       "ai.alphacompute.os.settings",
     ]);
@@ -2293,9 +2294,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
-        expect(await ask(cityQuestion, { ...picker, sensitive: true })).toMatchObject({
-          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("unavailable") }],
-        });
+        const sensitive = await ask(cityQuestion, { ...picker, sensitive: true });
+        expect(sensitive).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(sensitive).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
         for (const mismatch of [{ signed: false }, { asReply: true }, { otherRoom: true }, { shownPrefix: "List the visible fields" }]) {
           expect(await ask(cityQuestion, { ...picker, ...mismatch })).toMatchObject({ toolChoice: "auto" });
         }
@@ -2315,6 +2316,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
         expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
@@ -2333,10 +2335,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
-        expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Today") }] });
+        expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(absent).toHaveProperty("messages.0.content", expect.stringContaining("Today"));
         expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
         expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
         expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
+        expect(await ask("Press Choose", dates)).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(await ask("Type London into the city field", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Press Choose date", { ...dates, otherRoom: true })).toMatchObject({ toolChoice: "auto" });
         const missingField = "Fill Destination with private address";
         const declined = await ask(missingField, dates);
@@ -2349,7 +2354,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',
         });
-        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("World” (selected)") }] });
+        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(activeTab).toHaveProperty("messages.0.content", expect.stringContaining("World” tab selected"));
+        const currentView = await ask("What am I looking at?", picker);
+        expect(currentView).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(currentView).toHaveProperty("messages.0.content", expect.stringContaining("Add city"));
         const views = { name: "VIEWS", parameters: { type: "object", required: ["cue", "view"], properties: {
           cue: { type: "string" }, view: { type: "string" }, note: { type: "string" },
         } } };
@@ -2415,7 +2424,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           displayed: [{ role: "field", label: "Recipient", value: "Private recipient" }],
         })).toMatchObject({ text: "[answer] New conversation is open in Messages. Field “Recipient”.", toolCalls: [] });
         expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private recipient");
-        for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
+        for (const rejected of [{ text: "" }, { text: "4" }, { text: "1,,2" }, { text: "01" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
           { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
           selection = () => rejected;
           expect(await ask(fields, city)).toMatchObject(unavailable);
@@ -2739,11 +2748,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const sock = path.join(dir, "local-llm.sock");
     const uds = net.createServer((conn) => {
       conn.setEncoding("utf8");
-      conn.once("data", () => {
+      conn.once("data", (line: string) => {
+        const { id } = JSON.parse(line) as { id: string };
         conn.write(
-          `${JSON.stringify({ event: "delta", text: "first" })}\n`
-          + `${JSON.stringify({ event: "delta", text: "second" })}\n`
-          + `${JSON.stringify({ event: "done", text: "firstsecond" })}\n`,
+          `${JSON.stringify({ id, event: "delta", text: "first" })}\n`
+          + `${JSON.stringify({ id, event: "delta", text: "second" })}\n`
+          + `${JSON.stringify({ id, event: "done", text: "firstsecond" })}\n`,
         );
       });
     });

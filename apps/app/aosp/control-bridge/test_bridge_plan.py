@@ -380,6 +380,8 @@ public final class BridgePolicyTest {{
                 "blocks launching native Ask Alpha and Phone Use review surfaces");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.os.settings", null),
                 "blocks launching privileged Alpha OS Settings");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.calendar", null),
+                "blocks launching native Calendar approval surface");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.workflows", null),
                 "blocks launching native Workflows approval surface");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.wallet", null),
@@ -446,7 +448,10 @@ public final class BridgePolicyTest {{
         ).read_text()
         bridge_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', bridge_src))
         policy_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', policy_src))
-        self.assertEqual(len(policy_blocked), 38)
+        self.assertEqual(len(policy_blocked), 39)
+        agent = (REPO / 'apps/agent/src/plugins/control.ts').read_text()
+        packages = agent.split('export const BLOCKED_PACKAGES:', 1)[1].split(']);', 1)[0]
+        self.assertEqual(set(re.findall(r'"([a-zA-Z0-9_.]+)"', packages)), policy_blocked)
         self.assertEqual(bridge_blocked, policy_blocked)
 
 

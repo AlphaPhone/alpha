@@ -1,6 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
-import ai.alphacompute.nativeapp.common.canonicalPhoneDigits
+import ai.alphacompute.nativeapp.common.canonicalPhoneKey
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,7 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -26,6 +26,31 @@ data class MessagesNotificationChannelSpec(
     val showBadge: Boolean = true,
 )
 
+/** Provider rows are independent across SMS and MMS. Their original timestamp guards ID reuse. */
+data class MessageNotice(val mms: Boolean, val row: Long, val atMs: Long) {
+    init {
+        require(row > 0 && atMs > 0 && (!mms || atMs % 1_000L == 0L))
+    }
+
+    val messageId get() = (if (mms) "mms-" else "sms-") + row
+    val tag get() = "$messageId-$atMs"
+    val route get() = "alpha-message://open/$tag"
+
+    companion object {
+        const val ENTRY = "ai.alphacompute.nativeapp.messages.MessageNoticeEntry"
+        const val NOTIFICATION_ID = 4100
+
+        fun fromEntry(component: String?, route: String?): MessageNotice? {
+            if (component != ENTRY || route == null) return null
+            val parts = route.removePrefix("alpha-message://open/").split('-')
+            if (parts.size != 3) return null
+            return runCatching {
+                MessageNotice(parts[0] == "mms", parts[1].toLong(), parts[2].toLong())
+            }.getOrNull()?.takeIf { it.route == route }
+        }
+    }
+}
+
 data class IncomingSmsNotificationPayload(
     val notificationId: Int,
     val channelId: String,
@@ -34,6 +59,7 @@ data class IncomingSmsNotificationPayload(
     val body: String,
     val timestampMs: Long,
     val badgeCount: Int,
+    val notice: MessageNotice? = null,
 )
 
 object MessagesNotificationContract {
@@ -51,7 +77,7 @@ object MessagesNotificationContract {
         if (trimmed.any(Char::isLetter)) {
             return trimmed.lowercase(Locale.ROOT)
         }
-        return canonicalPhoneDigits(trimmed).ifEmpty { trimmed }
+        return canonicalPhoneKey(trimmed) ?: trimmed.lowercase(Locale.ROOT)
     }
 
     fun notificationIdForAddress(address: String): Int {
@@ -59,7 +85,7 @@ object MessagesNotificationContract {
         return NOTIFICATION_ID_BASE + (key.hashCode() and NOTIFICATION_ID_MASK)
     }
 
-    fun countUnreadForAddress(unreadAddresses: List<String>, targetAddress: String): Int {
+    fun countUnreadForAddress(unreadAddresses: Iterable<String>, targetAddress: String): Int {
         val targetKey = canonicalAddressKey(targetAddress)
         if (targetKey.isEmpty()) return 0
         return unreadAddresses.count { canonicalAddressKey(it) == targetKey }
@@ -84,21 +110,18 @@ object MessagesNotificationContract {
 
 interface MessagesNotificationController {
     fun ensureChannel()
-    fun cancelForAddress(address: String)
-    fun cancelAll()
+    fun cancelShown(notice: MessageNotice)
 }
 
 object NoOpMessagesNotificationController : MessagesNotificationController {
     override fun ensureChannel() = Unit
-    override fun cancelForAddress(address: String) = Unit
-    override fun cancelAll() = Unit
+    override fun cancelShown(notice: MessageNotice) = Unit
 }
 
 interface MessagesNotificationSink {
     fun ensureChannel(spec: MessagesNotificationChannelSpec)
     fun post(payload: IncomingSmsNotificationPayload)
-    fun cancel(notificationId: Int)
-    fun cancelAll()
+    fun cancel(notice: MessageNotice)
 }
 
 class MessagesNotificationHelper(
@@ -110,6 +133,25 @@ class MessagesNotificationHelper(
 
     override fun ensureChannel() {
         sink.ensureChannel(MessagesNotificationContract.defaultChannelSpec)
+    }
+
+    fun notifyIncomingMedia(sender: String?, timestampMs: Long, notice: MessageNotice? = null) {
+        if (!hasPostNotificationsPermission()) return
+        ensureChannel()
+        val address = sender.orEmpty().trim()
+        sink.post(
+            IncomingSmsNotificationPayload(
+                notificationId = MessagesNotificationContract.notificationIdForAddress(address.ifBlank { "Unknown" }),
+                channelId = MessagesNotificationContract.CHANNEL_ID,
+                address = address,
+                title = address.takeIf { it.isNotBlank() }?.let(resolveContactName)
+                    ?.takeUnless { MessagesOrganizer.containsCredential(it) } ?: "New message",
+                body = "Multimedia message",
+                timestampMs = timestampMs,
+                badgeCount = queryUnreadSmsCountForAddress(address).coerceAtLeast(1),
+                notice = notice,
+            ),
+        )
     }
 
     fun notifyIncomingMessages(records: List<SmsPersistenceRecord>): List<IncomingSmsNotificationPayload> {
@@ -131,9 +173,10 @@ class MessagesNotificationHelper(
             val latest = bucket.maxByOrNull { it.dateEpochMs } ?: bucket.last()
             val address = latest.address.trim()
             val contactName = resolveContactName(address)?.trim()?.takeIf { it.isNotEmpty() }
-            val title = contactName ?: MessagesNotificationContract.formatAddressForDisplay(address)
+            val title = (contactName ?: MessagesNotificationContract.formatAddressForDisplay(address))
+                .takeUnless { MessagesOrganizer.containsCredential(it) } ?: "New message"
             val body = bucket
-                .map { it.body.trim() }
+                .map { MessagesOrganizer.redactSensitiveTokens(it.body.trim()) }
                 .filter { it.isNotEmpty() }
                 .joinToString(separator = "\n")
                 .ifEmpty { "New text message" }
@@ -148,6 +191,7 @@ class MessagesNotificationHelper(
                 body = body,
                 timestampMs = latest.dateEpochMs,
                 badgeCount = senderBadgeCount,
+                notice = latest.notice,
             )
             sink.post(payload)
             posted += payload
@@ -155,21 +199,11 @@ class MessagesNotificationHelper(
         return posted
     }
 
-    override fun cancelForAddress(address: String) {
-        if (address.isBlank()) return
-        sink.cancel(MessagesNotificationContract.notificationIdForAddress(address))
-    }
-
-    override fun cancelAll() {
-        sink.cancelAll()
-    }
+    override fun cancelShown(notice: MessageNotice) = sink.cancel(notice)
 }
 
-internal fun hasAndroidPostNotificationsPermission(
-    context: Context,
-    sdkInt: Int = Build.VERSION.SDK_INT,
-): Boolean {
-    if (!MessagesNotificationContract.isPostNotificationsRuntimeCheckRequired(sdkInt)) return true
+internal fun hasAndroidPostNotificationsPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.POST_NOTIFICATIONS,
@@ -200,9 +234,10 @@ class AndroidMessagesNotificationSink(
         ) {
             return
         }
-        val openIntent = Intent(appContext, MessagesActivity::class.java).apply {
-            action = Intent.ACTION_SENDTO
-            data = Uri.fromParts("smsto", payload.address, null)
+        val target = payload.notice ?: return
+        val openIntent = Intent().apply {
+            setClassName(appContext, MessageNotice.ENTRY)
+            data = target.route.toUri()
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -224,29 +259,21 @@ class AndroidMessagesNotificationSink(
             .setNumber(payload.badgeCount)
             .setWhen(payload.timestampMs)
             .setShowWhen(true)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setContentIntent(openPendingIntent)
             .build()
         try {
-            NotificationManagerCompat.from(appContext).notify(payload.notificationId, notification)
+            NotificationManagerCompat.from(appContext).notify(target.tag, MessageNotice.NOTIFICATION_ID, notification)
         } catch (err: SecurityException) {
             Log.w(MESSAGES_NOTIF_LOG_TAG, "Skipping incoming SMS notification without POST_NOTIFICATIONS", err)
         }
     }
 
-    override fun cancel(notificationId: Int) {
+    override fun cancel(notice: MessageNotice) {
         try {
-            NotificationManagerCompat.from(appContext).cancel(notificationId)
+            NotificationManagerCompat.from(appContext).cancel(notice.tag, MessageNotice.NOTIFICATION_ID)
         } catch (err: SecurityException) {
-            Log.w(MESSAGES_NOTIF_LOG_TAG, "Failed to cancel SMS notification $notificationId", err)
-        }
-    }
-
-    override fun cancelAll() {
-        try {
-            NotificationManagerCompat.from(appContext).cancelAll()
-        } catch (err: SecurityException) {
-            Log.w(MESSAGES_NOTIF_LOG_TAG, "Failed to cancel all SMS notifications", err)
+            Log.w(MESSAGES_NOTIF_LOG_TAG, "Could not dismiss the displayed message", err)
         }
     }
 }

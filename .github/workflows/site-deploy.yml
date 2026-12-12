@@ -49,6 +49,7 @@ jobs:
       - name: Build the site
         run: |
           node vibestack/spec.ts gen --owner site
+          node vibestack/spec.ts gen --owner app
           pnpm --filter @repo/design-system build
           pnpm --filter @repo/ui gen
           pnpm --filter @repo/deployment build

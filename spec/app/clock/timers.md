@@ -9,8 +9,8 @@ restart recovery, and sync with the resident agent.
 > As the owner, I want to start multiple countdown timers at once, pause or
 > resume them, add a minute at any time, and stop a ringing timer cleanly.
 
-In the packaged Clock, Ask Alpha can open Timers and its custom timer draft,
-fill Hours, Minutes, and Seconds by their displayed labels, fill Timer
+In the packaged Clock renderer, Ask Alpha can open Timers and its custom
+timer draft, fill Hours, Minutes and Seconds by their labels, fill Timer
 label, and go back to Timers. The owner starts the timer. Ask Alpha can
 press **Pause** for the only running timer and **Resume** for the only
 paused timer when their rows are fully visible. With several timers in the

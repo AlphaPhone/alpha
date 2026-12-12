@@ -22,6 +22,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
@@ -52,6 +53,23 @@ import org.junit.Test
  * notification privacy filtering, and anti-slop invariants.
  */
 class OverlayStateTest {
+
+    @Test
+    fun canceledMailDoesNotLeaveAQuestionOrAReplayAction() {
+        val initial = AssistSheetState.defaultState()
+        val started = requireNotNull(AssistSheetReducer.beginSubmission(
+            initial, "Summarize this email", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
+        )) as AssistSheetReducer.Submission.Broker
+        val canceled = AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled")
+        assertTrue(canceled.turns.isEmpty())
+        assertFalse(canceled.isSending)
+        assertTrue(canceled.composerText.isEmpty())
+        assertNull(AssistSheetReducer.beginSubmission(
+            initial.copy(composerText = "Private question"), "Summarize", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
+        ))
+    }
+
+    private val pauseId = "0123456789abcdef0123456789abcdef"
 
     private fun runningVirtualDisplayFixture(
         targetAppName: String = "Browser",
@@ -216,15 +234,20 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long): AlphaOverlayBrokerProtocol.BrokerControlSnapshot? = null
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected.")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected. Cannot resume session.")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Alpha Core is not connected.")
         }
 
-        PhoneUseHudReducer.executeControlResume(offlineTransport) { reduce -> current = reduce(current) }
+        PhoneUseHudReducer.executeControlStop(offlineTransport) { reduce -> current = reduce(current) }
+        assertTrue(current.canStop)
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
-        assertTrue(current.ownerInControl)
+        assertEquals("Alpha Core is not connected.", current.actionError)
+
+        PhoneUseHudReducer.executeControlResume(offlineTransport, pauseId) { reduce -> current = reduce(current) }
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
+        assertFalse(current.ownerInControl)
         assertEquals("Alpha Core is not connected. Cannot resume session.", current.actionError)
 
         val resumedSnapshot = AlphaOverlayBrokerProtocol.BrokerControlSnapshot(
@@ -253,18 +276,19 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long) = resumedSnapshot
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(stoppedSnapshot)
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(resumedSnapshot)
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(listOf(liveEntry))
         }
 
-        PhoneUseHudReducer.executeControlResume(liveTransport, { "Browser" }) { reduce -> current = reduce(current) }
+        PhoneUseHudReducer.executeControlResume(liveTransport, pauseId, { "Browser" }) { reduce -> current = reduce(current) }
         assertEquals(HudLifecycleState.RUNNING, current.lifecycle)
         assertFalse(current.ownerInControl)
         assertNull(current.actionError)
         assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, current.surface)
 
+        current = PhoneUseHudReducer.selectTab(current, HudSheetTab.NOTIFICATION_DIGEST)
         PhoneUseHudReducer.refreshNotificationsDigest(liveTransport) { reduce -> current = reduce(current) }
         assertTrue(current.digestLoaded)
         assertNull(current.digestError)
@@ -288,12 +312,12 @@ class OverlayStateTest {
             )
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(500, "Stop rejected")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(409, "Reconcile required")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Inbox starting")
         }
-        PhoneUseHudReducer.executeControlResume(rejectedTransport, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
+        PhoneUseHudReducer.executeControlResume(rejectedTransport, pauseId, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, rejectedState.lifecycle)
         assertEquals("Reconcile required", rejectedState.actionError)
 
@@ -307,7 +331,7 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long) = controlGate.await()
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) = digestGate.await()
         }
@@ -341,11 +365,11 @@ class OverlayStateTest {
         digestPoll.await()
 
         assertEquals(HudSheetTab.NOTIFICATION_DIGEST, concurrentState.activeTab)
-        assertTrue(concurrentState.ownerInControl)
+        assertFalse(concurrentState.ownerInControl)
         assertFalse(concurrentState.sheetExpanded)
         assertEquals(4, concurrentState.usedOps)
-        assertEquals(1, concurrentState.digestEntries.size)
-        assertTrue(concurrentState.digestLoaded)
+        assertTrue(concurrentState.digestEntries.isEmpty())
+        assertFalse(concurrentState.digestLoaded)
     }
 
     @Test
@@ -605,6 +629,7 @@ class OverlayStateTest {
         assertEquals(listOf("Describe the screen", "Describe the screen door in the story"), sentPrompts.takeLast(2))
         val localStore = OverlayReceiptStore(InMemoryOverlayStore())
         localStore.saveTurns(ordinary.turns)
+        assertEquals("Next", AssistSheetReducer.formatPromptWithHistory(ordinary.turns.filter { it.isLocal }, "Next"))
         assertEquals(listOf(turn.userPrompt, "Describe the screen door in the story"), localStore.loadTurns()?.map { it.userPrompt })
 
         val offlineTransport = object : OverlayChatTransport {
@@ -711,6 +736,12 @@ class OverlayStateTest {
         assertEquals("Ready.", parsed!!.text)
         assertEquals(1, parsed.receipts.size)
         assertEquals(9, parsed.receipts.single().readbackSnapId)
+        assertFalse(parsed.receipts.single().verified)
+        val mixed = requireNotNull(AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"reply":"Receipts","receipts":[{"title":"Unknown","verified":"true","readbackSnapId":1},
+                {"title":"Missing readback","verified":true},{"title":"Confirmed","verified":true,"readbackSnapId":2}]}""",
+        ))
+        assertEquals(listOf(false, false, true), mixed.receipts.map { it.verified })
         assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"reply":""}"""))
 
         val singleShare = AlphaOverlayBrokerProtocol.extractSharedPrompt(
@@ -1015,6 +1046,7 @@ class OverlayStateTest {
             AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Notification inbox is starting up."),
         )
         assertFalse(failedHud.digestLoaded)
+        assertTrue(failedHud.digestEntries.isEmpty())
         assertEquals("Notification inbox is starting up.", failedHud.digestError)
 
         val disconnectedHud = PhoneUseHudReducer.setBrokerConnected(loadedHud, false)
@@ -1075,10 +1107,10 @@ class OverlayStateTest {
         val stopJson = JSONObject(stopFrame.bodyUtf8)
         assertEquals("kill_switch", stopJson.getString("reason"))
 
-        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1", pauseId)
         assertEquals("POST", resumeFrame.method)
         assertEquals("/api/alpha/control/lease", resumeFrame.path)
-        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
+        assertEquals("{\"resumeTakeover\":true,\"takeoverId\":\"$pauseId\"}", resumeFrame.bodyUtf8)
 
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
@@ -1181,7 +1213,7 @@ class OverlayStateTest {
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
         assertEquals(14, updatedHud.latestSnapId)
-        assertTrue(updatedHud.ownerInControl)
+        assertFalse(updatedHud.ownerInControl)
 
         val resumedPayload = """
             {
@@ -1316,7 +1348,18 @@ class OverlayStateTest {
             ),
         )
 
+        store.saveTurns(turns, "selected-thread")
+        assertEquals("selected-thread", store.loadConversation()?.id)
+        val original = requireNotNull(store.loadConversation())
+        store.saveTurns(turns.take(1), "fork", original)
+        val fork = requireNotNull(store.loadConversation())
+        assertEquals("fork", fork.id)
+        assertEquals(original, fork.original)
+        assertFalse(AssistSheetState(composerText = "private draft").canSwitchChat)
+        assertFalse(AssistSheetState(isSending = true).canSwitchChat)
         store.saveTurns(turns)
+        assertNull(store.loadConversation()?.original)
+        assertNull(store.loadConversation()?.id)
         val reloaded = store.loadTurns()
         assertNotNull(reloaded)
         assertEquals(2, reloaded!!.size)
@@ -1333,7 +1376,36 @@ class OverlayStateTest {
     }
 
     @Test
-    fun voiceControllerStateMachine_transitionsCleanlyWithZeroCannedAcksOrErrorClutter() {
+    fun interimWordsAreSeparateAndFinalDictationCannotSubmitPendingOwnerContent() {
+        val visit = OwnerComposerVisit()
+        val spoken = "Let me check my calendar"
+        val draft = "  keep  my text\nexactly\t"
+        val initial = AssistSheetState(composerText = draft)
+        val active = AssistSheetReducer.setVoicePhase(initial, OverlayVoiceUiPhase.LISTENING, "Let me")
+        assertEquals(draft, active.composerText)
+        val cancelled = AssistSheetReducer.setVoicePhase(active, OverlayVoiceUiPhase.IDLE)
+        assertEquals(draft, cancelled.composerText)
+        assertEquals("", cancelled.voicePartialTranscript)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(initial.copy(composerText = draft + spoken)),
+            visit.submitVoice(initial, spoken) { true })
+        val empty = AssistSheetState()
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submitVoice(empty, spoken) { true })
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(empty.copy(composerText = spoken)),
+            visit.submitVoice(empty, spoken) { false })
+        for (busy in listOf(
+            empty.copy(sharedAttachments = listOf("private")),
+            empty.copy(replyQuoteText = "private"),
+            empty.copy(editingTurnId = 12),
+            empty.copy(attachSheetOpen = true),
+            empty.copy(isSending = true),
+        )) {
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(busy.copy(composerText = spoken)),
+                visit.submitVoice(busy, spoken) { true })
+        }
+    }
+
+    @Test
+    fun voiceControllerStateMachine_preservesDictationAndSettlesWithoutErrorClutter() {
         val idle = VoiceCaptureState()
         assertEquals(VoiceCapturePhase.IDLE, idle.phase)
         assertFalse(idle.isActive)
@@ -1357,22 +1429,83 @@ class OverlayStateTest {
         val completed = VoiceCaptureReducer.onFinalTranscript(processing, "On it. Dim display to 20%")
         assertEquals(VoiceCapturePhase.IDLE, completed.phase)
         assertFalse(completed.isActive)
-        assertEquals("Dim display to 20%", completed.lastCompletedTranscript)
-        assertFalse(AntiSlopPolicy.containsCannedAck(completed.lastCompletedTranscript))
+        assertEquals("On it. Dim display to 20%", completed.lastCompletedTranscript)
+        for (spoken in listOf("Let me check my calendar", "Hold on to this receipt", "Of course I disagree")) {
+            val dictated = VoiceCaptureReducer.onFinalTranscript(processing, "  $spoken  ")
+            assertEquals(spoken, dictated.lastCompletedTranscript)
+            assertNull(dictated.handoffTranscript)
+        }
 
         val fallback = VoiceCaptureReducer.onMicToggle(
             state = idle,
             speechAvailable = false,
             hasAudioPermission = false,
         )
-        assertEquals(VoiceCapturePhase.LISTENING_FALLBACK, fallback.phase)
-        assertTrue(fallback.isActive)
+        assertEquals(VoiceCapturePhase.UNAVAILABLE, fallback.phase)
+        assertFalse(fallback.isActive)
         assertFalse(fallback.usesSystemRecognizer)
+        assertNull(fallback.handoffTranscript)
+        assertEquals("dim display to", processing.handoffTranscript)
+        val muted = VoiceCaptureReducer.onPause(partial)
+        assertNull(muted.handoffTranscript)
+        assertEquals("", muted.partialTranscript)
+        assertEquals("", VoiceCaptureReducer.onResume(muted, true, true).partialTranscript)
+        assertNull(completed.handoffTranscript)
+        val denied = VoiceCaptureReducer.onMicToggle(idle, speechAvailable = true, hasAudioPermission = false)
+        assertNull(denied.handoffTranscript)
+        assertFalse(denied.isActive)
+        assertEquals(idle, VoiceCaptureReducer.onFinalTranscript(idle, "after stop"))
+        assertEquals(completed, VoiceCaptureReducer.onFinalTranscript(completed, "duplicate"))
 
         val settled = VoiceCaptureReducer.onStopOrError(fallback)
         assertEquals(VoiceCapturePhase.IDLE, settled.phase)
         assertFalse(settled.isActive)
         assertEquals("", settled.partialTranscript)
+    }
+
+    @Test
+    fun incomingSharesClearPriorContextAndDoNotOverwriteDraftsOrVoice() {
+        val previous = AlphaOverlayBrokerProtocol.extractAssistContext("https://old.example/", "browser")!!
+        val state = AssistSheetReducer.withForegroundContext(AssistSheetState(), previous)
+        val share = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = null,
+            text = "new content",
+            streamUris = emptyList(),
+        )!!
+        val result = AssistSheetReducer.applySharedPayload(state, share)
+        assertEquals(listOf(share.context), result.contexts)
+        assertEquals(result, AssistSheetReducer.leaveForeground(result))
+        assertTrue(result.composerText.contains("new content"))
+        for (busy in listOf(
+            state.copy(composerText = "draft"),
+            state.copy(isVoiceListening = true),
+            state.copy(isSending = true),
+            state.copy(replyQuoteText = "quote"),
+            state.copy(editingTurnId = 1),
+            state.copy(sharedAttachments = listOf("content://prior/file")),
+        )) assertEquals(busy, AssistSheetReducer.applySharedPayload(busy, share))
+        for (url in listOf("file://disk/sample", "content://media/1", "https://name:password@site.example/")) {
+            assertNull(AlphaOverlayBrokerProtocol.extractAssistContext(url, null))
+        }
+    }
+
+    @Test
+    fun launchAndForegroundLossRetirePreviousPagesWithoutDroppingTheTypedDraft() {
+        val prior = AlphaOverlayBrokerProtocol.extractAssistContext("https://old.example/", "browser")!!
+        val next = AlphaOverlayBrokerProtocol.extractAssistContext("https://new.example/", "browser")!!
+        val before = AssistSheetReducer.withForegroundContext(AssistSheetState(composerText = "owner draft"), prior)
+        val launched = AssistSheetReducer.incomingContext(before, next, newLaunch = true)
+        assertEquals(listOf(next), launched.contexts)
+        assertEquals(next, AssistSheetReducer.cycleContext(launched).effectiveActiveContext)
+        assertNull(AssistSheetReducer.clearActiveWebContext(launched).effectiveActiveContext)
+        val left = AssistSheetReducer.leaveForeground(launched)
+        assertEquals("owner draft", left.composerText)
+        assertTrue(left.contexts.isEmpty())
+        assertNull(AssistSheetReducer.incomingContext(left, null, newLaunch = false).effectiveActiveContext)
+        val denied = AssistSheetReducer.setSeeScreenEnabled(before, false)
+        assertNull(AssistSheetReducer.incomingContext(denied, next, newLaunch = true).effectiveActiveContext)
     }
 
     @Test
@@ -1569,13 +1702,11 @@ class OverlayStateTest {
 
     @Test
     fun notificationDigestHardening_redactsSensitiveTitlesBoundsFeedAndFailsClosedOnKeyguard() {
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = true, deviceLocked = false))
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = true))
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = null, deviceLocked = null))
-        assertFalse(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = false))
-        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(null))
-        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(false))
-        assertTrue(AlphaOverlayAgentClient.resolveUserUnlocked(true))
+        for (path in listOf("/api/chat", "/api/alpha/control/resume", "/api/alpha/notifications/feed")) {
+            assertFalse(AlphaOverlayAgentClient.allowsDispatch(path, false))
+            assertTrue(AlphaOverlayAgentClient.allowsDispatch(path, true))
+        }
+        assertTrue(AlphaOverlayAgentClient.allowsDispatch(AlphaOverlayBrokerProtocol.PATH_CONTROL_STOP, false))
 
         val nowMs = 1_765_000_000_000L
         val leakJson = """

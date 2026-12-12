@@ -6,11 +6,17 @@ import ai.eliza.plugins.notifications.MailHistoryReconciliation;
 import ai.eliza.plugins.notifications.MailNoticePoster;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
+import ai.eliza.plugins.signin.CredentialPolicy.Custody;
+import java.nio.charset.StandardCharsets;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import java.io.IOException;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import android.os.SystemClock;
+import org.json.JSONObject;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -105,9 +111,149 @@ public final class InboxNoticeDelivery {
 
  boolean allowed() { return poster.allowed(); }
 
+ static boolean nativeSetting(String method) {
+  return "status".equals(method) || "configure".equals(method) || "withdraw".equals(method);
+ }
+
+ static String requireGrant(Object value) {
+  if (!(value instanceof String grant) || !grant.matches("[A-Za-z0-9_-]{1,256}")) {
+   throw new SecurityException("An exact Gmail grant is required");
+  }
+  return grant;
+ }
+
+ JSONObject nativeSettings(String method, Object value, MailHistoryReconciliation.Guard current) throws Exception {
+  current.check();
+  String grant = requireGrant(value);
+  switch (method) {
+   case "status" -> {}
+   case "configure" -> {
+    MailHistoryReconciliation.Guard enabled = () -> {
+     current.check();
+     if (!allowed()) throw new SecurityException("Mail notifications are disabled");
+    };
+    enabled.check();
+    var owner = binding(custody.mailAuthority());
+    if (owner == null) throw new SecurityException("Mail account unavailable");
+    long attempt = delivery.begin(grant);
+    try {
+     delivery.configure(attempt, owner.credentialId(), grant, owner.userId(), owner.organizationId(), enabled);
+     changed();
+    } finally {
+     delivery.releaseUnadmittedAttempt(attempt);
+    }
+   }
+   case "withdraw" -> withdraw(grant, current);
+   default -> throw new SecurityException("Unknown mail setting");
+  }
+  current.check();
+  JSONObject result = nativeStatus(delivery.status(), grant, allowed());
+  current.check();
+  return result;
+ }
+
+ private void withdraw(String grant, MailHistoryReconciliation.Guard current) throws Exception {
+  synchronized (custody.mailCommitLock()) {
+   current.check();
+   delivery.withdraw(requireGrant(grant));
+  }
+  changed();
+ }
+
+ public static String disconnectCredential(Context context, String expected) {
+  var state = DeviceCustody.cloud(context, ORIGIN).credentials().state();
+  return requireActiveCredential(state.custody(), state.now(), expected);
+ }
+
+ static String requireActiveCredential(Custody custody, long now, String expected) {
+  if (!(custody instanceof Custody.Active active) || active.keyExpiresAt() <= now
+      || active.credentialId() == null || active.credentialId().isBlank()
+      || (expected != null && !expected.equals(active.credentialId()))) {
+   throw new SecurityException("Google account changed");
+  }
+  return active.credentialId();
+ }
+
+ public static void disconnectSucceeded(Context context, String expected, byte[] request, byte[] reply) throws Exception {
+  if (expected == null) throw new SecurityException("Missing Google account");
+  String grant = disconnectedGrant(request, reply);
+  get(context).withdraw(grant, () -> disconnectCredential(context, expected));
+ }
+
+ static String disconnectedGrant(byte[] request, byte[] reply) throws Exception {
+  if (request == null) throw new SecurityException("Missing Google grant");
+  String grant = requireGrant(new JSONObject(new String(request, StandardCharsets.UTF_8)).opt("grantId"));
+  if (reply != null && reply.length > 0) {
+   JSONObject result = new JSONObject(new String(reply, StandardCharsets.UTF_8));
+   if (!result.isNull("error") || !result.optBoolean("ok", true) || !result.optBoolean("success", true)
+       || (result.has("grantId") && !grant.equals(result.opt("grantId")))) {
+    throw new SecurityException("Google account disconnect unconfirmed");
+   }
+  }
+  return grant;
+ }
+
+ static JSONObject nativeStatus(JSONObject status, String grant, boolean allowed) throws Exception {
+  String phase = status.getString("status");
+  boolean active = !"disabled".equals(phase);
+  boolean selected = active && grant.equals(requireGrant(status.opt("grantId")));
+  JSONObject result = new JSONObject().put("notificationsAllowed", allowed)
+   .put("status", selected ? phase : "disabled").put("otherMailbox", active && !selected);
+  if (selected) {
+   result.put("incompleteCatchup", status.optBoolean("incompleteCatchup"))
+    .put("uncertainNotices", status.optInt("uncertainNotices"))
+    .put("deniedNotices", status.optInt("deniedNotices"));
+  }
+  return result;
+ }
+
  void resume() { execute(() -> { delivery.resume(); changed(); }); }
 
  MailNoticePoster.Tap peekTap(Intent intent) { return poster.tap(intent); }
+
+ record NativeTap(String receipt, String key, boolean question, AlphaAgentService.Session session, long created) {
+  boolean valid(String candidate, AlphaAgentService.Session current, long now) {
+   return receipt.equals(candidate) && session.equals(current) && now >= created && now - created < 30_000L;
+  }
+ }
+
+ private final AtomicReference<NativeTap> nativeTap = new AtomicReference<>();
+
+ String offerNativeTap(MailNoticePoster.Tap tap, AlphaAgentService.Session session) {
+  if (tap == null || tap.key == null || !tap.key.matches("[a-f0-9]{64}") || session == null) return null;
+  String receipt = UUID.randomUUID().toString();
+  nativeTap.set(new NativeTap(receipt, tap.key, tap.question, session, SystemClock.elapsedRealtime()));
+  return receipt;
+ }
+
+ JSONObject claimNativeTap(String receipt, AlphaAgentService.Session session, MailHistoryReconciliation.Guard guard) throws Exception {
+  synchronized (this) {
+   NativeTap tap = nativeTap.get();
+   if (tap == null || !tap.valid(receipt, session, SystemClock.elapsedRealtime()) || !nativeTap.compareAndSet(tap, null)) {
+    throw new SecurityException("Mail notice changed");
+   }
+   MailHistoryReconciliation.Guard active = () -> {
+    guard.check();
+    if (nativeTap.get() != null || !tap.valid(receipt, session, SystemClock.elapsedRealtime())) {
+     throw new SecurityException("Mail notice expired");
+    }
+   };
+   String before = delivery.pending(active).optString("token", "");
+   active.check();
+   delivery.capture(tap.key(), tap.question());
+   JSONObject pending = delivery.pending(active);
+   active.check();
+   if (!matchesCapture(before, pending, tap.question())) throw new SecurityException("Mail notice unavailable");
+   return new JSONObject().put("token", pending.getString("token")).put("question", tap.question())
+     .put("grantId", pending.getString("grantId")).put("threadId", pending.getString("threadId"))
+     .put("messageId", pending.getString("messageId"));
+  }
+ }
+
+ static boolean matchesCapture(String previous, JSONObject pending, boolean question) {
+  String token = pending.optString("token", "");
+  return !token.isEmpty() && !token.equals(previous) && Boolean.valueOf(question).equals(pending.opt("question"));
+ }
 
  void capture(Intent intent) {
   var tap = poster.tap(intent);

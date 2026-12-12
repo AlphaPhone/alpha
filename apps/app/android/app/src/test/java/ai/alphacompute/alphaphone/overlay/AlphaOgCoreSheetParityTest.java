@@ -279,6 +279,8 @@ public final class AlphaOgCoreSheetParityTest {
                 }
             }
             assertFalse(foundAskAlphaTitle);
+            assertFalse("An unavailable settings provider cannot grant access", controller.isSeeScreenEnabled());
+            controller.setSeeScreenEnabledForTest(true);
             assertTrue(controller.isSeeScreenEnabled());
 
             controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
@@ -401,6 +403,7 @@ public final class AlphaOgCoreSheetParityTest {
             View screenshotTile = findByContentDescription(attachSheet, "Capture screenshot");
             assertNotNull(screenshotTile);
 
+            controller.setSeeScreenEnabledForTest(true);
             controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                 "com.example.notes",
                 "Notes",
@@ -408,7 +411,8 @@ public final class AlphaOgCoreSheetParityTest {
                 false,
                 false,
                 "Visible note",
-                1
+                1,
+                7
             ));
             assertTrue(screenshotTile.isEnabled());
             assertEquals(1f, screenshotTile.getAlpha(), 0.01f);

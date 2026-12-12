@@ -1,8 +1,8 @@
 import qrcode from "qrcode-generator";
 
-/** The dark modules of a UTF-8 byte-mode QR code at error correction level L, without its quiet zone. */
-export function qrModules(value: string): boolean[][] | undefined {
-  const bytes = new TextEncoder().encode(value);
+/** The dark modules of a byte-mode QR code from UTF-8 text or a binary payload at error correction level L, without its quiet zone. */
+export function qrModules(value: string | Uint8Array): boolean[][] | undefined {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
   if (bytes.length > 2953) return undefined;
   const code = qrcode(0, "L");
   code.addData(String.fromCharCode(...bytes), "Byte");

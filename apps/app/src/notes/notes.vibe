@@ -1,4 +1,6 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Open a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"; spec/app/notes/index.md, "Story: Another owner never sees my notes"
+import type { NotesSnapshot } from "@elizaos/plugin-notes-client"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Actions from "../../gen/app__notes__actions.effect.vibe"
 import * as Notes from "../../gen/app__notes.effect.vibe"
 import * as Editor from "../../gen/app__notes__editor.effect.vibe"
@@ -146,7 +148,20 @@ effect function listed(owner: number, ticket: number): Notes.Event!!(Agent | Not
   const snapshot = store.read() catch () => undefined
   if (snapshot === undefined || (ownerAt() catch () => "") !== identity) return fail
   const machine = try Notes.Machine
-  if (!Notes.canListed(try machine.get(), ticket, phone)) return fail
+  const loading = try machine.get()
+  if (!Notes.canListed(loading, ticket, phone)) return fail
+  const content = try NoteContent
+  if (snapshot.revision + 1 < loading.version && (try content.collection()).owner !== identity) {
+    const second = store.read() catch () => undefined
+    if (second === undefined || second.revision + 1 < loading.version || (ownerAt() catch () => "") !== identity ||
+      !Notes.canListed(try machine.get(), ticket, phone)) return fail
+    return try publish(identity, second, ticket)
+  }
+  return try publish(identity, snapshot, ticket)
+}
+
+effect function publish(identity: string, snapshot: NotesSnapshot, ticket: number): Notes.Event!!(Editor.Machine | Link.Machine | NoteEditor | NoteContent) {
+  const fail: Notes.Event = { type: "listed", ticket, ok: false, version: 0, rows: [], folders: [], shelf: 0 }
   const content = try NoteContent
   const read = content.publish(identity, snapshot) catch () => undefined
   if (read === undefined) return fail
@@ -183,7 +198,8 @@ effect function written(owner: number, ticket: number, change: Notes.Change): No
   if (op === "Move" && folder > 0 && destination === undefined) return failed
   const fields: Readonly<Record<string, string | boolean | null>> = op === "Move" ? { folderId: destination?.id ?? null } : { pinned: op === "Pin" }
   return effect {
-    try (try NoteStore).update({ id: row.id, expectedRevision: base - 1, format: formatChanged(row, fields) })
+    const saved = try (try NoteStore).update({ id: row.id, expectedRevision: base - 1, format: formatChanged(row, fields) })
+    if ((ownerAt() catch () => "") !== identity || saved.note?.id !== row.id || saved.state.revision < base) return { ...failed, known: false }
     return done
   } catch (error) => ({ ...failed, known: error.known })
 }
@@ -263,14 +279,20 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   const voice = try Voice.Machine
   try forgetOwner()
   const identity = ownerAt() catch () => ""
-  if (sameVisit !== undefined && (identity === "" || (try list.get()).owner !== 0 || !(try sameVisit()))) return
   const owner = identity === "" ? 0 : numberOf("owner", identity)
-  if ((try list.get()).owner !== owner) {
+  const previous = try list.get()
+  const shown = (try content.collection()).owner
+  const changed = previous.owner !== owner || (shown !== "" && shown !== identity)
+  if (sameVisit !== undefined && (!(try sameVisit()) || (!changed &&
+    (previous.read.status === "Loaded" || previous.read.status === "Loading")))) return
+  const cold = owner === 0 && previous.read.status === "Idle" && shown === ""
+  if (changed) {
     try (try NoteEditor).keep()
-    try content.clear()
     try (try VoiceReview).put(undefined)
   }
-  try ignore(list.send({ type: "ownerChanged", owner }, phone))
+  try content.bindOwner(identity)
+  // spec/app/notes/index.md, "Story: Come back after a restart"
+  if (!cold || previous.writing.outcome !== "Unknown") try ignore(list.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/editor.md, "Story: Another owner never sees my draft"
   try ignore(editor.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/trash.md, "Story: Another owner never sees my deleted notes"
@@ -278,14 +300,17 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   try ignore((try Recovery.Machine).send({ type: "ownerChanged", owner }, phone))
   try ignore(link.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/voice.md, "Story: Another owner never hears my voice notes"
-  try ignore(voice.send({ type: "ownerChanged", owner }, phone))
+  const savedVoice = try voice.get()
+  if (!cold || savedVoice.showing || savedVoice.writing.outcome !== "Unknown") {
+    try ignore(voice.send({ type: "ownerChanged", owner }, phone))
+  }
   try ignore((try Actions.Machine).send({ type: "ownerChanged", owner }, phone))
   try ownerRecords(owner)
   try ownerEarlier(owner)
   try ignore((try Transfer.Machine).send({ type: "ownerChanged", owner }, phone))
   if (owner === 0) return
   const recovered = try exit(content.readDraft(identity))
-  if (sameVisit !== undefined && !(try sameVisit())) return
+  if ((try list.get()).owner !== owner || (sameVisit !== undefined && !(try sameVisit()))) return
   const held = try editor.get()
   const draft = Exit.isSuccess(recovered) ? recovered.value : undefined
   if (Exit.isFailure(recovered)) {
@@ -348,8 +373,7 @@ const opening = started(effect {
   let wasFront = false
   try Stream.runForEach(Stream.merge(visit, serving), effect (event) => {
     if (event.kind === "serving") {
-      const list = try Notes.Machine
-      if (!wasFront || (try list.get()).owner !== 0 || !(try inFront())) return
+      if (!wasFront || !(try inFront())) return
       const visitTrail = (try shell.get()).trail
       try enter(() => effect { return (try shell.get()).trail === visitTrail && (try inFront()) })
       return
@@ -428,8 +452,35 @@ const liveRefresh = started(effect {
   }))
 }, "auto-refreshing Notes")
 
+// spec/app/notes/index.md, "Story: Come back after a restart"
+/** Keep the model's restart projection before dispatch. The live list, including folder names, stays in memory. */
+function storedList(key: string, start = Notes.initial) {
+  return Layer.effect(Notes.Machine, effect {
+    const store = try KeyValueStore.KeyValueStore
+    let active = start
+    let held: string | undefined
+    effect function load() {
+      const raw = try store.get(key)
+      if (raw !== held) {
+        const record = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(raw))
+        active = raw === undefined ? start : try Notes.decodeState(record)
+        held = raw
+      }
+      return active
+    }
+    return try Notes.machineOver(load, effect (next: Notes.Notes) => {
+      const raw = JSON.stringify(Notes.restart(next, phone))
+      if (raw !== held) try orDie(store.set(key, raw))
+      held = raw
+      active = next
+    })
+  })
+}
+
+const listing = reacting({ ...Notes, stored: storedList }, { keep: 1, open: [{ type: "restart" }, phone], carry })
+
 /** The Notes view observes these resident machines. The agent's store is opened only when Notes is requested; Ask Alpha waits here on the agent's open of a note. */
-export const notes = Layer.provideMerge(together(reacting(Notes, { carry }), editing, trashing, voiceDeletion, sides, recording, previous, transfers, actions, opening, liveRefresh), Layer.mergeAll(noteStore, noteContent, opens))
+export const notes = Layer.provideMerge(together(listing, editing, trashing, voiceDeletion, sides, recording, previous, transfers, actions, opening, liveRefresh), Layer.mergeAll(noteStore, noteContent, opens))
 
 effect function took() {
   const prior = try Previous.Machine

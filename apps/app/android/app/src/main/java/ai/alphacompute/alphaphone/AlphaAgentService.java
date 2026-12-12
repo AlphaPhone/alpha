@@ -7,6 +7,7 @@ import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
+import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
 import ai.alphacompute.ipc.ScheduledMessagesWire;
@@ -50,8 +51,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -61,12 +62,16 @@ public final class AlphaAgentService extends AgentService {
   private static final String STORE = "alpha-agent";
   private static final String LIFECYCLE_PREFS = "alpha_agent_lifecycle";
   private static final String KEY_OWNER_STOPPED = "owner_stopped";
+  private static final String STOPPED_SCOPE = "stopped_scope";
+  private static final String STOPPED_GENERATION = "stopped_generation";
   static final long AUTO_START_DEBOUNCE_MS = 3_000L;
-  private static final AtomicBoolean OWNER_STOPPED = new AtomicBoolean(false);
-  private static final AtomicBoolean OWNER_STOPPED_LOADED = new AtomicBoolean(false);
+  private static volatile Boolean ownerStop;
   private static final AtomicLong LAST_AUTO_START_ATTEMPT_MS = new AtomicLong(0L);
   private static final String GMAIL = "google-gmail-changes";
   private static final String CALENDAR = "google-calendar-edits";
+  private static final String DRIVE = "google-drive-changes";
+  private static final String GOOGLE_OWNER = "google-consent-owner";
+  private static final String GOOGLE_GENERATION = "google-consent-generation";
 
   private static final String SPEECH_SOCKET = "ALPHA_LOCAL_SPEECH_SOCKET";
   private static final String LOCAL_LLM_SOCKET = "ALPHA_LOCAL_LLM_SOCKET";
@@ -78,7 +83,7 @@ public final class AlphaAgentService extends AgentService {
   private static final String DIRECT_VOICE_MODEL_ENV = "ALPHA_DIRECT_VOICE_MODEL_ID";
   private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
-  private static final Object CONSENT_LOCK = new Object();
+  private static volatile AlphaAgentCredentials.Owner stoppedOwner;
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -92,7 +97,9 @@ public final class AlphaAgentService extends AgentService {
     return thread;
   });
   private static SpeechHost sharedSpeech;
+  private static long speechGeneration;
   private static AutoCloseable pendingStartModeSync;
+  private static long startModeSyncRevision;
 
   private record SpeechHost(String name, InferenceHost host) {}
 
@@ -156,7 +163,7 @@ public final class AlphaAgentService extends AgentService {
 
   /** True when a non-expired Eliza Cloud device credential is held in custody. */
   public static boolean hasCloudCredentials(Context context) {
-    if (context == null) return false;
+    if (context == null || !AlphaApplication.credentialsReady(context)) return false;
     try {
       CredentialReader.Credential active = DeviceCustody
         .reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN)
@@ -186,12 +193,86 @@ public final class AlphaAgentService extends AgentService {
   /** Unified resident agent status across both zero-cloud local runner and Cloud {@link AgentService}. */
   public static JSONObject status(Context context) {
     if (context == null) return AgentService.status(null);
+    if (!AlphaApplication.credentialsReady(context)) {
+      try {
+        return new JSONObject().put("available", true).put("state", "failed").put("epoch", 0)
+            .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT).put("failure", "credential")
+            .put("error", "Credential storage is unavailable. Unlock the phone. Alpha will retry automatically.");
+      } catch (JSONException impossible) {
+        throw new IllegalStateException(impossible);
+      }
+    }
     Context appContext = context.getApplicationContext();
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
     if (runner.isActive() || shouldUseLocalRunner(appContext)) {
       return runner.statusJson();
     }
     return AgentService.status(appContext);
+  }
+
+  public record Session(long epoch, String ownerScope) {}
+
+  private record SignalLaunch(Session session, BooleanSupplier current) {}
+  private static final AtomicReference<SignalLaunch> signalLaunch = new AtomicReference<>();
+
+  public static Session servingSession(Context context) {
+    long epoch = AgentService.channel().policy().servingEpoch();
+    if (epoch <= 0L || !isUnlockedForegroundUser(context)) return null;
+    var local = AlphaLocalAgentRunner.shared(context);
+    var owner = local.isActive() ? local.servingOwner(epoch) : AlphaAgentCredentials.cloudOwner(epoch);
+    if (owner == null || owner.equals(stoppedOwner) || !owner.equals(AlphaAgentCredentials.owner(context))
+        || AgentService.channel().policy().servingEpoch() != epoch) return null;
+    return new Session(epoch, owner.scope());
+  }
+
+  public static JSONObject suiteStatus(Context context) {
+    JSONObject result = status(context);
+    result.remove("alertOwnerScope");
+    if (isUnlockedForegroundUser(context)) {
+      var owner = AlphaAgentCredentials.owner(context);
+      if (owner != null) {
+        try {
+          result.put("alertOwnerScope", owner.scope());
+        } catch (JSONException impossible) {
+          throw new IllegalStateException(impossible);
+        }
+      }
+    }
+    Session serving = "running".equals(result.optString("state")) ? servingSession(context) : null;
+    SignalLaunch bridge = signalLaunch.get();
+    Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
+        && bridge.current().getAsBoolean() ? bridge.session() : null;
+    describeSuiteSession(result, serving, loopback);
+    return result;
+  }
+
+  public static SignalDeviceSync.Request prepareSignalSync(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null) return null;
+    if (!launch.session().equals(serving)) return active -> SignalDeviceSync.Result.STALE;
+    var request = AlphaSignalBridge.prepareSync(launch.current());
+    return active -> request.dispatch(() -> signalLaunch.get() == launch && active.getAsBoolean());
+  }
+
+  /** Only the launched Android provider needs a local wipe receipt. Remote providers own their own result. */
+  public static BooleanSupplier signalWipeReceipt(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null || !launch.session().equals(serving)) return null;
+    BooleanSupplier wiped = AlphaSignalBridge.observeWipe();
+    return () -> signalLaunch.get() == launch && launch.current().getAsBoolean() && wiped.getAsBoolean();
+  }
+
+  static void describeSuiteSession(JSONObject result, Session serving, Session loopback) {
+    result.remove("ownerScope");
+    result.remove("signalBackend");
+    if (serving == null || !"running".equals(result.optString("state"))
+        || serving.epoch() <= 0 || serving.epoch() != result.optLong("epoch")) return;
+    try {
+      result.put("ownerScope", serving.ownerScope());
+      if (serving.equals(loopback)) result.put("signalBackend", "android-loopback");
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
+    }
   }
 
   /** Subscribes to status updates from both {@link AgentService} and {@link AlphaLocalAgentRunner}. */
@@ -215,60 +296,106 @@ public final class AlphaAgentService extends AgentService {
   }
 
   /**
-   * True when this process belongs to the active foreground Android user. Secondary background
-   * users must not keep a duplicate resident Node and speech runtime pinned in RAM on 8 GB devices.
+   * A resident requires unlocked credential storage and, on Android 12+, the foreground user.
    */
-  public static boolean isForegroundUser(Context context) {
+  public static boolean isUnlockedForegroundUser(Context context) {
     if (context == null) return false;
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
     try {
       UserManager users = context.getSystemService(UserManager.class);
-      return users == null || users.isUserForeground();
+      return users != null && users.isUserUnlocked()
+          && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || users.isUserForeground());
     } catch (RuntimeException unavailable) {
-      return true;
+      return false;
     }
   }
 
-  /** Records whether the owner explicitly stopped the resident agent (cleared on start, boot, or upgrade). */
+  private static boolean held(Context context) {
+    return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context);
+  }
+
+  public static void stopForOwner(Context context) {
+    if (context == null) return;
+    synchronized (AI_MODE_LOCK) {
+      stoppedOwner = AlphaAgentCredentials.owner(context);
+      ownerStop = true;
+      cancelPendingStartModeSyncLocked();
+      persistOwnerStopped(context, true);
+      stopRuntime(context);
+    }
+  }
+
+  public static void ensureAgentStarted(Context context) {
+    if (context == null) return;
+    synchronized (AI_MODE_LOCK) {
+      if (held(context)) return;
+      if (shouldUseLocalRunner(context)) {
+        var runner = AlphaLocalAgentRunner.shared(context);
+        if (runner.exhausted()) {
+          var owner = AlphaAgentCredentials.owner(context);
+          if (owner == null || runner.matchesOwner(owner)) return;
+        }
+      } else if (!hasCloudCredentials(context)) return;
+      startConfigured(context, false);
+    }
+  }
+
+  /** An explicit stop follows the same owner and sign-in across process restarts. */
   public static boolean isOwnerStopped(Context context) {
-    if (context != null && OWNER_STOPPED_LOADED.compareAndSet(false, true)) {
+    if (context == null) return true;
+    if (Boolean.FALSE.equals(ownerStop)) return false;
+    synchronized (AI_MODE_LOCK) {
+      if (Boolean.FALSE.equals(ownerStop)) return false;
       try {
-        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE);
-        OWNER_STOPPED.set(prefs.getBoolean(KEY_OWNER_STOPPED, false));
-      } catch (RuntimeException ignored) {
+        SharedPreferences saved = ownerStop == null
+          ? context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE) : null;
+        if (saved != null && !saved.getBoolean(KEY_OWNER_STOPPED, false)) {
+          ownerStop = false;
+          return false;
+        }
+        var current = AlphaAgentCredentials.owner(context);
+        if (current == null || current.equals(stoppedOwner)) return true;
+        boolean scoped = saved != null && saved.contains(STOPPED_SCOPE) && saved.contains(STOPPED_GENERATION);
+        if (stoppedOwner != null || (scoped && (!current.scope().equals(saved.getString(STOPPED_SCOPE, null))
+            || current.generation() != saved.getInt(STOPPED_GENERATION, -1)))) {
+          clearOwnerStopped(context);
+          return false;
+        }
+        stoppedOwner = current;
+        ownerStop = true;
+        if (!scoped) persistOwnerStopped(context, true);
+        return true;
+      } catch (RuntimeException unavailable) {
+        return true;
       }
     }
-    return OWNER_STOPPED.get();
   }
 
-  /** Clears the explicit owner-stop flag (called on start, restart, sign-in, boot, or package replacement). */
   public static void clearOwnerStopped(Context context) {
-    OWNER_STOPPED.set(false);
-    OWNER_STOPPED_LOADED.set(true);
-    persistOwnerStopped(context, false);
-  }
-
-  private static void markOwnerStopped(Context context) {
-    OWNER_STOPPED.set(true);
-    OWNER_STOPPED_LOADED.set(true);
-    persistOwnerStopped(context, true);
+    synchronized (AI_MODE_LOCK) {
+      stoppedOwner = null;
+      ownerStop = false;
+      LAST_AUTO_START_ATTEMPT_MS.set(0L);
+      persistOwnerStopped(context, false);
+    }
   }
 
   private static void persistOwnerStopped(Context context, boolean stopped) {
     if (context == null) return;
     try {
-      context.getApplicationContext()
+      var edit = context.getApplicationContext()
         .getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
         .edit()
-        .putBoolean(KEY_OWNER_STOPPED, stopped)
-        .apply();
+        .putBoolean(KEY_OWNER_STOPPED, stopped);
+      if (stoppedOwner == null) edit.remove(STOPPED_SCOPE).remove(STOPPED_GENERATION);
+      else edit.putString(STOPPED_SCOPE, stoppedOwner.scope()).putInt(STOPPED_GENERATION, stoppedOwner.generation());
+      edit.apply();
     } catch (RuntimeException ignored) {
     }
   }
 
   static void resetAutoStartStateForTest() {
-    OWNER_STOPPED.set(false);
-    OWNER_STOPPED_LOADED.set(false);
+    ownerStop = null;
+    stoppedOwner = null;
     LAST_AUTO_START_ATTEMPT_MS.set(0L);
   }
 
@@ -299,14 +426,13 @@ public final class AlphaAgentService extends AgentService {
    * {@link RuntimeUpdatePause}, explicit owner stop, foreground-user ownership, and a 3-second debounce.
    */
   public static boolean ensureStartedIfEligible(Context context, String trigger) {
-    return ensureStartedIfEligibleAt(context, trigger, System.currentTimeMillis(), () -> startAgent(context.getApplicationContext()));
+    return ensureStartedIfEligibleAt(context, trigger, android.os.SystemClock.elapsedRealtime(), () -> ensureAgentStarted(context));
   }
 
   static boolean ensureStartedIfEligibleAt(Context context, String trigger, long nowMs, Runnable startAction) {
     if (context == null || startAction == null) return false;
     Context appContext = context.getApplicationContext();
-    boolean foregroundUser = isForegroundUser(appContext);
-    boolean ownerStopped = isOwnerStopped(appContext);
+    if (!isUnlockedForegroundUser(appContext) || held(appContext)) return false;
     boolean updatePaused = false;
     try {
       RuntimeUpdatePause.beforeStart();
@@ -314,9 +440,9 @@ public final class AlphaAgentService extends AgentService {
       updatePaused = true;
     }
     boolean useLocal = shouldUseLocalRunner(appContext);
-    boolean hasCloud = hasCloudCredentials(appContext);
+    boolean hasCloud = !useLocal && hasCloudCredentials(appContext);
     String state = status(appContext).optString("state", "");
-    if (!shouldAutoStartOnEnsure(state, foregroundUser, ownerStopped, updatePaused, useLocal, hasCloud)) {
+    if (!shouldAutoStartOnEnsure(state, true, false, updatePaused, useLocal, hasCloud)) {
       return false;
     }
     long prev = LAST_AUTO_START_ATTEMPT_MS.get();
@@ -337,58 +463,48 @@ public final class AlphaAgentService extends AgentService {
 
   /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
   public static void startAgent(Context context) {
-    if (context == null) return;
+    if (context == null || !AlphaApplication.credentialsReady(context)) return;
+    synchronized (AI_MODE_LOCK) {
+      if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
+      startConfigured(context, false);
+    }
+  }
+
+  private static void startConfigured(Context context, boolean restart) {
     Context appContext = context.getApplicationContext();
-    if (!isForegroundUser(appContext)) {
-      stopForNonForegroundUser(appContext);
+    if (!isUnlockedForegroundUser(appContext)) {
+      stopRuntime(appContext);
       return;
     }
-    clearOwnerStopped(appContext);
     if (shouldUseLocalRunner(appContext)) {
-      launchLocalRunner(appContext, false);
+      launchLocalRunner(appContext, restart);
       AgentService.stop(appContext);
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
     AlphaControlRuntimeBridge.attach(appContext);
-    AgentService.start(appContext);
+    String state = restart ? AgentService.status(appContext).optString("state") : "";
+    if ("running".equals(state) || "starting".equals(state)) AgentService.restart(appContext);
+    else AgentService.start(appContext);
   }
 
   /** Stops whichever resident agent supervisor is running and records explicit owner stop. */
   public static void stopAgent(Context context) {
-    if (context == null) return;
-    Context appContext = context.getApplicationContext();
-    markOwnerStopped(appContext);
-    teardownLocalRuntime(appContext);
-    AgentService.stop(appContext);
+    stopForOwner(context);
   }
 
-  private static void stopForNonForegroundUser(Context appContext) {
+  static void stopRuntime(Context context) {
+    Context appContext = context.getApplicationContext();
     teardownLocalRuntime(appContext);
     AgentService.stop(appContext);
   }
 
   /** Restarts the resident agent in the currently active AI mode. */
   public static void restartAgent(Context context) {
-    if (context == null) return;
-    Context appContext = context.getApplicationContext();
-    if (!isForegroundUser(appContext)) {
-      stopForNonForegroundUser(appContext);
-      return;
-    }
-    clearOwnerStopped(appContext);
-    if (shouldUseLocalRunner(appContext)) {
-      launchLocalRunner(appContext, true);
-      AgentService.stop(appContext);
-      return;
-    }
-    AlphaLocalAgentRunner.shared(appContext).stop();
-    AlphaControlRuntimeBridge.attach(appContext);
-    String state = AgentService.status(appContext).optString("state", "");
-    if ("running".equals(state) || "starting".equals(state)) {
-      AgentService.restart(appContext);
-    } else {
-      AgentService.start(appContext);
+    if (context == null || !AlphaApplication.credentialsReady(context)) return;
+    synchronized (AI_MODE_LOCK) {
+      if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
+      startConfigured(context, true);
     }
   }
 
@@ -417,11 +533,10 @@ public final class AlphaAgentService extends AgentService {
   @Override public int onStartCommand(Intent intent, int flags, int startId) {
     String action = intent == null ? null : intent.getAction();
     if (ACTION_STOP.equals(action)) {
-      markOwnerStopped(this);
-      AlphaLocalAgentRunner.shared(this).stop();
+      stopForOwner(this);
       return super.onStartCommand(intent, flags, startId);
     }
-    if (!isForegroundUser(this)) {
+    if (!isUnlockedForegroundUser(this) || held(this)) {
       teardownLocalRuntime(this);
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
     }
@@ -434,9 +549,10 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) throws LaunchRefused {
-    if (!isForegroundUser(this)) {
+    if (!isUnlockedForegroundUser(this)) {
       throw new LaunchRefused("Resident agent runs only for the foreground user");
     }
+    if (held(this)) throw new LaunchRefused("Resident agent was stopped by its owner");
     if (shouldUseLocalRunner(this)) {
       throw new LaunchRefused("Local AI mode uses AlphaLocalAgentRunner");
     }
@@ -444,12 +560,40 @@ public final class AlphaAgentService extends AgentService {
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables);
     injectDirectVoiceMetadata(this, variables);
-    AlphaSignalBridge.injectEnvironment(this, variables);
-    AlphaContactsBridge.injectEnvironment(this, variables);
-    configureSpeechHost(this, variables, () -> true);
+    long epoch = AgentService.status(this).optLong("epoch");
+    var owner = AlphaAgentCredentials.cloudOwner(epoch);
+    if (owner == null) throw new LaunchRefused("Resident owner unavailable");
+    Context app = getApplicationContext();
+    injectResidentBridges(app, variables, owner, epoch, () -> {
+      var snapshot = AgentService.status(app);
+      String state = snapshot.optString("state");
+      return snapshot.optLong("epoch") == epoch && ("starting".equals(state) || "running".equals(state));
+    });
+    String speechName = ensureSpeechHost(app, owner, () -> owner.equals(AlphaAgentCredentials.cloudOwner(epoch)));
+    if (speechName != null) {
+      variables.put(SPEECH_SOCKET, speechName);
+    }
+  }
+
+  static void injectResidentBridges(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,
+                                    long epoch, BooleanSupplier currentLaunch) {
+    BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
+      && owner.equals(AlphaAgentCredentials.owner(app));
+    boolean injected = AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
+    SignalLaunch launch = injected ? new SignalLaunch(new Session(epoch, owner.scope()), current) : null;
+    signalLaunch.updateAndGet(previous -> current.getAsBoolean() ? launch : previous);
+    AlphaContactsBridge.injectEnvironment(app, variables, current);
+  }
+
+  static void retireStaleBridges() {
+    SignalLaunch bridge = signalLaunch.get();
+    if (bridge != null && !bridge.current().getAsBoolean()) signalLaunch.compareAndSet(bridge, null);
+    AlphaSignalBridge.retireIfStale();
+    AlphaContactsBridge.retireIfStale();
   }
 
   private static void launchLocalRunner(Context context, boolean restart) {
+    if (!AlphaApplication.credentialsReady(context)) return;
     Context appContext = context.getApplicationContext();
     RuntimeUpdatePause.beforeStart();
     AlphaControlRuntimeBridge.attach(appContext);
@@ -461,8 +605,6 @@ public final class AlphaAgentService extends AgentService {
     AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
     Map<String, String> secretEnv = new LinkedHashMap<>();
     injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
-    AlphaSignalBridge.injectEnvironment(appContext, variables);
-    AlphaContactsBridge.injectEnvironment(appContext, variables);
     String launchMode = directLlm != null ? "own-key" : "local";
     variables.put(AI_MODE_ENV, launchMode);
     variables.put(LLM_MODE_ENV, launchMode);
@@ -509,14 +651,7 @@ public final class AlphaAgentService extends AgentService {
   private static void configureLocalLlm(Context context, Map<String, String> variables) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(context);
     String llmMode = resolvedLlmMode(context);
-    String voiceMode = isLocalVoiceMode(context) ? "local" : "cloud";
-    String prefModel = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_LOCAL_MODEL);
-    String localModel = prefModel != null && !prefModel.isBlank()
-      ? prefModel.trim()
-      : manager.activeModelId();
-    if (localModel == null || localModel.isBlank()) {
-      localModel = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
-    }
+    String localModel = resolvedLocalModel(context);
     if (!llmMode.equals(manager.mode()) || !localModel.equals(manager.activeModelId())) {
       try {
         manager.setMode(llmMode, AlphaLocalLlmCatalog.byId(localModel) != null ? localModel : null);
@@ -526,7 +661,7 @@ public final class AlphaAgentService extends AgentService {
     manager.fetchSelectedWhenLocal();
     variables.put(AI_MODE_ENV, llmMode);
     variables.put(LLM_MODE_ENV, llmMode);
-    variables.put(VOICE_MODE_ENV, voiceMode);
+    variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
     variables.put(LOCAL_MODEL_ENV, localModel);
     try {
       AlphaLocalInferenceHost localHost = AlphaLocalInferenceHost.shared(context);
@@ -536,34 +671,42 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  static void configureSpeechHost(Context context, Map<String, String> variables, BooleanSupplier current) {
-    if (!variables.containsKey(VOICE_MODE_ENV) || !current.getAsBoolean()) return;
+  private static boolean canStartSpeech(Context app, AlphaAgentCredentials.Owner owner) {
+    return owner != null && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
+      && owner.equals(AlphaAgentCredentials.owner(app));
+  }
+
+  private static String ensureSpeechHost(Context app, AlphaAgentCredentials.Owner owner, BooleanSupplier launchCurrent) {
+    if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
+    long generation;
     synchronized (SHARED_SPEECH_LOCK) {
-      if (sharedSpeech != null) {
-        variables.put(SPEECH_SOCKET, sharedSpeech.name());
-        return;
-      }
+      if (sharedSpeech != null) return sharedSpeech.name();
+      generation = speechGeneration;
     }
     SpeechHost started;
     try {
-      Context appContext = context.getApplicationContext();
       String name = "alpha-talk-" + UUID.randomUUID();
-      File models = new File(appContext.getNoBackupFilesDir(), "resident-speech-models");
-      if (!models.isDirectory() && !models.mkdirs()) return;
-      VoiceAssets.Bundle assets = VoiceAssets.install(appContext);
-      if (!current.getAsBoolean()) return;
-      started = new SpeechHost(name, LocalInferenceHost.start(appContext, name, assets, models));
-    } catch (IOException | IllegalStateException | LinkageError unavailable) {
-      return;
+      File models = new File(app.getNoBackupFilesDir(), "resident-speech-models");
+      if (!models.isDirectory() && !models.mkdirs()) return null;
+      var assets = VoiceAssets.install(app);
+      if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
+      started = new SpeechHost(name, LocalInferenceHost.start(app, name, assets, models));
+    } catch (IOException | RuntimeException | LinkageError unavailable) {
+      return null;
     }
+    boolean authorized = canStartSpeech(app, owner);
+    String existing = null;
     synchronized (SHARED_SPEECH_LOCK) {
-      if (current.getAsBoolean()) {
-        if (sharedSpeech == null) sharedSpeech = started;
-        variables.put(SPEECH_SOCKET, sharedSpeech.name());
-        if (sharedSpeech == started) return;
+      if (authorized && generation == speechGeneration && launchCurrent.getAsBoolean()) {
+        if (sharedSpeech == null) {
+          sharedSpeech = started;
+          return started.name();
+        }
+        existing = sharedSpeech.name();
       }
     }
     started.host().stop();
+    return existing;
   }
 
   /**
@@ -583,21 +726,19 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
     synchronized (AI_MODE_LOCK) {
+      if (held(appContext)) return;
       AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
       String resolvedMode = resolvedLlmMode(appContext);
-      String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
-      String resolvedModel = prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null
-        ? prefModel.trim()
-        : manager.activeModelId();
+      String resolvedModel = resolvedLocalModel(appContext);
       if (!resolvedMode.equals(manager.mode()) || !Objects.equals(resolvedModel, manager.activeModelId())) {
         try {
           manager.setMode(resolvedMode, resolvedModel);
         } catch (Exception ignored) {
         }
       }
-      if (!isForegroundUser(appContext)) {
+      if (!isUnlockedForegroundUser(appContext)) {
         cancelPendingStartModeSyncLocked();
-        stopForNonForegroundUser(appContext);
+        stopRuntime(appContext);
         return;
       }
       manager.fetchSelectedWhenLocal();
@@ -620,8 +761,8 @@ public final class AlphaAgentService extends AgentService {
         boolean launchConfigChanged = !desiredLaunchMode.equals(localRunner.activeLaunchMode())
           || desiredDirectVersion != localRunner.activeDirectLlmVersion()
           || desiredVoiceUpdatedAtMs != localRunner.activeDirectVoiceUpdatedAtMs();
-        if (localRunner.isRunning() && !launchConfigChanged) {
-          notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
+        if (localRunner.isRunning() && !launchConfigChanged && localRunner.matchesOwner(AlphaAgentCredentials.owner(appContext))) {
+          notifyRunningAgentModeAsync(appContext, localRunner.statusJson().optLong("epoch"));
         } else {
           launchLocalRunner(appContext, localRunner.isActive());
         }
@@ -639,12 +780,13 @@ public final class AlphaAgentService extends AgentService {
         }
         return;
       }
-      String state = AgentService.status(appContext).optString("state");
+      JSONObject cloud = AgentService.status(appContext);
+      String state = cloud.optString("state");
       if ("running".equals(state)) {
         cancelPendingStartModeSyncLocked();
-        notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
+        notifyRunningAgentModeAsync(appContext, cloud.optLong("epoch"));
       } else if ("starting".equals(state)) {
-        scheduleStartModeSyncLocked(appContext);
+        scheduleStartModeSyncLocked(appContext, cloud.optLong("epoch"));
       } else if (shouldStartCloudAgentOnPreferenceChange(state, hasCloudCredentials(appContext))) {
         cancelPendingStartModeSyncLocked();
         AlphaControlRuntimeBridge.attach(appContext);
@@ -668,14 +810,47 @@ public final class AlphaAgentService extends AgentService {
    */
   public static void onCloudCredentialNotice(Context context, boolean announced) {
     if (context == null) return;
-    Context appContext = context.getApplicationContext();
+    synchronized (AI_MODE_LOCK) {
+      if (held(context)) return;
+      stoppedOwner = null;
+      applyCloudCredentialNotice(context.getApplicationContext(), announced);
+    }
+  }
+
+  private static void applyCloudCredentialNotice(Context appContext, boolean announced) {
+    if (!isUnlockedForegroundUser(appContext)) {
+      stopRuntime(appContext);
+      return;
+    }
     if (shouldUseLocalRunner(appContext)) {
       AgentService.stop(appContext);
+      AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
+      var owner = AlphaAgentCredentials.owner(appContext);
+      if (runner.isActive() && runner.matchesOwner(owner)) return;
+      runner.stop();
+      if (owner == null) return;
+      try {
+        launchLocalRunner(appContext, false);
+      } catch (IllegalStateException deferred) {
+        return;
+      }
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
-    if (announced && isForegroundUser(appContext) && hasCloudCredentials(appContext)) {
-      String state = AgentService.status(appContext).optString("state");
+    if (announced && hasCloudCredentials(appContext)) {
+      JSONObject status = AgentService.status(appContext);
+      String state = status.optString("state");
+      var launch = AlphaAgentCredentials.cloudOwner(status.optLong("epoch"));
+      var current = AlphaAgentCredentials.owner(appContext);
+      if (launch != null && current != null && launch.scope().equals(current.scope()) && !launch.equals(current)
+          && ("running".equals(state) || "starting".equals(state))) {
+        try {
+          AgentService.restart(appContext);
+        } catch (IllegalStateException deferred) {
+          AgentService.stop(appContext);
+        }
+        return;
+      }
       if (shouldStartCloudAgentOnPreferenceChange(state, true)) {
         AlphaControlRuntimeBridge.attach(appContext);
         try {
@@ -697,13 +872,10 @@ public final class AlphaAgentService extends AgentService {
     Context appContext = context.getApplicationContext();
     String normalized = verdict == null ? "" : verdict.trim().toLowerCase(java.util.Locale.ROOT);
     if ("signed-out".equals(normalized)) {
-      if (!shouldUseLocalRunner(appContext)) {
-        markOwnerStopped(appContext);
-        AgentService.credentialChanged(appContext);
-      }
+      onCloudCredentialNotice(appContext, false);
       return;
     }
-    if ("signed-in-as".equals(normalized) || (normalized.isEmpty() && hasCloudCredentials(appContext))) {
+    if (("signed-in-as".equals(normalized) || normalized.isEmpty()) && hasCloudCredentials(appContext)) {
       clearOwnerStopped(appContext);
       onCloudCredentialNotice(appContext, true);
     }
@@ -712,44 +884,70 @@ public final class AlphaAgentService extends AgentService {
   private static String resolvedLocalModel(Context appContext) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
     String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
-    return prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null
-      ? prefModel.trim()
-      : manager.activeModelId();
+    if (prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null) return prefModel.trim();
+    String active = manager.activeModelId();
+    return active == null || active.isBlank() ? AlphaLocalLlmCatalog.DEFAULT_MODEL_ID : active;
+  }
+
+  static Map<String, String> localProcessEnvironment(Context context, Map<String, String> base,
+                                                      AlphaAgentCredentials.Owner owner, BooleanSupplier current) {
+    var variables = new LinkedHashMap<>(base);
+    variables.remove(AlphaSignalBridge.ENV_BRIDGE_URL);
+    variables.remove(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
+    variables.remove(AlphaContactsBridge.ENV_BRIDGE_URL);
+    variables.remove(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
+    variables.remove(SPEECH_SOCKET);
+    if (variables.containsKey(VOICE_MODE_ENV)) {
+      String speechName = ensureSpeechHost(context, owner, current);
+      if (speechName != null) variables.put(SPEECH_SOCKET, speechName);
+      variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
+    }
+    if (variables.containsKey(LOCAL_MODEL_ENV)) variables.put(LOCAL_MODEL_ENV, resolvedLocalModel(context));
+    return variables;
   }
 
   private static void cancelPendingStartModeSyncLocked() {
+    startModeSyncRevision++;
     closeQuietly(pendingStartModeSync);
     pendingStartModeSync = null;
   }
 
-  private static void scheduleStartModeSyncLocked(Context appContext) {
+  private static void scheduleStartModeSyncLocked(Context appContext, long epoch) {
     cancelPendingStartModeSyncLocked();
-    pendingStartModeSync = AgentService.onReady(() -> {
+    long revision = startModeSyncRevision;
+    Runnable ready = () -> {
       synchronized (AI_MODE_LOCK) {
+        if (revision != startModeSyncRevision) return;
         cancelPendingStartModeSyncLocked();
+        if (!shouldUseLocalRunner(appContext)) notifyRunningAgentModeAsync(appContext, epoch);
       }
-      if (!shouldUseLocalRunner(appContext)) {
-        notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
-      }
-    });
-    if ("running".equals(AgentService.status(appContext).optString("state"))) {
-      cancelPendingStartModeSyncLocked();
-      notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
+    };
+    pendingStartModeSync = AgentService.onReady(ready);
+    if ("running".equals(AgentService.status(appContext).optString("state"))) ready.run();
+  }
+
+  static void dispatchMode(Context context, Session expected, Runnable send) {
+    if (expected == null || !expected.equals(servingSession(context))) return;
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      if (expected.epoch() == policy.servingEpoch()) send.run();
     }
   }
 
-  private static void notifyRunningAgentModeAsync(String mode, String modelId) {
+  private static void notifyRunningAgentModeAsync(Context context, long epoch) {
+    Session expected = servingSession(context);
+    if (expected == null || expected.epoch() != epoch) return;
     MODE_SYNC_EXECUTOR.execute(() -> {
-      AgentChannel channel = AgentService.channel();
-      if (channel.policy().servingEpoch() <= 0L) return;
       try {
+        String mode = resolvedLlmMode(context);
+        String modelId = resolvedLocalModel(context);
         JSONObject payload = new JSONObject().put("mode", mode);
         if (modelId != null && !modelId.isBlank()) {
           payload.put("modelId", modelId);
         }
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
         String id = "llm-mode-" + UUID.randomUUID();
-        channel.ask(
+        dispatchMode(context, expected, () -> AgentService.channel().ask(
           CallerKind.RENDERER,
           "alpha-llm-mode-sync",
           id,
@@ -764,7 +962,7 @@ public final class AlphaAgentService extends AgentService {
             @Override public void event(String callId, long index, JSONObject event) {}
             @Override public void settled(String callId, Outcome outcome, byte[] bytes) {}
           }
-        );
+        ));
       } catch (JSONException | RuntimeException ignored) {
       }
     });
@@ -809,12 +1007,14 @@ public final class AlphaAgentService extends AgentService {
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
     AlphaLinuxLoopbackBridge.stopIfRunning();
+    signalLaunch.set(null);
     AlphaSignalBridge.stopIfRunning();
     AlphaContactsBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;
     synchronized (SHARED_SPEECH_LOCK) {
+      speechGeneration++;
       stopped = sharedSpeech;
       sharedSpeech = null;
     }
@@ -837,7 +1037,13 @@ public final class AlphaAgentService extends AgentService {
   }
 
   /** The consent the owner's Settings last gave, in place of the host file's; none until Settings first read the owner's choice. */
-  @Override protected AgentConfig.GoogleConsent googleConsent() { return kept(this); }
+  @Override protected AgentConfig.GoogleConsent googleConsent() throws LaunchRefused {
+    var owner = AlphaAgentCredentials.cloudOwner(AgentService.status(this).optLong("epoch"));
+    if (owner == null || !owner.equals(AlphaAgentCredentials.owner(this))) {
+      throw new LaunchRefused("Resident owner changed");
+    }
+    return kept(this, owner);
+  }
 
   /**
    * The phone's Messages, read for a reviewed recap's window while the resident keeps confirming its grant: here where Alpha holds
@@ -889,35 +1095,82 @@ public final class AlphaAgentService extends AgentService {
     return new ScheduledMessagesTransport.Read(texts, snapshot.partial());
   }
 
+  /** The two-field request predates Drive. A new request must name the exact signed-in credential. */
+  static boolean keepGoogleChoices(Context context, JSONObject request) {
+    if (!(request.opt("gmailChanges") instanceof Boolean gmail)
+        || !(request.opt("calendarEdits") instanceof Boolean calendar)) throw new IllegalArgumentException();
+    if (!request.has("driveChanges") && !request.has("expectedCredentialId")) {
+      return keep(context, new AgentConfig.GoogleConsent(gmail, calendar, false));
+    }
+    if (!(request.opt("driveChanges") instanceof Boolean drive)) throw new IllegalArgumentException();
+    if (!(request.opt("expectedCredentialId") instanceof String expected)) {
+      var owner = AlphaAgentCredentials.owner(context);
+      return !request.has("expectedCredentialId") && !gmail && !calendar && !drive && owner != null && owner.device()
+          && AlphaIpcContract.isInteractiveAndUnlocked(context);
+    }
+    return keepForAccount(context, expected, new AgentConfig.GoogleConsent(gmail, calendar, drive));
+  }
+
+  public static boolean keepForAccount(Context context, String expectedCredentialId, AgentConfig.GoogleConsent consent) {
+    if (expectedCredentialId == null || expectedCredentialId.isBlank()) return false;
+    return keep(context, consent, expectedCredentialId);
+  }
+
   /**
-   * Keeps {@code consent} for every launch from now on, restarting an agent that runs or is starting with another. Whether it is kept:
-   * where it cannot be saved, or a running agent cannot be restarted with it, what was kept before stays, so the agent and Settings agree.
+   * The old two-switch Binder and plugin calls belong to an unlocked device owner only.
+   * They cannot grant Drive or replace a signed-in owner's stored choices, even after sign-out.
    */
   public static boolean keep(Context context, AgentConfig.GoogleConsent consent) {
-    synchronized (CONSENT_LOCK) {
-      AgentConfig.GoogleConsent before = kept(context);
+    return keep(context, consent, null);
+  }
+
+  private static boolean keep(Context context, AgentConfig.GoogleConsent consent, String expectedCredentialId) {
+    synchronized (AI_MODE_LOCK) {
+      if (consent == null || !AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
+      var owner = AlphaAgentCredentials.owner(context, expectedCredentialId);
+      if (owner == null) return false;
+      if (expectedCredentialId == null) {
+        if (!owner.device() || consent.driveChanges()) return false;
+        var stored = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
+        if (stored.getInt(GOOGLE_GENERATION, 0) != 0 || !owner.scope().equals(stored.getString(GOOGLE_OWNER, owner.scope()))) return false;
+      }
+      AgentConfig.GoogleConsent before = kept(context, owner);
       if (Objects.equals(consent, before)) return true;
-      if (!save(context, consent)) return false;
+      if (!save(context, owner, consent) || !AlphaIpcContract.isInteractiveAndUnlocked(context)
+          || !owner.equals(AlphaAgentCredentials.owner(context, expectedCredentialId))) {
+        save(context, owner, before);
+        return false;
+      }
+      if (owner.equals(stoppedOwner)) return true;
       String state = status(context).optString("state");
       if (!state.equals("running") && !state.equals("starting")) return true;
       try { restartAgent(context); return true; }
-      catch (IllegalStateException refused) { save(context, before); return false; }
+      catch (IllegalStateException refused) { save(context, owner, before); return false; }
     }
   }
 
   /** Saves {@code consent}, or forgets the one saved where it is null. */
-  private static boolean save(Context context, AgentConfig.GoogleConsent consent) {
+  private static boolean save(Context context, AlphaAgentCredentials.Owner owner, AgentConfig.GoogleConsent consent) {
     SharedPreferences.Editor edit = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit();
-    if (consent == null) edit.remove(GMAIL).remove(CALENDAR);
-    else edit.putBoolean(GMAIL, consent.gmailChanges()).putBoolean(CALENDAR, consent.calendarEdits());
+    if (consent == null) edit.remove(GMAIL).remove(CALENDAR).remove(DRIVE).remove(GOOGLE_OWNER).remove(GOOGLE_GENERATION);
+    else edit.putBoolean(GMAIL, consent.gmailChanges()).putBoolean(CALENDAR, consent.calendarEdits())
+      .putBoolean(DRIVE, consent.driveChanges())
+      .putString(GOOGLE_OWNER, owner.scope()).putInt(GOOGLE_GENERATION, owner.generation());
     return edit.commit();
   }
 
   public static AgentConfig.GoogleConsent kept(Context context) {
-    synchronized (CONSENT_LOCK) {
+    return kept(context, AlphaAgentCredentials.owner(context));
+  }
+
+  static AgentConfig.GoogleConsent kept(Context context, AlphaAgentCredentials.Owner owner) {
+    synchronized (AI_MODE_LOCK) {
       SharedPreferences store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
-      if (!store.contains(GMAIL) || !store.contains(CALENDAR)) return null;
-      return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false));
+      if (owner == null || !owner.scope().equals(store.getString(GOOGLE_OWNER, null))
+          || owner.generation() != store.getInt(GOOGLE_GENERATION, -1)
+          || !store.contains(GMAIL) || !store.contains(CALENDAR)) return null;
+      return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false),
+          store.getBoolean(DRIVE, false));
     }
   }
 

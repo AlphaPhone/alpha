@@ -276,7 +276,7 @@ public final class AppFunctionsBridgeTest {
                     ? new AlphaUiControlExecutor.StepOutcome("done", null, out.result)
                     : new AlphaUiControlExecutor.StepOutcome("refused", out.refusalCode, null);
             },
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 readBack.set(readback);
                 return 4;
             },

@@ -114,6 +114,7 @@ internal class SlackScreenFrameCache {
 }
 
 internal fun SlackUiState.canOfferScreen(): Boolean {
+    if (!isConnected || checkingIdentity || workspaceSwitcherOpen) return false
     if (isOAuthInProgress || signOutConfirmOpen || signingOut || unreachable || draftBusy) return false
     if (messageActionTarget != null || editingMessage != null || pendingDeleteMessage != null ||
         mutatingMessageTs != null || uploadingFile || pendingUpload != null || sendingMessage || draftingReply
@@ -183,7 +184,8 @@ internal fun SlackStore.slackScreenSurface(
                         openThread(parent.ts, visit, state)
                         drawn(SLACK_BACK_CHANNEL_LABEL, visit) {
                             it.activeChannelId == conversation.id && it.activeThreadTs == parent.ts &&
-                                it.repliesLoaded && it.composerText.isEmpty()
+                                it.repliesLoaded && it.threadReplies.any { reply -> reply.ts != parent.ts } &&
+                                it.composerText.isEmpty()
                         }
                     })
                 }

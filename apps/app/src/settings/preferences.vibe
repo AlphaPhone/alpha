@@ -6,6 +6,8 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
+import { canWriteSharedAccountPreferences } from "../surface.ts"
+import { accountShelfSnapshot, authorityOf, googleAccessKey, googleAccessOf } from "../account/bridge.vibe"
 
 module web {
   /** @throws {never} */
@@ -65,7 +67,22 @@ effect function readChoices(): (Chosen | undefined)!KeyValueStore.KeyValueStoreE
   const store = try KeyValueStore.KeyValueStore
   const own = try store.get(keys.choices)
   const previous = own === undefined ? try store.get(keys.previousChoices) : undefined
-  return choicesDocument(own, previous)
+  const choices = choicesDocument(own, previous)
+  const owner = accountShelfSnapshot().identity
+  if (choices === undefined || owner === undefined) return choices
+  const access = try googleAccessOf(owner)
+  const other = choices.shares.filter((share) => share !== "GmailChanges" && share !== "CalendarEdits" && share !== "DriveChanges")
+  return { ...choices, shares: [
+    ...other,
+    ...(access.mail ? ["GmailChanges" as const] : []),
+    ...(access.calendar ? ["CalendarEdits" as const] : []),
+    ...(access.drive ? ["DriveChanges" as const] : []),
+  ] }
+}
+
+function currentAuthority(): string {
+  const identity = accountShelfSnapshot().identity
+  return identity === undefined ? "" : authorityOf(identity)
 }
 
 /**
@@ -74,15 +91,21 @@ effect function readChoices(): (Chosen | undefined)!KeyValueStore.KeyValueStoreE
  */
 service PrefsTurn {
   readonly lock: Semaphore.Semaphore
+  readonly reviewed: Ref.Ref<string>
 }
 
-const prefsTurn = Layer.sync(PrefsTurn, () => ({ lock: Semaphore.makeUnsafe(1) }))
+const prefsTurn = Layer.effect(PrefsTurn, effect {
+  const reviewed = try Ref.make("")
+  return { lock: Semaphore.makeUnsafe(1), reviewed }
+})
 
 effect function documentRead(docRead: number): Event!!(KeyValueStore.KeyValueStore | PrefsTurn) {
-  const { lock } = try PrefsTurn
+  const { lock, reviewed } = try PrefsTurn
   return try lock.withPermits(1)(effect {
+    const authority = currentAuthority()
     const choices = readChoices() catch () => undefined
-    const read: Event = choices === undefined
+    try Ref.set(reviewed, authority)
+    const read: Event = choices === undefined || authority !== currentAuthority()
       ? { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }
       : { type: "documentRead", docRead, readable: true, askFirst: choices.askFirst, images: choices.images, shares: [...choices.shares] }
     return read
@@ -91,13 +114,35 @@ effect function documentRead(docRead: number): Event!!(KeyValueStore.KeyValueSto
 
 // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
 effect function saved(save: number, choices: Chosen, consent: AgentGoogle): Event!!(KeyValueStore.KeyValueStore | Device | PrefsTurn) {
-  const { lock } = try PrefsTurn
+  const { lock, reviewed } = try PrefsTurn
+  const identity = accountShelfSnapshot().identity
+  const authority = identity === undefined ? "" : authorityOf(identity)
   return try Effect.uninterruptible(lock.withPermits(1)(effect {
     const store = try KeyValueStore.KeyValueStore
+    const rejected = { type: "documentSaved", save, ok: false } satisfies Event
+    if (!canWriteSharedAccountPreferences()) return rejected
+    if (consent.tag === "Consents" && (authority !== currentAuthority() || authority !== (try Ref.get(reviewed)))) return rejected
     const before = store.get(keys.choices) catch () => undefined
     const ok = effect { try store.set(keys.choices, JSON.stringify(choices)); return true } catch () => false
     if (!ok || consent.tag !== "Consents") return { type: "documentSaved", save, ok } satisfies Event
-    const taken = try (try Device).agentConsent({ gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits, driveChanges: consent.driveChanges })
+    if (authority !== currentAuthority()) return rejected
+    const device = try Device
+    const taken = try device.agentConsent({
+      gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits, driveChanges: consent.driveChanges,
+      ...(identity === undefined ? {} : { expectedCredentialId: identity.credentialId }),
+    })
+    if (authority !== currentAuthority()) return rejected
+    if (taken && identity !== undefined) {
+      const written = effect {
+        try store.set(googleAccessKey(identity), JSON.stringify({ mail: consent.gmailChanges, calendar: consent.calendarEdits, drive: consent.driveChanges }))
+        return true
+      } catch () => false
+      if (authority !== currentAuthority()) return rejected
+      if (!written) {
+        try ignore(device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId: identity.credentialId }))
+        return rejected
+      }
+    }
     if (!taken) try ignore(before === undefined ? store.remove(keys.choices) : store.set(keys.choices, before))
     return { type: "documentSaved", save, ok: taken } satisfies Event
   }))
@@ -225,11 +270,16 @@ const large = applying(Prefs.Machine, Prefs.largeText, effect (on) => {
  * read lands is then never left behind the older consent the read gave.
  */
 const consented = applying(Prefs.Machine, (state) => ({ read: state.document.read, consent: state.agentGoogle }), effect (fact) => {
-  if (fact.read.status !== "Loaded" && fact.read.status !== "Failed") return
+  if (!canWriteSharedAccountPreferences() || (fact.read.status !== "Loaded" && fact.read.status !== "Failed")) return
   const { lock } = try PrefsTurn
   try lock.withPermits(1)(effect {
     const said = (try (try Prefs.Machine).get()).agentGoogle
-    if (said.tag === "Consents") try ignore((try Device).agentConsent({ gmailChanges: said.gmailChanges, calendarEdits: said.calendarEdits, driveChanges: said.driveChanges }))
+    const identity = accountShelfSnapshot().identity
+    if (identity !== undefined && fact.read.status === "Loaded") return
+    if (said.tag === "Consents") try ignore((try Device).agentConsent({
+      gmailChanges: said.gmailChanges, calendarEdits: said.calendarEdits, driveChanges: said.driveChanges,
+      ...(identity === undefined ? {} : { expectedCredentialId: identity.credentialId }),
+    }))
   })
 })
 

@@ -280,7 +280,8 @@ pure def sometimesAStoreIsReadBack(s: Session): bool = s.trouble == Unconfirmed 
 ## Story: Sign out
 
 > As the owner, I want to sign out only after confirming it for the
-> account I was shown, and to be told when it is done.
+> account I was shown, and to be told when it is done. If the account
+> changes while I review it, I want the old confirmation withdrawn.
 
 ### Sign-out is reviewed for the account signed in, with nothing else under way and the phone's store not being read
 
@@ -302,6 +303,10 @@ pure def alwaysSignOutIsReviewedOnlyWhileSignedIn(s: Session): bool =
 ### Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out
 
 A sign-in the phone could not remove stays, and the owner is told.
+Settings verifies the reviewed credential before and after holding the
+agent. Core checks it again before requesting removal. Only an explicit
+signed-out account confirms removal. An empty answer or an acknowledgement
+alone cannot clear the session. If removal fails, release the held agent.
 
 ```quint
 pure def canConfirmSignOut(s: Session): bool = V::canConfirm(s.leave) and steady(s)

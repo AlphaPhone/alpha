@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -193,6 +194,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
         Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
         String snapshotJson = new JSONObject()
+            .put("screen", "page").put("focusedEntityId", "tab-1")
             .put("summary", "Example Article")
             .put("sensitive", false)
             .put("browserPage", new JSONObject()
@@ -231,6 +233,8 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertNotNull(shared.browserPage);
             assertEquals("https://example.com/article", shared.browserPage.url());
             var requests = new CopyOnWriteArrayList<JSONObject>();
+            client.setPageReaderForTest(source -> AlphaOverlayChatClient.mergeFreshBrowserPage(source,
+                snapshotJson.replace("Private article body", "Fresh article body")));
             var channel = newTestChannel("Article summary", requests);
             assertTrue(channel.open(1L, "browser-token", Path.of("/tmp/browser.sock")));
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
@@ -244,7 +248,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             client.sendPrompt("Summarize this page", shared, true, false, offer, access, () -> true, null);
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("Article summary"), listener.replies);
-            assertEquals("Private article body", requests.get(0).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+            assertEquals("Fresh article body", requests.get(0).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
 
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
             var stopped = new CountDownLatch(1);
@@ -328,16 +332,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     @Test
     public void explicitScreenshotAttachmentOnOwnedAppIncludesImageWithoutAutoCapture() throws Exception {
         AtomicInteger captureCalls = new AtomicInteger();
-        AlphaOverlayChatClient.ScreenSnapshot notesClear = AlphaOverlayChatClient.snapshotFromObservation(
-            "ai.alphacompute.native.notes",
-            "Notes",
-            "NotesActivity",
-            AlphaControlPolicy.ScreenProtection.ScreenClear,
-            null,
-            Collections.emptyList(),
-            ""
-        );
-        AlphaAccessibilityService.CapturedObservation clear = captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.ScreenClear);
+        var clear = captureTarget("ai.alphacompute.native.notes", AlphaControlPolicy.ScreenProtection.ScreenClear);
+        var notesClear = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(clear, "Notes", true, "");
+        assertTrue(notesClear.ownedDirectActionApp);
+        assertEquals(clear.primaryWindowId, notesClear.primaryWindowId);
+        assertEquals(0, notesClear.readableNodes);
+        assertEquals("", notesClear.summary);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> visible = new AtomicReference<>(clear);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> afterRead = new AtomicReference<>(clear);
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(
@@ -348,6 +348,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
             }
         )) {
+            var withheld = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(clear, "Notes", false, "");
+            assertNull(chooseScreen(client, withheld));
+            assertEquals(0, captureCalls.get());
             AlphaOverlayAttachments.AttachmentItem explicitShot = chooseScreen(client, notesClear);
             assertNotNull(explicitShot);
             assertEquals(1, captureCalls.get());
@@ -476,6 +479,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     @Test
     public void signedOutUnconfiguredDeviceFailsFastWithNoAiProviderError() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
         assertFalse(AlphaOverlayChatClient.hasConfiguredAiEngine(app));
         AgentChannel closedChannel = newTestChannel("Never reached.");
         AtomicInteger startCalls = new AtomicInteger();
@@ -754,6 +758,17 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
         JSONObject secondMeta = sentTurnPayloads.get(1).optJSONObject("metadata");
         assertFalse(secondMeta != null && secondMeta.has("askBeforeActing"));
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            assertNotNull(secondMeta);
+            var first = java.util.UUID.fromString(firstMeta.getString("driveReviewTurn"));
+            var second = java.util.UUID.fromString(secondMeta.getString("driveReviewTurn"));
+            assertEquals(4, first.version());
+            assertEquals(4, second.version());
+            assertFalse(first.equals(second));
+        } else {
+            assertFalse(firstMeta.has("driveReviewTurn"));
+            assertFalse(secondMeta != null && secondMeta.has("driveReviewTurn"));
+        }
     }
 
     private static AgentChannel newTestChannel(String replyText) {

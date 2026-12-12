@@ -467,7 +467,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   });
   const emailAnchors = new Map(emailOffers.map((item) => [item.id, cardAnchor(item.message, item.id, drawn)]));
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
-  const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
+  const receipt = (note: MediaNote) => ({ id: note.offer === undefined ? "media result latest" : `media result ${JSON.stringify([note.offer.reply, note.offer.card])}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
     const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);

@@ -35,10 +35,17 @@ class SignalApiClient(
     private val agent: ResidentAgentClient,
 ) {
     suspend fun getStatus(): SignalApiResult<SignalStatus> =
-        when (val res = agent.get("$ROOT/status")) {
+        readStatus(agent.get("$ROOT/status"))
+
+    private fun readStatus(res: AgentHttpResult): SignalApiResult<SignalStatus> {
+        return when (res) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal status response.")
-                SignalApiResult.Ok(parseStatus(json))
+                val status = parseStatus(json)
+                if (status.parsedStage == null && json.stringOrNull("state").isNullOrBlank()) {
+                    return SignalApiResult.Error("Signal did not return an account status.")
+                }
+                SignalApiResult.Ok(status)
             }
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404) SignalApiResult.NotOffered
@@ -46,6 +53,7 @@ class SignalApiClient(
             }
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
+    }
 
     // ---- Onboarding: Register, Link, Migrate ----
 
@@ -56,6 +64,12 @@ class SignalApiClient(
         }
         return postStatus("$ROOT/register/start", body, LINK_START_TIMEOUT_MS)
     }
+
+    suspend fun resendCode(transport: String): SignalApiResult<SignalStatus> =
+        postStatus("$ROOT/register/resend", JsonWriter.obj { put("transport", transport) }, LINK_START_TIMEOUT_MS)
+
+    suspend fun cancelOnboarding(): SignalApiResult<SignalStatus> =
+        postStatus("$ROOT/onboarding/cancel", "{}", LINK_START_TIMEOUT_MS)
 
     suspend fun registerCaptcha(token: String): SignalApiResult<SignalStatus> {
         val body = JsonWriter.obj { put("token", token.trim()) }
@@ -158,8 +172,17 @@ class SignalApiClient(
     }
 
     suspend fun requestSync(): SignalApiResult<Unit> =
-        when (val res = agent.post("$ROOT/sync", "{}")) {
-            is AgentHttpResult.Success -> SignalApiResult.Ok(Unit)
+        when (val res = agent.post("$ROOT/sync", "{}", timeoutMs = MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val receipt = res.json
+                val requested = receipt?.boolOrNull("requested")
+                when {
+                    receipt?.boolOrNull("ok") != true -> SignalApiResult.Error("Signal did not confirm the sync request.")
+                    requested == true -> SignalApiResult.Ok(Unit)
+                    requested == false && receipt.stringOrNull("reason") == "primary_device" -> SignalApiResult.NotOffered
+                    else -> SignalApiResult.Error("Signal did not confirm the sync request.")
+                }
+            }
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404 || res.status == 405 || res.status == 501) {
                     SignalApiResult.NotOffered
@@ -180,7 +203,17 @@ class SignalApiClient(
 
     suspend fun signOut(): SignalApiResult<SignalStatus?> {
         return when (val res = agent.post("$ROOT/sign-out", "{}")) {
-            is AgentHttpResult.Success -> SignalApiResult.Ok(res.json?.let(::parseStatus))
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                val stage = json?.objectOrNull("auth")?.stringOrNull("stage")
+                val knownStage = stage == "SignedOut" || stage == "ModeChoice"
+                if (json == null || (!knownStage && json.stringOrNull("state") != "disconnected")) {
+                    return SignalApiResult.Error("Signal did not confirm unlinking this device.")
+                }
+                val status = parseStatus(json)
+                if (status.isLinked) return SignalApiResult.Error("This device is still linked.")
+                SignalApiResult.Ok(status)
+            }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
@@ -191,17 +224,7 @@ class SignalApiClient(
         body: String,
         timeoutMs: Long,
     ): SignalApiResult<SignalStatus> =
-        when (val res = agent.post(path, body, timeoutMs = timeoutMs)) {
-            is AgentHttpResult.Success -> {
-                val json = res.json ?: return SignalApiResult.Error("Malformed Signal response.")
-                SignalApiResult.Ok(parseStatus(json))
-            }
-            is AgentHttpResult.HttpError -> {
-                if (res.status == 404) SignalApiResult.NotOffered
-                else SignalApiResult.Error(res.message, res.code)
-            }
-            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
-        }
+        readStatus(agent.post(path, body, timeoutMs = timeoutMs))
 
     // ---- Chats & Management ----
 
@@ -254,19 +277,19 @@ class SignalApiClient(
     }
 
     suspend fun pinChat(chatId: String, pinned: Boolean): SignalApiResult<Unit> =
-        postUnit("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/pin", JsonWriter.obj { put("pinned", pinned) })
+        postChange("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/pin", JsonWriter.obj { put("pinned", pinned) })
 
     suspend fun muteChat(chatId: String, muted: Boolean): SignalApiResult<Unit> =
-        postUnit("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/mute", JsonWriter.obj { put("muted", muted) })
+        postChange("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/mute", JsonWriter.obj { put("muted", muted) })
 
     suspend fun archiveChat(chatId: String, archived: Boolean): SignalApiResult<Unit> =
-        postUnit("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/archive", JsonWriter.obj { put("archived", archived) })
+        postChange("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/archive", JsonWriter.obj { put("archived", archived) })
 
     suspend fun respondRequest(chatId: String, decision: String): SignalApiResult<Unit> =
-        postUnit("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/request", JsonWriter.obj { put("decision", decision) })
+        postChange("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/request", JsonWriter.obj { put("decision", decision) })
 
     suspend fun setDisappearing(chatId: String, seconds: Int): SignalApiResult<Unit> =
-        postUnit("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/disappearing", JsonWriter.obj { put("seconds", seconds.coerceAtLeast(0)) })
+        postChange("$ROOT/chats/${UrlQueryCodec.encodeComponent(chatId)}/disappearing", JsonWriter.obj { put("seconds", seconds.coerceAtLeast(0)) })
 
     // ---- History, Search & Messaging ----
 
@@ -282,11 +305,19 @@ class SignalApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal history response.")
-                val messages = json.arrayOrNull("messages")
-                    ?.objects()
-                    ?.mapNotNull { parseMessage(it, fallbackChatId = chatId) }
-                    .orEmpty()
-                    .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
+                val pageChat = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
+                if (pageChat != null && pageChat != chatId) {
+                    return SignalApiResult.Error("The history belongs to a different Signal conversation.")
+                }
+                val rows = json.arrayOrNull("messages")?.items
+                    ?: return SignalApiResult.Error("Malformed Signal history response.")
+                val messages = rows.map { row ->
+                    val message = (row as? JsonObject)?.let { parseMessage(it, fallbackChatId = pageChat) }
+                    if (message == null || message.chatId != chatId) {
+                        return SignalApiResult.Error("Could not verify the Signal conversation for this message.")
+                    }
+                    message
+                }.sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
                 SignalApiResult.Ok(
                     SignalHistoryResponse(
                         messages = messages,
@@ -323,7 +354,28 @@ class SignalApiClient(
         }
     }
 
+    private fun checkText(text: String): SignalApiResult.Error? = when {
+        text.isBlank() -> SignalApiResult.Error("Add text before sending a Signal message.")
+        text.length > 4_096 -> SignalApiResult.Error("Signal messages can contain at most 4,096 characters.")
+        else -> null
+    }
+
+    private fun sendReceipt(json: JsonObject?, chatId: String): SignalApiResult<SignalMessage> {
+        val outcome = json?.stringOrNull("outcome")
+        val sent = json?.boolOrNull("sent")
+        if (outcome == "not-delivered" || sent == false) {
+            return SignalApiResult.Error(json?.nonBlankStringOrNull("reason") ?: "Signal could not deliver the message.")
+        }
+        val confirmed = outcome == "delivered" || (outcome == null && sent == true)
+        val message = json?.objectOrNull("message")?.let { parseMessage(it) }
+        if (!confirmed || message == null || !message.isOutbound || message.chatId != chatId) {
+            return SignalApiResult.Error("Signal did not confirm delivery. Check the conversation before retrying.")
+        }
+        return SignalApiResult.Ok(message)
+    }
+
     suspend fun sendMessage(chatId: String, text: String): SignalApiResult<SignalMessage> {
+        checkText(text)?.let { return it }
         val body = JsonWriter.obj {
             put("chat", chatId)
             put("text", text)
@@ -337,6 +389,7 @@ class SignalApiClient(
         text: String,
         idempotencyKey: String = "native-sig-reply-${UUID.randomUUID()}",
     ): SignalApiResult<SignalMessage> {
+        checkText(text)?.let { return it }
         val body = JsonWriter.obj {
             put("chat", chatId)
             put("replyTo", replyToId)
@@ -364,10 +417,14 @@ class SignalApiClient(
                     val reason = json.nonBlankStringOrNull("reason") ?: "Could not update Signal reaction."
                     return SignalApiResult.Error(reason)
                 }
-                if (outcome == "unknown") {
+                if (outcome != "delivered") {
                     return SignalApiResult.Error("Signal did not confirm updating this reaction.")
                 }
-                SignalApiResult.Ok(json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) })
+                val message = json.objectOrNull("message")?.let { parseMessage(it) }
+                if (message != null && (message.chatId != chatId || message.numericId != messageId)) {
+                    return SignalApiResult.Error("The Signal receipt does not match this message.")
+                }
+                SignalApiResult.Ok(message)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -379,6 +436,7 @@ class SignalApiClient(
         messageId: Long,
         text: String,
     ): SignalApiResult<SignalMessage?> {
+        checkText(text)?.let { return it }
         val body = JsonWriter.obj {
             put("chat", chatId)
             put("message", messageId)
@@ -392,10 +450,14 @@ class SignalApiClient(
                     val reason = json.nonBlankStringOrNull("reason") ?: "Could not edit Signal message."
                     return SignalApiResult.Error(reason)
                 }
-                if (outcome == "unknown") {
+                if (outcome != "delivered") {
                     return SignalApiResult.Error("Signal did not confirm editing this message.")
                 }
-                SignalApiResult.Ok(json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) })
+                val message = json.objectOrNull("message")?.let { parseMessage(it) }
+                if (message != null && (message.chatId != chatId || message.numericId != messageId)) {
+                    return SignalApiResult.Error("The Signal receipt does not match this message.")
+                }
+                SignalApiResult.Ok(message)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -420,10 +482,14 @@ class SignalApiClient(
                     val reason = json.nonBlankStringOrNull("reason") ?: "Could not delete Signal message."
                     return SignalApiResult.Error(reason)
                 }
-                if (outcome == "unknown") {
+                if (outcome != "delivered") {
                     return SignalApiResult.Error("Signal did not confirm deleting this message.")
                 }
-                SignalApiResult.Ok(json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) })
+                val message = json.objectOrNull("message")?.let { parseMessage(it) }
+                if (message != null && (message.chatId != chatId || message.numericId != messageId)) {
+                    return SignalApiResult.Error("The Signal receipt does not match this message.")
+                }
+                SignalApiResult.Ok(message)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -438,7 +504,12 @@ class SignalApiClient(
         }
         return when (val res = agent.post("$ROOT/read", body)) {
             is AgentHttpResult.Success -> {
-                val unread = (res.json?.intOrNull("unread") ?: 0).coerceAtLeast(0)
+                val json = res.json ?: return SignalApiResult.Error("Missing read receipt.")
+                val chat = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
+                val unread = json.intOrNull("unread") ?: if (json.boolOrNull("ok") == true) 0 else -1
+                if (unread < 0 || (chat != null && chat != chatId)) {
+                    return SignalApiResult.Error("Signal could not confirm this read receipt.")
+                }
                 SignalApiResult.Ok(unread)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
@@ -459,6 +530,10 @@ class SignalApiClient(
         text: String,
         attachments: List<PendingSignalAttachment>,
     ): SignalApiResult<SignalMessage> {
+        checkText(text)?.let { return it }
+        if (attachments.any { it.voiceNote && it.contentType != "audio/ogg" && it.contentType != "audio/aac" }) {
+            return SignalApiResult.Error("A Signal voice message requires Ogg or AAC audio.")
+        }
         val attachmentIds = mutableListOf<String>()
         for (item in attachments) {
             when (val uploaded = uploadAttachment(item)) {
@@ -479,24 +554,11 @@ class SignalApiClient(
     private suspend fun postMessage(
         path: String,
         body: String,
-        fallbackChatId: String,
+        chatId: String,
         timeoutMs: Long = 15_000L,
     ): SignalApiResult<SignalMessage> {
         return when (val res = agent.post(path, body, timeoutMs = timeoutMs)) {
-            is AgentHttpResult.Success -> {
-                val json = res.json ?: return SignalApiResult.Error("Malformed Signal send response.")
-                val outcome = json.stringOrNull("outcome")
-                if (outcome == "not-delivered" || json.boolOrNull("sent") == false) {
-                    val reason = json.nonBlankStringOrNull("reason") ?: "Signal message could not be delivered."
-                    return SignalApiResult.Error(reason)
-                }
-                if (outcome == "unknown") {
-                    return SignalApiResult.Error("Signal did not confirm sending this message.")
-                }
-                val message = json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = fallbackChatId) }
-                    ?: return SignalApiResult.Error("Signal send response missing message receipt.")
-                SignalApiResult.Ok(message)
-            }
+            is AgentHttpResult.Success -> sendReceipt(res.json, chatId)
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
@@ -506,7 +568,8 @@ class SignalApiClient(
         val body = JsonWriter.obj {
             put("mime", item.contentType)
             put("base64", Base64.getEncoder().encodeToString(item.bytes))
-            put("fileName", item.fileName)
+            put("fileName", item.fileName.take(128))
+            if (item.voiceNote) put("voiceNote", true)
         }
         return when (val res = agent.post("$ROOT/attachments", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> res.json?.nonBlankStringOrNull("id")?.let { SignalApiResult.Ok(it) }
@@ -524,12 +587,18 @@ class SignalApiClient(
                 val metaObj = json.objectOrNull("attachment")
                 val id = json.nonBlankStringOrNull("id")
                     ?: metaObj?.nonBlankStringOrNull("id")
-                    ?: return SignalApiResult.Error("Attachment response missing id.")
+                    ?: return SignalApiResult.Error("Signal attachment response missing its id.")
+                if (id != attachmentId.trim()) return SignalApiResult.Error("Signal returned a different attachment.")
                 val dataBase64 = json.nonBlankStringOrNull("base64")
                     ?: json.nonBlankStringOrNull("dataBase64")
-                    ?: return SignalApiResult.Error("Attachment response missing bytes.")
+                    ?: return SignalApiResult.Error("Signal attachment response missing attachment bytes.")
+                val limit = SignalStore.MAX_MESSAGE_ATTACHMENT_BYTES
+                if (dataBase64.length > (limit + 2) / 3 * 4) {
+                    return SignalApiResult.Error("Signal attachment exceeds 4 MiB.")
+                }
                 val bytes = runCatching { Base64.getDecoder().decode(dataBase64) }.getOrNull()
-                    ?: return SignalApiResult.Error("Attachment contained invalid data.")
+                    ?.takeIf { it.size in 1..limit }
+                    ?: return SignalApiResult.Error("Signal attachment response contained invalid Base64.")
                 val attachment = SignalAttachment(
                     id = id,
                     contentType = json.nonBlankStringOrNull("mime")
@@ -544,6 +613,7 @@ class SignalApiClient(
                     caption = metaObj?.nonBlankStringOrNull("caption"),
                     cdnNumber = (metaObj?.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
                     cached = true,
+                    voiceNote = json.boolOrNull("voiceNote") ?: metaObj?.boolOrNull("voiceNote") ?: false,
                 )
                 SignalApiResult.Ok(SignalAttachmentPayload(attachment, bytes))
             }
@@ -615,14 +685,16 @@ class SignalApiClient(
     }
 
     suspend fun leaveGroup(groupId: String): SignalApiResult<Unit> =
-        postUnit("$ROOT/groups/${UrlQueryCodec.encodeComponent(groupId)}/leave", "{}")
+        postChange("$ROOT/groups/${UrlQueryCodec.encodeComponent(groupId)}/leave", "{}")
 
     suspend fun getSafetyNumber(chatId: String): SignalApiResult<SignalSafetyNumber> {
         val path = "$ROOT/safety-number/${UrlQueryCodec.encodeComponent(chatId)}"
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed safety number response.")
-                SignalApiResult.Ok(parseSafetyNumber(json, chatId))
+                val number = parseSafetyNumber(json, chatId)
+                    ?: return SignalApiResult.Error("Signal did not return a valid safety number for this chat.")
+                SignalApiResult.Ok(number)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -634,7 +706,9 @@ class SignalApiClient(
         return when (val res = agent.post(path, "{}")) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed safety verification response.")
-                SignalApiResult.Ok(parseSafetyNumber(json, chatId))
+                val number = parseSafetyNumber(json, chatId)
+                    ?: return SignalApiResult.Error("Signal did not return a valid safety number for this chat.")
+                SignalApiResult.Ok(number)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -670,8 +744,9 @@ class SignalApiClient(
     suspend fun getPolicy(): SignalApiResult<SignalAgentPolicy> =
         when (val res = agent.get("$ROOT/policy")) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SignalApiResult.Error("Malformed policy response.")
-                SignalApiResult.Ok(parsePolicy(json))
+                val parsed = res.json?.let(::parsePolicy)
+                    ?: return SignalApiResult.Error("Malformed policy response.")
+                SignalApiResult.Ok(parsed)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
@@ -686,7 +761,8 @@ class SignalApiClient(
         }
         return when (val res = agent.patch("$ROOT/policy", body)) {
             is AgentHttpResult.Success -> {
-                val parsed = res.json?.let(::parsePolicy) ?: policy
+                val parsed = res.json?.let(::parsePolicy)
+                if (parsed == null || parsed != policy) return SignalApiResult.Error("Signal did not confirm this policy.")
                 SignalApiResult.Ok(parsed)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
@@ -709,22 +785,35 @@ class SignalApiClient(
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
 
-    suspend fun approveProposal(id: Long, revision: Int): SignalApiResult<Unit> {
+    suspend fun decideProposal(id: Long, revision: Int, approve: Boolean): SignalApiResult<Unit> {
         val body = JsonWriter.obj {
             put("id", id)
-            put("revision", revision)
+            if (approve) put("revision", revision)
         }
-        return postUnit("$ROOT/proposals/approve", body)
+        val action = if (approve) "approve" else "decline"
+        return when (val res = agent.post("$ROOT/proposals/$action", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                val expected = if (approve) "Delivered" else "NotDelivered"
+                if (json?.longOrNull("id") == id && json.stringOrNull("told") == expected) {
+                    SignalApiResult.Ok(Unit)
+                } else {
+                    SignalApiResult.Error("Signal did not confirm this decision. Check the conversation before retrying.")
+                }
+            }
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
+        }
     }
-
-    suspend fun declineProposal(id: Long): SignalApiResult<Unit> =
-        postUnit("$ROOT/proposals/decline", JsonWriter.obj { put("id", id) })
 
     suspend fun requestReplyDraft(
         chat: SignalChat,
         messages: List<SignalMessage>,
     ): ReplyDraftResult {
-        val turns = messages.map { msg ->
+        if (!chat.canWrite || chat.containsCredentials || messages.any { it.chatId != chat.id } ||
+            SignalStore.isSensitiveThread(chat.id, messages)
+        ) return ReplyDraftResult.Failed("A reply draft is unavailable for this conversation.")
+        val turns = messages.filterNot { it.isDeleted }.map { msg ->
             ReplyDraftTurn(
                 direction = if (msg.isOutbound) "out" else "in",
                 dateEpochMs = msg.timestamp,
@@ -738,6 +827,19 @@ class SignalApiClient(
         )
     }
 
+    private suspend fun postChange(path: String, body: String): SignalApiResult<Unit> =
+        when (val result = agent.post(path, body)) {
+            is AgentHttpResult.Success -> when (result.json?.stringOrNull("outcome")) {
+                "delivered" -> SignalApiResult.Ok(Unit)
+                "not-delivered" -> SignalApiResult.Error(
+                    result.json?.nonBlankStringOrNull("reason") ?: "Signal could not apply this change.",
+                )
+                else -> SignalApiResult.Error("Signal did not confirm this change. Refresh before retrying.")
+            }
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(result.message, result.code)
+            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(result.reason)
+        }
+
     private suspend fun postUnit(path: String, body: String): SignalApiResult<Unit> =
         when (val res = agent.post(path, body)) {
             is AgentHttpResult.Success -> SignalApiResult.Ok(Unit)
@@ -747,6 +849,7 @@ class SignalApiClient(
 
     companion object {
         const val ROOT = "/api/signal/account"
+        private val TRANSFER_CODE = Regex("[0-9]{3} ?[0-9]{3}")
         const val DEFAULT_DEVICE_NAME = "Alpha Phone"
         const val LINK_START_TIMEOUT_MS = 20_000L
         const val MEDIA_TIMEOUT_MS = 30_000L
@@ -791,6 +894,11 @@ class SignalApiClient(
                 val profile = json.objectOrNull("profile")
                 val qrUri = json.nonBlankStringOrNull("qrUri")
                     ?: json.nonBlankStringOrNull("provisioningUri")
+                val transfer = parsedStage == SignalAuthStage.MIGRATE_DEVICE_TRANSFER
+                val sas = if (transfer && auth.boolOrNull("sasPending") == true) {
+                    (json.nonBlankStringOrNull("sasCode") ?: json.nonBlankStringOrNull("transferSasCode")
+                        ?: json.nonBlankStringOrNull("sas"))?.takeIf(TRANSFER_CODE::matches)?.replace(" ", "")
+                } else null
                 val explicitError = json.nonBlankStringOrNull("error")
                 val rawState = json.nonBlankStringOrNull("state")
                 val hasTerminalLinkError = parsedStage != SignalAuthStage.AUTHENTICATED && (
@@ -798,23 +906,26 @@ class SignalApiClient(
                         rawState.equals("error", ignoreCase = true) ||
                         (trouble != null && trouble != "Fine" && trouble != "QrExpired")
                     )
-                val state = when {
-                    parsedStage == SignalAuthStage.AUTHENTICATED -> SignalConnectionState.CONNECTED
-                    hasTerminalLinkError -> SignalConnectionState.ERROR
-                    parsedStage == SignalAuthStage.LINK_SECONDARY_QR ||
-                        parsedStage == SignalAuthStage.LINK_SECONDARY_NAMING ||
-                        parsedStage == SignalAuthStage.REGISTER_PHONE ||
-                        parsedStage == SignalAuthStage.REGISTER_CAPTCHA ||
-                        parsedStage == SignalAuthStage.REGISTER_VERIFY ||
-                        parsedStage == SignalAuthStage.REGISTER_PROFILE_PIN ||
-                        parsedStage == SignalAuthStage.MIGRATE_CHOOSE ||
-                        parsedStage == SignalAuthStage.MIGRATE_SVR_PIN ||
-                        parsedStage == SignalAuthStage.MIGRATE_DEVICE_TRANSFER ||
-                        parsedStage == SignalAuthStage.MIGRATE_BACKUP_IMPORT -> SignalConnectionState.LINKING
-                    parsedStage == SignalAuthStage.SESSION_EXPIRED -> SignalConnectionState.ERROR
-                    !qrUri.isNullOrBlank() -> SignalConnectionState.LINKING
-                    trouble != null && trouble != "Fine" -> SignalConnectionState.ERROR
-                    else -> SignalConnectionState.DISCONNECTED
+                val state = if (hasTerminalLinkError) SignalConnectionState.ERROR else when (parsedStage) {
+                    SignalAuthStage.AUTHENTICATED -> SignalConnectionState.CONNECTED
+                    SignalAuthStage.LINK_SECONDARY_QR,
+                    SignalAuthStage.LINK_SECONDARY_NAMING,
+                    SignalAuthStage.REGISTER_PHONE,
+                    SignalAuthStage.REGISTER_CAPTCHA,
+                    SignalAuthStage.REGISTER_VERIFY,
+                    SignalAuthStage.REGISTER_PROFILE_PIN,
+                    SignalAuthStage.MIGRATE_CHOOSE,
+                    SignalAuthStage.MIGRATE_SVR_PIN,
+                    SignalAuthStage.MIGRATE_DEVICE_TRANSFER,
+                    SignalAuthStage.MIGRATE_BACKUP_IMPORT -> SignalConnectionState.LINKING
+                    SignalAuthStage.SESSION_EXPIRED -> SignalConnectionState.ERROR
+                    SignalAuthStage.SIGNED_OUT,
+                    SignalAuthStage.MODE_CHOICE,
+                    null -> when {
+                        !qrUri.isNullOrBlank() -> SignalConnectionState.LINKING
+                        trouble != null && trouble != "Fine" -> SignalConnectionState.ERROR
+                        else -> SignalConnectionState.DISCONNECTED
+                    }
                 }
                 val connected = state == SignalConnectionState.CONNECTED
                 val linking = !connected && !hasTerminalLinkError && (
@@ -838,18 +949,20 @@ class SignalApiClient(
                     deviceName = profile?.nonBlankStringOrNull("deviceName")
                         ?: profile?.nonBlankStringOrNull("displayName")
                         ?: json.nonBlankStringOrNull("deviceName"),
-                    provisioningUri = qrUri,
+                    provisioningUri = qrUri.takeUnless { transfer || hasTerminalLinkError || connected },
                     chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
                     unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                     websocketConnected = json.boolOrNull("websocketConnected") ?: connected,
                     lastSyncAt = json.longOrNull("lastSyncAt") ?: json.longOrNull("now"),
-                    error = json.nonBlankStringOrNull("error") ?: formatTroubleMessage(trouble),
+                    error = explicitError ?: formatTroubleMessage(trouble),
                     backend = json.nonBlankStringOrNull("backend") ?: auth.nonBlankStringOrNull("mode"),
                     authStage = stage,
                     accountMode = auth.nonBlankStringOrNull("mode") ?: profile?.nonBlankStringOrNull("mode"),
                     transferMethod = auth.nonBlankStringOrNull("transferMethod"),
-                    transferSasCode = json.nonBlankStringOrNull("transferSasCode") ?: json.nonBlankStringOrNull("sas"),
-                    transferUri = json.nonBlankStringOrNull("transferUri"),
+                    credentialRevision = auth.longOrNull("credentialRev"),
+                    transferSasCode = sas,
+                    transferTicket = if (transfer) auth.longOrNull("ticket") else null,
+                    transferUri = if (transfer) json.nonBlankStringOrNull("transferUri") ?: qrUri else null,
                     resendAt = auth.longOrNull("resendAt") ?: 0L,
                     pinTriesLeft = (auth.intOrNull("pinTriesLeft") ?: 0).coerceAtLeast(0),
                     regLock = profile?.boolOrNull("regLock") ?: false,
@@ -913,7 +1026,9 @@ class SignalApiClient(
             }
             val lastMessageAt = lastMessageObj?.longOrNull("timestamp")?.takeIf { it > 0L }
                 ?: json.longOrNull("lastMessageAt")
-            val membersList = json.arrayOrNull("members")?.strings().orEmpty()
+            val members = json.arrayOrNull("members")
+            val membersList = members?.objects()?.mapNotNull { it.nonBlankStringOrNull("aci") }
+                .orEmpty().ifEmpty { members?.strings().orEmpty() }
             val memberCount = (json.intOrNull("memberCount") ?: membersList.size).coerceAtLeast(0)
             return SignalChat(
                 id = id,
@@ -955,6 +1070,7 @@ class SignalApiClient(
                 caption = json.nonBlankStringOrNull("caption"),
                 cdnNumber = (json.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
                 cached = json.boolOrNull("cached") ?: false,
+                voiceNote = json.boolOrNull("voiceNote") ?: false,
             )
         }
 
@@ -1032,17 +1148,49 @@ class SignalApiClient(
             )
         }
 
-        internal fun parseSafetyNumber(json: JsonObject, fallbackChatId: String): SignalSafetyNumber =
-            SignalSafetyNumber(
-                chatId = json.nonBlankStringOrNull("chat")
-                    ?: json.nonBlankStringOrNull("chatId")
-                    ?: fallbackChatId,
-                digits = json.nonBlankStringOrNull("digits")
-                    ?: json.nonBlankStringOrNull("safetyNumber")
-                    ?: "",
-                state = json.nonBlankStringOrNull("state") ?: "Unverified",
+        /** Signal's v2 CombinedFingerprints contains two 32-byte logical fingerprints. */
+        private fun displayedDigits(fingerprint: String): String? {
+            if (fingerprint.length != 100) return null
+            val bytes = try {
+                Base64.getDecoder().decode(fingerprint)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (bytes.size != 74 || Base64.getEncoder().encodeToString(bytes) != fingerprint) return null
+            if (!bytes.copyOfRange(0, 6).contentEquals(byteArrayOf(8, 2, 18, 34, 10, 32)) ||
+                !bytes.copyOfRange(38, 42).contentEquals(byteArrayOf(26, 34, 10, 32))
+            ) return null
+            fun half(offset: Int) = buildString(30) {
+                for (start in offset until offset + 30 step 5) {
+                    var group = 0L
+                    for (index in start until start + 5) {
+                        group = (group shl 8) or (bytes[index].toLong() and 255L)
+                    }
+                    append((group % 100_000).toString().padStart(5, '0'))
+                }
+            }
+            val first = half(6)
+            val second = half(42)
+            return if (first <= second) first + second else second + first
+        }
+
+        internal fun parseSafetyNumber(json: JsonObject, chatId: String): SignalSafetyNumber? {
+            val owner = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
+            if (owner != chatId) return null
+            val digits = (json.stringOrNull("digits60") ?: json.stringOrNull("digits")
+                ?: json.stringOrNull("safetyNumber"))?.filterNot(Char::isWhitespace) ?: return null
+            val fingerprint = json.nonBlankStringOrNull("fingerprint") ?: return null
+            if (digits.length != 60 || displayedDigits(fingerprint) != digits) return null
+            val state = json.stringOrNull("state") ?: return null
+            if (state != "Verified" && state != "Changed" && state != "Unverified") return null
+            return SignalSafetyNumber(
+                chatId = chatId,
+                digits = digits,
+                state = state,
                 verifiedAt = (json.longOrNull("verifiedAt") ?: 0L).coerceAtLeast(0L),
+                fingerprint = fingerprint,
             )
+        }
 
         internal fun parseLinkedDevice(json: JsonObject): SignalLinkedDevice? {
             val id = json.intOrNull("id") ?: json.intOrNull("deviceId") ?: return null
@@ -1052,19 +1200,24 @@ class SignalApiClient(
             return SignalLinkedDevice(
                 id = id,
                 name = name,
-                lastSeen = (json.longOrNull("lastSeen") ?: 0L).coerceAtLeast(0L),
+                lastSeen = (json.longOrNull("lastSeenAt") ?: json.longOrNull("lastSeen") ?: 0L).coerceAtLeast(0L),
                 isCurrent = json.boolOrNull("isCurrent") ?: json.boolOrNull("current") ?: false,
                 isPrimary = json.boolOrNull("isPrimary") ?: (id == 1),
             )
         }
 
-        internal fun parsePolicy(json: JsonObject): SignalAgentPolicy {
+        internal fun parsePolicy(json: JsonObject): SignalAgentPolicy? {
             val target = json.objectOrNull("policy") ?: json
+            val mode = target.nonBlankStringOrNull("mode") ?: return null
+            if (mode != "AutoReplyAllowlist" && mode != "ProposalOnly") return null
+            val autoChats = target.arrayOrNull("autoChats") ?: return null
+            val ids = autoChats.strings()
+            if (ids.size != autoChats.items.size || ids.any { it.isBlank() }) return null
             return SignalAgentPolicy(
-                mode = target.nonBlankStringOrNull("mode") ?: "ProposalOnly",
-                autoChats = target.arrayOrNull("autoChats")?.strings().orEmpty(),
-                allowAutoReact = target.boolOrNull("allowAutoReact") ?: false,
-                undoWindowMs = (target.intOrNull("undoWindowMs") ?: 5_000).coerceAtLeast(0),
+                mode = mode,
+                autoChats = ids,
+                allowAutoReact = target.boolOrNull("allowAutoReact") ?: return null,
+                undoWindowMs = target.intOrNull("undoWindowMs")?.takeIf { it >= 0 } ?: return null,
             )
         }
 
@@ -1117,6 +1270,7 @@ class SignalApiClient(
         internal fun parseProposal(json: JsonObject): SignalSendProposal? {
             val id = json.longOrNull("id") ?: return null
             val revision = json.intOrNull("revision") ?: return null
+            if (id <= 0L || revision <= 0) return null
             val chatId = json.nonBlankStringOrNull("chat")
                 ?: json.nonBlankStringOrNull("chatId")
                 ?: return null
@@ -1124,6 +1278,7 @@ class SignalApiClient(
                 ?: json.nonBlankStringOrNull("chatTitle")
                 ?: chatId
             val opKind = json.nonBlankStringOrNull("opKind") ?: "SendText"
+            if (opKind !in PROPOSAL_OPS) return null
             val rawText = json.stringOrNull("text")?.trim().orEmpty()
             val targetMsg = json.longOrNull("targetMsg") ?: 0L
             val resolvedText = if (rawText.isNotEmpty()) {
@@ -1145,17 +1300,26 @@ class SignalApiClient(
             )
         }
 
-        private val TEXT_REQUIRED_PROPOSAL_OPS = setOf("SendText", "ReplyText", "EditMsg")
+        private val TEXT_REQUIRED_PROPOSAL_OPS = setOf(
+            "SendText", "ReplyText", "EditMsg", "SendMessage", "ReplyMessage", "EditMessage",
+        )
+        private val PROPOSAL_OPS = TEXT_REQUIRED_PROPOSAL_OPS + setOf(
+            "ForwardMsg", "React", "DeleteMsg", "SetTimer", "ManageChat", "ManageGroup", "VerifySafety",
+            "LinkCompanion", "UnlinkDevice", "ChangePolicy", "ReactMessage", "DeleteMessage",
+            "VerifySafetyNumber", "ManageDevices",
+        )
 
         private fun describeNonTextProposal(opKind: String, chatTitle: String, targetMsg: Long): String {
             val msgSuffix = if (targetMsg > 0L) " #$targetMsg" else ""
             return when (opKind) {
-                "React" -> "React to message$msgSuffix in $chatTitle"
-                "DeleteMsg" -> "Delete message$msgSuffix in $chatTitle"
+                "React", "ReactMessage" -> "React to message$msgSuffix in $chatTitle"
+                "DeleteMsg", "DeleteMessage" -> "Delete message$msgSuffix in $chatTitle"
+                "ForwardMsg" -> "Forward message$msgSuffix in $chatTitle"
                 "SetTimer" -> "Update disappearing messages in $chatTitle"
                 "ManageChat" -> "Update chat settings for $chatTitle"
                 "ManageGroup" -> "Update group settings for $chatTitle"
-                "VerifySafety" -> "Verify safety number for $chatTitle"
+                "VerifySafety", "VerifySafetyNumber" -> "Verify safety number for $chatTitle"
+                "ManageDevices" -> "Manage linked Signal devices"
                 "LinkCompanion" -> "Link a companion device"
                 "UnlinkDevice" -> "Unlink a linked device"
                 "ChangePolicy" -> "Update Ask Alpha Signal settings"

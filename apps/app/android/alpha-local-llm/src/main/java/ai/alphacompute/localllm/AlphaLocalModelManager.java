@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.nio.file.LinkOption;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -144,7 +144,7 @@ public final class AlphaLocalModelManager {
 
     private static final class ActiveDownload {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
-        volatile Future<?> future;
+        Thread worker;
     }
 
     /** Returns the process-wide shared manager backed by {@code context.getNoBackupFilesDir()/local-models}. */
@@ -354,7 +354,7 @@ public final class AlphaLocalModelManager {
     }
 
     /** Starts an asynchronous resumable download for {@code modelId}. */
-    public DownloadProgress startDownload(String modelId, boolean allowMetered, ProgressListener listener)
+    public synchronized DownloadProgress startDownload(String modelId, boolean allowMetered, ProgressListener listener)
         throws ModelRefusedException {
         AlphaLocalLlmCatalog.ModelEntry entry = requireEntry(modelId);
         stoppedByOwner.remove(entry.id());
@@ -394,10 +394,17 @@ public final class AlphaLocalModelManager {
         );
         lastProgress.put(entry.id(), started);
         notifyProgress(listener, started);
-        task.future = downloadExecutor.submit(() -> {
+        downloadExecutor.execute(() -> {
             try {
+                synchronized (task) {
+                    if (task.cancelled.get()) return;
+                    task.worker = Thread.currentThread();
+                }
                 downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(), task.cancelled, listener);
             } finally {
+                synchronized (task) {
+                    task.worker = null;
+                }
                 activeDownloads.remove(entry.id(), task);
             }
         });
@@ -419,7 +426,7 @@ public final class AlphaLocalModelManager {
      * Starts fetching the selected chat model while text runs on the device and the network is unmetered,
      * resuming any partial file; a metered network or a full disk leaves the download to the owner.
      */
-    public void fetchSelectedWhenLocal() {
+    public synchronized void fetchSelectedWhenLocal() {
         if (!"local".equals(mode())) return;
         String chosen = activeModelId();
         if (stoppedByOwner.contains(chosen)) return;
@@ -588,9 +595,10 @@ public final class AlphaLocalModelManager {
         stoppedByOwner.add(modelId);
         ActiveDownload active = activeDownloads.get(modelId);
         if (active == null) return false;
-        active.cancelled.set(true);
-        Future<?> future = active.future;
-        if (future != null) future.cancel(true);
+        synchronized (active) {
+            active.cancelled.set(true);
+            if (active.worker != null) active.worker.interrupt();
+        }
         AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
         if (entry != null) {
             long partialBytes = existingPartialBytes(entry);
@@ -628,9 +636,11 @@ public final class AlphaLocalModelManager {
     }
 
     /** Unloads and deletes all stored files for {@code modelId}. */
-    public JSONObject delete(String modelId) throws ModelRefusedException, JSONException {
+    public synchronized JSONObject delete(String modelId) throws ModelRefusedException, JSONException {
         AlphaLocalLlmCatalog.ModelEntry entry = requireEntry(modelId);
-        cancelDownload(entry.id());
+        if (cancelDownload(entry.id())) {
+            throw new ModelRefusedException("DOWNLOAD_STOPPING", "Wait for the download to stop before deleting the model");
+        }
         boolean wasActive;
         synchronized (stateLock) {
             wasActive = entry.id().equals(activeModelId);
@@ -642,7 +652,11 @@ public final class AlphaLocalModelManager {
         if (wasActive) {
             triggerMemoryRelease();
         }
-        deleteRecursively(modelBundleDir(entry.id()));
+        try {
+            deleteRecursively(modelBundleDir(entry.id()));
+        } catch (IOException | SecurityException failure) {
+            throw new ModelRefusedException("DELETE_FAILED", "Could not remove all files for the local model");
+        }
         lastProgress.remove(entry.id());
         return new JSONObject()
             .put("ok", true)
@@ -897,17 +911,13 @@ public final class AlphaLocalModelManager {
         }
     }
 
-    private static void deleteRecursively(File target) {
-        if (target == null || !target.exists()) return;
-        if (target.isDirectory()) {
+    private static void deleteRecursively(File target) throws IOException {
+        if (Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             File[] children = target.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
-                }
-            }
+            if (children == null) throw new IOException("Could not enumerate model files");
+            for (File child : children) deleteRecursively(child);
         }
-        target.delete();
+        Files.deleteIfExists(target.toPath());
     }
 
     private static boolean isAndroidNetworkMetered(Context context) {

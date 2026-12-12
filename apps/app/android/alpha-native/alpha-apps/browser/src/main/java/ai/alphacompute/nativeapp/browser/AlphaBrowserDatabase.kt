@@ -4,6 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 data class BookmarkEntry(
     val id: String,
@@ -31,7 +37,8 @@ data class PersistedTabEntry(
 object BrowserDbSchema {
     const val DB_NAME = "alpha_browser.db"
     const val DB_VERSION = 1
-    const val MAX_HISTORY_ENTRIES = 200
+    const val MAX_HISTORY_ENTRIES = 100
+    const val MAX_BOOKMARKS = 100
 
     const val TABLE_BOOKMARKS = "bookmarks"
     const val TABLE_HISTORY = "history"
@@ -76,15 +83,45 @@ object BrowserDbSchema {
     """.trimIndent()
 }
 
+enum class BrowserLibraryStatus { READY, FAILED, RETRYING, DAMAGED }
+
+data class BrowserLibraryRead(
+    val status: BrowserLibraryStatus,
+    val bookmarks: List<BookmarkEntry> = emptyList(),
+    val history: List<HistoryEntry> = emptyList(),
+) {
+    companion object {
+        fun load(
+            bookmarks: () -> List<BookmarkEntry>,
+            history: () -> List<HistoryEntry>,
+        ): BrowserLibraryRead = try {
+            val saved = bookmarks()
+            val damaged = saved.any { it.id.isBlank() || BrowserUrlEngine.sanitizeWebUrl(it.url) == null } ||
+                saved.distinctBy { it.url }.size != saved.size
+            BrowserLibraryRead(
+                if (damaged) BrowserLibraryStatus.DAMAGED else BrowserLibraryStatus.READY,
+                saved,
+                history().take(BrowserDbSchema.MAX_HISTORY_ENTRIES),
+            )
+        } catch (_: Exception) {
+            BrowserLibraryRead(BrowserLibraryStatus.FAILED)
+        }
+    }
+}
+
 interface BrowserPersistence {
+    suspend fun retryLibrary(): BrowserLibraryRead = BrowserLibraryRead.load(::loadBookmarks, ::loadHistory)
+    fun replaceDamagedBookmarks(expected: List<BookmarkEntry>): Boolean
     fun loadBookmarks(): List<BookmarkEntry>
     fun upsertBookmark(entry: BookmarkEntry)
     fun deleteBookmarkByUrl(url: String)
 
     fun loadHistory(): List<HistoryEntry>
     fun recordHistory(entry: HistoryEntry)
-    fun deleteHistoryEntry(id: String)
-    fun clearHistory()
+    fun historyIds(window: LongRange?): Set<String> = loadHistory()
+        .filter { window == null || it.visitedEpochMs in window }.mapTo(mutableSetOf()) { it.id }
+    fun deleteHistoryEntries(ids: Set<String>)
+    fun clearHistoryAndTabs()
 
     fun loadTabs(): List<PersistedTabEntry>
     fun replaceTabs(tabs: List<PersistedTabEntry>)
@@ -97,6 +134,12 @@ class InMemoryBrowserPersistence : BrowserPersistence {
 
     override fun loadBookmarks(): List<BookmarkEntry> =
         bookmarks.values.sortedByDescending { it.createdEpochMs }
+
+    override fun replaceDamagedBookmarks(expected: List<BookmarkEntry>): Boolean {
+        if (expected != loadBookmarks()) return false
+        bookmarks.clear()
+        return true
+    }
 
     override fun upsertBookmark(entry: BookmarkEntry) {
         bookmarks[entry.url] = entry
@@ -117,12 +160,13 @@ class InMemoryBrowserPersistence : BrowserPersistence {
         }
     }
 
-    override fun deleteHistoryEntry(id: String) {
-        history.removeAll { it.id == id }
+    override fun deleteHistoryEntries(ids: Set<String>) {
+        history.removeAll { it.id in ids }
     }
 
-    override fun clearHistory() {
+    override fun clearHistoryAndTabs() {
         history.clear()
+        tabs.clear()
     }
 
     override fun loadTabs(): List<PersistedTabEntry> =
@@ -155,10 +199,47 @@ class SqliteBrowserPersistence(
     private val dbHelper: AlphaBrowserDatabase,
 ) : BrowserPersistence {
 
-    override fun loadBookmarks(): List<BookmarkEntry> {
+    private val reading = AtomicBoolean()
+
+    // Cancellation releases the UI immediately and also interrupts a pending SQLite scan.
+    // Do not queue a second scan while the prior one is still unwinding.
+    override suspend fun retryLibrary(): BrowserLibraryRead = suspendCancellableCoroutine { result ->
+        if (!reading.compareAndSet(false, true)) {
+            result.resume(BrowserLibraryRead(BrowserLibraryStatus.FAILED))
+            return@suspendCancellableCoroutine
+        }
+        val signal = CancellationSignal()
+        result.invokeOnCancellation { signal.cancel() }
+        Dispatchers.IO.asExecutor().execute {
+            val read = try {
+                BrowserLibraryRead.load({ loadBookmarks(signal) }, { loadHistory(signal) })
+            } finally {
+                reading.set(false)
+            }
+            if (result.isActive) result.resume(read)
+        }
+    }
+
+    override fun replaceDamagedBookmarks(expected: List<BookmarkEntry>): Boolean {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (expected != loadBookmarks()) return false
+            db.delete(BrowserDbSchema.TABLE_BOOKMARKS, null, null)
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun loadBookmarks(): List<BookmarkEntry> = loadBookmarks(null)
+
+    private fun loadBookmarks(signal: CancellationSignal?): List<BookmarkEntry> {
         val db = dbHelper.readableDatabase
         val out = mutableListOf<BookmarkEntry>()
         db.query(
+            false,
             BrowserDbSchema.TABLE_BOOKMARKS,
             arrayOf(
                 BrowserDbSchema.COL_ID,
@@ -170,7 +251,9 @@ class SqliteBrowserPersistence(
             null,
             null,
             null,
-            "${BrowserDbSchema.COL_CREATED_MS} DESC",
+            "${BrowserDbSchema.COL_CREATED_MS} DESC, rowid DESC",
+            null,
+            signal,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 out += BookmarkEntry(
@@ -209,10 +292,13 @@ class SqliteBrowserPersistence(
         )
     }
 
-    override fun loadHistory(): List<HistoryEntry> {
+    override fun loadHistory(): List<HistoryEntry> = loadHistory(null)
+
+    private fun loadHistory(signal: CancellationSignal?): List<HistoryEntry> {
         val db = dbHelper.readableDatabase
         val out = mutableListOf<HistoryEntry>()
         db.query(
+            false,
             BrowserDbSchema.TABLE_HISTORY,
             arrayOf(
                 BrowserDbSchema.COL_ID,
@@ -224,8 +310,9 @@ class SqliteBrowserPersistence(
             null,
             null,
             null,
-            "${BrowserDbSchema.COL_VISITED_MS} DESC",
+            "${BrowserDbSchema.COL_VISITED_MS} DESC, rowid DESC",
             BrowserDbSchema.MAX_HISTORY_ENTRIES.toString(),
+            signal,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 out += HistoryEntry(
@@ -265,7 +352,7 @@ class SqliteBrowserPersistence(
                 DELETE FROM ${BrowserDbSchema.TABLE_HISTORY}
                 WHERE ${BrowserDbSchema.COL_ID} NOT IN (
                     SELECT ${BrowserDbSchema.COL_ID} FROM ${BrowserDbSchema.TABLE_HISTORY}
-                    ORDER BY ${BrowserDbSchema.COL_VISITED_MS} DESC
+                    ORDER BY ${BrowserDbSchema.COL_VISITED_MS} DESC, rowid DESC
                     LIMIT ${BrowserDbSchema.MAX_HISTORY_ENTRIES}
                 )
                 """.trimIndent(),
@@ -276,18 +363,46 @@ class SqliteBrowserPersistence(
         }
     }
 
-    override fun deleteHistoryEntry(id: String) {
-        val db = dbHelper.writableDatabase
-        db.delete(
+    /** Includes older stored visits beyond the display limit, identified once before confirmation. */
+    override fun historyIds(window: LongRange?): Set<String> {
+        val ids = mutableSetOf<String>()
+        dbHelper.readableDatabase.query(
             BrowserDbSchema.TABLE_HISTORY,
-            "${BrowserDbSchema.COL_ID} = ?",
-            arrayOf(id),
-        )
+            arrayOf(BrowserDbSchema.COL_ID),
+            window?.let { "${BrowserDbSchema.COL_VISITED_MS} BETWEEN ? AND ?" },
+            window?.let { arrayOf(it.first.toString(), it.last.toString()) },
+            null, null, null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) ids.add(cursor.getString(0))
+        }
+        return ids
     }
 
-    override fun clearHistory() {
+    override fun deleteHistoryEntries(ids: Set<String>) {
+        if (ids.isEmpty()) return
         val db = dbHelper.writableDatabase
-        db.delete(BrowserDbSchema.TABLE_HISTORY, null, null)
+        db.beginTransaction()
+        try {
+            ids.chunked(BrowserDbSchema.MAX_HISTORY_ENTRIES).forEach { batch ->
+                val slots = batch.joinToString(",") { "?" }
+                db.delete(BrowserDbSchema.TABLE_HISTORY, "${BrowserDbSchema.COL_ID} IN ($slots)", batch.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun clearHistoryAndTabs() {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(BrowserDbSchema.TABLE_HISTORY, null, null)
+            db.delete(BrowserDbSchema.TABLE_TABS, null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun loadTabs(): List<PersistedTabEntry> {
@@ -308,6 +423,7 @@ class SqliteBrowserPersistence(
             null,
             null,
             "${BrowserDbSchema.COL_POSITION} ASC",
+            MAX_BROWSER_TABS.toString(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 out += PersistedTabEntry(

@@ -431,8 +431,8 @@ export function SignalChatsView({
         <div className="mx-auto w-full max-w-(--breakpoint-md) shrink-0">
           <SignalProposalCard
             proposal={shown.proposal}
-            onApprove={() => runDesk((desk) => desk.approve())}
-            onDecline={() => runDesk((desk) => desk.decline())}
+            onApprove={() => runDesk((desk) => desk.approve(shown.proposal))}
+            onDecline={() => runDesk((desk) => desk.decline(shown.proposal))}
             onEdit={onEditProposal}
           />
         </div>

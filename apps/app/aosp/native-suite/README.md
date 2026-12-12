@@ -49,9 +49,11 @@ engine for browsing web pages).
 ## Default runtime permissions and special AppOps
 
 - `default-permissions-alpha-native-suite.xml` (`AlphaNativeSuiteDefaultPermissions`, installed to
-  `/product/etc/default-permissions/default-permissions-alpha-native-suite.xml`) pre-grants every
-  dangerous runtime permission declared by the pure-native suite packages (including Android 14+
-  `READ_MEDIA_VISUAL_USER_SELECTED` alongside `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`) with
+  `/product/etc/default-permissions/default-permissions-alpha-native-suite.xml`) pre-grants
+  the native packages’ runtime permissions except for `READ_PHONE_STATE` in Messages.
+  Messages requests that permission when the owner chooses a SIM. With no grant, Messages
+  uses the Android default subscription when available. All first-boot grants (including Android 14+
+  `READ_MEDIA_VISUAL_USER_SELECTED` alongside `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`) use
   `fixed="false"` so every grant remains user-revocable in System Settings. Alpha Core
   (`ai.alphacompute.alphaphone`) receives its revocable `firstBootGrants` separately via
   `/product/etc/default-permissions/default-permissions-ai.alphacompute.alphaphone.xml`.
@@ -120,6 +122,12 @@ and the split sheet returned to the same Photos activity.
 
 ## Verification
 
+Messages uses the pure Java codec and send journal from the Eliza revision
+in `eliza.lock.json`. Run `pnpm eliza` from the repository root before
+building locally. Standalone CI checks out those Java sources at the same
+commit. Gradle stages the files in its build directory.
+
 ```bash
+(cd apps/app/android/alpha-native && ./gradlew assembleDebug testDebugUnitTest lintDebug)
 python3 apps/app/aosp/native-suite/test_native_suite_plan.py
 ```

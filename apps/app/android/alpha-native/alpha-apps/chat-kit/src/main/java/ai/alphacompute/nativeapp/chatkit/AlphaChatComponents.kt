@@ -417,12 +417,12 @@ fun ChatComposerBar(
     placeholder: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
+    modifier: Modifier = Modifier,
     onRequestAiDraft: (() -> Unit)? = null,
     isDraftLoading: Boolean = false,
     isSending: Boolean = false,
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
     aiDraftLabel: String = "Draft Reply",
-    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
@@ -522,6 +522,8 @@ fun PendingProposalCard(
     onDecline: () -> Unit,
     modifier: Modifier = Modifier,
     busy: Boolean = false,
+    onEdit: (() -> Unit)? = null,
+    approveLabel: String = "Approve & Send",
 ) {
     HairlineCard(
         modifier = modifier
@@ -550,6 +552,9 @@ fun PendingProposalCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            if (onEdit != null) {
+                TextButton(onClick = onEdit, enabled = !busy) { Text("Edit as draft") }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -571,7 +576,7 @@ fun PendingProposalCard(
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                 ) {
-                    Text("Approve & Send")
+                    Text(approveLabel)
                 }
             }
         }

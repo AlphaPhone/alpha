@@ -40,6 +40,7 @@ export interface TelephonyScene {
   /** Whether Alpha holds the phone role; without it a call opens the dial screen. */
   dialer: boolean;
   defaultSms: boolean;
+  allowRoleChange: boolean;
   readonly roleRequests: string[];
   placed: string[];
   dialed: string[];
@@ -147,6 +148,7 @@ export function telephonyScene(): TelephonyScene {
     ],
     dialer: true,
     defaultSms: true,
+    allowRoleChange: true,
     roleRequests: [],
     placed: [],
     dialed: [],
@@ -303,8 +305,8 @@ function telephony(world: TelephonyScene): Faked {
       },
       requestRole: ({ role }) => {
         world.roleRequests.push(role);
-        if (role === "sms") world.defaultSms = true;
-        else world.dialer = true;
+        if (world.allowRoleChange && role === "dialer") world.dialer = true;
+        if (world.allowRoleChange && role === "sms") world.defaultSms = true;
         return Promise.resolve(status());
       },
       listRecentCalls: ({ limit, beforeDate, beforeId, number }) => {
@@ -669,6 +671,17 @@ function ongoing(world: TelephonyScene): Faked {
       showCall: ({ id }: { id: string }) => {
         world.returned.push(id);
         return Promise.resolve({ shown: world.live.some((one) => one.id === id) });
+      },
+      respondToRing: ({ id, accept }: { id: string; accept: boolean }) => {
+        const ringing = world.live.filter((call) => call.state === "ringing");
+        const accepted = world.dialer && world.emergency === false && world.callStateKnown &&
+          ringing.length === 1 && ringing[0]?.id === id;
+        if (accepted) {
+          world.live = accept ? world.live.map((call) => call.id === id ? { ...call, state: "active" } : call)
+            : world.live.filter((call) => call.id !== id);
+          world.report();
+        }
+        return Promise.resolve({ accepted });
       },
       endCall: ({ id }: { id: string }) => {
         world.ended.push(id);

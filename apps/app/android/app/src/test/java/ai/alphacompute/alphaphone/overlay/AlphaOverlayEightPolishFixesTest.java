@@ -68,7 +68,6 @@ public class AlphaOverlayEightPolishFixesTest {
             scenario.accept(controller);
         } finally {
             controller.setImeBottomInsetForTest(0);
-            controller.setBridgeCaptureAvailableForTest(null);
             controller.setCapturedScreenForTest(null);
             controller.onAssistantDone("", false);
             controller.collapseToPill();
@@ -208,7 +207,7 @@ public class AlphaOverlayEightPolishFixesTest {
     }
 
     @Test
-    public void screenshotTileWorksViaBridgeWithoutAccessibilityAndSurfacesSettingsNoticeWhenUnavailable() {
+    public void screenshotTileNeedsAnObservedWindowAndSurfacesSettingsNoticeWhenUnavailable() {
         runWithExpandedSheet(controller -> {
             View root = controller.debugRootView();
             View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
@@ -222,14 +221,9 @@ public class AlphaOverlayEightPolishFixesTest {
 
             controller.setSeeScreenEnabledForTest(true);
             controller.setCapturedScreenForTest(null);
-            controller.setBridgeCaptureAvailableForTest(Boolean.TRUE);
             settleMainLooper();
             assertTrue(screenshotTile.isEnabled());
-            assertEquals(1f, screenshotTile.getAlpha(), 0.01f);
-
-            controller.setBridgeCaptureAvailableForTest(Boolean.FALSE);
-            settleMainLooper();
-            assertTrue(screenshotTile.isEnabled());
+            assertTrue(screenshotTile.getAlpha() < 1f);
             assertTrue(screenshotTile.getAlpha() > 0.7f);
 
             screenshotTile.performClick();
@@ -253,7 +247,7 @@ public class AlphaOverlayEightPolishFixesTest {
                 "Private",
                 1
             ));
-            controller.setBridgeCaptureAvailableForTest(Boolean.TRUE);
+            controller.setSeeScreenEnabledForTest(true);
             settleMainLooper();
             assertFalse(screenshotTile.isEnabled());
             assertTrue(screenshotTile.getAlpha() < 0.6f);
@@ -410,9 +404,11 @@ public class AlphaOverlayEightPolishFixesTest {
 
             TextView cancelBtn = (TextView) findDescendant(messagesList, null, "Cancel");
             assertNotNull(cancelBtn);
-            assertFalse(cancelBtn.isFocusable());
+            assertTrue(cancelBtn instanceof android.widget.Button);
+            assertTrue(cancelBtn.isFocusable());
             assertFalse(cancelBtn.isFocusableInTouchMode());
-            assertTrue(cancelBtn.getMinHeight() >= 40);
+            assertTrue(cancelBtn.getFilterTouchesWhenObscured());
+            assertTrue(cancelBtn.getMinHeight() >= Math.round(48f * root.getResources().getDisplayMetrics().density));
             assertTrue(cancelBtn.performClick());
             settleMainLooper();
             assertEquals(Boolean.FALSE, decision.get());

@@ -8,10 +8,15 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 
 enum class FilesSection(val label: String, val wireId: String) {
     RECENTS("Recents", "recents"),
@@ -164,6 +169,7 @@ data class FilesUiState(
     val entries: List<FileEntry> = emptyList(),
     val searchQuery: String = "",
     val filterOpen: Boolean = false,
+    val kindFilter: FileKind? = null,
     val menu: FilesMenu? = null,
     val sortField: FileSortField = FileSortField.DATE,
     val sortDirection: SortDirection = SortDirection.DESC,
@@ -175,7 +181,7 @@ data class FilesUiState(
     val isOpenDocumentMode: Boolean = false,
     val isLoading: Boolean = false,
     val hasAllFilesAccess: Boolean = false,
-    val hasMediaPermissions: Boolean = false,
+    val mediaSections: Set<FilesSection> = emptySet(),
     val storageSummary: StorageSummary? = null,
     val statusMessage: String? = null,
     val isHomeScreen: Boolean = true,
@@ -184,6 +190,9 @@ data class FilesUiState(
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
 ) {
+    val needsPermissionGate: Boolean
+        get() = !hasAllFilesAccess && !isOpenDocumentMode && (isHomeScreen || section !in mediaSections)
+
     val atHome: Boolean
         get() = hasAllFilesAccess && isHomeScreen && !isOpenDocumentMode && searchQuery.isBlank()
 
@@ -198,7 +207,7 @@ data class FilesUiState(
 
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
-            entries = entries,
+            entries = if (kindFilter == null) entries else entries.filter { it.kind == kindFilter },
             query = searchQuery,
             sortField = sortField,
             sortDirection = sortDirection,
@@ -405,9 +414,17 @@ object FilesIntentParser {
     }
 }
 
+internal fun pdfPreviewSize(width: Int, height: Int, maxWidth: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0 && maxWidth > 0)
+    val scale = minOf(3.0, maxWidth.toDouble() / width, 2880.0 / maxOf(width, height))
+    return (width * scale).toInt().coerceAtLeast(1) to (height * scale).toInt().coerceAtLeast(1)
+}
+
 class FilesStore(
     initialState: FilesUiState = FilesUiState(),
+    private val clearPreviewBitmap: () -> Unit = {},
 ) {
+    private var previewJob: Job? = null
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
 
@@ -422,13 +439,22 @@ class FilesStore(
         }
     }
 
-    fun setPermissions(hasAllFiles: Boolean, hasMedia: Boolean) {
-        _uiState.update {
-            it.copy(
-                hasAllFilesAccess = hasAllFiles,
-                hasMediaPermissions = hasMedia,
-            )
-        }
+    fun setPermissions(hasAllFiles: Boolean, media: Set<FilesSection>, reselected: Boolean): Boolean {
+        val state = uiState.value
+        if (state.hasAllFilesAccess == hasAllFiles && state.mediaSections == media && !reselected) return false
+        closePreview()
+        _uiState.value = FilesUiState(
+            rootPath = state.rootPath,
+            currentDirectoryPath = state.rootPath,
+            isOpenDocumentMode = state.isOpenDocumentMode,
+            isHomeScreen = !state.isOpenDocumentMode,
+            hasAllFilesAccess = hasAllFiles,
+            mediaSections = media,
+            sortField = state.sortField,
+            sortDirection = state.sortDirection,
+            layoutMode = state.layoutMode,
+        )
+        return true
     }
 
     fun setStorageSummary(summary: StorageSummary?) {
@@ -465,6 +491,7 @@ class FilesStore(
                 isHomeScreen = true,
                 searchQuery = "",
                 filterOpen = false,
+                kindFilter = null,
                 menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
@@ -480,6 +507,7 @@ class FilesStore(
                 currentDirectoryPath = state.rootPath,
                 searchQuery = "",
                 filterOpen = false,
+                kindFilter = null,
                 menu = null,
                 selectedInfoEntry = null,
                 newFolderDraft = NewFolderDraft(),
@@ -493,6 +521,7 @@ class FilesStore(
                 section = section,
                 isHomeScreen = false,
                 filterOpen = state.searchQuery.isNotEmpty(),
+                kindFilter = null,
                 menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
@@ -509,6 +538,7 @@ class FilesStore(
                 currentDirectoryPath = clean,
                 searchQuery = "",
                 filterOpen = false,
+                kindFilter = null,
                 menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
@@ -536,8 +566,19 @@ class FilesStore(
         _uiState.update { it.copy(filterOpen = true, menu = null) }
     }
 
+    internal fun applyFilter(filter: FilesRequestedAction.Filter) {
+        closePreview()
+        closeInfo()
+        if (filter.directory != null) navigateToDirectory(filter.directory) else selectSection(filter.section)
+        _uiState.update {
+            it.copy(searchQuery = filter.query, kindFilter = filter.kind,
+                filterOpen = filter.query.isNotEmpty() || filter.kind != null,
+                statusMessage = filter.kind?.let { kind -> "Showing only " + kind.label.lowercase(Locale.ROOT) + " items" })
+        }
+    }
+
     fun closeFilter() {
-        _uiState.update { it.copy(searchQuery = "", filterOpen = false) }
+        _uiState.update { it.copy(searchQuery = "", filterOpen = false, kindFilter = null) }
     }
 
     fun setMenu(menu: FilesMenu?) {
@@ -607,27 +648,49 @@ class FilesStore(
         _uiState.update { it.copy(newFolderDraft = if (open) it.newFolderDraft ?: NewFolderDraft() else null, menu = null) }
     }
 
-    fun setPreviewState(preview: QuickPreviewState?) {
+    internal fun loadPreview(
+        scope: CoroutineScope,
+        entry: FileEntry,
+        load: suspend () -> QuickPreviewState,
+    ): Deferred<FilesUiState?> {
+        previewJob?.cancel()
+        clearPreviewBitmap()
+        setPreviewState(QuickPreviewState.Loading(entry))
+        val started = uiState.value
+        return scope.async {
+            val result = load()
+            ensureActive()
+            val unchanged = uiState.value === started
+            setPreviewState(result)
+            uiState.value.takeIf { unchanged && result !is QuickPreviewState.Error }
+        }.also { previewJob = it }
+    }
+
+    internal fun setPreviewState(preview: QuickPreviewState) {
         _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null) }
     }
 
     fun closePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        clearPreviewBitmap()
         _uiState.update { it.copy(previewState = null, menu = null) }
     }
 
     fun removeEntry(entryId: String) {
+        if (_uiState.value.previewState?.entry?.id == entryId) closePreview()
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.filterNot { it.id == entryId },
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
-                previewState = state.previewState?.takeUnless { it.entry.id == entryId },
                 statusMessage = null,
             )
         }
     }
 
     fun applyRenamedEntry(oldId: String, updated: FileEntry) {
+        if (_uiState.value.previewState?.entry?.id == oldId) closePreview()
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.map { if (it.id == oldId) updated else it },
@@ -674,8 +737,6 @@ object FilesAgentOpenHandler {
         store: FilesStore,
         verified: VerifiedAgentOpen,
         onLaunchDocumentScan: () -> Boolean = { false },
-        onOpenEntry: ((FileEntry) -> Boolean)? = null,
-        onCreateFolder: ((String) -> Boolean)? = null,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
@@ -694,48 +755,9 @@ object FilesAgentOpenHandler {
             )
             return launched
         }
-        if (first == "open") {
-            val rawPath = target.queryOrPayload("path")
-            val shownIndex = target.queryOrPayload("shown")?.toIntOrNull()
-            val entries = store.uiState.value.visibleEntries
-            val match = when {
-                !rawPath.isNullOrBlank() -> entries.firstOrNull { entry ->
-                    entry.path?.equals(rawPath, ignoreCase = true) == true ||
-                        entry.name.equals(rawPath, ignoreCase = true) ||
-                        entry.displayLocation.equals(rawPath, ignoreCase = true)
-                }
-                shownIndex != null && shownIndex in 1..entries.size -> entries[shownIndex - 1]
-                else -> null
-            }
-            if (match == null) {
-                verified.reply(false, null, "NotFound")
-                return false
-            }
-            val opened = onOpenEntry?.invoke(match) ?: run {
-                store.openInfo(match)
-                true
-            }
-            verified.reply(
-                opened,
-                """{"view":"files","action":"open","name":"${BinderJsonCodec.escape(match.name)}"}""",
-                if (opened) null else AlphaAgentOpenContract.FAIL_NOT_READY,
-            )
-            return opened
-        }
-        if (first == "mkdir") {
-            val prepared = prepareMkdir(
-                store = store,
-                rawName = target.queryOrPayload("name"),
-                rawParent = target.queryOrPayload("parent"),
-                verified = verified,
-            ) ?: return false
-            val created = onCreateFolder?.invoke(prepared.folderName) ?: false
-            verified.reply(
-                created,
-                """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(prepared.folderName)}"}""",
-                if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
-            )
-            return created
+        if (first == "open" || first == "mkdir") {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
         }
         val routeSection = FilesSection.fromWire(first)
             ?: FilesSection.fromWire(target.queryOrPayload("section", "category", "kind"))
@@ -760,83 +782,5 @@ object FilesAgentOpenHandler {
             """{"view":"files","section":"${BinderJsonCodec.escape(current.section.wireId)}","count":${current.visibleEntries.size}}"""
         verified.reply(true, resultJson, null)
         return true
-    }
-
-    internal data class PreparedMkdir(
-        val parentPath: String,
-        val folderName: String,
-    )
-
-    internal suspend fun applyMkdir(
-        store: FilesStore,
-        verified: VerifiedAgentOpen,
-        createFolder: suspend (parentPath: String, folderName: String) -> Boolean,
-    ): Boolean {
-        val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-            return false
-        }
-        if (target.firstSegment()?.lowercase(Locale.ROOT) != "mkdir") {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-            return false
-        }
-        val prepared = prepareMkdir(
-            store = store,
-            rawName = target.queryOrPayload("name"),
-            rawParent = target.queryOrPayload("parent"),
-            verified = verified,
-        ) ?: return false
-        val created = try {
-            createFolder(prepared.parentPath, prepared.folderName)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            throw e
-        } catch (_: Throwable) {
-            false
-        }
-        verified.reply(
-            created,
-            """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(prepared.folderName)}"}""",
-            if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
-        )
-        return created
-    }
-
-    private fun prepareMkdir(
-        store: FilesStore,
-        rawName: String?,
-        rawParent: String?,
-        verified: VerifiedAgentOpen,
-    ): PreparedMkdir? {
-        val folderName = rawName?.trim()
-        if (folderName.isNullOrEmpty() || folderName.contains("/") || folderName.contains("\\") || folderName.contains("..")) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-            return null
-        }
-        val trimmedParent = rawParent?.trim()
-        if (!trimmedParent.isNullOrEmpty()) {
-            if (trimmedParent.contains("..")) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                return null
-            }
-            val root = FilesOrganizer.normalizePath(store.uiState.value.rootPath)
-            val resolvedParent = FilesOrganizer.normalizePath(
-                if (trimmedParent.startsWith("/")) {
-                    trimmedParent
-                } else {
-                    "$root/${trimmedParent.trimStart('/')}"
-                },
-            )
-            if (resolvedParent != root && !resolvedParent.startsWith("$root/")) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                return null
-            }
-            store.navigateToDirectory(resolvedParent)
-        }
-        return PreparedMkdir(
-            parentPath = store.uiState.value.currentDirectoryPath,
-            folderName = folderName,
-        )
     }
 }

@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -16,6 +17,8 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaBrowserPageReply;
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
@@ -107,6 +110,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<Boolean> playbackStates = new ArrayList<>();
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
+        final List<String> drafts = new ArrayList<>();
+        @Override public void onVoiceDraft(String transcript) { drafts.add(transcript); }
 
         final List<String> assistantUpdates = new ArrayList<>();
         final List<String> progressLabels = new ArrayList<>();
@@ -229,7 +234,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
         var initialHubControls = List.of(
             settingsAction("settings-os-hub", "Local AI"),
-            settingsAction("settings-os-hub", "Phone Use & APK Control"),
+            settingsAction("settings-os-hub", "Phone Use"),
             settingsAction("settings-os-hub", "Notification summaries"),
             settingsAction("settings-os-hub", "Sandboxed Google Play"),
             settingsAction("settings-os-hub", "Themes & navigation"),
@@ -241,11 +246,33 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertEquals(6, hub.actions().size());
         var resident = settingsAction("settings-os-hub", "Resident Agent");
         resident.getExtras().putString("text", "Private runtime status fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(resident), 1));
+        resident.getExtras().remove("text");
         var hubControls = new ArrayList<>(initialHubControls);
         hubControls.add(0, resident);
+        var privatePages = java.util.Map.of(
+            "settings-os-account", "Account",
+            "settings-os-passwords", "Passwords & autofill",
+            "settings-os-updates", "System updates",
+            "settings-os-provider-keys", "AI engine & API keys",
+            "settings-os-device-privacy", "Device & privacy"
+        );
+        for (var entry : privatePages.entrySet()) {
+            hubControls.add(settingsAction("settings-os-hub", entry.getValue()));
+            String layer = entry.getKey();
+            var page = AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction(layer, "Back")), 2);
+            assertNotNull(layer, page);
+            assertEquals(entry.getValue(), page.text());
+            assertEquals(1, page.actions().size());
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction(layer, "Reveal")), 2));
+            var privateBack = settingsAction(layer, "Back");
+            privateBack.getExtras().putString("text", "Private field");
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(privateBack), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-hub", "Phone Use & APK Control")), 1));
         var residentHub = AlphaNativeScreen.Offer.parse(settings, hubControls, 1);
         assertNotNull(residentHub);
-        assertEquals(7, residentHub.actions().size());
+        assertEquals(12, residentHub.actions().size());
         assertTrue(residentHub.summary().contains("Resident Agent, Local AI"));
         assertFalse(residentHub.summary().contains("Private runtime status fixture"));
         assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(resident), 1));
@@ -264,6 +291,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var metered = "settings-os-local-ai-cellular-confirmation";
         var cancel = settingsAction(metered, "Cancel");
         cancel.getExtras().putString("text", "Private model fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 1));
+        cancel.getExtras().remove("text");
         var confirmation = AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 3);
         assertNotNull(confirmation);
         assertEquals("Cellular download confirmation", confirmation.text());
@@ -277,6 +306,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
         var terminalRefresh = settingsAction("settings-os-linux-terminal", "Refresh status");
         terminalRefresh.getExtras().putString("text", "Private endpoint and bearer fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(terminalRefresh), 1));
+        terminalRefresh.getExtras().remove("text");
         var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, terminalRefresh), 3);
         assertNotNull(terminal);
         assertEquals("Linux Terminal\n\nVisible controls include Back, Refresh status.", terminal.summary());
@@ -290,6 +321,84 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void browserControlsAcceptOnlyTheSignedActivityProtocolAndFixedVisibleLabels() {
+        var app = AlphaNativeScreen.BROWSER_ACTIVITY;
+        assertTrue(AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
+        var menu = nativeAction("browser", "browser-page", "button", "Menu");
+        var other = nativeAction("browser", "browser-page", "button", "Bookmark page");
+        var page = AlphaNativeScreen.Offer.parse(app, List.of(menu, other), 1);
+        assertNotNull(page);
+        assertEquals(1, page.actions().size());
+        assertTrue(page.summary().contains("Menu"));
+        assertFalse(page.summary().contains("Bookmark"));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(other), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(app.getPackageName(), "OtherActivity"), List.of(menu), 2));
+        var library = nativeAction("browser", "browser-menu", "button", "Library");
+        var history = nativeAction("browser", "browser-library", "button", "History");
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(library), 3));
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(history), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(menu, history), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(history, history), 3));
+        for (String label : List.of("Open saved page", "Clear history", "Private tab", "Delete", "Ask")) {
+            var unsafe = nativeAction("browser", "browser-library", "button", label);
+            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(unsafe), 4));
+        }
+        var field = nativeAction("browser", "browser-find", "field", "Find in page");
+        var close = nativeAction("browser", "browser-find", "button", "Close find in page");
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 5));
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(field, close), 5));
+        field.getExtras().putString("query", "Hidden search");
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field, close), 6));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "private-tab", "button", "Menu")), 7));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "browser-menu", "field", "Library")), 8));
+    }
+
+    @Test
+    public void browserRetryRequiresTheFullLibraryAndNeverReachesPageReloadOrRecovery() {
+        var app = AlphaNativeScreen.BROWSER_ACTIVITY;
+        var retry = nativeAction("browser", "browser-library", "button", "Retry");
+        var history = nativeAction("browser", "browser-library", "button", "History");
+        var bookmarks = nativeAction("browser", "browser-library", "button", "Bookmarks");
+        var back = nativeAction("browser", "browser-library", "button", "Back to page");
+        var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press Retry"));
+        assertNotNull(command);
+        assertTrue(command.availableOn("browser-library"));
+        assertFalse(command.availableOn("browser-page"));
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks, back), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks), 1));
+        for (String layer : List.of("browser-page", "browser-menu", "browser-find")) {
+            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", layer, "button", "Retry")), 1));
+        }
+        for (String label : List.of("Replace bookmarks", "Review replacement", "Clear history")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label)));
+            assertNull(AlphaNativeScreen.Offer.parse(app,
+                List.of(history, bookmarks, back, nativeAction("browser", "browser-library", "button", label)), 2));
+        }
+    }
+
+    @Test
+    public void browserRequiresAnExplicitNamedPressOrFillAndKeepsTheQueryOutOfTheReply() {
+        for (String label : List.of("Menu", "Close menu", "Library", "History", "Bookmarks", "Back to page",
+            "Find in page", "Close find in page", "New tab", "Next match", "Previous match")) {
+            var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label));
+            assertNotNull(label, command);
+            assertNull(command.value());
+        }
+        var fill = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill Find in page with Exact  words"));
+        assertNotNull(fill);
+        assertEquals("Exact  words", fill.value());
+        assertTrue(fill.availableOn("browser-find"));
+        assertFalse(fill.availableOn("browser-menu"));
+        assertEquals("Fill Find in page", fill.summary());
+        for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
+            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history")) {
+            assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
+        }
+    }
+
     @Test
     public void aospHomeOffersOnlyItsMountedMenuButtonOrDrawerSearch() {
         var launcher = new ComponentName("com.android.launcher3", "com.android.launcher3.uioverrides.QuickstepLauncher");
@@ -1143,8 +1252,10 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() {
-        Set<String> localMethods = pluginMethodNames(AlphaLocalSpeechPlugin.class);
+    public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() throws ClassNotFoundException {
+        assertFalse(pluginMethodNames(AlphaLocalSpeechPlugin.class).contains("discardRecording"));
+        Set<String> localMethods = pluginMethodNames(Class.forName("ai.alphacompute.alphaphone.AlphaCoreSpeechHost$HeadlessLocalSpeech"));
+        assertTrue(localMethods.contains("discardRecording"));
         assertTrue(localMethods.contains("startRecording"));
         assertTrue(localMethods.contains("stopRecording"));
         assertTrue(localMethods.contains("cancelRecording"));
@@ -1156,6 +1267,321 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(cloudMethods.contains("startRecording"));
         assertFalse(cloudMethods.contains("stopRecording"));
         assertFalse(cloudMethods.contains("transcribeRecording"));
+    }
+
+    @Test
+    public void refusedVoiceTransitionsRetireCaptureAndKeepPartialWords() {
+        for (String refused : List.of("startRecording", "stopRecording", "transcribeLocalRecording")) {
+            RecordingListener listener = new RecordingListener();
+            AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (method.equals(refused)) return false;
+                if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
+                return true;
+            });
+            try {
+                client.continueHandedOffVoice("", "first part", listener.transcripts::add);
+                if (!refused.equals("startRecording")) assertTrue(client.finishAmbientRecording());
+                assertFalse(client.isVoiceActivityActive());
+                assertEquals(List.of("first part"), listener.drafts);
+                assertTrue(listener.transcripts.isEmpty());
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @org.robolectric.annotation.Implements(android.os.ResultReceiver.class)
+    public static final class FrameworkResultReceiver {}
+
+    private AlphaOverlayChatClient continuingClient(RecordingListener listener) {
+        return new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "recordingId", "second-part", "status", "recording")));
+                case "stopRecording", "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());
+                case "transcribeLocalRecording" -> resolve.accept(new JSONObject(java.util.Map.of("text", "my calendar")));
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        });
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void finalHandoffWordsReplaceThePartialOnceInEitherCompletionOrder() {
+        for (boolean before : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var releases = new AtomicInteger();
+            var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+            try (var client = continuingClient(listener)) {
+                client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), () -> true);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(client.recorderStarted());
+                assertFalse(client.handoffConfirmed());
+                if (before) {
+                    prefix.complete("Let me check");
+                    ShadowLooper.shadowMainLooper().idle();
+                    assertTrue(client.handoffConfirmed());
+                }
+                assertTrue(client.finishAmbientRecording());
+                if (!before) {
+                    assertTrue(listener.transcripts.isEmpty());
+                    prefix.complete("Let me check");
+                }
+                prefix.complete("another result");
+                ShadowLooper.shadowMainLooper().idle();
+                assertEquals(List.of("Let me check my calendar"), listener.transcripts);
+                assertFalse(client.handoffConfirmed());
+                assertTrue(listener.drafts.isEmpty());
+                assertEquals(1, releases.get());
+                assertFalse(client.isVoiceActivityActive());
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void aMissingPrefixBecomesADraftAndRetiredOrMutedSessionsCannotReceiveWords() {
+        for (String outcome : List.of("timeout", "stop", "owner", "after-prefix", "mute", "overlap")) {
+            var listener = new RecordingListener();
+            var releases = new AtomicInteger();
+            var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+            var current = new AtomicBoolean(true);
+            try (var client = continuingClient(listener)) {
+                client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), current::get);
+                ShadowLooper.shadowMainLooper().idle();
+                if ("mute".equals(outcome)) {
+                    client.pauseVoiceCapture();
+                    client.stopActiveVoiceSession();
+                } else if ("overlap".equals(outcome)) {
+                    var other = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+                    client.continueHandedOffVoice("", "wrong", listener.transcripts::add, other.transport(), current::get);
+                    ShadowLooper.shadowMainLooper().idle();
+                    assertEquals(1, releases.get());
+                    client.stopActiveVoiceSession();
+                } else {
+                    if ("after-prefix".equals(outcome)) {
+                        prefix.complete("Let me check");
+                        ShadowLooper.shadowMainLooper().idle();
+                        current.set(false);
+                    }
+                    assertTrue(client.finishAmbientRecording());
+                    if ("stop".equals(outcome)) client.stopActiveVoiceSession();
+                    if ("owner".equals(outcome)) current.set(false);
+                    if ("timeout".equals(outcome)) ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(6));
+                }
+                prefix.complete("late");
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(listener.transcripts.isEmpty());
+                assertEquals("timeout".equals(outcome) ? List.of("Let me my calendar") : List.of(), listener.drafts);
+                assertEquals("overlap".equals(outcome) ? 2 : 1, releases.get());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void earlyFinishWhileAwaitingPreviousRecorderDrainAndFinalWordsCannotRestart() {
+        var listener = new RecordingListener();
+        var starts = new AtomicInteger();
+        var drain = new AtomicReference<Consumer<JSONObject>>();
+        var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> starts.incrementAndGet();
+                case "cancelRecording" -> drain.set(resolve);
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            client.stopActiveVoiceSession();
+            client.continueHandedOffVoice("", "", listener.transcripts::add, prefix.transport(), () -> true);
+            assertTrue(client.finishAmbientRecording());
+            drain.get().accept(new JSONObject());
+            prefix.complete("first words");
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(1, starts.get());
+            assertEquals(List.of("first words"), listener.drafts);
+            assertTrue(listener.transcripts.isEmpty());
+            assertTrue(client.recorderReleased());
+            assertFalse(client.isVoiceActivityActive());
+        }
+    }
+
+    @Test
+    public void recordingEvidenceRequiresTheCurrentMicrophoneAndItsActualRelease() throws Exception {
+        var listener = new RecordingListener();
+        var starts = new ArrayList<Consumer<JSONObject>>();
+        var stops = new ArrayList<Consumer<JSONObject>>();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if ("startRecording".equals(method)) starts.add(resolve);
+            if ("cancelRecording".equals(method)) stops.add(resolve);
+            return true;
+        })) {
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            assertTrue(client.isVoiceActivityActive());
+            assertFalse(client.recorderStarted());
+            var first = new JSONObject().put("recordingId", "first").put("status", "recording");
+            starts.get(0).accept(first);
+            assertTrue(client.recorderStarted());
+            assertFalse(client.recorderReleased());
+            client.stopActiveVoiceSession();
+            assertFalse(client.recorderStarted());
+            assertFalse(client.recorderReleased());
+            stops.get(0).accept(new JSONObject());
+            assertTrue(client.recorderReleased());
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            starts.get(0).accept(first);
+            assertFalse(client.recorderStarted());
+            starts.get(1).accept(new JSONObject().put("recordingId", "second").put("status", "recording"));
+            stops.get(0).accept(new JSONObject());
+            client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "first"), 1L);
+            assertTrue(client.recorderStarted());
+            client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "second").put("status", "failed"), 2L);
+            assertFalse(client.recorderStarted());
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
+    @Test
+    public void aSecondRecordingCanStartAfterSuccessFailureAndAutomaticStop() throws Exception {
+        var listener = new RecordingListener();
+        var draft = new AtomicReference<String>();
+        var released = new ArrayList<String>();
+        var attempt = new AtomicInteger();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> {
+                    String next = "draft-" + attempt.incrementAndGet();
+                    assertTrue("Previous draft still occupies the recorder", draft.compareAndSet(null, next));
+                    resolve.accept(new JSONObject(java.util.Map.of("recordingId", next, "status", "recording")));
+                }
+                case "stopRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", draft.get())));
+                case "transcribeLocalRecording" -> {
+                    if (attempt.get() == 2) reject.accept("unavailable", "Recognizer stopped");
+                    else resolve.accept(new JSONObject(java.util.Map.of("text", "heard")));
+                }
+                case "discardRecording" -> {
+                    String owned = options.optString("recordingId");
+                    assertEquals(draft.getAndSet(null), owned);
+                    released.add(owned);
+                    resolve.accept(new JSONObject());
+                }
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            for (int turn = 1; turn <= 4; turn++) {
+                client.toggleAmbientVoiceInput(listener.transcripts::add);
+                assertTrue(client.recorderStarted());
+                if (turn == 3) {
+                    client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", draft.get())
+                        .put("status", "recorded"), 1L);
+                } else assertTrue(client.finishAmbientRecording());
+                assertTrue(client.recorderReleased());
+                assertFalse(client.isVoiceActivityActive());
+                assertNull(draft.get());
+            }
+            assertEquals(List.of("draft-1", "draft-2", "draft-3", "draft-4"), released);
+            assertEquals(List.of("heard", "heard"), listener.transcripts);
+        }
+    }
+
+    @Test
+    public void stopAndEarlyFinishFencePendingAcquisitionAndDeferOnlyTheCurrentRestart() throws Exception {
+        for (boolean finish : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var starts = new ArrayList<Consumer<JSONObject>>();
+            var cancels = new ArrayList<Consumer<JSONObject>>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> starts.add(resolve);
+                    case "stopRecording" -> reject.accept("unavailable", "No recording is active");
+                    case "cancelRecording" -> cancels.add(resolve);
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("", "unfinished", listener.transcripts::add);
+                if (finish) assertTrue(client.finishAmbientRecording());
+                else client.stopActiveVoiceSession();
+                assertEquals(1, cancels.size());
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.recorderReleased());
+                assertEquals(finish ? List.of("unfinished") : List.of(), listener.drafts);
+                client.toggleAmbientVoiceInput(listener.transcripts::add);
+                starts.get(0).accept(new JSONObject().put("recordingId", "old").put("status", "recording"));
+                assertFalse(client.recorderStarted());
+                assertEquals(1, starts.size());
+                cancels.get(0).accept(new JSONObject());
+                assertEquals(2, starts.size());
+                starts.get(1).accept(new JSONObject().put("recordingId", "new").put("status", "recording"));
+                assertTrue(client.recorderStarted());
+                client.pauseVoiceCapture();
+                client.resumeVoiceCapture();
+                assertEquals(2, starts.size());
+                client.stopActiveVoiceSession();
+                cancels.get(1).accept(new JSONObject());
+                assertTrue(client.recorderReleased());
+                assertEquals(2, starts.size());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void mutingDropsUnsentHandoffWordsAndStopCannotResume() {
+        RecordingListener listener = new RecordingListener();
+        var starts = new AtomicInteger();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (method.equals("startRecording")) starts.incrementAndGet();
+            if (method.equals("cancelRecording")) resolve.accept(new JSONObject());
+            if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
+            if (method.equals("transcribeLocalRecording")) resolve.accept(new JSONObject(java.util.Map.of("text", "second")));
+            return true;
+        });
+        try {
+            client.continueHandedOffVoice("", "first", listener.transcripts::add);
+            client.pauseVoiceCapture();
+            client.resumeVoiceCapture();
+            client.resumeVoiceCapture();
+            assertEquals(2, starts.get());
+            assertTrue(client.finishAmbientRecording());
+            client.continueHandedOffVoice("", "stale", listener.transcripts::add);
+            client.pauseVoiceCapture();
+            client.stopActiveVoiceSession();
+            client.resumeVoiceCapture();
+            assertFalse(client.isVoiceActivityActive());
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            assertTrue(client.finishAmbientRecording());
+            assertEquals(List.of("second", "second"), listener.transcripts);
+            assertTrue(listener.drafts.isEmpty());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void failedHandoffRecognitionKeepsOnlyADraftAndDoesNotSendPartialSpeech() {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("stopRecording".equals(method)) resolve.accept(new JSONObject());
+            return true;
+        });
+        try {
+            client.continueHandedOffVoice("", "unfinished sentence", listener.transcripts::add);
+            assertTrue(client.finishAmbientRecording());
+            assertEquals(List.of(), listener.transcripts);
+            assertEquals(List.of("unfinished sentence"), listener.drafts);
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            client.close();
+        }
     }
 
     @Test
@@ -1200,7 +1626,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                 List.of(
                     "AlphaVoiceCloud.startRecording",
                     "AlphaVoiceCloud.stopRecording",
-                    "AlphaVoiceCloud.transcribeLocalRecording"
+                    "AlphaVoiceCloud.transcribeLocalRecording",
+                    "AlphaVoiceCloud.discardRecording"
                 ),
                 calls
             );
@@ -1313,7 +1740,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             recordingStarts.get(1).accept(new JSONObject().put("recordingId", "old-capture"));
             client.toggleVoiceInput(listener.transcripts::add);
             client.onSheetCollapsed();
-            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 2));
+            assertEquals("AlphaVoiceCloud.discardRecording", calls.get(calls.size() - 1));
 
             client.toggleVoiceInput(listener.transcripts::add);
             recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
@@ -1472,6 +1900,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 }
             }
             if ("transcribeLocalRecording".equals(method)) recognition.add(resolve);
+            if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
             return true;
         });
 
@@ -1498,7 +1927,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.toggleAmbientVoiceInput(listener.transcripts::add);
             client.toggleAmbientVoiceInput(listener.transcripts::add);
             client.stopActiveVoiceSession();
-            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 2));
+            assertEquals("AlphaVoiceCloud.discardRecording", calls.get(calls.size() - 1));
             recognition.get(1).accept(new JSONObject().put("text", "late transcript"));
             assertEquals(List.of("kept across app switch"), listener.transcripts);
             assertFalse(client.isVoiceActivityActive());
@@ -1873,6 +2303,121 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    private static final class BrowserSource extends IAlphaBrowserPageSource.Stub {
+        IBinder.DeathRecipient death;
+        int unlinks;
+
+        @Override public void readPage(String owner, long epoch, String tab, String revision, String url,
+            IAlphaBrowserPageReply reply) {}
+
+        @Override public void linkToDeath(IBinder.DeathRecipient recipient, int flags) {
+            death = recipient;
+        }
+
+        @Override public boolean unlinkToDeath(IBinder.DeathRecipient recipient, int flags) {
+            if (death != recipient) return false;
+            unlinks++;
+            return true;
+        }
+    }
+
+    @Test public void browserActivityReplacementRejectsStalePublicationClearReadAndDeath() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            var older = new BrowserSource();
+            var newer = new BrowserSource();
+            long mark = SystemClock.elapsedRealtimeNanos();
+            assertFalse(registry.registerBrowserVisit(older, 0));
+            assertFalse(registry.registerBrowserVisit(older, mark + 10_000_000_000L));
+            assertTrue(registry.registerBrowserVisit(older, mark - 1));
+            assertTrue(registry.publishBrowserContext(older, "old", "{}", false, 30_000L));
+            assertEquals(older, AlphaContextRegistryService.currentBrowserSource());
+            assertFalse(registry.registerBrowserVisit(newer, mark - 1));
+            assertTrue(registry.registerBrowserVisit(newer, mark));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertEquals(1, older.unlinks);
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 30_000L));
+            long publication = new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication");
+            assertTrue(registry.registerBrowserVisit(newer, mark));
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 60_000L));
+            assertEquals(publication, new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication"));
+            assertFalse(registry.registerBrowserVisit(older, mark - 1));
+            assertFalse(registry.publishBrowserContext(older, "late", "{}", false, 30_000L));
+            assertFalse(registry.clearBrowserContext(older, true));
+            registry.clearContext("browser");
+            registry.publishContext("browser", "unscoped", "{}", false, 30_000L);
+            older.death.binderDied();
+            assertEquals(newer, AlphaContextRegistryService.currentBrowserSource());
+            assertEquals("new", new JSONObject(AlphaContextRegistryService.currentActiveContextJson()).getString("route"));
+            assertTrue(registry.clearBrowserContext(newer, false));
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 30_000L));
+            assertTrue(new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication") > publication);
+            assertTrue(registry.publishBrowserContext(newer, "private", "{}", true, 30_000L));
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(registry.publishBrowserContext(newer, "checked", "{}", false, 30_000L));
+            newer.death.binderDied();
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertFalse(registry.registerBrowserVisit(newer, mark));
+            assertFalse(registry.publishBrowserContext(newer, "late", "{}", false, 30_000L));
+            assertEquals(1, newer.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
+    @Test public void browserVisitRequiresOneSignedPackageAndNeverProbesRemoteDescriptorsOnMain() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+            installOverlayFixtureCaller(browser, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            registry.registerClient(new Binder() {
+                @Override public String getInterfaceDescriptor() {
+                    throw new AssertionError("Anonymous legacy Binder queried on the main thread");
+                }
+            });
+            registry.publishContext("browser", "legacy", "{}", false, 30_000L);
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(AlphaContextRegistryService.currentActiveContextJson().contains("legacy"));
+            registry.clearContext("browser");
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            var source = new BrowserSource();
+            packages.setPackagesForUid(22009, browser, "other.test");
+            long mark = SystemClock.elapsedRealtimeNanos();
+            assertFalse(registry.registerBrowserVisit(source, mark));
+            packages.setPackagesForUid(22009, browser);
+            assertTrue(registry.registerBrowserVisit(source, mark));
+            assertTrue(registry.publishBrowserContext(source, "checked", "{}", false, 30_000L));
+            packages.setPackagesForUid(22009, browser, "other.test");
+            assertFalse(registry.publishBrowserContext(source, "stale", "{}", false, 30_000L));
+            assertFalse(registry.clearBrowserContext(source, true));
+            packages.setPackagesForUid(22009, browser);
+            assertTrue(registry.clearBrowserContext(source, true));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals(1, source.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
     private record OverlayFixtureBar(int uid, Binder token, long topSinceNanos) {
         OverlayFixtureBar(int uid) {
             this(uid, new Binder(), SystemClock.elapsedRealtimeNanos());
@@ -1955,6 +2500,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(controller.isSheetExpanded());
             assertFalse(controller.isRootVisible());
             assertEquals(0, controller.currentWindowFlags());
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
 
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             drainOverlayFrame();

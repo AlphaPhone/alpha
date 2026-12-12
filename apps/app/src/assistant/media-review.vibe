@@ -858,6 +858,8 @@ export interface SpokenReadOutcome {
 /** Enrollment and the proposal protocol share the same live resident identity. */
 export service MediaReview {
   session(): (Session | undefined)!!
+  /** Only a host without device enrollment may warm without headers. An unavailable or stale phone session skips this trigger. */
+  warmHeaders(): (RuntimeRequestHeaders | undefined)!!
   /** The headers of one turn from `session`, read from the owner's preferences as it is sent; only its Files capabilities while `filesOnly`. */
   turnHeaders(session: Session, filesOnly: boolean): RuntimeRequestHeaders!!
   workflowDevice(): (WorkflowPhone | undefined)!!
@@ -1820,9 +1822,16 @@ function makeSpokenReview(deps: {
   readonly recipientName: (number: string) => (string | undefined)!!
   readonly preferences: Prefs.Machine.Shape
   readonly messageTarget: () => (MessageDraftTarget | undefined)!!
-}): Pick<MediaReview.Shape, "hasSpokenReview" | "spokenSms"> {
+}): Pick<MediaReview.Shape, "proposedText" | "hasSpokenReview" | "spokenSms"> {
   const { proposals, enrollmentIsCurrent, isLatest, telephony, sameSms, recipientName, preferences, messageTarget } = deps
   return {
+    effect proposedText(opened, results) {
+      const actions = repliedDeviceActions(results)
+      if (![...actions.values()].some((action) => action === "Review")) return false
+      const answer = try proposals(opened)
+      return answer?.some((proposal) => actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
+        && operation(proposal.payload.operation)?.type === "sms_send") === true
+    },
     effect hasSpokenReview(opened, message, reply) {
       const source = reply.spoken
       const actions = repliedDeviceActions(reply.actionResults)
@@ -1899,6 +1908,32 @@ function makeSpokenReview(deps: {
   }
 }
 
+/** Headers are derived from the same enrollment and current permissions for warm and interactive requests. */
+function reviewHeaders(deps: {
+  readonly preferences: Prefs.Machine.Shape
+  readonly messageTarget: MediaReview.Shape["messageTarget"]
+  readonly device: Device.Shape
+  readonly session: MediaReview.Shape["session"]
+  readonly enrollmentIsCurrent: (opened: Session) => boolean!!
+  readonly isLatest: (opened: Session) => boolean
+}): Pick<MediaReview.Shape, "turnHeaders" | "warmHeaders"> {
+  const { preferences, messageTarget, device, session, enrollmentIsCurrent, isLatest } = deps
+  effect function activeHeaders(opened: Session, filesOnly: boolean): RuntimeRequestHeaders!! {
+    return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()), (try messageTarget()) !== undefined)
+  }
+  return {
+    turnHeaders: activeHeaders,
+    effect warmHeaders() {
+      if (!(try device.showing())) return undefined
+      if (!registered("AlphaMediaEnrollment")) return {}
+      const opened = try session()
+      if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
+      const headers = try activeHeaders(opened, false)
+      return isLatest(opened) ? headers : undefined
+    },
+  }
+}
+
 export const mediaReview = Layer.effect(MediaReview, effect {
   const {
     executors, device, telephony, shell, layers, preferences, sameSms, voicemailTarget, lock, isLatest, scopes, pinnedFiles,
@@ -1913,19 +1948,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
   })
   return {
     session,
-    effect turnHeaders(opened, filesOnly) {
-      return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()), (try messageTarget()) !== undefined)
-    },
+    ...reviewHeaders({ preferences, messageTarget, device, session, enrollmentIsCurrent, isLatest }),
     openAsked: askedOpens({ preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals }),
     spokenReads: spokenReadRunner({ preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals, readAttempt, postReadCompletion }),
-    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
-    effect proposedText(opened, results) {
-      const actions = repliedDeviceActions(results)
-      if (![...actions.values()].some((action) => action === "Review")) return false
-      const answer = try proposals(opened)
-      return answer?.some((proposal) => actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
-        && operation(proposal.payload.operation)?.type === "sms_send") === true
-    },
     ...makeSpokenReview({ proposals, enrollmentIsCurrent, isLatest, telephony, sameSms, recipientName, preferences, messageTarget }),
     effect workflowDevice() {
       const opened = try session()

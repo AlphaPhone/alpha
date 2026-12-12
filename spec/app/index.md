@@ -1,8 +1,15 @@
 # App
 
-The phone's interface: Home, the built-in apps and Ask Alpha, as one page
-that Android shows as the launcher. Each area keeps its own state and
-rules.
+Home, the built-in apps and Ask Alpha each have their own state and rules.
+The launcher image presents them in one page. A standalone renderer can
+present one app in its own window. The [native suite](./image/) uses
+Launcher3, Core and separate Android activities.
+
+For [screen controls](./assistant/context.md), a launcher or standalone
+renderer story describes that renderer's controls. A signed native app
+offers Core its own controls for the view in front. The same app name
+can have different field labels, actions and review requirements in the
+two builds. Each build needs its own evidence.
 
 - [Shell](./shell/): where the owner is, and the layers over it
 - [Startup](./startup/): how Alpha comes up, asks for access and recovers

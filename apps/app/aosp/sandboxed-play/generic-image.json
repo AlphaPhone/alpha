@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "project": "build/make",
+  "revision": "5ce6f787337d0223710bf7d4a16dbe6d2a35f777",
+  "upstream": "https://github.com/GrapheneOS/platform_build/commit/d5bcfdf6d92ac7e2a75bba65c315324dd6faba9e",
+  "purpose": "Include GmsCompat and its required modules in the Soong-defined generic handheld system image.",
+  "patch": "generic-image.patch",
+  "patchSha256": "b6f9638c050d800f79a0fe7b085ad445fd53ea8cb082b54ba713108374031a04",
+  "files": [
+    {
+      "path": "target/product/generic/Android.bp",
+      "beforeSha256": "ecf117e54e688472c9bd0706897638f3c52af77388adbad3687f07a3e1a09cb5",
+      "afterSha256": "82ba10b1f08203de4629dab13fc2016029700fa5fa3a6c0751bf2b4975f6ef04"
+    }
+  ]
+}

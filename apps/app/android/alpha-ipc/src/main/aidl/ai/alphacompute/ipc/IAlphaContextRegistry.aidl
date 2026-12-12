@@ -1,5 +1,6 @@
 package ai.alphacompute.ipc;
 
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextObserver;
 
 interface IAlphaContextRegistry {
@@ -10,4 +11,7 @@ interface IAlphaContextRegistry {
     void registerContextObserver(IAlphaContextObserver observer);
     void unregisterContextObserver(IAlphaContextObserver observer);
     oneway void setForegroundAppBar(IBinder clientToken, long topSinceNanos, boolean visible);
+    boolean registerBrowserVisit(IAlphaBrowserPageSource source, long resumedAtNanos);
+    boolean publishBrowserContext(IAlphaBrowserPageSource source, String route, String snapshotJson, boolean sensitive, long leaseMs);
+    boolean clearBrowserContext(IAlphaBrowserPageSource source, boolean release);
 }

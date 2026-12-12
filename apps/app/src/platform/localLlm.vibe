@@ -638,19 +638,13 @@ export effect function unloadLocalModel(): boolean!! {
 
 /** Deletes a downloaded local model from on-device storage. */
 export effect function deleteLocalModel(modelId: string): boolean!!Agent {
-  let ok = false
-  if (registered(pluginName)) {
-    ok = effect {
-      try timeout(tryPromise(() => localLlmPlugin().delete({ modelId })), "10 seconds")
-      return true
-    } catch () => false
-  }
+  if (!registered(pluginName)) return false
+  const deleted = timeout(tryPromise(() => localLlmPlugin().delete({ modelId })), "10 seconds") catch () => undefined
+  const receipt = asRecord(deleted)
+  if (receipt?.ok !== true || receipt.deletedModelId !== modelId) return false
   const agent = try Agent
-  const agentOk = effect {
-    try timeout(tryPromise(() => agent.runtime.request("/api/alpha/local-llm/delete", { modelId })), "5 seconds")
-    return true
-  } catch () => false
-  return ok || agentOk
+  try ignore(timeout(tryPromise(() => agent.runtime.request("/api/alpha/local-llm/delete", { modelId })), "5 seconds"))
+  return true
 }
 
 /** Subscribes to live download progress events from `AlphaLocalLlm` when registered. */

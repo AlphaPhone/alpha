@@ -1629,6 +1629,18 @@ as followed; any other navigation, the owner's arriving at the requested
 destination by hand included, releases a claim still waiting, so that spoken
 move can no longer open anything.
 
+Across native activities only a live, unmuted Talk session may pass the
+selected conversation and interim transcript to Core. A denied prompt,
+a manually typed draft or a stopped session cannot reopen the microphone.
+The receiving service must still be serving the same owner and launch.
+A delayed recognition callback cannot send another turn after Stop.
+Destroying the original activity after a successful handoff does not cancel
+the final words already requested by Core. If the next recording contains
+no speech, the final words are available to review as an unsent draft.
+A local PCM16 recording spanning at most 16 sample steps is treated as
+silence before loading recognition. A short quiet ending above that range
+still goes to the recognizer.
+
 ```quint
 pure def canNavigated(v: Voice, place: int, arrivedRoute: int, spoken: bool): bool =
   place > 0 and arrivedRoute > 0

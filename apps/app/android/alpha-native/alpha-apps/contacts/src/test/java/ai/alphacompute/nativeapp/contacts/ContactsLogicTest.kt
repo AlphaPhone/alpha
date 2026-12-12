@@ -22,50 +22,55 @@ import org.junit.Test
 class ContactsLogicTest {
 
     private class FakeContactsProvider(
-        private val perms: ContactsPermissionsSnapshot = ContactsPermissionsSnapshot(
+        var perms: ContactsPermissionsSnapshot = ContactsPermissionsSnapshot(
             readContacts = true,
             writeContacts = true,
         ),
         private val records: MutableList<ContactRecord> = mutableListOf(),
     ) : ContactsSystemProvider {
         var nextId = 100
+        var rejectWrites = false
+        var refuseReadback = false
+        var afterRead: (() -> Unit)? = null
         val starredUpdates = mutableListOf<Pair<String, Boolean>>()
         val deletedIds = mutableListOf<String>()
 
         override fun permissionsSnapshot(): ContactsPermissionsSnapshot = perms
 
         override fun readContacts(): List<ContactRecord>? {
-            return if (perms.readContacts) records.sortedBy { it.displayName.lowercase() } else null
+            val result = if (perms.readContacts && !refuseReadback) records.sortedBy { it.displayName.lowercase() } else null
+            afterRead?.invoke()
+            return result
         }
 
         override fun insertContact(contact: ContactRecord): String? {
-            if (!perms.writeContacts) return null
+            if (!perms.writeContacts || rejectWrites) return null
             val assigned = "sys-${nextId++}"
             records += contact.copy(id = assigned)
             return assigned
         }
 
-        override fun updateContact(contact: ContactRecord): Boolean {
-            if (!perms.writeContacts) return false
-            val idx = records.indexOfFirst { it.id == contact.id }
+        override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean {
+            if (!perms.writeContacts || rejectWrites) return false
+            val idx = records.indexOf(original)
             if (idx < 0) return false
             records[idx] = contact
             return true
         }
 
-        override fun deleteContact(contactId: String): Boolean {
-            if (!perms.writeContacts) return false
-            val removed = records.removeAll { it.id == contactId }
-            if (removed) deletedIds += contactId
+        override fun deleteContact(contact: ContactRecord): Boolean {
+            if (!perms.writeContacts || rejectWrites) return false
+            val removed = records.remove(contact)
+            if (removed) deletedIds += contact.id
             return removed
         }
 
-        override fun setFavorite(contactId: String, starred: Boolean): Boolean {
-            if (!perms.writeContacts) return false
-            val idx = records.indexOfFirst { it.id == contactId }
+        override fun setFavorite(contact: ContactRecord, starred: Boolean): Boolean {
+            if (!perms.writeContacts || rejectWrites) return false
+            val idx = records.indexOf(contact)
             if (idx < 0) return false
             records[idx] = records[idx].copy(isFavorite = starred)
-            starredUpdates += contactId to starred
+            starredUpdates += contact.id to starred
             return true
         }
     }
@@ -210,6 +215,119 @@ class ContactsLogicTest {
         assertTrue(store.uiState.value.contacts.isEmpty())
         assertEquals(listOf(created.id), provider.deletedIds)
         assertNull(store.uiState.value.selectedContactId)
+    }
+
+    @Test
+    fun deniedAndFailedWritesPreserveDraftAndDoNotReportSuccess() {
+        val original = ContactRecord(
+            id = "sys-41",
+            displayName = "Ari",
+            phones = listOf(ContactPhone("555"), ContactPhone("666", "Studio"), ContactPhone("777")),
+            emails = listOf(ContactEmail("a@example.org"), ContactEmail("b@example.org")),
+        )
+        val provider = FakeContactsProvider(records = mutableListOf(original))
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        val visit = requireNotNull(store.openEditContactDraft(original.id))
+        store.updateDraftField(visit, ContactDraftField.COMPANY, "Example")
+        provider.rejectWrites = true
+        assertNull(store.saveDraft(visit))
+        assertEquals("Example", store.uiState.value.draft?.company)
+        assertNotNull(store.uiState.value.draft?.errorMessage)
+        assertFalse(store.toggleFavorite(original.id))
+        assertTrue(store.requestDeleteContact(original.id))
+        assertFalse(store.confirmDeleteContact(original.id))
+        assertEquals(original, store.uiState.value.contacts.single())
+        provider.rejectWrites = false
+        assertFalse(store.confirmDeleteContact(original.id))
+        assertEquals(original.copy(company = "Example"), store.saveDraft(visit))
+        val create = store.openNewContactDraft(prefillName = "Ari")
+        provider.perms = ContactsPermissionsSnapshot(readContacts = true)
+        assertNull(store.saveDraft(create))
+        assertEquals("Ari", store.uiState.value.draft?.displayName)
+        provider.perms = ContactsPermissionsSnapshot(readContacts = true, writeContacts = true)
+        provider.refuseReadback = true
+        assertNull(store.saveDraft(create))
+        assertNull(store.uiState.value.draft)
+        assertNull(store.saveDraft(create))
+        assertNull(store.uiState.value.selectedContactId)
+        assertEquals(101, provider.nextId)
+        provider.perms = ContactsPermissionsSnapshot()
+        store.refreshFromSystemProvider()
+        assertTrue(store.uiState.value.contacts.isEmpty())
+    }
+
+    @Test
+    fun brokenScanDoesNotEraseRowsAndReplacementInvalidatesSelectionAndDelete() {
+        val original = ContactRecord("sys-10", "old", "May", modifiedAtMs = 25L)
+        val rows = mutableListOf(original)
+        val provider = FakeContactsProvider(records = rows)
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        assertTrue(store.openContact(original.id))
+        assertTrue(store.requestDeleteContact(original.id))
+        provider.refuseReadback = true
+        store.refreshFromSystemProvider()
+        assertEquals(original, store.uiState.value.selectedContact)
+        assertNotNull(store.uiState.value.statusBanner)
+        assertNull(store.uiState.value.pendingDeleteContact)
+        provider.refuseReadback = false
+        assertTrue(store.requestDeleteContact(original.id))
+        rows[0] = original.copy(lookupKey = "other", modifiedAtMs = 26L)
+        store.refreshFromSystemProvider()
+        assertNull(store.uiState.value.pendingDeleteContact)
+        assertNull(store.uiState.value.selectedContact)
+        assertFalse(store.confirmDeleteContact(original.id))
+        assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun revokedReadAccessDiscardsInFlightScanAndPrivateFields() {
+        val original = ContactRecord("sys-10", "key", "Lee")
+        val provider = FakeContactsProvider(records = mutableListOf(original))
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        store.openEditContactDraft(original.id)
+        store.updateSearch("Lee")
+        provider.afterRead = { provider.perms = ContactsPermissionsSnapshot() }
+        store.refreshFromSystemProvider()
+        val state = store.uiState.value
+        assertTrue(state.contacts.isEmpty())
+        assertNull(state.draft)
+        assertEquals("", state.searchQuery)
+        assertEquals(ContactsDataSource.PERMISSION_REQUIRED, state.dataSource)
+    }
+
+    @Test
+    fun revisionChangeBeforeObserverRejectsWritesAndKeepsEditedText() {
+        val original = ContactRecord("sys-10", "key", "May", modifiedAtMs = 25L)
+        val rows = mutableListOf(original)
+        val provider = FakeContactsProvider(records = rows)
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        val visit = requireNotNull(store.openEditContactDraft(original.id))
+        store.updateDraftField(visit, ContactDraftField.NAME, "May Lee")
+        rows[0] = original.copy(modifiedAtMs = 26L)
+        assertNull(store.saveDraft(visit))
+        assertFalse(store.toggleFavorite(original.id))
+        assertTrue(store.requestDeleteContact(original.id))
+        assertFalse(store.confirmDeleteContact(original.id))
+        store.refreshFromSystemProvider()
+        assertNull(store.saveDraft(visit))
+        assertEquals("May Lee", store.uiState.value.draft?.displayName)
+        assertNotNull(store.uiState.value.draft?.errorMessage)
+        assertEquals(original.copy(modifiedAtMs = 26L), rows.single())
+    }
+
+    @Test
+    fun completedSaveCannotClearAnotherDraftStartedDuringReadback() {
+        val provider = FakeContactsProvider()
+        val store = ContactsStore(provider)
+        val visit = store.openNewContactDraft(prefillName = "First")
+        provider.afterRead = { store.openNewContactDraft(prefillName = "Second") }
+        val result = store.saveDraft(visit)
+        assertEquals("First", result?.displayName)
+        assertEquals("Second", store.uiState.value.draft?.displayName)
     }
 
     @Test
@@ -494,6 +612,34 @@ class ContactsLogicTest {
         assertTrue(multiStore.selectDisambiguatedContact("sys-45"))
         assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
         assertNull(multiStore.uiState.value.pendingDisambiguation)
+    }
+
+    @Test
+    fun externalRoutesKeepAnUnfinishedContactAndCannotChangeAPicker() {
+        val store = ContactsStore(FakeContactsProvider())
+        val visit = store.openNewContactDraft("In progress")
+        store.updateDraftField(visit, ContactDraftField.NOTES, "Keep this")
+        val draft = store.uiState.value.draft
+        store.refreshFromSystemProvider()
+        for (route in listOf("new?name=Other", "search?q=Other", "all", "view?id=other")) {
+            val request = VerifiedAgentOpen(
+                uri = "alpha://contacts/$route",
+                claimId = "attempt",
+                ticket = 1,
+                nonce = "test",
+                payload = null,
+                replySink = AgentOpenReplySink { _, switched, _, err ->
+                    assertFalse(switched)
+                    assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, err)
+                },
+            )
+            assertFalse(ContactsAgentOpenHandler.apply(store, request))
+            assertEquals(draft, store.uiState.value.draft)
+        }
+        store.closeDraft(visit)
+        assertTrue(store.acceptsExternalNavigation())
+        store.setPickerMode(true)
+        assertFalse(store.acceptsExternalNavigation())
     }
 
     @Test

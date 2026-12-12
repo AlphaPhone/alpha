@@ -1,9 +1,10 @@
 package ai.alphacompute.nativeapp.slack
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,10 +14,11 @@ import org.junit.Test
 
 class SlackDmNameResolutionTest {
 
-    private class DmResolutionProbe : BinderBrokerProbe {
+    private class DmResolutionProbe : SlackAppTest.VerifiedProbe {
         val userQueries = mutableListOf<String>()
         var failStrangerLookupWithUnreachable = false
         var strangerLookupEnabled = true
+        var pauseFirstLookup: (suspend () -> Unit)? = null
 
         override val isConnected: Boolean = true
 
@@ -64,6 +66,7 @@ class SlackDmNameResolutionTest {
                             if (failStrangerLookupWithUnreachable) {
                                 BrokerResponseFrame(frame.callId, 0, "", errorCode = "UNREACHABLE", errorMessage = "Offline")
                             } else if (strangerLookupEnabled) {
+                                pauseFirstLookup?.also { pauseFirstLookup = null }?.invoke()
                                 BrokerResponseFrame(
                                     frame.callId,
                                     200,
@@ -242,6 +245,30 @@ class SlackDmNameResolutionTest {
         store.openConversation("D_USLACK")
         val ctx = SlackContextBuilder.fromState(store.uiState.value)
         assertEquals("Nubs Slack", ctx.summary)
+    }
+
+    @Test
+    fun delayedLookupDoesNotRestoreNamesAfterSameWorkspaceReconnect() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val probe = DmResolutionProbe().apply {
+            pauseFirstLookup = {
+                started.complete(Unit)
+                resume.await()
+            }
+        }
+        val client = BinderResidentAgentClient(probe, clientTag = "slack-dm-switch")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        val pending = launch { store.refreshAll() }
+        started.await()
+        probe.strangerLookupEnabled = false
+        assertTrue(store.signOutActiveWorkspace())
+        resume.complete(Unit)
+        pending.join()
+        assertEquals("T1", store.uiState.value.activeAccountId)
+        assertNull(store.uiState.value.directory["U08EXT12345"])
+        assertEquals("Direct message", store.uiState.value.conversations.first { it.id == "D_STRANGER" }.displayTitle)
     }
 
     @Test

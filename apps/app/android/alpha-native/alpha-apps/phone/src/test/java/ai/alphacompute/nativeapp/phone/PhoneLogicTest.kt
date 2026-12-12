@@ -53,7 +53,7 @@ class PhoneLogicTest {
         var perms: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
         private val contactsList: MutableList<ContactEntry> = mutableListOf(),
         private val callLogsList: MutableList<CallLogEntry> = mutableListOf(),
-        private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
+        private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.FAILED,
         private val lookupContacts: List<ContactEntry> = emptyList(),
     ) : PhoneSystemProvider {
         val placedNumbers = mutableListOf<String>()
@@ -79,7 +79,11 @@ class PhoneLogicTest {
 
         override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? {
             callLogReads += 1
-            return if (perms.readCallLog) callLogsList.toList() else null
+            if (!perms.readCallLog) return null
+            return callLogsList.map { row ->
+                val match = ContactsOrganizer.resolveContactByNumber(row.phoneNumber, contacts)
+                if (match == null) row else row.copy(contactId = match.id, displayName = match.name)
+            }
         }
 
         override fun insertSystemContact(
@@ -171,6 +175,59 @@ class PhoneLogicTest {
             initialVoicemails = initialVoicemails,
             ioDispatcher = ioDispatcher,
         )
+    }
+
+    @Test
+    fun callerIdentityRequiresUniqueFullNumberIncludingCountryAndAreaCode() {
+        val first = ContactEntry("a", "First", "+1 415 555 0142")
+        val second = ContactEntry("b", "Second", "+1 718 555 0142")
+        val country = ContactEntry("c", "Third", "+44 415 555 0142")
+        val contacts = listOf(first, second, country)
+        assertEquals(second, ContactsOrganizer.resolveContactByNumber("7185550142", contacts))
+        assertEquals(country, ContactsOrganizer.resolveContactByNumber("+44 4155550142", contacts))
+        assertNull(ContactsOrganizer.resolveContactByNumber("5550142", contacts))
+        assertFalse(PhoneBlockingUtils.numbersMatch(first.phoneNumber, country.phoneNumber))
+        val duplicate = contacts + first.copy(id = "d", name = "Shared")
+        assertNull(ContactsOrganizer.resolveContactByNumber("4155550142", duplicate))
+        val log = RawCallLogRow("1", null, "4155550142", 1, 0L, 0L)
+        val row = PhoneProviderMappers.mapCallLogs(listOf(log), duplicate, 0L).single()
+        assertNull(row.contactId)
+    }
+
+    @Test
+    fun yesterdayRespectsTheLocalMidnightAcrossClockChanges() {
+        val zone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"))
+            fun local(timestamp: String) = java.time.LocalDateTime.parse(timestamp)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            fun group(now: String, then: String): String {
+                val log = RawCallLogRow("1", null, "4155550142", 1, local(then), 0L)
+                return PhoneProviderMappers.mapCallLogs(listOf(log), emptyList(), local(now)).single().groupLabel
+            }
+            assertEquals("Yesterday", group("2026-11-02T09:30", "2026-11-01T00:30"))
+            assertEquals("Earlier", group("2026-03-09T09:30", "2026-03-07T23:30"))
+        } finally {
+            java.util.TimeZone.setDefault(zone)
+        }
+    }
+
+    @Test
+    fun revokedPermissionsHideProviderRowsBeforeTheNextScan() {
+        val person = ContactEntry("a", "Private", "+1 415 555 0142")
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, readCallLog = true),
+            contactsList = mutableListOf(person),
+        )
+        val store = createStore(systemProvider = provider)
+        store.refreshFromSystemProviders()
+        store.openContactDetail(person)
+        provider.perms = PhonePermissionsSnapshot()
+        store.discardRevokedRows()
+        assertTrue(store.uiState.value.contacts.isEmpty())
+        assertNull(store.uiState.value.contactDetail)
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, store.uiState.value.contactsSource)
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, store.uiState.value.recentsSource)
     }
 
     @Test
@@ -687,7 +744,7 @@ class PhoneLogicTest {
             assertEquals(contacts, systemContacts)
             assertEquals(recents, systemRecents)
             assertEquals(contacts, store.uiState.value.contacts)
-            assertEquals(recents, store.uiState.value.recents)
+            assertEquals(if (provider.perms.readCallLog) recents else emptyList(), store.uiState.value.recents)
             assertTrue(provider.placedNumbers.isEmpty())
             assertNull(store.uiState.value.activeCall)
         }
@@ -769,6 +826,8 @@ class PhoneLogicTest {
         mounts.contactDraftSource(reopenedRow, false)
         provider.perms = granted
         store.refreshFromSystemProviders()
+        assertNull(store.uiState.value.expandedRecentId)
+        store.toggleExpandedRecent(unmatched.id)
         val currentRow = MountedContactDraftSource(recent)
         mounts.contactDraftSource(currentRow, true)
         confirmAndCancel("Save", currentRow, "(415) 890-2410")
@@ -864,7 +923,13 @@ class PhoneLogicTest {
 
     @Test
     fun contactsConsolidationUpdatesRecentsAndT9SearchImmediately() {
-        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true),
+            contactsList = fixtureContacts().toMutableList(),
+            callLogsList = fixtureCallLogs().toMutableList(),
+        )
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
         store.addContact(name = "Blue Bottle", phoneNumber = "4158902410", role = "Coffee", isFavorite = true)
 
         val state = store.uiState.value
@@ -881,7 +946,7 @@ class PhoneLogicTest {
     }
 
     @Test
-    fun placingCallLogsOutgoingEntryAndEnrichesVoicemailLookup() = runTest {
+    fun failedCallDoesNotInventRecentsAndLiveTelecomBlocksKeypadUntilRemoval() = runTest {
         val voicemail = VoicemailEntry(
             id = "vm-1",
             contactId = "c-priya",
@@ -910,15 +975,20 @@ class PhoneLogicTest {
         val digit = keypad.targets.single { it.label == "2" }
 
         store.startCall("4155550142")
+        assertNull(store.uiState.value.activeCall)
+        assertNotNull(store.uiState.value.phoneStatusMessage)
+        assertEquals(initialCount, store.uiState.value.recents.size)
+        store.onTelecomChanged(ActiveCallState("Maya Lin", "4155550142"))
         assertEquals(false, actions.perform(caller, mounts.frame(store.uiState.value), digit.id, ScreenInput.Press))
         assertNull(actions.offer(caller, mounts.frame(store.uiState.value)))
         assertEquals("", store.uiState.value.dialInput)
         assertNotNull(store.uiState.value.activeCall)
         assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
-        assertEquals(initialCount + 1, store.uiState.value.recents.size)
-        assertEquals(CallDirection.OUTGOING, store.uiState.value.recents.first().direction)
+        assertEquals(initialCount, store.uiState.value.recents.size)
 
         store.endCall()
+        assertNotNull(store.uiState.value.activeCall)
+        store.onTelecomChanged(null)
         assertEquals(null, store.uiState.value.activeCall)
 
         store.enrichRecentInsight("log-2")
@@ -1095,7 +1165,7 @@ class PhoneLogicTest {
     @Test
     fun contextBuilderMarksActiveCallSensitiveWithoutNumberAndAgentOpenNeverAutoDials() {
         val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
-        store.startCall("4155550142")
+        store.onTelecomChanged(ActiveCallState("Maya Lin", "4155550142"))
         val callSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
         val callWire = callSnapshot.toBoundedSnapshotJson()
         assertEquals("phone", callSnapshot.view)
@@ -1103,15 +1173,15 @@ class PhoneLogicTest {
         assertTrue(callSnapshot.sensitive)
         assertEquals("Maya Lin", callSnapshot.summary)
         assertFalse(callWire.contains("4155550142"))
-        store.endCall()
+        store.onTelecomChanged(null)
 
-        store.startCall("4155559999")
+        store.onTelecomChanged(ActiveCallState("(415) 555-9999", "4155559999"))
         val unsavedCallSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
         val unsavedCallWire = unsavedCallSnapshot.toBoundedSnapshotJson()
         assertEquals("Active call", unsavedCallSnapshot.summary)
         assertTrue(unsavedCallSnapshot.sensitive)
         assertFalse(unsavedCallWire.contains("9999"))
-        store.endCall()
+        store.onTelecomChanged(null)
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val dialOpen = VerifiedAgentOpen(
@@ -1139,6 +1209,83 @@ class PhoneLogicTest {
         assertTrue(PhoneAgentOpenHandler.apply(store, contactsTab))
         assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
         assertEquals("Maya", store.uiState.value.searchQuery)
+    }
+
+    @Test
+    fun dialIntentDecodesOnceAndKeepsEditedNumberThroughProviderAndCallUpdates() {
+        val system = FakePhoneSystemProvider()
+        val store = createStore(system)
+        store.openDialIntent("android.intent.action.DIAL", "tel", "12%23;isub=9")
+        assertEquals("12#", store.uiState.value.dialInput)
+        store.appendDialChar("7")
+        store.refreshFromSystemProviders()
+        store.onTelecomChanged(null)
+        store.discardRevokedRows()
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertEquals("12#7", store.uiState.value.dialInput)
+        assertTrue(system.placedNumbers.isEmpty())
+        assertFalse(store.prefillDialFromIntent("not a number"))
+        assertEquals("12#7", store.uiState.value.dialInput)
+    }
+
+    @Test
+    fun onlyAcceptedPlacementClearsTheSubmittedNumber() {
+        val denied = createStore(FakePhoneSystemProvider())
+        denied.prefillDialFromIntent("5550101")
+        denied.startCall("5550101")
+        assertEquals("5550101", denied.uiState.value.dialInput)
+        val accepted = createStore(FakePhoneSystemProvider(placeOutcome = CallPlaceOutcome.TELECOM_PLACED))
+        accepted.prefillDialFromIntent("5550101")
+        accepted.startCall("5550102")
+        assertEquals("5550101", accepted.uiState.value.dialInput)
+        accepted.startCall("5550101")
+        assertEquals("", accepted.uiState.value.dialInput)
+    }
+
+    @Test
+    fun staleSaveCannotWriteAnotherRevisionOrClearAnEditMadeDuringInsertion() {
+        val backing = FakePhoneSystemProvider(PhonePermissionsSnapshot(readContacts = true, writeContacts = true))
+        lateinit var store: PhoneStore
+        val provider = object : PhoneSystemProvider by backing {
+            override fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean {
+                val draft = requireNotNull(store.uiState.value.newContactDraft)
+                store.updateNewContactDraft(draft.visit, NewContactField.NAME, "After submit")
+                return backing.insertSystemContact(name, phoneNumber, role, isFavorite)
+            }
+        }
+        store = createStore(provider)
+        store.selectTab(PhoneTab.CONTACTS)
+        assertTrue(store.openNewContactDraft())
+        val visit = requireNotNull(store.uiState.value.newContactDraft).visit
+        store.updateNewContactDraft(visit, NewContactField.PHONE, "5550101")
+        val old = requireNotNull(store.updateNewContactDraft(visit, NewContactField.NAME, "Before submit"))
+        val latest = requireNotNull(store.updateNewContactDraft(visit, NewContactField.NAME, "Reviewed"))
+        store.saveNewContactDraft(old)
+        assertTrue(backing.readSystemContacts().orEmpty().isEmpty())
+        store.refreshFromSystemProviders()
+        assertTrue(store.uiState.value.newContactDraft === latest)
+        store.saveNewContactDraft(latest)
+        assertEquals("Reviewed", store.uiState.value.contacts.single().name)
+        assertEquals("After submit", store.uiState.value.newContactDraft?.name)
+    }
+
+    @Test
+    fun loseBlockingRoleImmediatelyRetiresProtectedRowsFromARetainedStore() {
+        val entries = InMemoryBlockedNumbersStore(systemCapable = true)
+        entries.blockNumber("5550101")
+        var allowed = true
+        val blocking = object : BlockedNumbersStore by entries {
+            override fun canUseSystemBlocking(): Boolean = allowed
+        }
+        val store = createStore(blockedNumbersStore = blocking)
+        store.refreshFromSystemProviders()
+        assertEquals(1, store.uiState.value.blockedNumbers.size)
+        allowed = false
+        store.discardRevokedRows()
+        assertTrue(store.uiState.value.blockedNumbers.isEmpty())
+        assertFalse(store.uiState.value.canUseSystemBlocking)
+        store.refreshFromSystemProviders()
+        assertTrue(store.uiState.value.blockedNumbers.isEmpty())
     }
 
     @Test
@@ -1181,7 +1328,12 @@ class PhoneLogicTest {
 
     @Test
     fun startAddContactFromNumberOpensPrefilledDraftAndShortDialDoesNotMislabelContact() {
-        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true),
+            contactsList = fixtureContacts().toMutableList(),
+        )
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
         store.prefillDialFromIntent("4158902410")
         assertNotNull(store.startAddContactFromNumber(ContactDraftSource.Keypad("4158902410")))
         assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
@@ -1189,17 +1341,45 @@ class PhoneLogicTest {
         assertEquals("(415) 890-2410", draft.phone)
         store.updateNewContactDraft(draft.visit, NewContactField.NAME, "Coffee Roaster")
         store.saveNewContactDraft(draft.visit)
+        assertEquals("Coffee Roaster", store.uiState.value.newContactDraft?.name)
+        assertFalse(store.uiState.value.contacts.any { it.name == "Coffee Roaster" })
+        provider.perms = provider.perms.copy(writeContacts = true)
+        store.saveNewContactDraft(draft.visit)
         assertNull(store.uiState.value.newContactDraft)
         assertTrue(store.uiState.value.contacts.any { it.name == "Coffee Roaster" })
 
-        store.startCall("6292", null)
-        assertEquals("(629) 2", store.uiState.value.activeCall!!.displayName)
-        assertNull(store.uiState.value.recents.first().displayName)
-        store.endCall()
+        assertNull(ContactsOrganizer.resolveContactByNumber("6292", store.uiState.value.contacts))
+        assertEquals("Maya Lin", ContactsOrganizer.resolveContactByNumber("4155550142", store.uiState.value.contacts)?.name)
+    }
 
-        store.startCall("4155550142", null)
-        assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
-        assertEquals("Maya Lin", store.uiState.value.recents.first().displayName)
+    @Test
+    fun deniedVoicemailAndFavoriteActionsKeepProviderRows() {
+        val contact = fixtureContacts().first()
+        val store = createStore(initialContacts = listOf(contact))
+        store.toggleFavorite(contact.id)
+        assertEquals(contact, store.uiState.value.contacts.single())
+        assertNotNull(store.uiState.value.phoneStatusMessage)
+        store.clearStatusMessage()
+        store.deleteVoicemail("stale-voicemail")
+        assertEquals("Could not delete this voicemail.", store.uiState.value.phoneStatusMessage)
+    }
+
+    @Test
+    fun incomingAndDisconnectedCallsRevealTheSurvivingActiveOrHeldCall() {
+        val calls = linkedMapOf(
+            "first" to android.telecom.Call.STATE_ACTIVE,
+            "second" to android.telecom.Call.STATE_RINGING,
+        )
+        assertEquals("second", TelecomCallBridge.selectCall(calls))
+        calls["second"] = android.telecom.Call.STATE_DISCONNECTED
+        assertEquals("first", TelecomCallBridge.selectCall(calls))
+        calls["first"] = android.telecom.Call.STATE_HOLDING
+        calls["second"] = android.telecom.Call.STATE_ACTIVE
+        assertEquals("second", TelecomCallBridge.selectCall(calls))
+        calls.remove("second")
+        assertEquals("first", TelecomCallBridge.selectCall(calls))
+        calls["first"] = android.telecom.Call.STATE_DISCONNECTING
+        assertNull(TelecomCallBridge.selectCall(calls))
     }
 
     @Test
@@ -1221,14 +1401,21 @@ class PhoneLogicTest {
         assertFalse(snapshot.toBoundedSnapshotJson().contains("9999"))
 
         val store = createStore(initialContacts = fixtureContacts())
-        store.startCall("4155550142", null)
+        store.onTelecomChanged(ringingState.activeCall)
         store.answerCall()
-        assertFalse(store.uiState.value.activeCall!!.isIncomingRinging)
+        assertTrue(store.uiState.value.activeCall!!.isIncomingRinging)
+        val answered = requireNotNull(ringingState.activeCall).copy(isIncomingRinging = false)
+        store.onTelecomChanged(answered)
         store.toggleMute()
-        assertTrue(store.uiState.value.activeCall!!.isMuted)
         store.toggleSpeaker()
+        assertFalse(store.uiState.value.activeCall!!.isMuted)
+        assertFalse(store.uiState.value.activeCall!!.isSpeakerOn)
+        store.onTelecomChanged(answered.copy(isMuted = true, isSpeakerOn = true))
+        assertTrue(store.uiState.value.activeCall!!.isMuted)
         assertTrue(store.uiState.value.activeCall!!.isSpeakerOn)
         store.endCall()
+        assertNotNull(store.uiState.value.activeCall)
+        store.onTelecomChanged(null)
         assertNull(store.uiState.value.activeCall)
     }
 

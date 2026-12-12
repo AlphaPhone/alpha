@@ -22,6 +22,45 @@ function looksLikePaymentCard(text) {
   return /\d{13,19}/.test(digits);
 }
 
+const MANUAL_KINDS = {
+  Loyalty: "Loyalty card", Boarding: "Boarding pass", Tickets: "Event ticket",
+  Memberships: "Membership card", Transit: "Transit pass",
+};
+const PASS_FIELD_LIMITS = { "Pass title": 120, Issuer: 100, Subtitle: 140 };
+
+P.acceptWalletFill = (label, value) => {
+  if (!P.nativeSuite || !Object.hasOwn(PASS_FIELD_LIMITS, label) || typeof value !== "string" ||
+      !value.trim() || value.length > PASS_FIELD_LIMITS[label] || /[\r\n]/.test(value)) return false;
+  const cleaned = value.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  return !!cleaned.trim() && !/\b(?:cvv2?|cvc2?|cid|security\s*code)\b/i.test(cleaned) &&
+    !/\p{Nd}{13,}/u.test(cleaned.replace(/[\s\p{Pd}.]/gu, ""));
+};
+
+function nativeWalletScreen(S) {
+  const W = S.wallet;
+  if (!P.nativeSuite || S.confirmDialog || W.reviewId || W.reviewOpening ||
+      [W.receiveOpen, W.sendOpen, W.addPassOpen, W.passDetailId].filter(Boolean).length > 1) return {};
+  const crypto = W.tab === "crypto";
+  const passes = W.tab === "passes";
+  const account = crypto && ["Ready", "Unavailable"].includes(W.custody) &&
+    !["signed-out", "offline", "empty", "loading"].includes(S.scenario) && W.holdings.some(h => h.address);
+  if (W.receiveOpen) return { receive: account };
+  if (W.sendOpen) return { send: crypto && W.sendDraft.to === "" && W.sendDraft.amount === "" };
+  if (W.passDetailId) return { detail: passes };
+  if (!W.addPassOpen) return { sections: crypto || passes, account };
+  const d = W.addPassDraft;
+  if (!passes || W.addPassMode !== "card" || !Object.hasOwn(MANUAL_KINDS, d.passType) ||
+      d.barcodeFormat !== "QR" || d.barcodeValue || d.nfcPayload || d.detailLabel || d.detailValue ||
+      d.bankName || d.bankUrl) return {};
+  return { manual: !d.title || !d.issuer || !d.subtitle, empty: !d.title && !d.issuer && !d.subtitle };
+}
+
+function nativeField(label, available) {
+  if (!P.nativeSuite) return "";
+  const attrs = ' aria-label="' + label + '" maxlength="' + PASS_FIELD_LIMITS[label] + '"';
+  return available ? attrs + ' data-native-control="' + label + '" data-native-review="true"' : attrs;
+}
+
 function renderQrSvg(seedText, size = 148) {
   const seed = String(seedText || "alpha-wallet");
   let hash = 2166136261;
@@ -86,6 +125,22 @@ function renderBarcodeForPass(pass) {
   return `${svg}<span class="mono" style="font-size:var(--text-xs);color:var(--muted-foreground)">${esc(pass.barcodeFormat)} · ${esc(val)}</span>`;
 }
 
+function newPassDraft() {
+  return {
+    passType: P.nativeSuite ? "Loyalty" : "Boarding",
+    title: "",
+    issuer: "",
+    subtitle: "",
+    barcodeFormat: "QR",
+    barcodeValue: "",
+    detailLabel: P.nativeSuite ? "" : "Seat",
+    detailValue: "",
+    nfcPayload: "",
+    bankName: "",
+    bankUrl: "",
+  };
+}
+
 function createWalletState() {
   return {
     tab: "crypto",
@@ -147,19 +202,7 @@ function createWalletState() {
     nfcState: "idle", // idle | ready | tapped | unavailable
     addPassOpen: false,
     addPassMode: "card", // pkpass | card | bank
-    addPassDraft: {
-      passType: "Boarding",
-      title: "",
-      issuer: "",
-      subtitle: "",
-      barcodeFormat: "QR",
-      barcodeValue: "",
-      detailLabel: "Seat",
-      detailValue: "",
-      nfcPayload: "",
-      bankName: "",
-      bankUrl: "",
-    },
+    addPassDraft: newPassDraft(),
     passes: [
       {
         id: "p-ua524",
@@ -293,7 +336,7 @@ function passIcon(kind) {
   return "creditCard";
 }
 
-function renderCryptoTab(S) {
+function renderCryptoTab(S, screen) {
   const W = S.wallet;
   const custody = S.scenario === "signed-out" ? "SignInRequired"
     : S.scenario === "offline" ? "Unreachable"
@@ -370,7 +413,7 @@ function renderCryptoTab(S) {
 
     <div class="wallet-actions-row" data-proto-id="wallet-primary-actions">
       ${ui.button({ label: "Send", icon: "arrowUp", variant: "primary", act: "wallet-open-send", disabled: keysUnavailable, id: "wallet-send-btn" })}
-      ${ui.button({ label: "Receive", icon: "qrCode", variant: "secondary", act: "wallet-open-receive", id: "wallet-receive-btn" })}
+      ${ui.button({ label: "Receive", icon: "qrCode", variant: "secondary", act: "wallet-open-receive", disabled: P.nativeSuite && screen.sections && !screen.account, attrs: ui.native(screen.account && "Receive"), id: "wallet-receive-btn" })}
     </div>
 
     ${waitingDesk.length > 0 ? ui.listGroup({
@@ -424,7 +467,7 @@ function renderCryptoTab(S) {
   </div>`;
 }
 
-function renderPassesTab(S) {
+function renderPassesTab(S, screen) {
   const W = S.wallet;
   const all = S.scenario === "empty" ? [] : W.passes;
   const matchesFilter = (p) => W.passesFilter === "All" || p.kind === W.passesFilter;
@@ -454,7 +497,7 @@ function renderPassesTab(S) {
 
     <div class="wallet-pass-actions" data-proto-id="wallet-pass-actions">
       ${ui.button({ label: "Import .pkpass", size: "sm", variant: "secondary", icon: "upload", act: "wallet-open-add-pass", attrs: { "data-mode": "pkpass" }, id: "wallet-import-pkpass-btn" })}
-      ${ui.button({ label: "Add pass", size: "sm", variant: "primary", icon: "plus", act: "wallet-open-add-pass", attrs: { "data-mode": "card" }, id: "wallet-add-pass-btn" })}
+      ${ui.button({ label: "Add pass", size: "sm", variant: "primary", icon: "plus", act: "wallet-open-add-pass", attrs: { "data-mode": "card", ...ui.native(screen.sections && "Add pass") }, id: "wallet-add-pass-btn" })}
       ${ui.button({ label: "Add bank", size: "sm", variant: "secondary", icon: "external", act: "wallet-open-add-pass", attrs: { "data-mode": "bank" }, id: "wallet-add-bank-btn" })}
     </div>
 
@@ -498,19 +541,20 @@ function renderPassesTab(S) {
   </div>`;
 }
 
-function renderWalletSheets(S) {
+function renderWalletSheets(S, screen) {
   const W = S.wallet;
   const parts = [];
 
-  if (W.receiveOpen) {
+  if (W.receiveOpen && (!P.nativeSuite || screen.receive)) {
     const networks = [...new Set(W.holdings.map((h) => h.network))];
     const chosen = W.holdings.find((h) => h.network === W.receiveNetwork) || W.holdings[0];
     parts.push(ui.sheet({
       id: "wallet-receive-sheet",
       title: "Receive",
       closeAct: "wallet-close-receive",
+      closeAttrs: ui.native(screen.receive && "Close receive"),
       scrimAct: "wallet-close-receive",
-      body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
+      body: `<div${screen.receive ? ' data-native-title="Receive"' : ""} style="display:flex;flex-direction:column;gap:0.75rem">
         ${networks.length > 1 ? ui.tabs({
           id: "wallet-receive-net-tabs",
           ariaLabel: "Network",
@@ -537,8 +581,9 @@ function renderWalletSheets(S) {
       id: "wallet-send-sheet",
       title: "Send",
       closeAct: "wallet-close-send",
+      closeAttrs: ui.native(screen.send && "Close transfer draft"),
       scrimAct: "wallet-close-send",
-      body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
+      body: `<div${screen.send ? ' data-native-title="Send"' : ""} style="display:flex;flex-direction:column;gap:0.75rem">
         ${d.error ? ui.alert({ id: "wallet-send-error", variant: "destructive", text: esc(d.error) }) : ""}
         ${ui.listGroup({
           id: "wallet-send-from-list",
@@ -604,10 +649,11 @@ function renderWalletSheets(S) {
     const mode = W.addPassMode;
     parts.push(ui.sheet({
       id: "wallet-add-pass-sheet",
-      title: mode === "pkpass" ? "Import .pkpass" : mode === "bank" ? "Add bank quick-link" : "Add pass",
+      title: mode === "pkpass" ? "Import .pkpass" : mode === "bank" ? "Add bank quick-link" : P.nativeSuite ? "Add to Passes" : "Add pass",
       closeAct: "wallet-close-add-pass",
+      closeAttrs: ui.native(screen.empty && d.passType === "Loyalty" && "Close add pass"),
       scrimAct: "wallet-close-add-pass",
-      body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
+      body: `<div${screen.manual ? ' data-native-title="Add to Passes"' : ""} style="display:flex;flex-direction:column;gap:0.75rem">
         ${ui.tabs({
           id: "wallet-add-pass-mode",
           ariaLabel: "Add pass mode",
@@ -640,11 +686,17 @@ function renderWalletSheets(S) {
           </div>
         ` : `
           <div class="chip-row" style="padding:0" data-proto-id="wallet-card-type-chips">
-            ${PASS_TYPES.map((pt) => ui.chip({ label: pt, active: d.passType === pt, act: "wallet-pass-type", attrs: { "data-type": pt }, id: `wallet-type-${pt.toLowerCase()}` })).join("")}
+            ${(P.nativeSuite ? Object.keys(MANUAL_KINDS) : PASS_TYPES).map((pt) => ui.chip({
+              label: P.nativeSuite ? MANUAL_KINDS[pt] : pt,
+              active: d.passType === pt,
+              act: "wallet-pass-type",
+              attrs: { "data-type": pt, ...ui.native(screen.empty && d.passType !== pt && MANUAL_KINDS[pt]) },
+              id: `wallet-type-${pt.toLowerCase()}`,
+            })).join("")}
           </div>
-          <input class="field" placeholder="Title (e.g. Library Card)" value="${esc(d.title)}" data-input="wallet-pass-field" data-field="title" data-proto-id="wallet-pass-title-input" />
-          <input class="field" placeholder="Issuer" value="${esc(d.issuer)}" data-input="wallet-pass-field" data-field="issuer" data-proto-id="wallet-pass-issuer-input" />
-          <input class="field" placeholder="Subtitle (optional)" value="${esc(d.subtitle)}" data-input="wallet-pass-field" data-field="subtitle" data-proto-id="wallet-pass-subtitle-input" />
+          <input class="field" placeholder="Title (e.g. Library Card)" value="${esc(d.title)}" data-input="wallet-pass-field" data-field="title" data-proto-id="wallet-pass-title-input"${nativeField("Pass title", screen.manual && !d.title)} />
+          <input class="field" placeholder="Issuer" value="${esc(d.issuer)}" data-input="wallet-pass-field" data-field="issuer" data-proto-id="wallet-pass-issuer-input"${nativeField("Issuer", screen.manual && !d.issuer)} />
+          <input class="field" placeholder="Subtitle (optional)" value="${esc(d.subtitle)}" data-input="wallet-pass-field" data-field="subtitle" data-proto-id="wallet-pass-subtitle-input"${nativeField("Subtitle", screen.manual && !d.subtitle)} />
           <div>
             <div class="list-heading" style="padding:0 0 0.375rem">Barcode format</div>
             <div class="chip-row" style="padding:0" data-proto-id="wallet-barcode-format-chips">
@@ -672,8 +724,9 @@ function renderWalletSheets(S) {
         id: "wallet-pass-detail-sheet",
         title: p.title,
         closeAct: "wallet-close-pass",
+        closeAttrs: ui.native(screen.detail && "Close pass"),
         scrimAct: "wallet-close-pass",
-        body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
+        body: `<div${screen.detail ? ' data-native-title="Pass details"' : ""} style="display:flex;flex-direction:column;gap:0.75rem">
           <div class="wallet-pass-card${isBank ? " secondary" : ""}" data-proto-id="wallet-pass-card-view">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
               <span style="font-size:var(--text-xs);font-weight:600;opacity:0.85">${esc(p.issuer)}</span>
@@ -739,7 +792,8 @@ function renderWalletSheets(S) {
 
 function renderWalletView(S) {
   const W = S.wallet;
-  return `<div class="view-layer" data-proto-id="view-wallet">
+  const screen = nativeWalletScreen(S);
+  return `<div class="view-layer" data-proto-id="view-wallet"${screen.sections ? ' data-native-title="Wallet sections"' : ""}>
     ${ui.header({ title: "Wallet", view: "Wallet", id: "wallet-header" })}
     <div style="padding:0 1rem 0.625rem">
       ${ui.tabs({
@@ -747,15 +801,18 @@ function renderWalletView(S) {
         ariaLabel: "Wallet sections",
         active: W.tab,
         act: "wallet-tab",
-        items: [["crypto", "Crypto"], ["passes", "Passes & Cards"]],
+        items: [
+          { value: "crypto", label: "Crypto", attrs: ui.native(screen.sections && W.tab === "passes" && "Crypto") },
+          { value: "passes", label: "Passes & Cards", attrs: ui.native(screen.sections && W.tab === "crypto" && "Passes & Cards") },
+        ],
       })}
     </div>
     <div class="screen-scroll">
       <div class="sys-stack">
-        ${W.tab === "crypto" ? renderCryptoTab(S) : renderPassesTab(S)}
+        ${W.tab === "crypto" ? renderCryptoTab(S, screen) : renderPassesTab(S, screen)}
       </div>
     </div>
-    ${renderWalletSheets(S)}
+    ${renderWalletSheets(S, screen)}
   </div>`;
 }
 
@@ -823,12 +880,13 @@ P.registerDomain("wallet", {
   },
 
   inputs: {
-    "wallet-send-to": (S, el) => { S.wallet.sendDraft.to = el.value; S.wallet.sendDraft.error = null; return false; },
-    "wallet-send-amount": (S, el) => { S.wallet.sendDraft.amount = el.value; S.wallet.sendDraft.error = null; return false; },
+    "wallet-send-to": (S, el) => { S.wallet.sendDraft.to = el.value; S.wallet.sendDraft.error = null; return P.nativeSuite; },
+    "wallet-send-amount": (S, el) => { S.wallet.sendDraft.amount = el.value; S.wallet.sendDraft.error = null; return P.nativeSuite; },
     "wallet-pass-field": (S, el) => {
       const f = el.dataset.field;
       if (f && Object.hasOwn(S.wallet.addPassDraft, f)) {
         S.wallet.addPassDraft[f] = el.value;
+        return P.nativeSuite;
       }
       return false;
     },
@@ -876,6 +934,7 @@ P.registerDomain("wallet", {
     },
 
     "wallet-open-send": (S) => {
+      if (P.nativeSuite) S.wallet.sendDraft = { holdingId: S.wallet.holdings[0]?.id, to: "", amount: "", error: null };
       S.wallet.sendOpen = true;
       S.wallet.sendDraft.error = null;
     },
@@ -998,6 +1057,7 @@ P.registerDomain("wallet", {
     },
 
     "wallet-open-add-pass": (S, el) => {
+      if (P.nativeSuite) S.wallet.addPassDraft = newPassDraft();
       S.wallet.addPassOpen = true;
       S.wallet.addPassMode = el.dataset.mode || "card";
       S.wallet.passesNotice = null;

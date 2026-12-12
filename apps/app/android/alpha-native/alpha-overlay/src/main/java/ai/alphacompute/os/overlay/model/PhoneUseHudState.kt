@@ -116,9 +116,21 @@ data class PhoneUseHudState(
     val digestEntries: List<NotificationDigestEntry>,
     val brokerConnected: Boolean = false,
     val digestLoaded: Boolean = false,
+    val digestPartial: Boolean = false,
     val digestError: String? = null,
     val actionError: String? = null,
+    val takeoverId: String? = null,
 ) {
+    val digestVisible: Boolean
+        get() = sheetExpanded && activeTab == HudSheetTab.NOTIFICATION_DIGEST
+
+    val canTakeOver: Boolean
+        get() = brokerConnected && lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER && takeoverId != null
+
+    val canResume: Boolean
+        get() = canTakeOver && ownerInControl && !reconciliationRequired
+
+
     /** Top floating pill title always reflects the live surface or halted/idle status cleanly. */
     val statusPillTitle: String
         get() = when (lifecycle) {
@@ -293,6 +305,7 @@ object PhoneUseHudReducer {
             displayId = PhoneUseHudState.FOREGROUND_DISPLAY_ID,
             reconciliationRequired = true,
             takeoverTrigger = trigger,
+            takeoverId = null,
             takeoverCardExpanded = true,
             ownerInControl = false,
             steps = updatedSteps,
@@ -335,6 +348,7 @@ object PhoneUseHudReducer {
             latestSnapId = freshSnapId,
             reconciliationRequired = false,
             takeoverTrigger = TakeoverTrigger.NONE,
+            takeoverId = null,
             takeoverCardExpanded = false,
             ownerInControl = false,
             actionError = null,
@@ -376,6 +390,7 @@ object PhoneUseHudReducer {
         displayId = PhoneUseHudState.FOREGROUND_DISPLAY_ID,
         reconciliationRequired = false,
         takeoverTrigger = TakeoverTrigger.NONE,
+        takeoverId = null,
         takeoverCardExpanded = false,
         ownerInControl = false,
         actionError = null,
@@ -387,8 +402,11 @@ object PhoneUseHudReducer {
         } else {
             state.copy(
                 brokerConnected = false,
+                ownerInControl = false,
+                takeoverId = null,
                 digestEntries = emptyList(),
                 digestLoaded = false,
+                digestPartial = false,
                 digestError = null,
             )
         }
@@ -400,15 +418,19 @@ object PhoneUseHudReducer {
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded -> state.copy(
             digestEntries = outcome.entries,
             digestLoaded = true,
+            digestPartial = outcome.partial,
             digestError = null,
         )
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable -> state.copy(
             digestEntries = emptyList(),
             digestLoaded = false,
+            digestPartial = false,
             digestError = outcome.reason,
         )
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed -> state.copy(
+            digestEntries = emptyList(),
             digestLoaded = false,
+            digestPartial = false,
             digestError = outcome.message,
         )
     }
@@ -421,7 +443,17 @@ object PhoneUseHudReducer {
         resolveAppLabel: (String) -> String? = { null },
         updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
     ) {
-        val snapshot = transport.fetchControlState() ?: return
+        val snapshot = transport.fetchControlState()
+        if (snapshot == null) {
+            updateState { current ->
+                current.copy(
+                    takeoverId = null,
+                    ownerInControl = false,
+                    actionError = current.actionError ?: "Could not refresh Phone Use status.",
+                )
+            }
+            return
+        }
         val label = resolveAppLabel(snapshot.packageName)
         updateState { current ->
             AlphaOverlayBrokerProtocol.applyControlSnapshot(
@@ -438,7 +470,7 @@ object PhoneUseHudReducer {
     ) {
         val outcome = transport.fetchNotificationsFeed()
         updateState { current ->
-            applyNotificationsFeedOutcome(current, outcome)
+            if (current.digestVisible) applyNotificationsFeedOutcome(current, outcome) else clearDigest(current)
         }
     }
 
@@ -466,7 +498,8 @@ object PhoneUseHudReducer {
                 }
             }
             is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable -> {
-                updateState { current -> applyActionError(instantStop(current), outcome.reason) }
+                updateState { current -> applyActionError(current, outcome.reason) }
+                refreshControlState(transport, resolveAppLabel, updateState)
             }
             is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected -> {
                 refreshControlState(transport, resolveAppLabel, updateState)
@@ -477,10 +510,11 @@ object PhoneUseHudReducer {
 
     suspend fun executeControlResume(
         transport: OverlayHudTransport,
+        takeoverId: String,
         resolveAppLabel: (String) -> String? = { null },
         updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
     ) {
-        when (val outcome = transport.sendControlResume()) {
+        when (val outcome = transport.sendControlResume(takeoverId)) {
             is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted -> {
                 val snapshot = outcome.snapshot
                 if (snapshot != null) {
@@ -507,8 +541,11 @@ object PhoneUseHudReducer {
         }
     }
 
+    fun clearDigest(state: PhoneUseHudState): PhoneUseHudState =
+        state.copy(digestEntries = emptyList(), digestLoaded = false, digestPartial = false, digestError = null)
+
     fun toggleSheetExpanded(state: PhoneUseHudState): PhoneUseHudState =
-        state.copy(sheetExpanded = !state.sheetExpanded)
+        if (state.sheetExpanded) clearDigest(state).copy(sheetExpanded = false) else state.copy(sheetExpanded = true)
 
     fun toggleTakeoverCard(state: PhoneUseHudState): PhoneUseHudState {
         if (state.lifecycle != HudLifecycleState.PAUSED_FOR_TAKEOVER) return state
@@ -516,5 +553,6 @@ object PhoneUseHudReducer {
     }
 
     fun selectTab(state: PhoneUseHudState, tab: HudSheetTab): PhoneUseHudState =
-        state.copy(activeTab = tab, sheetExpanded = true)
+        (if (tab == HudSheetTab.NOTIFICATION_DIGEST) state else clearDigest(state))
+            .copy(activeTab = tab, sheetExpanded = true)
 }

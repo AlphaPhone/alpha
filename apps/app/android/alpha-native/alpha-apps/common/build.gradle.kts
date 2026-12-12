@@ -40,6 +40,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":alpha-ipc"))
     api(project(":native-ui"))
 
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")

@@ -37,8 +37,13 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signIn = currentSignIn(sesState);
   const signedOut = sesState.known && signIn === 0;
   const switches = shown(accState);
+  const signedIn = signIn > 0 && shelf.identity !== undefined && shelf.identity.id === sesState.account;
+  const existingDrive = gooState.links.some((link) => link.driveWrite) ? "manage" : gooState.links.some((link) => link.driveRead) ? "read" : undefined;
+  const existingMail = gooState.links.some((link) => link.read || link.modify || link.send);
   const noteText = googleNotes[gooState.note];
-  const connectEvent = { type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed } as const;
+  const connectEvent = { type: "connect", read: true, modify: true, send: true, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed } as const;
+  const readDrive = { ...connectEvent, read: false, modify: false, send: false, driveRead: true };
+  const manageDrive = { ...readDrive, driveWrite: true };
   const refreshEvent = { type: "refresh", signIn } as const;
   const leavingDisplay = shelf.googleAccounts.find((item) => item.id === gooState.leaving);
 
@@ -78,13 +83,35 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             ) : null}
             <Button
               size="sm"
-              disabled={!google.can(connectEvent)}
+              disabled={!signedIn || !google.can(connectEvent)}
               onClick={() => { void google.send(connectEvent); }}
             >
               Connect Google
             </Button>
           </div>
         </div>
+        {signedIn ? (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Connect Google requests Gmail and Calendar access.
+              {existingDrive === "manage" ? " It also keeps Drive read and write access." : existingDrive === "read" ? " It also keeps Drive read access." : null}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {existingDrive !== "manage" ? (
+                <Button size="sm" variant="secondary" disabled={!google.can(readDrive)} onClick={() => { void google.send(readDrive); }}>
+                  Connect Drive for reading
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" disabled={!google.can(manageDrive)} onClick={() => { void google.send(manageDrive); }}>
+                Connect Drive for reading and writing
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {existingMail ? "Drive connections also request existing Gmail access and Calendar permissions. " : null}
+              To let Alpha change files, turn on Drive changes below.
+            </p>
+          </>
+        ) : null}
         {signedOut ? (
           <p className="text-sm text-muted-foreground">
             Sign in to your Alpha account to connect Google for Gmail, Calendar, and Drive. Your on-device AI model stays separate.
@@ -113,7 +140,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={!google.can({ type: "askDisconnect", account: link.id })}
+                    disabled={!signedIn || !meta?.grantId || !google.can({ type: "askDisconnect", account: link.id })}
                     onClick={() => { void google.send({ type: "askDisconnect", account: link.id }); }}
                   >
                     Disconnect
@@ -133,7 +160,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Switch
               id="account-google-access-mail"
               checked={switches.mail}
-              disabled={!access.can({ type: "setAccess", which: "MailChanges", on: !switches.mail }, "Owner")}
+              disabled={!signedIn || !access.can({ type: "setAccess", which: "MailChanges", on: !switches.mail }, "Owner")}
               onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "MailChanges", on: checked }, From.owner); }}
             />
           }
@@ -147,7 +174,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Switch
               id="account-google-access-calendar"
               checked={switches.calendar}
-              disabled={!access.can({ type: "setAccess", which: "CalendarEdits", on: !switches.calendar }, "Owner")}
+              disabled={!signedIn || !access.can({ type: "setAccess", which: "CalendarEdits", on: !switches.calendar }, "Owner")}
               onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "CalendarEdits", on: checked }, From.owner); }}
             />
           }
@@ -161,7 +188,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Switch
               id="account-google-access-drive"
               checked={switches.drive}
-              disabled={!access.can({ type: "setAccess", which: "DriveChanges", on: !switches.drive }, "Owner")}
+              disabled={!signedIn || !access.can({ type: "setAccess", which: "DriveChanges", on: !switches.drive }, "Owner")}
               onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "DriveChanges", on: checked }, From.owner); }}
             />
           }

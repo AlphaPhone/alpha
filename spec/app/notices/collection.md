@@ -186,6 +186,25 @@ pure def stepRowsComeFromAListing(before: Collection, via: str, after: Collectio
     and ((after.chosen and not(before.chosen)) implies via == "choose")
 ```
 
+### The native digest respects the owner's per-app summary choices
+
+The overlay checks each unread item's source against the choices in
+Settings for the same unlocked profile. Notices relayed by Core must also
+pass the check for Core. The overlay asks once per distinct package and
+shares no title, route or message body with Settings. A missing or
+ambiguous decision withholds the digest. Changing the preference clears
+the displayed results and invalidates any lookup still in flight.
+Verification codes, including grouped digits, and private device-linking
+addresses stay out of message previews and suggestions.
+
+```quint
+pure def digestRowAllowed(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
+  policyFresh and unlocked and coreAllowed and sourcesAllowed and not(sensitive)
+pure def lawNativeDigestHonorsExclusions(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
+  (not(policyFresh) or not(unlocked) or not(coreAllowed) or not(sourcesAllowed) or sensitive) implies
+    not(digestRowAllowed(policyFresh, unlocked, coreAllowed, sourcesAllowed, sensitive))
+```
+
 ### A secret notification's text is never shown
 
 ```quint
@@ -347,7 +366,9 @@ pure def stepARestartKeepsTheConsent(before: Collection, via: str, after: Collec
 
 > As the owner, I want to choose which apps Alpha may collect from and
 > which may show previews, and decide whether to keep a short history
-> without notification text.
+> without notification text. In native Settings I review the exact change
+> before enabling collection, previews or history, resuming collection,
+> or clearing history. Leaving or changing accounts cancels that review.
 
 ### A Settings visit holds the native policy revision, app choices and text-free history
 
@@ -391,7 +412,11 @@ pure def policyReady(c: Collection): bool =
 
 Alpha retires a visit when it is covered, leaves the foreground or changes
 owner. A return reads a fresh policy. Neither an old read nor an unknown
-outcome is displayed as a policy change.
+outcome is displayed as a policy change. The separate Android Settings
+app accepts a complete reply with a nonblank revision. A failed or
+incomplete read leaves the switches unavailable until a fresh read.
+The history view shows only the app, event and time. The listener checks
+the current owner and the reviewed revision when applying a change.
 
 ```quint
 pure def canPolicyVisit(c: Collection, here: bool, by: O::Actor): bool = by == O::Phone and here != c.panel.here

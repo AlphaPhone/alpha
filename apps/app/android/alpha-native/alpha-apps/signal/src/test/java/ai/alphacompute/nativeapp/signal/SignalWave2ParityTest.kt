@@ -3,9 +3,11 @@ package ai.alphacompute.nativeapp.signal
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonParser
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,12 +18,13 @@ import org.junit.Test
 
 class SignalWave2ParityTest {
 
-    private class RecordingSignalProbe : BinderBrokerProbe {
+    private class RecordingSignalProbe : SignalAppTest.VerifiedProbe {
         val requests = mutableListOf<Pair<String, JsonObject?>>()
         var beforeEditResponse: () -> Unit = {}
         var failReadWith502 = false
         var failReplyWithReason: String? = null
 
+        var delayedReply: CompletableDeferred<Unit>? = null
         override val isConnected: Boolean = true
 
         override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -35,6 +38,7 @@ class SignalWave2ParityTest {
             val path = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             requests.add(path to body)
+            if (path == "/api/signal/account/reply") delayedReply?.await()
             return when (path) {
                 "/api/signal/account/status" -> BrokerResponseFrame(
                     frame.callId,
@@ -237,5 +241,28 @@ class SignalWave2ParityTest {
         assertEquals(101L, delPeerReq?.second?.longOrNull("message"))
         assertEquals(false, delPeerReq?.second?.boolOrNull("forEveryone"))
         assertFalse(store.uiState.value.messages.any { it.id == "101" })
+    }
+
+    @Test
+    fun lateDeliveryAfterReturningToTheSameConversationPreservesTheNewDraft() = runTest {
+        val probe = RecordingSignalProbe()
+        val client = BinderResidentAgentClient(probe, clientTag = "signal-wave2-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:bob")
+        store.startReply(store.uiState.value.messages.first { it.id == "101" })
+        store.updateComposer("Earlier draft")
+        val reply = CompletableDeferred<Unit>()
+        probe.delayedReply = reply
+        val send = async(start = CoroutineStart.UNDISPATCHED) { store.sendMessage(userInitiatedTap = true) }
+        assertFalse(send.isCompleted)
+        store.closeChat()
+        store.openChat("aci:bob")
+        store.updateComposer("New draft")
+        reply.complete(Unit)
+        assertTrue(send.await())
+        assertEquals("New draft", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.sendingMessage)
     }
 }

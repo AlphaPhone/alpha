@@ -5,9 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.Step;
+import android.os.ParcelFileDescriptor;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,37 @@ import org.robolectric.annotation.Config;
 public final class AlphaAgentBrokerHeadersTest {
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    @Test
+    public void signalSignOutWithholdsUnconfirmedSuccessAndLeavesOtherProvidersAndFailuresAlone() throws Exception {
+        String path = "/api/signal/account/sign-out";
+        assertTrue(AlphaAgentBrokerService.isSignalSignOut("POST", path));
+        assertTrue(AlphaAgentBrokerService.isSignalSignOut("POST", path + "?source=settings"));
+        assertTrue(AlphaAgentBrokerService.isSignalSignOut("POST", "/api/signal/account/sign%2Dout/"));
+        assertFalse(AlphaAgentBrokerService.isSignalSignOut("GET", path));
+        assertFalse(AlphaAgentBrokerService.isSignalSignOut("POST", path + "/other"));
+        var responses = new java.util.ArrayList<String>();
+        var callback = new IAlphaRequestCallback.Stub() {
+            @Override public void onResponse(String id, int status, byte[] body, ParcelFileDescriptor fd) {
+                assertEquals("sign-out", id);
+                assertEquals(409, status);
+                assertEquals(null, fd);
+                responses.add(new String(body, StandardCharsets.UTF_8));
+            }
+            @Override public void onError(String id, String code, String message) {
+                throw new AssertionError("Expected an actionable HTTP response");
+            }
+        };
+        assertFalse(AlphaAgentBrokerService.rejectUnconfirmedWipe(callback, "sign-out", 200, null));
+        assertFalse(AlphaAgentBrokerService.rejectUnconfirmedWipe(callback, "sign-out", 200, () -> true));
+        assertFalse(AlphaAgentBrokerService.rejectUnconfirmedWipe(callback, "sign-out", 503, () -> false));
+        assertTrue(responses.isEmpty());
+        assertTrue(AlphaAgentBrokerService.rejectUnconfirmedWipe(callback, "sign-out", 200, () -> false));
+        JSONObject error = new JSONObject(responses.get(0));
+        assertEquals(2, error.length());
+        assertEquals("SIGNAL_UNLINK_UNCONFIRMED", error.getString("code"));
+        assertTrue(error.getString("message").contains("primary phone"));
+    }
 
     @Test
     public void parseHeadersStripsTransportAndDisallowedHeadersAndNormalizesAllowedOnes() {

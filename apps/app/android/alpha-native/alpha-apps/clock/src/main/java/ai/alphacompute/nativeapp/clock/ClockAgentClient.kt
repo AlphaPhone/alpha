@@ -257,27 +257,27 @@ private fun CJsonValue.Obj.obj(key: String): CJsonValue.Obj? = entries[key] as? 
 object ClockJsonCodec {
     const val MAX_STOPWATCH_LAPS = 200
 
-    fun parseSnapshot(json: String?): ClockRemoteSnapshot? {
+    fun parseSnapshot(json: String?, requireFull: Boolean = false): ClockRemoteSnapshot? {
         val root = ClockJsonParser.parse(json) as? CJsonValue.Obj ?: return null
         val target = root.obj("snapshot") ?: root
-        if (
-            "alarms" !in target.entries &&
-            "timers" !in target.entries &&
-            "world" !in target.entries &&
-            "stopwatch" !in target.entries
-        ) {
-            return null
+        val stopwatchOnly = !requireFull && target.entries.keys == setOf("version", "stopwatch")
+        if (!stopwatchOnly && (target.entries["alarms"] !is CJsonValue.Arr ||
+                target.entries["timers"] !is CJsonValue.Arr || target.entries["world"] !is CJsonValue.Arr)
+        ) return null
+        val alarms = target.arr("alarms").map { parseAlarm(it as? CJsonValue.Obj) ?: return null }
+        val timers = target.arr("timers").map { parseTimer(it as? CJsonValue.Obj) ?: return null }
+        val world = target.arr("world").mapIndexed { idx, elem ->
+            parseWorldCity(elem as? CJsonValue.Obj, idx) ?: return null
         }
-        val alarms = target.arr("alarms").mapNotNull { parseAlarm(it as? CJsonValue.Obj) }
-        val timers = target.arr("timers").mapNotNull { parseTimer(it as? CJsonValue.Obj) }
-        val world = target.arr("world").mapIndexedNotNull { idx, elem ->
-            parseWorldCity(elem as? CJsonValue.Obj, idx)
-        }
+        if (alarms.distinctBy { it.id }.size != alarms.size || timers.distinctBy { it.id }.size != timers.size ||
+            world.distinctBy { it.id }.size != world.size
+        ) return null
         val deletedAlarms = target.arr("deletedAlarmIds")
             .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
         val deletedTimers = target.arr("deletedTimerIds")
             .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
         val stopwatch = parseStopwatchObj(target.obj("stopwatch"))
+        if (stopwatchOnly && stopwatch == null) return null
         return ClockRemoteSnapshot(
             version = target.int("version") ?: 0,
             updatedAtMs = target.long("updatedAtMs") ?: 0L,
@@ -500,8 +500,8 @@ object ClockJsonCodec {
     private fun parseAlarm(obj: CJsonValue.Obj?): ClockRemoteAlarm? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val hour = obj.int("hour")?.coerceIn(0, 23) ?: return null
-        val minute = obj.int("minute")?.coerceIn(0, 59) ?: return null
+        val hour = obj.int("hour")?.takeIf { it in 0..23 } ?: return null
+        val minute = obj.int("minute")?.takeIf { it in 0..59 } ?: return null
         return ClockRemoteAlarm(
             id = id,
             hour = hour,
@@ -626,7 +626,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun syncSnapshot(bodyJson: String): ClockRemoteSnapshot? {
@@ -640,7 +640,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun syncStopwatch(
@@ -659,7 +659,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun updateAlarm(alarm: AlarmRecord): ClockRemoteSnapshot? {
@@ -673,7 +673,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun deleteAlarm(alarmId: String): ClockRemoteSnapshot? {
@@ -686,7 +686,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun snoozeAlarm(alarmId: String, minutes: Int): ClockRemoteSnapshot? {
@@ -700,7 +700,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun dismissAlarm(alarmId: String): ClockRemoteSnapshot? {
@@ -714,7 +714,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun createTimer(timer: TimerRecord): ClockRemoteSnapshot? {
@@ -728,7 +728,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun updateTimer(
@@ -746,7 +746,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun deleteTimer(timerId: String): ClockRemoteSnapshot? {
@@ -759,7 +759,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun addWorldCity(city: WorldCityRecord): ClockRemoteSnapshot? {
@@ -773,7 +773,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     suspend fun removeWorldCity(cityId: String): ClockRemoteSnapshot? {
@@ -786,7 +786,7 @@ class ClockAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return ClockJsonCodec.parseSnapshot(resp.bodyJson)
+        return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
     private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"

@@ -1,4 +1,5 @@
 // spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+import { driveAccountIsReadable, driveAccountIsWritable } from "@elizaos/plugin-drive-client"
 import type {
   DriveAbout,
   DriveAccessProposal as ClientAccessProposal,
@@ -22,6 +23,8 @@ import type {
 } from "@repo/ui"
 import type { ExportFormat, FileKind } from "../../gen/app__drive__access.ts"
 import type { DriveAction, AgentOutcome } from "../../gen/app__drive__agent.ts"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import { type AccountIdentity, accountShelfSnapshot, authorityOf } from "../account/bridge.vibe"
 import { revokeAllDriveBlobUrls } from "../platform/index.vibe"
 
 /** Pending mutation arguments staged for the next Drive.RunMutation attempt. */
@@ -73,7 +76,17 @@ export interface StagedAgentAction {
   readonly proposalId?: string
   readonly accept?: boolean
   readonly driveId?: string
+  readonly sourceFolderId?: string
+  readonly permissionId?: string
+  readonly requiredRevisionId?: string
+  readonly findText?: string
+  readonly mimeType?: string
+  readonly contentBase64?: string
   readonly approvalDigest?: string
+  readonly connectionId?: string
+  readonly generation?: number
+  readonly expectedStarred?: boolean
+  readonly savedRevisionId?: string
 }
 
 /** Local editable content snapshot pushed onto the viewer's Undo/Redo stacks. */
@@ -120,10 +133,27 @@ export interface ViewerContent {
   readonly redoStack: readonly ViewerEditSnapshot[]
 }
 
+/** The stable offline owner excludes credentials. A live visit also requires the current sign-in and authority. */
+export interface DriveOwner {
+  readonly cacheId: string
+  readonly authority: string
+  readonly signIn: number
+}
+
+export function driveOwnerFor(session: Session.Session, identity: Pick<AccountIdentity, "id" | "organizationId" | "userId" | "credentialId"> | undefined): DriveOwner | undefined {
+  const signIn = Session.currentSignIn(session)
+  if (signIn <= 0 || identity === undefined || !identity.organizationId || !identity.userId || !identity.credentialId ||
+      session.account !== identity.id || session.authority !== authorityOf(identity)) return undefined
+  return { cacheId: JSON.stringify([identity.organizationId, identity.userId]), authority: session.authority, signIn }
+}
+
 /** Non-machine display and payload snapshot for the Drive area. */
 export interface DriveStoreSnapshot {
   readonly accounts: readonly ClientDriveAccount[]
   readonly activeAccountNum: number
+  readonly readGeneration: number
+  readonly writeGeneration: number
+  readonly owner: DriveOwner | undefined
   readonly about: DriveAbout | null
   readonly files: readonly DriveFile[]
   readonly sharedDrives: readonly DriveSharedDrive[]
@@ -156,6 +186,9 @@ export interface DriveStoreSnapshot {
 const emptySnapshot: DriveStoreSnapshot = {
   accounts: [],
   activeAccountNum: 0,
+  readGeneration: 0,
+  writeGeneration: 0,
+  owner: undefined,
   about: null,
   files: [],
   sharedDrives: [],
@@ -187,6 +220,8 @@ const emptySnapshot: DriveStoreSnapshot = {
 
 /** Shared non-machine store for the Drive area, bridging Google string IDs to Quint integer IDs. */
 export service DriveStore {
+  readonly pinWrites: Semaphore.Semaphore
+  beginAccountRefresh(): () => boolean
   snapshot(): DriveStoreSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: DriveStoreSnapshot) => DriveStoreSnapshot): void!!
@@ -219,7 +254,32 @@ export service DriveStore {
   redoViewerContent(): void!!
   setLocalBackHandler(handler: (() => boolean) | null): void
   tryLocalBack(): boolean
-  clearAccountScoped(): void!!
+  clearAccountScoped(retireOwner?: boolean): void!!
+}
+
+/** Bind asynchronous updates to this account and uninterrupted grant, including a return to the same account. */
+export function driveStoreFor(store: DriveStore.Shape, accountNum: number, write = false): (DriveStore.Shape & { readonly isCurrent: () => boolean }) | undefined {
+  const account = store.accountByNumber(accountNum)
+  const before = store.snapshot()
+  const generation = write ? before.writeGeneration : before.readGeneration
+  const isCurrent = (): boolean => {
+    const now = store.snapshot()
+    const current = store.accountByNumber(accountNum)
+    const identity = accountShelfSnapshot().identity
+    return identity !== undefined && before.owner !== undefined && now.owner?.signIn === before.owner.signIn
+      && now.owner.authority === before.owner.authority && now.owner.authority === authorityOf(identity)
+      && now.activeAccountNum === accountNum && accountNum > 0 && !!account?.connectionId
+      && (write ? now.writeGeneration : now.readGeneration) === generation
+      && current?.connectionId === account.connectionId && driveAccountIsReadable(current)
+      && (!write || driveAccountIsWritable(current))
+  }
+  if (!isCurrent()) return undefined
+  return {
+    ...store,
+    isCurrent,
+    update: (fn) => store.update((now) => isCurrent() ? fn(now) : now),
+    rememberFiles: (files) => isCurrent() ? store.rememberFiles(files) : Effect.void,
+  }
 }
 
 function snapshotOfViewer(v: ViewerContent): ViewerEditSnapshot {
@@ -258,6 +318,7 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
   let state: DriveStoreSnapshot = emptySnapshot
   const listeners = new Set<() => void>()
 
+  let accountRefresh = 0
   let nextAccNum = 1
   const accToNum = new Map<string, number>()
   const numToAcc = new Map<number, string>()
@@ -355,6 +416,11 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
   })
 
   return {
+    pinWrites: Semaphore.makeUnsafe(1),
+    beginAccountRefresh: () => {
+      const current = ++accountRefresh
+      return () => current === accountRefresh
+    },
     snapshot: () => state,
     subscribe: (listener: () => void) => {
       const active = listeners
@@ -480,31 +546,30 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
       localBackHandler = handler
     },
     tryLocalBack: () => localBackHandler !== null && localBackHandler(),
-    clearAccountScoped: () => sync(() => {
+    clearAccountScoped: (retireOwner = false) => sync(() => {
+      if (retireOwner) {
+        accToNum.clear()
+        numToAcc.clear()
+      }
       revokeAllDriveBlobUrls()
       filesById.clear()
+      fileToNum.clear()
+      numToFile.clear()
+      personToNum.clear()
+      numToPerson.clear()
+      proposalToNum.clear()
+      numToProposal.clear()
+      revisionCounters.clear()
       pendingMutation = undefined
       pendingUpload = undefined
       pendingShare = undefined
       pendingDownload = undefined
       mutate((now) => ({
-        ...now,
-        about: null,
-        files: [],
-        sharedDrives: [],
-        nextPageToken: null,
-        folderTrail: [],
-        offlineFileIds: [],
-        offlineCacheBytes: 0,
-        proposalsByFile: new Map(),
-        commentsByFile: new Map(),
-        permissionsFileId: null,
-        permissions: [],
-        accessProposals: [],
-        viewer: null,
-        knownPeople: [],
-        dismissedSuggestedIds: [],
-        activeUploadName: null,
+        ...emptySnapshot,
+        owner: retireOwner ? undefined : now.owner,
+        wifiOnly: now.wifiOnly,
+        readGeneration: now.readGeneration + 1,
+        writeGeneration: now.writeGeneration + 1,
       }))
     }),
   }

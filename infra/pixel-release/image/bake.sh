@@ -138,7 +138,7 @@ start() {
   gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$(plan .snapshot)" --type=pd-ssd \
     --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   test "$(gcloud compute disks describe "$input" "${where[@]}" --format='value(sourceSnapshotId)')" = "$(plan .snapshotId)"
-  gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-32 \
+  gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-8 \
     --image-project=ubuntu-os-cloud --image="$(plan .ubuntu)" --boot-disk-size=1500GB --boot-disk-type=pd-ssd \
     --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=no" \
     --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \

@@ -344,7 +344,7 @@ pure def sometimesARearrangedHomeIsReadBack(t: Tiles): bool =
 > that something waits in them, and no badge to distract me while I
 > rearrange Home.
 
-### Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited
+### Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges
 
 As the Sunday demo build drew them (Alpha 45f6bed30,
 `apps/app/src/prototype/model.js:342`, `:828`, `:1150`;

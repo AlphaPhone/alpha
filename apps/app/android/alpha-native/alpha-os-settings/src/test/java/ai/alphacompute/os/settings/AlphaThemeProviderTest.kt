@@ -57,6 +57,31 @@ class AlphaThemeProviderTest {
     }
 
     @Test
+    fun unreadableOrMalformedSeeScreenSettingsNeverSupplyConsent() {
+        val unreadable = object : SettingsPreferenceStore by InMemorySettingsPreferenceStore() {
+            override fun getBoolean(key: String, defaultValue: Boolean): Boolean = throw ClassCastException()
+        }
+        assertFalse(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(null))
+        assertFalse(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(unreadable))
+        assertFalse(AlphaThemeProvider.persistSeeScreenEnabled(unreadable, true))
+        assertTrue(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(InMemorySettingsPreferenceStore()))
+    }
+
+    @Test
+    fun seeScreenToggleReportsTheObservedValueWhenStorageRejectsAChange() {
+        val previous = InMemorySettingsPreferenceStore()
+        val locked = object : SettingsPreferenceStore by previous {
+            override fun putBoolean(key: String, value: Boolean): Unit = throw SecurityException()
+        }
+        previous.putBoolean(AlphaThemeProvider.PREF_KEY_SEE_SCREEN_ENABLED, false)
+        var notified = false
+        assertFalse(AlphaThemeProvider.persistSeeScreenEnabled(locked, true) { notified = true })
+        assertTrue(notified)
+        previous.putBoolean(AlphaThemeProvider.PREF_KEY_SEE_SCREEN_ENABLED, true)
+        assertTrue(AlphaThemeProvider.persistSeeScreenEnabled(locked, false))
+    }
+
+    @Test
     fun providerMatchesActiveAndCurrentPathsAndRejectsUnknownPaths() {
         assertEquals(
             "content://ai.alphacompute.os.settings.theme/current",

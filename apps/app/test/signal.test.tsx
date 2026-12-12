@@ -42,6 +42,7 @@ interface FakeSseChannel {
 interface FakeSignalState {
   served: boolean;
   requireCaptcha: boolean;
+  holdSend?: Promise<void>;
   failNextSend: string | undefined;
   failNextUpload: string | undefined;
   failNextProfile: string | undefined;
@@ -208,8 +209,8 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
   const safetyNumbers = new Map<string, SignalSafetyNumber>([
     ["aci:elena", {
       chat: "aci:elena",
-      digits60: "123456789012345678901234567890123456789012345678901234567890",
-      fingerprint: "fp-elena-v2",
+      digits60: "272118869461206461925804777114775942157899894487988143090366",
+      fingerprint: "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA=",
       state: "Changed",
     }],
     ["aci:maya", {
@@ -714,6 +715,7 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
         return Response.json(found);
       }
       if (request.method === "POST" && sub === "send") {
+        if (state.holdSend) await state.holdSend;
         if (state.failNextSend !== undefined) {
           const msg = state.failNextSend;
           state.failNextSend = undefined;
@@ -935,7 +937,7 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
         const id = Number(body.id);
         state.declinedProposals.push(id);
         state.proposal = undefined;
-        return Response.json({ id, told: "Untold" });
+        return Response.json({ id, told: "NotDelivered" });
       }
       if (request.method === "POST" && sub === "proposals/undo") {
         const id = Number(body.id);
@@ -1013,7 +1015,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(shownText()).toContain("Signal is not on this phone yet"));
     expect(boundedMessagingContext(bridge().contextOf("Signal"))).toBeUndefined();
 
-    // spec/app/signal/index.md, "The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated"
+    // spec/app/signal/index.md, "The onboarding hub offers linking and shows which setup paths the current provider supports"
     state.served = true;
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(SignalDesk, (desk) => desk.look())));
     await vi.waitFor(() => expect(shownText()).toContain("Create new account"));
@@ -1115,6 +1117,115 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await press("Import backup");
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
     expect(boundedMessagingContext(alpha.runtime.runSync(MessagingBridge).contextOf("Signal"))?.authenticated).toBe(true);
+  });
+
+  async function openVoiceThread(state: FakeSignalState, now: number) {
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    await press(/Maya Chen/);
+    await vi.waitFor(() => expect(button("Talk")).toBeDefined());
+  }
+
+  it("releases a late Signal microphone grant when Back has already closed that thread", async () => {
+    const now = 1_700_000_380_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    await openVoiceThread(state, now);
+
+    const grant = Promise.withResolvers<MediaStream>();
+    const getUserMedia = vi.fn(() => grant.promise);
+    const stop = vi.fn();
+    const opened = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    vi.stubGlobal("MediaRecorder", opened);
+    try {
+      await press("Talk");
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(button("Send voice")?.disabled).toBe(true);
+      await press("Back to chats");
+      await vi.waitFor(() => expect(document.querySelector("[data-signal-voice-recording]")).toBeNull());
+      await drawn(() => grant.resolve({ getTracks: () => [{ stop }] } as unknown as MediaStream));
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(opened).not.toHaveBeenCalled();
+      expect(state.sent).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      if (original) Object.defineProperty(navigator, "mediaDevices", original);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
+  it("keeps newer Signal text while an earlier send finishes and clears the next successful draft", async () => {
+    const now = 1_700_000_390_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    const gate = Promise.withResolvers<void>();
+    state.holdSend = gate.promise;
+    await openVoiceThread(state, now);
+    const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Signal message"]')?.value;
+    try {
+      await fill("Signal message", "First draft");
+      await press("Send");
+      expect(button("Send")?.getAttribute("aria-busy")).toBe("true");
+      await fill("Signal message", "Second draft");
+    } finally {
+      await drawn(() => gate.resolve());
+    }
+    await vi.waitFor(() => expect(state.sent.map((item) => item.text)).toEqual(["First draft"]));
+    await vi.waitFor(() => expect(button("Send")?.getAttribute("aria-busy")).toBeNull());
+    expect(draft()).toBe("Second draft");
+    await press("Send");
+    await vi.waitFor(() => expect(draft()).toBe(""));
+    expect(state.sent.map((item) => item.text)).toEqual(["First draft", "Second draft"]);
+  });
+
+  it("rejects a replaced fingerprint before verifying and never unlocks the composer", async () => {
+    const now = 1_700_000_390_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Elena Rostova"));
+    await press(/Elena Rostova/);
+    await press("Verify safety number");
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-safety-digits]")).not.toBeNull());
+    expect(document.querySelector('svg[aria-label="Safety number QR code for Elena Rostova"]')).not.toBeNull();
+    const old = state.safetyNumbers.get("aci:elena");
+    if (old === undefined) throw new Error("Expected a loaded safety number");
+    state.safetyNumbers.set(old.chat, { ...old, fingerprint: "0".repeat(32) });
+    await press("Mark as verified");
+    await vi.waitFor(() => expect(shownText()).toContain("Safety number is unavailable"));
+    expect(state.safetyNumbers.get(old.chat)?.state).toBe("Changed");
+    expect(document.querySelector("[data-signal-composer-locked]")).not.toBeNull();
+    expect(button("Mark as verified")).toBeUndefined();
+  });
+
+  it("withholds posting from a member of an announcement-only group", async () => {
+    const now = 1_700_000_392_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    state.chats = state.chats.map((c) => c.chat === "group:pilot" ? { ...c, isAdmin: false, adminOnly: true } : c);
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Alpha Hardware Pilot"));
+    await press(/Alpha Hardware Pilot/);
+    await vi.waitFor(() => expect(shownText()).toContain("Only administrators can post here."));
+    expect(document.querySelector('textarea[aria-label="Signal message"]')).toBeNull();
+  });
+
+  it("clears a conversation draft and the embedded assistant when the serving credential changes", async () => {
+    const now = 1_700_000_393_000;
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    const { alpha } = await openSignalApp(state, now, { extraMounts: ["assistant", "assistant/messaging"] });
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    await press(/Maya Chen/);
+    await fill("Signal message", "first account draft");
+    const desk = alpha.runtime.runSync(SignalDesk);
+    await drawn(() => alpha.runtime.runPromise(desk.askAlpha("First account question")));
+    expect(desk.shown.get().alpha.messages.length).toBeGreaterThan(0);
+    state.status = { ...state.status, auth: { ...state.status.auth, credentialRev: 2 } };
+    await drawn(() => alpha.runtime.runPromise(desk.look()));
+    expect(desk.shown.get().alpha.messages).toEqual([]);
+    expect(desk.shown.get().alpha.conversationId).toBe("");
+    expect(desk.shown.get().alpha.preview).toBe("");
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    await press(/Maya Chen/);
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Signal message"]')?.value).toBe(""));
   });
 
   it("handles Home request label, search, requests, Safety Number shielding, send error draft retention, edit, react, message info, delete choices, and disappearing timer", async () => {
@@ -1368,7 +1479,11 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="assistant-signal-proposal-42"]')).not.toBeNull(), { timeout: 5000 });
     const sendBtn = document.querySelector<HTMLButtonElement>('[data-alpha-review="assistant-signal-proposal-42"] [data-alpha-review-send]');
     expect(sendBtn?.textContent).toBe("Send");
-    await drawn(() => sendBtn?.click());
+    expect(sendBtn).not.toBeNull();
+    await drawn(() => {
+      sendBtn?.click();
+      sendBtn?.click();
+    });
     await vi.waitFor(() => expect(state.approvedProposals).toEqual([42]));
     expect(document.querySelector('[data-alpha-review="assistant-signal-proposal-42"]')).toBeNull();
 
@@ -1393,6 +1508,8 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs, (prefs) => prefs.send({ type: "setShare", share: "SignalContext", on: false, at: 1_700_000_500_000 }, From.owner))));
+    await vi.waitFor(() => expect(boundedMessagingContext(bridge().contextOf("Signal"))).toBeUndefined());
+    expect(bridge().contextOf("Signal")?.recentMessages).toEqual([]);
     await press("Ask Alpha in Signal");
     await vi.waitFor(() => expect(document.querySelector("[data-signal-alpha-context]")?.textContent).toBe("Private"));
     await fill("Ask Alpha in Signal", "Summarize unread");

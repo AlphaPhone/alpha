@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { pixelBundleInputs } from "../src/commands/pixel-bundle.ts";
 import { isVersionedPixelTag, publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 
 const shaOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -144,6 +144,9 @@ describe("pixel-bundle OS channel tag validation", () => {
   it("authenticates nativeUi builds against suite-receipt.json headlessCoreSha256 and refuses mismatched or stray suite receipts", () => {
     const base = bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-os-901-1.zip");
     const headlessCoreSha = shaOf("headless-core-apk");
+    const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+    const suiteChecksumsSha256 = shaOf(suiteChecksums);
+    const suiteManifestSha256 = shaOf("staged suite");
     const suite = {
       schema: "alpha-pixel-suite/v1",
       run: "48099492775",
@@ -151,19 +154,22 @@ describe("pixel-bundle OS channel tag validation", () => {
       sourceSha: base.source,
       signerSha256: shaOf("alpha-release-signer"),
       headlessCoreApk: "alpha-core-headless-release.apk",
-      headlessCoreSha256: headlessCoreSha,
+      headlessCoreSha256: headlessCoreSha, suiteChecksumsSha256,
       apkCount: 22,
     };
     const nativeInput = {
       ...base,
-      build: { ...base.build, nativeUi: true as const, launcherSha256: headlessCoreSha },
-      sign: { ...base.sign, launcherSha256: headlessCoreSha },
+      build: { ...base.build, nativeUi: true as const, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 },
+      sign: { ...base.sign, launcherSha256: headlessCoreSha, suiteChecksumsSha256, suiteManifestSha256 },
       suite,
     };
     const parsed = pixelBundleInputs(nativeInput);
     expect(parsed.apk.sha256).toBe(base.delivery.sha256);
     expect(parsed.ota.tag).toBe("alpha-v1400");
 
+    expect(() => pixelBundleInputs({ ...nativeInput, sign: { ...nativeInput.sign, suiteManifestSha256: shaOf("other") } })).toThrow(/Different admitted/);
+    expect(() => pixelBundleInputs({ ...nativeInput, build: { ...nativeInput.build, suiteChecksums: "tampered" } })).toThrow(/Different admitted/);
+    expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, suiteChecksumsSha256: shaOf("other") } })).toThrow(/Different admitted/);
     expect(() => pixelBundleInputs({ ...nativeInput, suite: undefined })).toThrow(/Different admitted source or launcher/);
     expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, schema: "wrong/v1" } })).toThrow(/Different admitted source or launcher/);
     expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, headlessCoreSha256: shaOf("other-core") } })).toThrow(/Different admitted source or launcher/);

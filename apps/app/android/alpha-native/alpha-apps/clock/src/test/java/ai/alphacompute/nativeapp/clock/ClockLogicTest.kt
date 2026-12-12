@@ -19,6 +19,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockLogicTest {
+    @Test
+    fun rebootRearmsRecentInterruptionsWithoutReplayingStaleOneShots() {
+        val now = 1_800_000_000_000L
+        val alarm = AlarmRecord("wake", 8, 15, isRinging = true, nextTriggerEpochMs = now - 30_000L)
+        fun reboot(value: AlarmRecord) = ClockAlarmReceiver.restoreAlarm(value, now, ZoneOffset.UTC, false, null, true)
+        assertTrue(ClockAlarmReceiver.shouldFireAlarm(reboot(alarm), now))
+        assertEquals(alarm, ClockAlarmReceiver.restoreAlarm(alarm, now, ZoneOffset.UTC, true, null))
+        val stale = alarm.copy(nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS - 1)
+        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L), reboot(stale))
+        val repeating = reboot(stale.copy(daysMask = 127))
+        assertTrue(repeating.enabled && !repeating.isRinging && repeating.nextTriggerEpochMs > now)
+        assertEquals(alarm.nextTriggerEpochMs, reboot(alarm.copy(isRinging = false)).nextTriggerEpochMs)
+    }
+
 
     private class RecordingScheduler : ClockAlertScheduler {
         val scheduledAlarms = mutableListOf<AlarmRecord>()
@@ -875,9 +889,11 @@ class ClockLogicTest {
             label = "Standup",
             daysMask = 0b1111111,
         )
-        assertTrue(ClockAlarmReceiver.shouldFireAlarm(repeating))
-        assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating.copy(enabled = false)))
-        assertFalse(ClockAlarmReceiver.shouldFireAlarm(null))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating, nowMs))
+        assertTrue(ClockAlarmReceiver.shouldFireAlarm(repeating, repeating.nextTriggerEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating.copy(enabled = false), repeating.nextTriggerEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating.copy(isRinging = true), repeating.nextTriggerEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(null, nowMs))
 
         assertTrue(store.triggerAlarmRinging(repeating.id))
         scheduler.canceledAlarmIds.clear()
@@ -887,15 +903,24 @@ class ClockLogicTest {
 
         assertTrue(store.triggerAlarmRinging(repeating.id))
         scheduler.canceledAlarmIds.clear()
-        assertTrue(store.snoozeAlarm(repeating.id))
+        val occurrence = requireNotNull(store.uiState.value.ringingAlert).occurrenceMs
+        assertFalse(ClockAlarmReceiver.applyControl(store, repeating.id, "ALARM", occurrence - 1L, true))
+        assertTrue(ClockAlarmReceiver.applyControl(store, repeating.id, "ALARM", occurrence, true))
+        assertFalse(ClockAlarmReceiver.applyControl(store, repeating.id, "ALARM", occurrence, false))
+        val snoozed = persistence.loadAlarms().single()
+        val until = persistence.loadMeta(snoozeKey(repeating.id))?.toLongOrNull()
+        assertEquals(snoozed.nextTriggerEpochMs, until)
+        assertEquals(snoozed, ClockAlarmReceiver.restoreAlarm(snoozed, nowMs, ZoneOffset.UTC, false, null))
+        assertEquals(snoozed, ClockAlarmReceiver.restoreAlarm(snoozed, nowMs, ZoneOffset.ofHours(1), true, until))
         assertNull(store.uiState.value.ringingAlert)
         assertTrue(scheduler.canceledAlarmIds.contains(repeating.id))
 
         val timer = requireNotNull(store.createAndStartTimer(60_000L, "Eggs"))
-        assertTrue(ClockAlarmReceiver.shouldFireTimer(timer))
-        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.PAUSED)))
-        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.IDLE)))
-        assertFalse(ClockAlarmReceiver.shouldFireTimer(null))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer, nowMs))
+        assertTrue(ClockAlarmReceiver.shouldFireTimer(timer, timer.endEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.PAUSED), timer.endEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.IDLE), timer.endEpochMs))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(null, nowMs))
 
         assertTrue(store.triggerTimerRinging(timer.id))
         scheduler.canceledTimerIds.clear()

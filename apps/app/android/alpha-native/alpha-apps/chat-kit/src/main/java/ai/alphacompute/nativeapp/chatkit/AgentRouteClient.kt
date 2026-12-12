@@ -6,7 +6,9 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import android.content.Context
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
@@ -140,6 +142,7 @@ object UrlQueryCodec {
 }
 
 interface ResidentAgentClient {
+    val ownerSession: StateFlow<ResidentSession?>
     val connectionState: StateFlow<AgentConnectionState>
 
     fun connect()
@@ -190,6 +193,7 @@ class BinderResidentAgentClient(
             detail = "Waiting for Alpha Core",
         ),
     )
+    override val ownerSession = probe.ownerSession
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
 
     override fun connect() {
@@ -238,17 +242,20 @@ class BinderResidentAgentClient(
         if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
             return AgentBinaryResult.Unreachable("Alpha service is not connected.")
         }
+        val session = ownerSession.value
+            ?: return AgentBinaryResult.Unreachable("Alpha is still connecting to your account.")
         val frame = BrokerRequestFrame(
             callId = "$clientTag-${UUID.randomUUID().toString().take(8)}",
             method = "GET",
             path = path,
             bodyJson = null,
+            expectsBinary = true,
         )
         val response = try {
-            probe.request(frame, timeoutMs)
+            probe.forSession(session).request(frame, timeoutMs)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         } ?: return AgentBinaryResult.Unreachable("Alpha service did not respond in time.")
         if (response.errorCode != null) {
@@ -288,11 +295,15 @@ class BinderResidentAgentClient(
         messages: List<ReplyDraftTurn>,
         truncated: Boolean,
     ): ReplyDraftResult {
+        val session = ownerSession.value
         val tail = messages
             .filter { it.body.isNotBlank() }
             .sortedBy { it.dateEpochMs }
             .takeLast(MAX_DRAFT_TAIL)
         if (tail.isEmpty()) return ReplyDraftResult.Empty
+        if (OtpRedactionGuard.containsCredential(participant) || tail.any { OtpRedactionGuard.containsCredential(it.body) }) {
+            return ReplyDraftResult.Failed("Unavailable for verification codes or account setup.")
+        }
         val body = JsonWriter.obj {
             put("participant", participant?.trim()?.takeIf { it.isNotEmpty() })
             putArray("messages") {
@@ -306,7 +317,9 @@ class BinderResidentAgentClient(
             }
             put("truncated", truncated || messages.size > tail.size)
         }
-        return when (val response = post(PATH_REPLY_DRAFT, body, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)) {
+        return when (val response = execute(
+            "POST", PATH_REPLY_DRAFT, body, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS, session,
+        )) {
             is AgentHttpResult.Success -> {
                 val draft = response.json?.nonBlankStringOrNull("draft")
                 if (draft != null) ReplyDraftResult.Drafted(draft) else ReplyDraftResult.Empty
@@ -321,6 +334,7 @@ class BinderResidentAgentClient(
         path: String,
         bodyJson: String?,
         timeoutMs: Long,
+        session: ResidentSession? = ownerSession.value,
     ): AgentHttpResult {
         if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
             return AgentHttpResult.Unreachable("Alpha service is not connected.")
@@ -331,13 +345,14 @@ class BinderResidentAgentClient(
             path = path,
             bodyJson = bodyJson,
         )
+        if (session == null) return AgentHttpResult.Unreachable("Alpha is still connecting to your account.")
         val response = try {
-            probe.request(frame, timeoutMs)
+            probe.forSession(session).request(frame, timeoutMs)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
-        } ?: return AgentHttpResult.Unreachable("Alpha service did not respond in time.")
+        } ?: return AgentHttpResult.Unreachable("Alpha could not confirm the result. Check before retrying.")
         if (response.errorCode != null) {
             val detail = humanizeTransportError(response.errorCode, response.errorMessage)
             return AgentHttpResult.Unreachable(detail)

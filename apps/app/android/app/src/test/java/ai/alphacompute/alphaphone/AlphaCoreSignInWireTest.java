@@ -36,6 +36,14 @@ public final class AlphaCoreSignInWireTest {
         assertEquals("not-requested", first.getString("google"));
     }
 
+    @Test public void settingsCannotSignOutWithoutTheReviewedCredential() throws Exception {
+        AlphaCoreSignInHost host = AlphaCoreSignInHost.shared(RuntimeEnvironment.getApplication());
+        java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        host.dispatch(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "signOut", new JSONObject(),
+            reply -> org.junit.Assert.fail("unreviewed sign-out"), (code, message) -> failure.set(code));
+        assertEquals("wrong-account", failure.get());
+    }
+
     @Test public void subscribingToSignInHostDoesNotEagerlyLoadHeadlessPlugin() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         AlphaCoreSignInHost host = AlphaCoreSignInHost.shared(app);

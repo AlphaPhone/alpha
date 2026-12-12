@@ -63,8 +63,8 @@ locals {
   workflow_ref    = "AlphaPhone/alpha/.github/workflows/release-pixel.yml@refs/heads/main"
   signer_commit   = regex("uses: AlphaPhone/alpha/[.]github/workflows/pixel-sign[.]yml@([0-9a-f]{40})\\s", file("${path.module}/../../.github/workflows/pixel-compute.yml"))[0]
   last_legacy_run = {
-    pixel   = 52
-    host    = 30
+    pixel   = 53
+    host    = 31
     publish = 9
     pilot   = 14
   }

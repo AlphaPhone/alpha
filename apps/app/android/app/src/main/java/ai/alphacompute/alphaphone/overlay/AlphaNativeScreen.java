@@ -10,7 +10,6 @@ import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
-import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -23,9 +22,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
-import android.os.PowerManager;
 import android.os.SystemClock;
-import android.os.UserManager;
 import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
@@ -101,9 +98,7 @@ final class AlphaNativeScreen {
     private static final String SIGNAL_CONVERSATION = "signal-conversation";
     private static final Control SIGNAL_BACK = new Control("button", "Back to chats");
     private static final Control SIGNAL_MESSAGE = new Control("field", "Signal message");
-    private static final Control SIGNAL_CAPTION = new Control("field", "Add a caption (optional)");
-    private static final ComponentName NATIVE_BROWSER = new ComponentName("ai.alphacompute.native.browser",
-        "ai.alphacompute.nativeapp.browser.BrowserActivity");
+    private static final Control SIGNAL_CAPTION = new Control("field", "Add a caption to send");
     private static final Set<Control> BROWSER_CHROME = Set.of(new Control("button", "Edit address"),
         new Control("button", "Menu"), new Control("button", "Tabs"));
     private static final Set<Control> BROWSER_LIBRARY = Set.of(new Control("button", "Back to page"),
@@ -184,6 +179,7 @@ final class AlphaNativeScreen {
     private static final String WALLET_SECTIONS = "wallet-sections";
     private static final Control WALLET_CRYPTO = new Control("button", "Crypto");
     private static final Control WALLET_PASSES = new Control("button", "Passes & Cards");
+    private static final Control WALLET_ADD = new Control("button", "Add pass");
     private static final Control WALLET_RECEIVE = new Control("button", "Receive");
     private static final ComponentName NATIVE_PHOTOS = new ComponentName("ai.alphacompute.native.photos",
         "ai.alphacompute.nativeapp.photos.PhotosActivity");
@@ -216,6 +212,7 @@ final class AlphaNativeScreen {
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
+        boolean localControlsOnly() { return localAssistant() || BROWSER_ACTIVITY.equals(activity); }
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
@@ -294,6 +291,55 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHONE_TABS = withButtons(Set.of(), "Recents", "Contacts", "Keypad", "Voicemail");
     private static final Set<Control> PHONE_LIST = withField(withButtons(PHONE_TABS, CLEAR_SEARCH.label()), "Search contacts & places");
     private static final Control HUD_COLLAPSE = new Control("button", "Collapse HUD sheet");
+    static final ComponentName BROWSER_ACTIVITY = new ComponentName(AlphaIpcContract.NATIVE_BROWSER_PACKAGE,
+        "ai.alphacompute.nativeapp.browser.BrowserActivity");
+
+    private static final Control LIBRARY_RETRY = new Control("button", "Retry");
+
+    // Page context always comes from the signed page source. These controls are local, named operations only.
+    private static final App BROWSER = new App(BROWSER_ACTIVITY, "Browser", Map.of(
+        "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
+        "browser-page", BROWSER_CHROME,
+        "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
+            new Control("button", "Cancel editing")),
+        "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
+            new Control("button", "New tab"), new Control("button", "Find in page")),
+        "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
+        "browser-bookmarks", BROWSER_LIBRARY,
+        "browser-history", BROWSER_LIBRARY,
+        "browser-library", withButtons(BROWSER_LIBRARY, "Retry"),
+        BROWSER_FIND, FIND_WITH_STEPS));
+
+    private static final Set<Control> OTHER_BROWSER_PAGE_CONTROLS = Set.of(
+        new Control("field", "Search or enter URL"), new Control("button", "Back"), new Control("button", "Forward"),
+        new Control("button", "Reload"), new Control("button", "Remove bookmark"), new Control("button", "Bookmark page"),
+        new Control("button", "Ask Alpha"), new Control("button", "New tab"));
+
+    record BrowserCommand(Control control, String value) {
+        boolean availableOn(String layer) {
+            return BROWSER.layers().getOrDefault(layer, Set.of()).contains(control);
+        }
+
+        static BrowserCommand parse(AlphaOverlayChatClient.NamedPhoneUse named) {
+            if (named == null) return null;
+            boolean fill = "fill".equals(named.kind());
+            if (fill ? named.text() == null || named.text().isBlank() || named.text().length() > MAX_FIELD_LENGTH
+                : !"press".equals(named.kind()) || named.text() != null) return null;
+            for (var entry : BROWSER.layers().entrySet()) {
+                for (var control : entry.getValue()) {
+                    if (fill == "field".equals(control.role()) && control.label().equalsIgnoreCase(named.label())) {
+                        return new BrowserCommand(control, named.text());
+                    }
+                }
+            }
+            return null;
+        }
+
+        String summary() {
+            return (value == null ? "Press " : "Fill ") + control.label();
+        }
+    }
+
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
@@ -346,17 +392,7 @@ final class AlphaNativeScreen {
                 "All", "Unread", "Groups", "Requests"),
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION, CLEAR_SEARCH,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
-        new App(NATIVE_BROWSER, "Browser", Map.of(
-            "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
-            "browser-page", BROWSER_CHROME,
-            "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
-                new Control("button", "Cancel editing")),
-            "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
-                new Control("button", "New tab"), new Control("button", "Find in page")),
-            "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
-            "browser-bookmarks", BROWSER_LIBRARY,
-            "browser-history", BROWSER_LIBRARY,
-            BROWSER_FIND, FIND_WITH_STEPS)),
+        BROWSER,
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
             "calendar-day", CALENDAR_OVERVIEW,
             "calendar-agenda", CALENDAR_OVERVIEW,
@@ -434,7 +470,13 @@ final class AlphaNativeScreen {
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
         new App(NATIVE_WALLET, "Wallet", Map.of(
-            WALLET_SECTIONS, Set.of(WALLET_CRYPTO, WALLET_PASSES, WALLET_RECEIVE))),
+            WALLET_SECTIONS, Set.of(WALLET_CRYPTO, WALLET_PASSES, WALLET_RECEIVE, WALLET_ADD),
+            "wallet-add-pass", withButtons(Set.of(new Control("field", "Pass title"), new Control("field", "Issuer"),
+                new Control("field", "Subtitle")), "Close add pass", "Boarding pass", "Event ticket", "Loyalty card",
+                "Membership card", "Transit pass"),
+            "wallet-pass-detail", Set.of(new Control("button", "Close pass")),
+            "wallet-receive", Set.of(new Control("button", "Close receive")),
+            "wallet-transfer-draft", Set.of(new Control("button", "Close transfer draft")))),
         new App(NATIVE_PHOTOS, "Photos", Map.of(
             "photos-all", PHOTOS_TABS, "photos-videos", PHOTOS_TABS, "photos-albums", PHOTOS_TABS,
             "photos-album", withButtons(PHOTOS_SEARCH, "Back to albums"),
@@ -462,27 +504,31 @@ final class AlphaNativeScreen {
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
-            WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("field", "Name"),
+            WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
                 new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
                 new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
-            "Settings", Map.of(
-                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
-                    new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
-                    new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
-                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title),
-                    new Control("button", NativeSettingsScreen.LINUX_TERMINAL_BUTTON)),
-                NativeSettingsScreen.LOCAL_AI_LAYER, Set.of(new Control("button", "Back"),
-                    new Control("button", NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS)),
-                NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)),
-                NativeSettingsScreen.LINUX_TERMINAL_LAYER, Set.of(new Control("button", "Back"),
-                    new Control("button", NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS)),
-                "settings-os-phone-use", Set.of(new Control("button", "Back")),
-                NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
-                NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
-                "settings-os-notifications", Set.of(new Control("button", "Back")),
-                "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
-                "settings-os-themes", Set.of(new Control("button", "Back")))));
+            "Settings", settingsLayers()));
+
+    private static Map<String, Set<Control>> settingsLayers() {
+        Set<Control> back = Set.of(new Control("button", "Back"));
+        var layers = new LinkedHashMap<String, Set<Control>>();
+        var links = new HashSet<>(NativeSettingsScreen.OWNER_PAGES.values());
+        links.addAll(List.of(NativeSettingsScreen.RESIDENT_AGENT, NativeSettingsScreen.LOCAL_AI_TITLE,
+            NativeSettingsScreen.Panel.PHONE_USE.title, NativeSettingsScreen.NOTIFICATION_SUMMARIES,
+            NativeSettingsScreen.PLAY_BUTTON, NativeSettingsScreen.Panel.THEMES.title,
+            NativeSettingsScreen.LINUX_TERMINAL_BUTTON));
+        layers.put(NativeSettingsScreen.HUB_LAYER, withButtons(Set.of(), links.toArray(String[]::new)));
+        layers.put(NativeSettingsScreen.LOCAL_AI_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS));
+        layers.put(NativeSettingsScreen.LINUX_TERMINAL_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS));
+        layers.put(NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)));
+        for (var page : NativeSettingsScreen.OWNER_PAGES.keySet()) layers.put(page, back);
+        for (var panel : NativeSettingsScreen.Panel.values()) layers.put(panel.layer, back);
+        for (var preview : NativeSettingsScreen.ProfilePreview.values()) {
+            layers.put(preview.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)));
+        }
+        return Map.copyOf(layers);
+    }
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
 
@@ -571,22 +617,31 @@ final class AlphaNativeScreen {
         if (NATIVE_INBOX.equals(app.activity())) {
             return INBOX_COMPOSE.equals(layer) || "Restore to Inbox".equals(control.label()) || "Undo".equals(control.label());
         }
-        if (NATIVE_WORKFLOWS.equals(app.activity())) return WORKFLOWS_EDITOR.equals(layer);
+        if (NATIVE_WORKFLOWS.equals(app.activity())) {
+            return WORKFLOWS_EDITOR.equals(layer) && !"Review workflow".equals(control.label());
+        }
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
         if (NATIVE_CONTACTS.equals(app.activity())) {
-            return contactsDraft(layer) && CONTACTS_CANCEL.equals(control);
+            return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
             if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control);
-            return (remindersDraft(layer) || REMINDERS_LIST.equals(layer)) && REMINDERS_BACK.equals(control);
+            return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
+                && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
+                    || "Date".equals(control.label()) || "Time".equals(control.label()));
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
-            return clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control);
+            return clockAlarmDraft(layer) && (CLOCK_CANCEL.equals(control) || "field".equals(control.role()))
+                || "clock-new-timer".equals(layer) && "field".equals(control.role());
         }
         if (NATIVE_CALENDAR.equals(app.activity())) {
-            return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer)) && CALENDAR_CANCEL.equals(control);
+            return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
+                && (CALENDAR_CANCEL.equals(control) || "field".equals(control.role()));
+        }
+        if (NATIVE_WALLET.equals(app.activity())) {
+            return "wallet-add-pass".equals(layer) && "field".equals(control.role());
         }
         if (NATIVE_SIGNAL.equals(app.activity())) {
             return SIGNAL_CONVERSATION.equals(layer)
@@ -680,6 +735,7 @@ final class AlphaNativeScreen {
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
+            Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             long revision = -1;
             String layer = null;
@@ -692,6 +748,9 @@ final class AlphaNativeScreen {
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
+                var panel = NativeSettingsScreen.Panel.at(place);
+                boolean hasChoices = panel != null && extras.containsKey(NativeSettingsScreen.CHOICES);
+                if (extras.size() != (hasChoices ? 7 : 6)) return null;
                 revision = version;
                 layer = place;
                 if ("heading".equals(extras.get("role"))) {
@@ -721,6 +780,11 @@ final class AlphaNativeScreen {
                     continue;
                 }
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
+                if (control == null || !seen.add(control)) return null;
+                if (app == BROWSER && "browser-page".equals(place) &&
+                    OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
+                    continue;
+                }
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
                     || opensNativeRow(app, place, control);
@@ -729,8 +793,7 @@ final class AlphaNativeScreen {
                     if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
                 }
-                var panel = NativeSettingsScreen.Panel.at(place);
-                if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
+                if (hasChoices) {
                     var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));
                     if (decoded == null || (choices != null && !choices.equals(decoded))) return null;
                     choices = decoded;
@@ -740,16 +803,21 @@ final class AlphaNativeScreen {
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
-            if (NATIVE_WALLET.equals(app.activity())) {
+            if (NATIVE_WALLET.equals(app.activity()) && WALLET_SECTIONS.equals(layer)) {
                 var crypto = byControl.remove(WALLET_CRYPTO);
                 var passes = byControl.remove(WALLET_PASSES);
                 var receive = byControl.remove(WALLET_RECEIVE);
-                if ((crypto == null) == (passes == null) || (crypto != null && receive != null)) return null;
+                if ((crypto == null) == (passes == null) || (crypto != null && receive != null)
+                    || (passes != null && byControl.containsKey(WALLET_ADD))) return null;
                 var selected = new OfferedAction(null, null, null, null, false, "selected");
                 byControl.put(new Control("tab", WALLET_CRYPTO.label()), crypto == null ? selected : crypto);
                 byControl.put(new Control("tab", WALLET_PASSES.label()), passes == null ? selected : passes);
                 if (receive != null) byControl.put(WALLET_RECEIVE, receive);
             }
+            if (app == BROWSER && byControl.isEmpty()) return null;
+            // Retry is also a page-error label. Only the complete signed Library surface can offer it.
+            if (app == BROWSER && byControl.containsKey(LIBRARY_RETRY)
+                && !byControl.keySet().equals(BROWSER.layers().get("browser-library"))) return null;
             var panel = NativeSettingsScreen.Panel.at(layer);
             if (panel != null) {
                 Map<Control, OfferedAction> visible = new LinkedHashMap<>();
@@ -808,6 +876,7 @@ final class AlphaNativeScreen {
                 case "browser-menu" -> "Browser menu";
                 case "browser-tabs" -> "Browser tabs";
                 case "browser-bookmarks" -> "Bookmarks";
+                case "browser-library" -> "Browser library";
                 case "browser-history" -> "History";
                 case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
@@ -824,6 +893,10 @@ final class AlphaNativeScreen {
                 case "files-preview-actions" -> "File actions";
                 case "files-info" -> "File details";
                 case WALLET_SECTIONS -> "Wallet sections";
+                case "wallet-add-pass" -> "Add to Passes";
+                case "wallet-pass-detail" -> "Pass details";
+                case "wallet-receive" -> "Receive";
+                case "wallet-transfer-draft" -> "Send";
                 case "photos-all" -> "Photo library";
                 case "photos-videos" -> "Videos";
                 case "photos-albums" -> "Albums";
@@ -869,7 +942,7 @@ final class AlphaNativeScreen {
                 case HUD_COLLAPSED -> "Phone Use HUD";
                 case HUD_PHONE -> "Phone Use";
                 case HUD_DIGEST -> "Digest";
-                default -> "";
+                default -> NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, "");
             };
             return new Offer(app.view(), layer, revision, byControl, title);
         }
@@ -1068,6 +1141,10 @@ final class AlphaNativeScreen {
                 if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
                     return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
                 }
+                if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
+                    return "Reminders\n\nChanging “" + control.label()
+                        + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
+                }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
                     return "Reminders\n\nClosing the list editor discards the unsaved list.";
                 }
@@ -1119,12 +1196,11 @@ final class AlphaNativeScreen {
                 case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
                 default -> "This saves an unsent draft in the current conversation.";
             };
-            String label = switch (app) {
-                case "signal" -> "Signal";
-                case "slack" -> "Slack";
-                default -> "Telegram";
-            };
-            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            String label = Character.toUpperCase(app.charAt(0)) + app.substring(1);
+            if (Set.of("signal", "slack", "telegram").contains(app)) {
+                return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            }
+            return text + "\n\n" + label + "\n\nThis edits “" + control.label() + "” in the open draft. It won’t save it.";
         }
     }
 
@@ -1164,6 +1240,7 @@ final class AlphaNativeScreen {
     }
 
     private static App appAt(ComponentName component) {
+        if (BROWSER_ACTIVITY.equals(component)) return BROWSER;
         App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
         if (nativeApp != null) return nativeApp;
         ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
@@ -1283,7 +1360,7 @@ final class AlphaNativeScreen {
 
     void read(Consumer<JSONObject> reply) {
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localControlsOnly() || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
@@ -1318,7 +1395,7 @@ final class AlphaNativeScreen {
             }
             try {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
-                if (!offer.actions().isEmpty()) {
+                if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
                 }
@@ -1328,6 +1405,33 @@ final class AlphaNativeScreen {
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
+        });
+    }
+
+    void browserControl(BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
+        Target target = foreground;
+        String unavailable = "That control isn’t available on the current Browser screen.";
+        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER
+            || cancelRead != null || cancelAction != null) {
+            reply.accept(unavailable);
+            return;
+        }
+        invalidateOffer();
+        requestOffer(target, offer -> {
+            if (!live.getAsBoolean()) return;
+            var offered = offer != null && command.availableOn(offer.layer()) ? offer.actions().get(command.control()) : null;
+            if (offered == null || offered.action() == null || !current(target)) {
+                reply.accept(unavailable);
+                return;
+            }
+            Runnable unknown = () -> {
+                if (live.getAsBoolean()) reply.accept("Alpha couldn’t confirm that Browser action.");
+            };
+            dispatch(offered.action(), offered.arguments(command.value(), false), CALL_TIMEOUT_MS, result -> {
+                if (!live.getAsBoolean()) return;
+                if (!current(target)) unknown.run();
+                else completeAction(result, applied -> reply.accept(applied ? "Done." : unavailable), unknown);
+            }, unknown);
         });
     }
 
@@ -1674,6 +1778,10 @@ final class AlphaNativeScreen {
         }
     }
 
+    boolean cameraHandoffPending() {
+        return cameraTransition != null;
+    }
+
     void cancelCameraTransition() {
         if (cameraTransition != null) cameraTransition.finish(CaptureResult.UNCERTAIN);
     }
@@ -1745,11 +1853,7 @@ final class AlphaNativeScreen {
     }
 
     private boolean unlockedOwner() {
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        UserManager users = context.getSystemService(UserManager.class);
-        PowerManager power = context.getSystemService(PowerManager.class);
-        return power != null && power.isInteractive() && users != null && users.isSystemUser() && users.isUserUnlocked()
-            && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
+        return AlphaIpcContract.isInteractiveAndUnlocked(context);
     }
 
     private boolean current(Target target) {

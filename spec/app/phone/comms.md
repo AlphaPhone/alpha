@@ -227,7 +227,12 @@ pure def sometimesEndOnTheVoicePanel(c: Comms): bool = endPlace(c) == EndOnVoice
 
 ### A ring shows its card in the stage and clears when the ring ends
 
-Decline restores the previous stage; the typed Alpha request survives.
+Android owns the incoming notification and the call bar stays hidden. Only
+the open communications stage offers Answer and Decline for the same live
+ring. The owner may choose once. The stage restores what was underneath
+and keeps the typed request. The phone rechecks that exact ring before
+answering with audio or declining it. A stale choice cannot end an active
+call. Android keeps its own alert if the choice could not be delivered.
 
 ```quint
 pure def canRingStarted(c: Comms, ring: str, by: Actor): bool = by == Device and ring != "" and ring != c.ring
@@ -237,6 +242,22 @@ pure def ringStarted(c: Comms, ring: str, by: Actor): Comms = { ...c, ring: ring
 pure def canRingEnded(c: Comms, by: Actor): bool = by == Device and c.ring != ""
 
 pure def ringEnded(c: Comms, by: Actor): Comms = { ...c, ring: "" }
+
+type Effect = RespondToRing({ ring: str, accept: bool })
+type Moved = { state: Comms, out: List[Effect] }
+
+pure def canRingChosen(c: Comms, ring: str, accept: bool, by: Actor): bool =
+  by == Owner and c.height == SheetOpen and c.callLive and not(c.emergency) and ring != "" and ring == c.ring
+
+pure def ringChosen(c: Comms, ring: str, accept: bool, by: Actor): Moved =
+  { state: { ...c, ring: "" }, out: List(RespondToRing({ ring: ring, accept: accept })) }
+
+pure def lawOnlyAnOwnerChoosesTheCurrentRing(c: Comms, ring: str, accept: bool, by: Actor): bool =
+  canRingChosen(c, ring, accept, by) implies
+    (by == Owner and c.ring == ring and ring != "" and not(c.emergency) and c.callLive and c.height == SheetOpen
+      and not(canRingChosen(ringChosen(c, ring, accept, by).state, ring, accept, by))
+      and ringChosen(c, ring, accept, by).state.requests == c.requests
+      and ringChosen(c, ring, accept, by).state.stage == c.stage)
 
 pure def sometimesARingIsShown(c: Comms): bool = c.ring != ""
 ```

@@ -1,6 +1,7 @@
 package ai.alphacompute.thinapp;
 
 import ai.eliza.plugins.phone.TelecomCallService;
+import ai.alphacompute.alphaphone.AlphaRingResponse;
 import android.content.Intent;
 import android.telecom.Call;
 import com.getcapacitor.JSArray;
@@ -27,6 +28,20 @@ public final class ThinOngoingCallPlugin extends Plugin {
 
     @PluginMethod public void ongoingCall(PluginCall call) {
         call.resolve(snapshot());
+    }
+
+    /** Answer or decline only the active incoming call selected by the owner. */
+    @PluginMethod public void respondToRing(PluginCall call) {
+        var host = getActivity();
+        if (host == null) {
+            call.resolve(new JSObject().put("accepted", false));
+            return;
+        }
+        host.runOnUiThread(() -> {
+            boolean accepted = getActivity() == host && AlphaRingResponse.respond(
+                host, call.getData().opt("id"), call.getData().opt("accept"), TelecomCallService.callIds(), TelecomCallService::call);
+            call.resolve(new JSObject().put("accepted", accepted));
+        });
     }
 
     @PluginMethod public void showCall(PluginCall call) {

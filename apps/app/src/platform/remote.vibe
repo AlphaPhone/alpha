@@ -177,6 +177,7 @@ export effect function remoteAt(base: string): Wired!!HttpClient.HttpClient {
   }
 }
 
+// spec/app/sample/index.md, "Story: See and dismiss reminders": the sample uses ask for its first list, listen for the feed and attempted for each deletion.
 /** What `remote` answers to `request`, decoded by `schema`, which the asking area owns. */
 export effect function ask<I, A>(remote: Context.Key<I, Remote>, request: HttpClientRequest.HttpClientRequest, schema: Schema.Decoder<A>): A!Failure!I {
   const body = try (try remote).call(request)

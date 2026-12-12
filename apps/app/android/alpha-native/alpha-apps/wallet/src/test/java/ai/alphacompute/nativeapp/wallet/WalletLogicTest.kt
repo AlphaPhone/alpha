@@ -5,10 +5,12 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
-import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -30,12 +32,14 @@ class WalletLogicTest {
         var canHold: Boolean = true,
         var expiresAtMs: Long = 2_000_000_000_000L,
     ) : BinderBrokerProbe {
+        override val ownerSession = MutableStateFlow<ResidentSession?>(null)
         val recordedCalls = mutableListOf<Pair<String, String>>()
         val recordedBodies = mutableListOf<String?>()
         var pendingRequestsJson: String = "[]"
         var approvalsRootKey: String = "approvals"
         var approvalsJson: String = "[]"
         var operationsJson: String = "[]"
+        var intercept: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null }
 
         override val isConnected: Boolean
             get() = connected
@@ -51,6 +55,7 @@ class WalletLogicTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             recordedCalls += frame.method to frame.path
             recordedBodies += frame.bodyJson
+            intercept(frame)?.let { return it }
             return when {
                 frame.method == "GET" && frame.path == WalletApiPaths.WALLET -> {
                     BrokerResponseFrame(frame.callId, 200, statusJson())
@@ -84,7 +89,7 @@ class WalletLogicTest {
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"requestId":42,"family":"evm","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","maximumFee":"21000000000000","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":$expiresAtMs}""",
+                        """{"requestId":42,"family":"evm","chainId":"1","asset":"native","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","maximumFee":"21000000000000","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":$expiresAtMs}""",
                     )
                 }
                 frame.method == "POST" && frame.path == WalletApiPaths.decideRequest(42L) -> {
@@ -119,7 +124,7 @@ class WalletLogicTest {
             val accounts = if (custody == "none") {
                 "[]"
             } else {
-                """[{"family":"evm","address":"0x1111111111111111111111111111111111111111","network":"Ethereum","nativeSymbol":"ETH","nativeDecimals":18,"connected":true,"canSend":${custody == "ready"}},{"family":"solana","address":"7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV","network":"Solana","nativeSymbol":"SOL","nativeDecimals":9,"connected":true,"canSend":${custody == "ready"}}]"""
+                """[{"family":"evm","chainId":"1","address":"0x1111111111111111111111111111111111111111","network":"Ethereum","nativeSymbol":"ETH","nativeDecimals":18,"connected":true,"canSend":${custody == "ready"}},{"family":"solana","chainId":"mainnet","address":"7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV","network":"Solana","nativeSymbol":"SOL","nativeDecimals":9,"connected":true,"canSend":${custody == "ready"}}]"""
             }
             return """{"custody":"$custody","canHold":$canHold,"accounts":$accounts}"""
         }
@@ -130,9 +135,11 @@ class WalletLogicTest {
         var outcome: BiometricGateOutcome = BiometricGateOutcome.AUTHENTICATED,
     ) : WalletBiometricAuthenticator {
         var promptsShown: Int = 0
+        var duringPrompt: () -> Unit = {}
         override fun isDeviceBiometricAvailable(): Boolean = available
         override suspend fun authenticate(title: String, subtitle: String): BiometricGateOutcome {
             promptsShown += 1
+            duringPrompt()
             return outcome
         }
     }
@@ -166,9 +173,7 @@ class WalletLogicTest {
     @Test
     fun unlinkedAndSetupStatesDegradeGracefullyWithoutDummyBalances() = runTest {
         val disconnectedProbe = FakeWalletAgentBroker(connected = false)
-        val transport = ResilientAlphaAgentTransport(probe = disconnectedProbe)
-        transport.connect()
-        val api = BinderWalletApiClient(probe = disconnectedProbe, transport = transport)
+        val api = BinderWalletApiClient(probe = disconnectedProbe)
         val store = WalletStore(apiClient = api, biometricAuthenticator = FakeBiometric())
 
         store.refresh()
@@ -177,10 +182,8 @@ class WalletLogicTest {
         assertTrue(store.uiState.value.operations.isEmpty())
 
         val setupProbe = FakeWalletAgentBroker(connected = true, custody = "none")
-        val setupTransport = ResilientAlphaAgentTransport(probe = setupProbe)
-        setupTransport.connect()
         val setupStore = WalletStore(
-            apiClient = BinderWalletApiClient(probe = setupProbe, transport = setupTransport),
+            apiClient = BinderWalletApiClient(probe = setupProbe),
             biometricAuthenticator = FakeBiometric(),
         )
         setupStore.refresh()
@@ -194,14 +197,44 @@ class WalletLogicTest {
     }
 
     @Test
+    fun staleWalletApprovalCannotUseTheNewAccountEvenAfterSuccessfulAuthentication() = runTest {
+        val probe = FakeWalletAgentBroker()
+        fun session(owner: String) = ResidentSession.read("""{"state":"running","ownerScope":"$owner","epoch":7}""")!!
+        val original = session("a".repeat(64))
+        probe.ownerSession.value = original
+        val api = BinderWalletApiClient(probe.forSession(original))
+        val biometric = FakeBiometric()
+        val store = WalletStore(api, biometric, nowMs = { 1_764_700_000_000L })
+        store.refresh()
+        assertTrue(store.openTransferReview(42L))
+        biometric.duringPrompt = { probe.ownerSession.value = session("b".repeat(64)) }
+        assertFalse(store.approveActiveReview())
+        assertFalse(api.isAgentLinked)
+        assertFalse(store.uiState.value.isDeciding)
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+    }
+
+    @Test
+    fun agentCannotClaimToOpenUnavailableSheets() {
+        val store = WalletStore(BinderWalletApiClient(FakeWalletAgentBroker(false)), FakeBiometric())
+        for (sheet in listOf("send", "receive")) {
+            var failure: String? = null
+            val request = VerifiedAgentOpen("alpha://wallet/$sheet", "claim", 1, null, null) { _, _, _, error ->
+                failure = error
+            }
+            assertFalse(WalletAgentOpenHandler.apply(store, request))
+            assertEquals("NotReady", failure)
+            assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        }
+    }
+
+    @Test
     fun sendFlowRequiresReviewAndBiometricGateAndRespectsExpiry() = runTest {
         var now = 1_764_700_000_000L
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready", expiresAtMs = now + 60_000L)
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.CANCELLED)
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = bio,
             nowMs = { now },
         )
@@ -226,8 +259,17 @@ class WalletLogicTest {
         assertTrue(store.uiState.value.errorMessage!!.contains("expired", ignoreCase = true))
 
         now -= 100_000L
+        bio.outcome = BiometricGateOutcome.UNAVAILABLE
+        assertFalse(store.approveActiveReview())
+        assertFalse(store.uiState.value.isDeciding)
+        bio.outcome = BiometricGateOutcome.AUTHENTICATED
+        bio.duringPrompt = store::closeSheet
+        assertFalse(store.approveActiveReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+        bio.duringPrompt = {}
+        assertTrue(store.openTransferReview(42L))
         assertTrue(store.approveActiveReview())
-        assertEquals(2, bio.promptsShown)
+        assertEquals(4, bio.promptsShown)
         assertTrue(probe.recordedCalls.any { it.first == "POST" && it.second == WalletApiPaths.decideRequest(42L) })
         assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
         assertEquals(1, store.uiState.value.operations.size)
@@ -239,11 +281,9 @@ class WalletLogicTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
             approvalsJson = """[{"id":"appr-1","state":"pending","action":"wallet_transfer","revision":"r1","summary":"Send 10 USDC","expiresAt":"2099-01-01T00:00:00Z"},{"id":"appr-cal","state":"pending","action":"schedule_event","revision":"r1","summary":"Lunch"}]"""
         }
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.AUTHENTICATED)
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = bio,
         )
 
@@ -251,8 +291,12 @@ class WalletLogicTest {
         assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
         assertEquals("appr-1", store.uiState.value.pendingAgentApprovals.single().id)
 
+        bio.outcome = BiometricGateOutcome.UNAVAILABLE
+        assertFalse(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.resolveApproval("appr-1") })
+        bio.outcome = BiometricGateOutcome.AUTHENTICATED
         assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
-        assertEquals(1, bio.promptsShown)
+        assertEquals(2, bio.promptsShown)
         val resolveIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-1") }
         assertTrue(resolveIdx >= 0)
         val resolveBody = requireNotNull(probe.recordedBodies[resolveIdx])
@@ -300,7 +344,8 @@ class WalletLogicTest {
         val receive = press(receiveId)
         assertEquals(WalletSheet.RECEIVE, store.uiState.value.activeSheet)
         assertFalse(receive.isCompleted)
-        frames.receiveRendered(store.uiState.value)
+        val closeReceive = requireNotNull(offer(setOf("Close receive"))).targets.single()
+        assertEquals("Close receive", closeReceive.label)
         assertEquals(true, receive.await())
         assertNull(offer())
 
@@ -327,12 +372,51 @@ class WalletLogicTest {
     }
 
     @Test
+    fun failedRefreshNeverPresentsOldFundsAsSpendableOrUnknownBalancesAsZero() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+        assertTrue(store.openTransferReview(42L))
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) BrokerResponseFrame(frame.callId, 503, "{}") else null
+        }
+        store.refresh()
+        val unavailable = store.uiState.value
+        assertEquals("Balance unavailable", unavailable.primaryHeroBalanceText)
+        assertTrue(unavailable.accounts.all { it.family in unavailable.unreadFamilies })
+        assertFalse(unavailable.canSend)
+        assertTrue(unavailable.sendableHoldings.isEmpty())
+        assertNull(unavailable.activeReview)
+        assertFalse(store.approveActiveReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+
+        probe.intercept = { null }
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.WALLET) BrokerResponseFrame(frame.callId, 403, "{}") else null
+        }
+        store.refresh()
+        val refused = store.uiState.value
+        assertFalse(refused.canSend || refused.canReceive)
+        assertTrue(refused.accounts.isEmpty())
+        assertEquals("Balance unavailable", refused.primaryHeroBalanceText)
+        assertNotNull(refused.errorMessage)
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) {
+                BrokerResponseFrame(frame.callId, 200, """{"holdings":[],"unread":[]}""")
+            } else null
+        }
+        store.refresh()
+        assertEquals("0 ETH", store.uiState.value.primaryHeroBalanceText)
+    }
+
+    @Test
     fun switchWalletOffOnDeclineAndSendValidationWorkWithoutLeakingRequests() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready")
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = FakeBiometric(),
         )
 
@@ -360,6 +444,207 @@ class WalletLogicTest {
         store.switchWallet(on = true)
         assertEquals(WalletCustody.READY, store.uiState.value.custody)
         assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun refreshAndOtherCommandsCannotSupersedeWalletCreationOrSwitch() = runTest {
+        for (creating in listOf(true, false)) {
+            val probe = FakeWalletAgentBroker(custody = if (creating) "none" else "ready")
+            val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+            store.refresh()
+            val gate = CompletableDeferred<Unit>()
+            probe.intercept = { frame ->
+                if (frame.method == "POST") gate.await()
+                null
+            }
+            val operation = launch(start = CoroutineStart.UNDISPATCHED) {
+                if (creating) store.createWallet() else store.switchWallet(false)
+            }
+            val busy = store.uiState.value
+            assertTrue(busy.isMutatingCustody)
+            assertFalse(busy.canReceive || busy.canSend)
+            val frames = WalletScreenFrames()
+            assertNull(frames.capture(busy, setOf("Crypto", "Passes & Cards", "Receive")))
+            val calls = probe.recordedCalls.toList()
+            probe.intercept = { null }
+            store.refresh()
+            store.createWallet()
+            store.switchWallet(true)
+            assertFalse(store.declineTransferRequest(42))
+            assertFalse(store.openTransferReview(42))
+            assertEquals(calls, probe.recordedCalls)
+            gate.complete(Unit)
+            operation.join()
+            assertFalse(store.uiState.value.isCryptoBusy)
+            assertEquals(if (creating) WalletCustody.READY else WalletCustody.OFF, store.uiState.value.custody)
+        }
+    }
+
+    @Test
+    fun onlyMountedCloseControlsAreAvailableOnReceiveAndUntouchedTransferDrafts() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val frames = WalletScreenFrames()
+        val actions = ScreenActions<Any, WalletScreenFrame> { frames.surface(store, it) }
+        val caller = Any()
+        val overview = setOf("Crypto", "Passes & Cards")
+        for (label in listOf("Close receive", "Close transfer draft")) {
+            if (label == "Close receive") store.openReceiveSheet() else store.openSendSheet()
+            assertNull(frames.capture(store.uiState.value, overview))
+            fun current() = frames.capture(store.uiState.value, setOf(label))
+            val offer = requireNotNull(actions.offer(caller, current()))
+            assertEquals(label, offer.targets.single().label)
+            assertFalse(offer.toString().contains("0x"))
+            val close = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(caller, current(), offer.targets.single().id, ScreenInput.Press)
+            }
+            assertFalse(close.isCompleted)
+            frames.capture(store.uiState.value, overview)
+            assertEquals(true, close.await())
+        }
+        store.openSendSheet()
+        fun transfer() = frames.capture(store.uiState.value, setOf("Close transfer draft"))
+        val stale = requireNotNull(actions.offer(caller, transfer())).targets.single()
+        store.updateSendAmount("0.3")
+        assertNull(transfer())
+        assertEquals(false, actions.perform(caller, transfer(), stale.id, ScreenInput.Press))
+        assertEquals("0.3", store.uiState.value.sendDraft.amount)
+        store.updateSendAmount("")
+        store.updateSendRecipient("draft")
+        assertNull(transfer())
+        assertTrue(probe.recordedCalls.all { it.first == "GET" })
+    }
+
+    @Test
+    fun pendingRefreshBlocksCustodyChangesAndCancelledDetailsCanRetry() = runTest {
+        val probe = FakeWalletAgentBroker(custody = "off")
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        val status = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.method == "GET") status.await()
+            null
+        }
+        val refresh = launch(start = CoroutineStart.UNDISPATCHED) { store.refresh() }
+        assertTrue(store.uiState.value.isLoading)
+        store.switchWallet(true)
+        store.createWallet()
+        assertEquals(listOf("GET" to WalletApiPaths.WALLET), probe.recordedCalls)
+        status.complete(Unit)
+        refresh.join()
+        assertFalse(store.uiState.value.isCryptoBusy)
+        val details = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) details.await()
+            null
+        }
+        val switching = launch(start = CoroutineStart.UNDISPATCHED) { store.switchWallet(true) }
+        assertTrue(store.uiState.value.isLoading)
+        switching.cancel()
+        switching.join()
+        assertFalse(store.uiState.value.isCryptoBusy)
+        probe.intercept = { null }
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun failedSwitchAfterDetachCannotOverwriteNewWalletState() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val gate = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.SWITCH) {
+                gate.await()
+                BrokerResponseFrame(frame.callId, 409, """{"error":"stale"}""")
+            } else null
+        }
+        val switching = launch(start = CoroutineStart.UNDISPATCHED) { store.switchWallet(false) }
+        assertTrue(store.uiState.value.isMutatingCustody)
+        store.detachCrypto()
+        store.refresh()
+        val fresh = store.uiState.value
+        gate.complete(Unit)
+        switching.join()
+        assertTrue(store.uiState.value === fresh)
+        assertFalse(fresh.isCryptoBusy)
+        assertTrue(fresh.canSend)
+    }
+
+    @Test
+    fun removedAssetOrChangedChainNeverSilentlySubstitutesAHolding() = runTest {
+        val store = WalletStore(BinderWalletApiClient(FakeWalletAgentBroker()), FakeBiometric())
+        store.refresh()
+        store.openSendSheet()
+        val state = store.uiState.value
+        val holding = requireNotNull(WalletStore.resolveSelectedSendHolding(state))
+        val other = state.holdings.filterNot { it == holding }
+        assertTrue(state.copy(holdings = other).canSend)
+        assertNull(WalletStore.resolveSelectedSendHolding(state.copy(holdings = other)))
+        assertFalse(state.copy(accounts = state.accounts.filter { it.family == holding.family }, holdings = other).canSend)
+        assertFalse(state.copy(holdings = listOf(holding.copy(chainId = "another"))).canSend)
+        assertFalse(state.copy(holdings = listOf(holding.copy(atomicUnits = "0"))).canSend)
+        assertFalse(state.copy(unreadFamilies = WalletFamily.entries).canSend)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun delayedReviewCannotReopenACancelledSheetOrReplaceANewDraft() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val waiting = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.reviewRequest(42)) waiting.await()
+            null
+        }
+        val opening = launch { assertFalse(store.openTransferReview(42)) }
+        advanceUntilIdle()
+        assertTrue(store.uiState.value.isReviewLoading)
+        store.closeSheet()
+        store.openSendSheet()
+        store.updateSendAmount("0.25")
+        waiting.complete(Unit)
+        opening.join()
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals("0.25", store.uiState.value.sendDraft.amount)
+        assertNull(store.uiState.value.activeReview)
+    }
+
+    @Test
+    fun wrongRecipientOrMismatchedDecisionCannotBeReportedAsASuccess() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        store.openSendSheet()
+        store.updateSendRecipient("0x2222222222222222222222222222222222222222")
+        store.updateSendAmount("0.5")
+        assertFalse(store.submitSendForReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.reviewRequest(42) })
+        assertFalse(store.uiState.value.sendDraft.isSubmitting)
+        store.closeSheet()
+        assertTrue(store.openTransferReview(42))
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.decideRequest(42)) {
+                BrokerResponseFrame(frame.callId, 200, """{"status":"declined"}""")
+            } else null
+        }
+        assertFalse(store.approveActiveReview())
+        assertFalse(store.uiState.value.isDeciding)
+        assertNull(store.uiState.value.noticeMessage)
+    }
+
+    @Test
+    fun reviewBindsExactAmountAndFeeWithoutInventingZeroFees() {
+        val fixture = """{"requestId":42,"family":"evm","chainId":"1","asset":"native","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"1000000000000000001","maximumFee":"3","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":2000000000000}"""
+        val terms = requireNotNull(WalletJsonCodec.parseReviewTerms(fixture))
+        assertEquals("1.000000000000000001", terms.formattedAmount)
+        assertEquals("0.000000000000000003", terms.formattedMaxFee)
+        for (field in listOf("feeDecimals", "maximumFee", "chainId", "asset", "network", "symbol", "commitment")) {
+            val incomplete = org.json.JSONObject(fixture).apply { remove(field) }
+            assertNull(WalletJsonCodec.parseReviewTerms(incomplete.toString()))
+        }
     }
 
     @Test
@@ -407,10 +692,8 @@ class WalletLogicTest {
             approvalsRootKey = "proposals"
             approvalsJson = """[{"id":"appr-2","state":"pending","action":"wallet_transfer","revision":"r2","summary":"Send 5 SOL"}]"""
         }
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = FakeBiometric(),
         )
         store.refresh()
@@ -577,9 +860,10 @@ class WalletLogicTest {
     @Test
     fun coldLaunchAgentOpenQueuesSendAndReceiveUntilRefreshCompletesAndFailsWhenIneligible() = runTest {
         val probe = FakeWalletAgentBroker(connected = false, custody = "ready")
-        val transport = ResilientAlphaAgentTransport(probe = probe)
+        val owner = walletOwner()
+        val pending = pendingOpen(owner)
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe),
             biometricAuthenticator = FakeBiometric(),
         )
 
@@ -592,25 +876,26 @@ class WalletLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> sendReplies += switched to err },
         )
-        assertTrue(WalletAgentOpenHandler.apply(store, coldSend))
+        pending.replace(coldSend)
+        pending.deliver(store, owner, owner, loaded = false, resumed = true)
         assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
         assertTrue(sendReplies.isEmpty())
 
         store.refresh()
+        pending.deliver(store, owner, owner, loaded = false, resumed = true)
         assertTrue(sendReplies.isEmpty())
 
         probe.connected = true
-        transport.connect()
         store.refresh()
+        pending.deliver(store, owner, owner, loaded = true, resumed = true)
         assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
         assertEquals("0x52908400098527886E0F7030069857D2E4169EE7", store.uiState.value.sendDraft.recipient)
         assertEquals("0.42", store.uiState.value.sendDraft.amount)
         assertEquals(listOf(true to null), sendReplies)
 
         val receiveProbe = FakeWalletAgentBroker(connected = false, custody = "ready")
-        val receiveTransport = ResilientAlphaAgentTransport(probe = receiveProbe)
         val receiveStore = WalletStore(
-            apiClient = BinderWalletApiClient(probe = receiveProbe, transport = receiveTransport),
+            apiClient = BinderWalletApiClient(receiveProbe),
             biometricAuthenticator = FakeBiometric(),
         )
         val receiveReplies = mutableListOf<Pair<Boolean, String?>>()
@@ -622,20 +907,20 @@ class WalletLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> receiveReplies += switched to err },
         )
-        assertTrue(WalletAgentOpenHandler.apply(receiveStore, coldReceive))
+        pending.replace(coldReceive)
+        pending.deliver(receiveStore, owner, owner, loaded = false, resumed = true)
         assertTrue(receiveReplies.isEmpty())
 
         receiveProbe.connected = true
-        receiveTransport.connect()
         receiveStore.refresh()
+        pending.deliver(receiveStore, owner, owner, loaded = true, resumed = true)
         assertEquals(WalletSheet.RECEIVE, receiveStore.uiState.value.activeSheet)
         assertEquals(WalletFamily.SOLANA, receiveStore.uiState.value.selectedReceiveFamily)
         assertEquals(listOf(true to null), receiveReplies)
 
         val noneProbe = FakeWalletAgentBroker(connected = false, custody = "none")
-        val noneTransport = ResilientAlphaAgentTransport(probe = noneProbe)
         val noneStore = WalletStore(
-            apiClient = BinderWalletApiClient(probe = noneProbe, transport = noneTransport),
+            apiClient = BinderWalletApiClient(noneProbe),
             biometricAuthenticator = FakeBiometric(),
         )
         val ineligibleReplies = mutableListOf<Pair<Boolean, String?>>()
@@ -647,11 +932,91 @@ class WalletLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> ineligibleReplies += switched to err },
         )
-        assertTrue(WalletAgentOpenHandler.apply(noneStore, coldIneligible))
+        pending.replace(coldIneligible)
+        pending.deliver(noneStore, owner, owner, loaded = false, resumed = true)
         noneProbe.connected = true
-        noneTransport.connect()
         noneStore.refresh()
+        pending.deliver(noneStore, owner, owner, loaded = true, resumed = true)
         assertEquals(WalletSheet.NONE, noneStore.uiState.value.activeSheet)
         assertEquals(listOf(false to AlphaAgentOpenContract.FAIL_NOT_READY), ineligibleReplies)
+        assertTrue(listOf(probe, receiveProbe, noneProbe).all { p -> p.recordedCalls.all { it.first == "GET" } })
+    }
+
+    private fun walletOwner(epoch: Long = 7L) = requireNotNull(
+        ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}"""),
+    )
+
+    private fun pendingOpen(owner: ResidentSession) = PendingWalletOpen<VerifiedAgentOpen> { request, current ->
+        if (current === owner) request else {
+            request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            null
+        }
+    }
+
+    @Test
+    fun pendingOpenRejectsReplacedCancelledAndStaleOwnersWithoutTouchingDraft() = runTest {
+        val owner = walletOwner()
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val pending = pendingOpen(owner)
+        val replies = mutableListOf<Pair<String, String?>>()
+        fun request(id: String) = VerifiedAgentOpen("alpha://wallet/send?amount=1", id, 1, "nonce", null) {
+            claim, _, _, error -> replies += claim to error
+        }
+        pending.replace(request("replaced"))
+        pending.replace(request("cancelled"))
+        pending.cancel()
+        pending.replace(request("stale"))
+        pending.deliver(store, owner, walletOwner(8), loaded = true, resumed = true)
+        pending.replace(request("draft"))
+        pending.deliver(store, owner, owner, loaded = true, resumed = false)
+        assertEquals(3, replies.size)
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        store.openSendSheet()
+        store.updateSendAmount("0.7")
+        pending.deliver(store, owner, owner, loaded = true, resumed = true)
+        pending.deliver(store, owner, owner, loaded = true, resumed = true)
+        assertEquals("0.7", store.uiState.value.sendDraft.amount)
+        assertEquals(listOf("replaced", "cancelled", "stale", "draft").map { it to AlphaAgentOpenContract.FAIL_NOT_READY }, replies)
+        assertTrue(probe.recordedCalls.all { it.first == "GET" })
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun warmOpenWaitsForRefreshAndOnlyOpensTheRequestedRouteAndNetwork() = runTest {
+        val owner = walletOwner()
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        fun request(path: String) = VerifiedAgentOpen("alpha://wallet/$path", path, 1, "nonce", null) {
+            _, switched, _, err -> replies += switched to err
+        }
+        for (path in listOf("receive/extra", "send/confirm", "receive?family=invalid", "send?chain=missing")) {
+            assertFalse(WalletAgentOpenHandler.apply(store, request(path)))
+            assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
+            assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        }
+        val gate = CompletableDeferred<Unit>()
+        probe.intercept = {
+            gate.await()
+            null
+        }
+        val job = launch { store.refresh() }
+        advanceUntilIdle()
+        assertTrue(store.uiState.value.isLoading)
+        val pending = pendingOpen(owner)
+        pending.replace(request("send?family=solana&amount=1"))
+        pending.deliver(store, owner, owner, loaded = true, resumed = true)
+        assertEquals(4, replies.size)
+        gate.complete(Unit)
+        job.join()
+        pending.deliver(store, owner, owner, loaded = true, resumed = true)
+        assertEquals(true to null, replies.last())
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals(WalletFamily.SOLANA, WalletStore.resolveSelectedSendHolding(store.uiState.value)?.family)
+        assertEquals("1", store.uiState.value.sendDraft.amount)
+        assertTrue(probe.recordedCalls.all { it.first == "GET" })
     }
 }

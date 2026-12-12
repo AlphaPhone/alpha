@@ -10,12 +10,17 @@
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
             <action android:name="ai.alphacompute.os.settings.ACTION_WELCOME_SETUP" />
         </intent>
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/alpha_private_data_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -68,6 +73,12 @@
         </activity>
 
         <activity-alias
+            android:name="${applicationId}.AlphaTrustedAsk"
+            android:exported="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC"
+            android:targetActivity="ai.alphacompute.nativeapp.assistant.AssistantActivity" />
+
+        <activity-alias
             android:name=".AddScreenshotToChatAlias"
             android:enabled="true"
             android:exported="true"
@@ -94,8 +105,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="assistant" />
-                <data android:scheme="alpha" android:host="native_assistant" />
+                <data android:scheme="alpha" />
+                <data android:host="assistant" />
+                <data android:host="native_assistant" />
             </intent-filter>
         </activity>
 

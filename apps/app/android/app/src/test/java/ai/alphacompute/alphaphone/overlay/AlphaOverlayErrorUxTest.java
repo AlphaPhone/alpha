@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -68,7 +70,7 @@ public final class AlphaOverlayErrorUxTest {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
         AtomicInteger streamCalls = new AtomicInteger();
         List<String> receivedPrompts = new CopyOnWriteArrayList<>();
         CountDownLatch failedAttemptDone = new CountDownLatch(2);
@@ -108,9 +110,9 @@ public final class AlphaOverlayErrorUxTest {
             assertNotNull(input);
             assertNotNull(send);
             input.setText("Set an alarm for 7am");
-            send.performClick();
+            assertTrue("The sheet must be ready for a typed turn", send.isEnabled() && send.performClick());
 
-            assertTrue(failedAttemptDone.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> failedAttemptDone.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR) != null);
 
             TextView noticeView = findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
@@ -123,19 +125,18 @@ public final class AlphaOverlayErrorUxTest {
             assertNull(findByContentDescription(root, "Open Settings"));
 
             tryAgainPill.performClick();
-            assertTrue(retryAttemptDone.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> retryAttemptDone.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, "Alarm set for 7:00 AM.") != null);
 
             assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am", "Set an alarm for 7am"), receivedPrompts);
             assertNull(findByContentDescription(root, "Try again"));
             assertNotNull(findTextView(root, "Alarm set for 7:00 AM."));
         } finally {
-            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
-            controller.chatClientForTest().setTransientRetryBackoffMsForTest(1_500L);
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
             drainFrame();
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
@@ -147,7 +148,7 @@ public final class AlphaOverlayErrorUxTest {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
         AtomicInteger turnNum = new AtomicInteger();
         CountDownLatch firstSettled = new CountDownLatch(1);
         CountDownLatch secondSettled = new CountDownLatch(1);
@@ -188,9 +189,9 @@ public final class AlphaOverlayErrorUxTest {
             EditText input = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             input.setText("Check my inbox");
-            send.performClick();
+            assertTrue("The sheet must be ready for a typed turn", send.isEnabled() && send.performClick());
 
-            assertTrue(firstSettled.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> firstSettled.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR) != null);
 
             TextView authNotice = findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR);
@@ -201,20 +202,19 @@ public final class AlphaOverlayErrorUxTest {
             assertNotNull(findByContentDescription(root, "Open Settings"));
 
             input.setText("Try something else");
-            send.performClick();
-            assertTrue(secondSettled.await(5, TimeUnit.SECONDS));
+            assertTrue("The sheet must be ready for a typed turn", send.isEnabled() && send.performClick());
+            waitForMainCondition(() -> secondSettled.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, "All set now.") != null);
 
             assertNull(findByContentDescription(root, "Try again"));
             assertNull(findByContentDescription(root, "Open Settings"));
             assertNotNull(findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR));
         } finally {
-            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
-            controller.chatClientForTest().setTransientRetryBackoffMsForTest(1_500L);
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
             drainFrame();
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
@@ -223,10 +223,12 @@ public final class AlphaOverlayErrorUxTest {
     @Test
     public void signedOutUnconfiguredTurnImmediatelySurfacesNoAiProviderAndOpenSettingsPill() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+        assertTrue("Cloud without credentials must be unavailable", !AlphaOverlayChatClient.hasConfiguredAiEngine(app));
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
         AgentChannel closedChannel = newControlledChannel(prompt -> new TurnResponse(200, ""));
         AtomicInteger startCalls = new AtomicInteger();
 
@@ -251,7 +253,7 @@ public final class AlphaOverlayErrorUxTest {
             EditText input = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             input.setText("Open notes");
-            send.performClick();
+            assertTrue("The sheet must be ready for a typed turn", send.isEnabled() && send.performClick());
 
             waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR) != null);
 
@@ -262,12 +264,11 @@ public final class AlphaOverlayErrorUxTest {
             assertNotNull(findByContentDescription(root, "Try again"));
             assertNotNull(findByContentDescription(root, "Open Settings"));
         } finally {
-            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
-            controller.chatClientForTest().setAiEngineConfiguredSupplierForTest(null);
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
             drainFrame();
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
@@ -371,11 +372,13 @@ public final class AlphaOverlayErrorUxTest {
     }
 
     private static void waitForMainCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
-        for (int i = 0; i < 150; i++) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(20));
             if (condition.getAsBoolean()) return;
             Thread.sleep(20L);
         }
+        assertTrue("Timed out waiting for overlay state", condition.getAsBoolean());
     }
 
     private static TextView findTextView(View root, String exactText) {

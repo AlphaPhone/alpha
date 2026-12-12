@@ -109,7 +109,7 @@ pure def refresh(g: Google, signIn: int): Moved = reading(Resting, g)
 An account that a confirmed disconnect removed is said to be
 disconnected; one still listed after a disconnect is said to be still
 connected and its calendar sync resumes; a readback that failed, or that
-lists an account that is not one, leaves a disconnect unconfirmed and the
+lists an invalid or duplicate account ID, leaves a disconnect unconfirmed and the
 accounts as they were. A readback that lists a new account, or an account
 allowing more than before, shows that a connection went through after all,
 so a connection said to be denied, failed or cut by a restart is no longer
@@ -142,7 +142,7 @@ pure def listed(g: Google, ticket: int, ok: bool, links: List[Link]): Moved =
   val dropped = confirming and not(holds(fresh, g.leaving))
   val except = if (dropped) g.leaving else 0
   val resumes = g.paused > 0 and holds(fresh, g.paused)
-  if (not(ok) or not(links.every(l => l.id > 0)))
+  if (not(ok) or not(links.every(l => l.id > 0 and links.select(other => other.id == l.id).length() == 1)))
     { state: { ...g, list: R::answer(g.list, false), work: Resting, leaving: if (confirming) 0 else g.leaving,
         note: if (confirming) Unconfirmed else g.note }, out: List() }
   else
@@ -168,7 +168,7 @@ pure def stepScopesNeverShrinkSilently(before: Google, via: str, after: Google):
 pure def forgets(out: List[Effect], id: int): bool = out.some(e => match e { | Forget(f) => f.account == id | _ => false })
 
 pure def stepAnUnreadableAccountIsForgotten(before: Google, after: Google, out: List[Effect]): bool =
-  before.links.every(b => (b.read implies readable(after.links, b.id)) or forgets(out, b.id))
+  before.links.every(b => (holds(after.links, b.id) and (b.read implies readable(after.links, b.id))) or forgets(out, b.id))
 ```
 
 ### The accounts change only by a readback, a new sign-in, signing out before a restart, or erasing Alpha
@@ -203,6 +203,13 @@ pure def sometimesListedButUnreadable(g: Google): bool = holds(g.links, 1) and n
 > Google now allows them.
 
 ### Connecting is the owner's, opens a new visit, only once the accounts are known, and never asks for less than an account already allows
+
+The owner can connect Gmail and Calendar, connect Drive for reading,
+or request both Drive reading and writing. A first Drive connection alone
+requests no mail or Calendar access. A first mail connection alone
+requests no Drive access. On a later connection Account shows which
+permissions will be requested again to keep existing grants. An OAuth
+grant by itself never turns on an agent write switch.
 
 ```quint
 pure def canConnect(g: Google, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool, signIn: int, origin: O::Origin, now: int): bool =
@@ -376,7 +383,8 @@ pure def sometimesSyncResumed(g: Google): bool = g.note == StillConnected and g.
 pure def stepADisconnectedAccountHoldsNothing(before: Google, via: str, after: Google, out: List[Effect]): bool =
   (after.note == Disconnected and before.note != Disconnected)
     implies (via == "listed" and before.work == Confirming and after.gone == before.leaving and not(holds(after.links, after.gone))
-      and forgets(out, after.gone) and not(mayRead(after, after.gone)) and not(maySend(after, after.gone)))
+      and forgets(out, after.gone) and not(mayRead(after, after.gone)) and not(maySend(after, after.gone))
+      and not(mayDriveRead(after, after.gone)) and not(mayDriveWrite(after, after.gone)))
 ```
 
 ### A disconnect can be reviewed for one account
@@ -454,10 +462,10 @@ pure def restart(g: Google, signIn: int): Moved =
   val r = { ...g, tab: O::orphaned(g.tab), work: Resting, leaving: 0, review: V::dismiss(V::revise(g.review)), list: O::retire(g.list),
     note: if (g.work != Resting) Unconfirmed else if (attempt(g.note)) Quiet else g.note }
   if (signIn > 0) reading(Resting, r)
-  else { state: { ...cleared(Quiet, g), tab: O::orphaned(g.tab) }, out: forgotten(g.links, List()) }
+  else { state: cleared(Quiet, g), out: forgotten(g.links, List()) }
 
 pure def stepNoSignInHoldsNoGoogle(before: Google, via: str, after: Google): bool =
-  (via == "restart" and after.list.status != R::Loading) implies after.links == List()
+  (via == "restart" and after.list.status != R::Loading) implies (after.links == List() and not(after.tab.open) and not(after.tab.orphan))
 ```
 
 ### A consent visit's return after a restart grants nothing and reads the accounts back

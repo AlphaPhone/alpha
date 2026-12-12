@@ -13,6 +13,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -22,11 +23,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +41,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -46,10 +53,61 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
+internal class DocumentScanTask(application: Application) : AndroidViewModel(application) {
+    val directory = File(application.cacheDir, "doc_scans/${UUID.randomUUID()}")
+    private var retained: CameraStore? = null
+    private var processingPage: Job? = null
+
+    fun retain(store: CameraStore) {
+        retained = store.retainScans(processingPage?.isActive == true)
+    }
+
+    fun take(): CameraStore? = retained.also { retained = null }
+
+    fun process(store: CameraStore, file: File, filter: DocumentFilterMode, pageId: String) {
+        processingPage = viewModelScope.launch {
+            try {
+                val page = DocumentPdfExporter.processCapturedPage(file, directory, filter, pageId)
+                if (page != null) {
+                    store.addScannedPage(ScannedDocPage(pageId, page.absolutePath, filter, System.currentTimeMillis()))
+                } else {
+                    store.markPhotoCaptureFailed("Unable to process scanned page")
+                }
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    fun save(store: CameraStore): Boolean {
+        if (!store.markPdfSavingStarted()) return false
+        val pages = store.uiState.value.scannedPages.map { File(it.filePath) }
+        viewModelScope.launch {
+            val uri = DocumentPdfExporter.exportPagesToMediaStorePdf(getApplication<Application>(), pages)
+            if (uri != null) {
+                pages.forEach { it.delete() }
+                store.markPdfSaved(uri.toString())
+            } else {
+                store.markPdfSaveFailed("Unable to export scanned PDF")
+            }
+        }
+        return true
+    }
+
+    override fun onCleared() {
+        val page = processingPage
+        if (page == null) directory.deleteRecursively()
+        else page.invokeOnCompletion { directory.deleteRecursively() }
+    }
+}
+
+class SecureCameraActivity : CameraActivity()
+
+open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cameraController: CameraXController
-    private val store = CameraStore()
+    private val scans by viewModels<DocumentScanTask>()
+    private lateinit var store: CameraStore
 
     private var previewViewRef: PreviewView? by mutableStateOf(null)
     private var lastThumbnailBitmap: Bitmap? by mutableStateOf(null)
@@ -68,8 +126,7 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private var countdownJob: Job? = null
     private var permissionRequestLaunchedInCreate = false
 
-    private val scanCacheDir: File
-        get() = File(cacheDir, "doc_scans")
+    private var latestMediaJob: Job? = null
 
     private val qrAnalyzer by lazy {
         CameraQrAnalyzer(
@@ -85,7 +142,7 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             },
             onCodeDetected = { detected ->
                 runOnUiThread {
-                    store.onCodeDetected(detected)
+                    if (isActivityResumed) store.onCodeDetected(detected)
                 }
             },
         )
@@ -102,12 +159,18 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (this is SecureCameraActivity) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "camera")
         cameraController = CameraXController(applicationContext)
+        val restored = scans.take()
+        store = restored ?: CameraStore()
         syncPermissions(afterRequest = false)
-        handleIncomingIntent(intent)
+        if (restored == null) handleIncomingIntent(intent)
+        if (isFinishing) return
 
         if (!store.uiState.value.hasCameraPermission && !permissionRequestLaunchedInCreate) {
             requestCameraPermissions()
@@ -118,8 +181,16 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 val uiState by store.uiState.collectAsState()
                 val contextSnapshot = remember(uiState) { CameraContextBuilder.fromState(uiState) }
 
+                LaunchedEffect(isActivityResumed, uiState.lastSavedPdfUri) {
+                    val saved = uiState.lastSavedPdfUri ?: return@LaunchedEffect
+                    if (isActivityResumed && uiState.launchMode == CameraLaunchMode.DOCUMENT_SCAN && !isFinishing) {
+                        setResult(Activity.RESULT_OK, AlphaIntentUriGrants.buildResultUriIntent(Uri.parse(saved)))
+                        finish()
+                    }
+                }
+
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
+                    if (isActivityResumed && !uiState.launchMode.isSecure) {
                         contextPublisher.publish(contextSnapshot)
                     }
                 }
@@ -264,6 +335,12 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (this is SecureCameraActivity) return
+        val current = store.uiState.value
+        if (intent.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN &&
+            (current.launchMode.isExternalCapture || current.isCapturingPhoto || current.isSavingPdf || current.isRecordingVideo ||
+                CameraIntentParser.parse(intent.action).launchMode.isExternalCapture)
+        ) return
         visit = if (isActivityResumed) CameraPreviewVisit() else null
         setIntent(intent)
         handleIncomingIntent(intent)
@@ -289,6 +366,11 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     override fun onPause() {
         visit = null
         isActivityResumed = false
+        latestMediaJob?.cancel()
+        if (!store.uiState.value.launchMode.isSecure) {
+            store.updateLatestMedia(null)
+            lastThumbnailBitmap = null
+        }
         publishPreview()
         cancelCountdown()
         if (store.uiState.value.isRecordingVideo) {
@@ -309,7 +391,7 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         cancelCountdown()
         failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         cameraController.release()
-        runCatching { scanCacheDir.deleteRecursively() }
+        if (isChangingConfigurations) scans.retain(store)
         contextPublisher.close()
         super.onDestroy()
     }
@@ -363,10 +445,19 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     override fun describeScreen(state: CameraScreenFrame) = store.cameraScreenSurface(state, frames)
 
-    @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {
+        if (this is SecureCameraActivity) {
+            store.applyLaunchIntent(CameraIntentParser.parse(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE))
+            return
+        }
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        if (intent.action == CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE) {
+            startActivity(Intent(this, SecureCameraActivity::class.java).setAction(intent.action))
+            finish()
+            return
+        }
+        if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
+            val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent) ?: return
             CameraAgentOpenHandler.apply(
                 store = store,
                 verified = verified,
@@ -374,10 +465,25 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             )
             return
         }
-        val outputUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)
-        } else {
-            intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT)
+        val expectsOutput = intent.action == CameraIntentParser.ACTION_IMAGE_CAPTURE ||
+            intent.action == CameraIntentParser.ACTION_VIDEO_CAPTURE
+        val outputUri = runCatching {
+            if (!expectsOutput) return@runCatching null
+            val extra = if (intent.hasExtra(MediaStore.EXTRA_OUTPUT)) {
+                requireNotNull(IntentCompat.getParcelableExtra(intent, MediaStore.EXTRA_OUTPUT, Uri::class.java)).toString()
+            } else null
+            val clip = intent.clipData?.let {
+                require(it.itemCount == 1)
+                requireNotNull(it.getItemAt(0).uri).toString()
+            }
+            CameraIntentParser.captureOutput(extra, clip) { candidate ->
+                checkUriPermission(Uri.parse(candidate), Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }.getOrElse {
+            setResult(Activity.RESULT_CANCELED)
+            finish()
+            return
         }
         val facingExtra = if (intent.hasExtra("android.intent.extras.CAMERA_FACING")) {
             intent.getIntExtra("android.intent.extras.CAMERA_FACING", -1).takeIf { it >= 0 }
@@ -389,14 +495,11 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
         val parsed = CameraIntentParser.parse(
             action = intent.action,
-            outputUriString = outputUri?.toString(),
+            outputUriString = outputUri,
             requestedFrontCamera = frontRequested,
             cameraFacingExtra = facingExtra,
         )
         store.applyLaunchIntent(parsed)
-        if (parsed.launchMode.isSecure) {
-            setShowWhenLocked(true)
-        }
     }
 
     private fun syncPermissions(afterRequest: Boolean) {
@@ -422,11 +525,15 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         val requested = buildList {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.READ_MEDIA_IMAGES)
-                add(Manifest.permission.READ_MEDIA_VIDEO)
-            } else {
-                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            val mode = store.uiState.value.launchMode
+            if (!mode.isSecure && !mode.isExternalCapture) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.READ_MEDIA_IMAGES)
+                    add(Manifest.permission.READ_MEDIA_VIDEO)
+                    if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                } else {
+                    add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
             }
         }
         permissionLauncher.launch(requested.toTypedArray())
@@ -477,32 +584,12 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private fun captureDocumentPage() {
         val pageId = UUID.randomUUID().toString().take(8)
         val filter = store.uiState.value.documentFilter
-        val rawTempFile = File(scanCacheDir, "raw_$pageId.jpg")
+        val rawTempFile = File(scans.directory, "raw_$pageId.jpg")
         store.markPhotoCaptureStarted()
         cameraController.captureToTempFile(
             destinationFile = rawTempFile,
             onCaptured = { file ->
-                lifecycleScope.launch {
-                    val processed = DocumentPdfExporter.processCapturedPage(
-                        rawImageFile = file,
-                        outputDir = scanCacheDir,
-                        filter = filter,
-                        pageId = pageId,
-                    )
-                    runCatching { file.delete() }
-                    if (processed != null) {
-                        store.addScannedPage(
-                            ScannedDocPage(
-                                id = pageId,
-                                filePath = processed.absolutePath,
-                                filter = filter,
-                                capturedAtMs = System.currentTimeMillis(),
-                            ),
-                        )
-                    } else {
-                        store.markPhotoCaptureFailed("Unable to process scanned page")
-                    }
-                }
+                if (isDestroyed || isFinishing) file.delete() else scans.process(store, file, filter, pageId)
             },
             onError = { message ->
                 runCatching { rawTempFile.delete() }
@@ -525,32 +612,10 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
     }
 
-    private fun saveScannedPdf(): Boolean {
-        val state = store.uiState.value
-        if (state.scannedPages.isEmpty() || state.isSavingPdf) return false
-        val pageFiles = state.scannedPages.map { File(it.filePath) }
-        store.markPdfSavingStarted()
-        lifecycleScope.launch {
-            val savedUri = DocumentPdfExporter.exportPagesToMediaStorePdf(
-                context = applicationContext,
-                pageFiles = pageFiles,
-            )
-            if (savedUri != null) {
-                pageFiles.forEach { runCatching { it.delete() } }
-                store.markPdfSaved(savedUri.toString())
-                if (state.launchMode == CameraLaunchMode.DOCUMENT_SCAN) {
-                    val result = AlphaIntentUriGrants.buildResultUriIntent(savedUri)
-                    setResult(Activity.RESULT_OK, result)
-                    finish()
-                }
-            } else {
-                store.markPdfSaveFailed("Unable to export scanned PDF")
-            }
-        }
-        return true
-    }
+    private fun saveScannedPdf(): Boolean = isActivityResumed && scans.save(store)
 
     private fun openSavedPdfInFiles(uriString: String) {
+        if (store.uiState.value.launchMode.isSecure) return
         val uri = Uri.parse(uriString)
         val nativeFiles = AlphaIntentUriGrants.buildViewUriIntent(
             uri = uri,
@@ -568,27 +633,24 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     }
 
     private fun executeDetectedCodeAction(code: DetectedCode): Boolean {
+        if (!isActivityResumed || store.uiState.value.detectedCode?.rawValue != code.rawValue) return false
         store.dismissDetectedCode()
         return when (code.kind) {
             DetectedCodeKind.URL -> launchPreferringPackage(
                 preferredPackage = NATIVE_BROWSER_PACKAGE,
                 intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
             )
-            DetectedCodeKind.SIGNAL_LINK -> launchPreferringPackage(
-                preferredPackage = NATIVE_SIGNAL_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
-            )
+            DetectedCodeKind.SIGNAL_LINK -> {
+                if (code.isSignalPairing) return true
+                val opened = runCatching {
+                    check(packageManager.checkSignatures(packageName, NATIVE_SIGNAL_PACKAGE) == PackageManager.SIGNATURE_MATCH)
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)).setPackage(NATIVE_SIGNAL_PACKAGE))
+                }.isSuccess
+                if (!opened) store.setStatusMessage("Alpha Signal is unavailable.")
+                opened
+            }
             DetectedCodeKind.WIFI -> {
-                val wifi = code.wifi
-                if (wifi != null && wifi.password.isNotEmpty()) {
-                    copyText("Wi-Fi password", wifi.password)
-                    store.setStatusMessage("Copied password for ${wifi.ssid}")
-                }
-                val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                } else {
-                    Intent(Settings.ACTION_WIFI_SETTINGS)
-                }
+                val panelIntent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                 runCatching { startActivity(panelIntent); true }.getOrElse {
                     runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)); true }.getOrDefault(false)
                 }
@@ -609,10 +671,7 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 preferredPackage = NATIVE_MAPS_PACKAGE,
                 intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
             )
-            DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> {
-                copyCodeToClipboard(code)
-                true
-            }
+            DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> copyCodeToClipboard(code)
         }
     }
 
@@ -632,15 +691,20 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         return ok
     }
 
-    private fun copyCodeToClipboard(code: DetectedCode) {
+    private fun copyCodeToClipboard(code: DetectedCode): Boolean {
+        if (!isActivityResumed || code.isSignalPairing) return false
         val text = code.wifi?.password?.takeIf { it.isNotEmpty() } ?: code.rawValue
-        copyText(code.kind.badgeLabel, text)
-        store.setStatusMessage("Copied to clipboard")
-    }
-
-    private fun copyText(label: String, text: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        val copied = runCatching {
+            val clip = ClipData.newPlainText(code.kind.badgeLabel, text)
+            if (code.requiresOwner) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+            requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+        }.isSuccess
+        store.setStatusMessage(if (copied) "Copied to clipboard" else "Could not copy to clipboard")
+        return copied
     }
 
     private fun startCountdown(seconds: Int, onComplete: () -> Unit) {
@@ -682,7 +746,7 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         inFlightAgentCapture = null
     }
 
-    private fun resolvePhotoDimensions(uri: Uri): Pair<Int, Int> {
+    private fun resolvePhotoDimensions(uri: Uri): Pair<Int, Int>? {
         return runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(uri)?.use { stream ->
@@ -690,8 +754,8 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             }
             val w = opts.outWidth
             val h = opts.outHeight
-            if (w > 0 && h > 0) w to h else 1920 to 1080
-        }.getOrDefault(1920 to 1080)
+            if (w > 0 && h > 0) w to h else null
+        }.getOrNull()
     }
 
     private fun executePhotoCapture() {
@@ -708,32 +772,32 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             externalOutputUri = outputUri,
             includeInlineThumbnail = needsInlineThumb,
             onSaved = { outcome ->
+                latestMediaJob?.cancel()
                 store.markPhotoCaptured(outcome.uri.toString())
                 lifecycleScope.launch {
-                    lastThumbnailBitmap = outcome.thumbnail
-                        ?: LatestMediaLoader.loadThumbnailForUri(applicationContext, outcome.uri.toString())
-                    if (agentCapture != null) {
-                        val (width, height) = withContext(Dispatchers.IO) {
-                            resolvePhotoDimensions(outcome.uri)
+                    if (!state.launchMode.isSecure && !state.launchMode.isExternalCapture) {
+                        val thumbnail = outcome.thumbnail
+                            ?: LatestMediaLoader.loadThumbnailForUri(applicationContext, outcome.uri.toString())
+                        if (isActivityResumed && store.uiState.value.lastCapturedMedia?.uriString == outcome.uri.toString()) {
+                            lastThumbnailBitmap = thumbnail
                         }
+                    }
+                    if (agentCapture != null) {
+                        val dimensions = withContext(Dispatchers.IO) {
+                            resolvePhotoDimensions(outcome.uri)
+                        }?.let { (width, height) -> """"width":$width,"height":$height,""" }.orEmpty()
                         if (inFlightAgentCapture === agentCapture) {
                             inFlightAgentCapture = null
                             val mediaId = outcome.uri.lastPathSegment?.takeIf { it.isNotBlank() }
                                 ?: outcome.uri.toString()
-                            val payload = """{"view":"camera","action":"capture","mediaId":"${BinderJsonCodec.escape(mediaId)}","width":$width,"height":$height,"mime":"image/jpeg","uri":"${BinderJsonCodec.escape(outcome.uri.toString())}"}"""
+                            val payload = """{"view":"camera","action":"capture","mediaId":"${BinderJsonCodec.escape(mediaId)}",${dimensions}"mime":"image/jpeg","uri":"${BinderJsonCodec.escape(outcome.uri.toString())}"}"""
                             agentCapture.reply(true, payload, null)
                         }
                     }
                 }
                 if (state.launchMode == CameraLaunchMode.IMAGE_CAPTURE) {
-                    val resultIntent = Intent().apply {
-                        data = outcome.uri
-                        clipData = ClipData.newRawUri("Captured photo", outcome.uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        if (needsInlineThumb && outcome.thumbnail != null) {
-                            putExtra("data", outcome.thumbnail)
-                        }
-                    }
+                    val resultIntent = captureResult(outcome.uri, outputUri)
+                    if (needsInlineThumb && outcome.thumbnail != null) resultIntent.putExtra("data", outcome.thumbnail)
                     setResult(Activity.RESULT_OK, resultIntent)
                     finish()
                 }
@@ -748,6 +812,10 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         )
     }
 
+    private fun captureResult(saved: Uri, provided: Uri?): Intent =
+        if (provided == null) AlphaIntentUriGrants.buildResultUriIntent(saved)
+        else Intent().setData(provided)
+
     private fun beginVideoRecording() {
         val state = store.uiState.value
         val outputUri = state.externalOutputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -756,17 +824,18 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             onStarted = { store.markVideoRecordingStarted() },
             onElapsedSec = { sec -> store.updateRecordingElapsed(sec) },
             onFinished = { savedUri ->
+                latestMediaJob?.cancel()
                 store.markVideoRecordingStopped(savedUri?.toString())
-                if (savedUri != null) {
+                if (savedUri != null && !state.launchMode.isSecure && !state.launchMode.isExternalCapture) {
                     lifecycleScope.launch {
-                        lastThumbnailBitmap = LatestMediaLoader.loadThumbnailForUri(
-                            applicationContext,
-                            savedUri.toString(),
-                        )
+                        val thumbnail = LatestMediaLoader.loadThumbnailForUri(applicationContext, savedUri.toString())
+                        if (isActivityResumed && store.uiState.value.lastCapturedMedia?.uriString == savedUri.toString()) {
+                            lastThumbnailBitmap = thumbnail
+                        }
                     }
                 }
                 if (state.launchMode == CameraLaunchMode.VIDEO_CAPTURE && savedUri != null) {
-                    val resultIntent = Intent().setData(savedUri)
+                    val resultIntent = captureResult(savedUri, outputUri)
                     setResult(Activity.RESULT_OK, resultIntent)
                     finish()
                 }
@@ -778,17 +847,22 @@ class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     }
 
     private fun refreshLatestMedia() {
-        lifecycleScope.launch {
+        latestMediaJob?.cancel()
+        val mode = store.uiState.value.launchMode
+        if (!isActivityResumed || mode.isSecure || mode.isExternalCapture) return
+        latestMediaJob = lifecycleScope.launch {
             val loaded = LatestMediaLoader.loadLatest(applicationContext)
-            if (loaded != null) {
-                store.updateLatestMedia(loaded.media)
-                lastThumbnailBitmap = loaded.bitmap
+            if (isActivityResumed && store.uiState.value.launchMode == mode) {
+                store.updateLatestMedia(loaded?.media)
+                lastThumbnailBitmap = loaded?.bitmap
             }
         }
     }
 
     private fun openPhotosGallery(): Boolean {
-        val latest = store.uiState.value.lastCapturedMedia
+        val state = store.uiState.value
+        if (state.launchMode.isSecure || state.launchMode.isExternalCapture) return false
+        val latest = state.lastCapturedMedia
         if (latest != null) {
             val nativePhotos = AlphaIntentUriGrants.buildViewUriIntent(
                 uri = Uri.parse(latest.uriString),

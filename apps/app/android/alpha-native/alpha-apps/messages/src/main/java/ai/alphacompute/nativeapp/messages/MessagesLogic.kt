@@ -5,8 +5,15 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +26,7 @@ enum class MessageTransportKind(val label: String, val composerLabel: String) {
 
 enum class MessagesDataSource {
     SYSTEM_TELEPHONY,
+    PROVIDER_UNAVAILABLE,
     PERMISSION_REQUIRED,
 }
 
@@ -30,6 +38,9 @@ data class MessageBubble(
     val dateGroup: String = "Today",
     val deliveryLabel: String? = null,
     val timestampEpochMs: Long = 0L,
+    val media: MessageMedia? = null,
+    val unread: Boolean = false,
+    val notice: MessageNotice? = null,
 )
 
 data class MessageThread(
@@ -95,9 +106,20 @@ data class MessagesUiState(
     val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
     val isDraftingReply: Boolean = false,
+    internal val draftRevision: Long = 0L,
+    internal val draftOwner: String? = null,
+    internal val conversationVisit: Long = 0L,
     val replyDraftStatus: String? = null,
     val readConversationVisit: ReadConversationVisit? = null,
+    val moreThreads: Boolean = false,
+    val earlierMessages: Boolean = false,
+    val unreadTotal: Int? = null,
+    val noticeAnchor: MessageNotice? = null,
+    val noticeMissing: Boolean = false,
 ) {
+    internal val handlesBack: Boolean
+        get() = attachmentVisit == null && newChatDraft == null && (activeThreadId != null || searchQuery.isNotEmpty())
+
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
 }
@@ -195,7 +217,7 @@ object SmsIntentParser {
  * Pure-Kotlin sorting, search, and fail-closed OTP-redacting grouped notification summary formatter.
  */
 object MessagesOrganizer {
-    private val otpCodeRegex = Regex("\\b\\d{4,8}\\b")
+    private val otpCodeRegex = Regex("""(?<!\p{Nd})\p{Nd}(?:[\p{Cf}\p{Zs}\p{Pd}]?\p{Nd}){3,7}(?!\p{Nd})""")
     private val otpKeywords = listOf(
         "code",
         "verification",
@@ -244,41 +266,46 @@ object MessagesOrganizer {
      * Fail-closed 2FA / OTP detector applied before any unread notification summary formatting.
      */
     fun looksLikeSensitiveOtp(thread: MessageThread): Boolean {
-        if (thread.isVerificationOtp) return true
-        val digitsOnlySender = thread.phoneNumber.filter(Char::isDigit)
-        val isShortCodeSender = digitsOnlySender.length in 3..6
-        return thread.messages.takeLast(3).any { msg ->
-            if (msg.fromMe) return@any false
-            val lower = msg.body.lowercase()
-            val hasCodeDigits = otpCodeRegex.containsMatchIn(lower)
-            val hasKeyword = otpKeywords.any { lower.contains(it) }
-            hasCodeDigits && (hasKeyword || isShortCodeSender)
+        if (thread.isVerificationOtp || containsCredential(thread.senderName) ||
+            thread.notificationDigestHint?.let { containsCredential(it) } == true
+        ) return true
+        val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
+        return thread.messages.takeLast(MessagesReplyDraftCodec.MAX_TURNS).any {
+            containsCredential(it.body, shortCode)
         }
     }
 
-    fun redactSensitiveTokens(text: String): String {
-        return otpCodeRegex.replace(text, "••••••")
+    internal fun containsCredential(text: String, shortCode: Boolean = false): Boolean {
+        if (otpCodeRegex.containsMatchIn(text) && (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })) {
+            return true
+        }
+        return when (NotificationPrivacyFilter.classifyText(text)) {
+            NotificationPrivacyFilter.Sensitivity.OTP_CODE, NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> true
+            else -> false
+        }
     }
+
+    fun redactSensitiveTokens(text: String): String =
+        if (NotificationPrivacyFilter.isSensitiveText(text)) "Private message" else otpCodeRegex.replace(text, "••••••")
 
     /**
      * Builds a concise Android 16 grouped notification summary subtitle for unread threads
      * while strictly redacting 2FA/OTP verification codes fail-closed.
      */
-    fun buildGroupedNotificationSummary(threads: List<MessageThread>): String? {
+    fun buildGroupedNotificationSummary(threads: List<MessageThread>, unreadTotal: Int? = null): String? {
         val unreadThreads = sortThreads(threads).filter { it.unreadCount > 0 }
-        if (unreadThreads.isEmpty()) return null
-
-        val totalUnread = totalUnreadCount(unreadThreads)
-        val safeFragments = unreadThreads
-            .filterNot { looksLikeSensitiveOtp(it) }
+        val totalUnread = unreadTotal ?: totalUnreadCount(unreadThreads)
+        if (totalUnread == 0) return null
+        val (sensitiveThreads, ordinaryThreads) = unreadThreads.partition(::looksLikeSensitiveOtp)
+        val safeFragments = ordinaryThreads
             .take(2)
             .map { thread ->
-                val firstName = thread.senderName.substringBefore(" ")
-                val rawSnippet = thread.notificationDigestHint ?: thread.latestBody.take(36)
-                "$firstName: ${redactSensitiveTokens(rawSnippet)}"
+                val firstName = redactSensitiveTokens(thread.senderName).substringBefore(" ")
+                val rawSnippet = thread.notificationDigestHint ?: thread.latestBody
+                "$firstName: ${redactSensitiveTokens(rawSnippet).take(36)}"
             }
 
-        val redactedOtpCount = unreadThreads.count { looksLikeSensitiveOtp(it) }
+        val redactedOtpCount = sensitiveThreads.size
         val prefix = "$totalUnread unread"
         val details = buildList {
             addAll(safeFragments)
@@ -292,10 +319,12 @@ object MessagesOrganizer {
     }
 }
 
-private fun List<MessageThread>.forAddress(address: String): MessageThread? {
+/** Formatting can identify an existing recipient. Country-code aliases only navigate, never redirect a draft or send. */
+private fun List<MessageThread>.forAddress(address: String, navigationOnly: Boolean = false): MessageThread? {
+    val exact = singleOrNull { SmsSendGate.sameRecipient(address, it.phoneNumber) }
+    if (exact != null || !navigationOnly || address.any { it == ',' || it == ';' }) return exact
     val key = MessagesNotificationContract.canonicalAddressKey(address)
-    if (key.isEmpty()) return null
-    return firstOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
+    return if (key.isEmpty()) null else singleOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
 }
 
 class MessagesStore(
@@ -308,68 +337,122 @@ class MessagesStore(
     val uiState: StateFlow<MessagesUiState> = _uiState.asStateFlow()
 
     private var messageCounter = 100
+    private var providerRevision = 0L
+    private var pageLimit = MESSAGE_PAGE_SIZE
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     /**
      * Reads real Android `Telephony.Sms` threads whenever `READ_SMS` is granted (including empty
      * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
-    fun refreshFromSystemTelephony(markActiveThreadRead: Boolean = false) {
+    fun refreshFromSystemTelephony() {
         val perms = smsProvider.permissionsSnapshot()
-        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads().orEmpty() else null
-        var syncedTotalUnread: Int? = null
-        var activeUnreadToClear: MessageThread? = null
+        val page = if (perms.readSms) smsProvider.readPage(pageLimit, _uiState.value.activeThreadId, null) else null
+        applySnapshot(perms, page)
+    }
+
+    internal fun suspendSystemRows() {
+        providerRevision++
         _uiState.update { state ->
-            if (sysThreads == null) {
-                state.copy(
+            val open = state.activeThread?.let { thread ->
+                thread.copy(
+                    senderName = if (thread.id.startsWith("msg-")) thread.senderName else "",
+                    messages = emptyList(), unreadCount = 0, timeLabel = "",
+                    lastUpdatedEpochSec = 0L, isVerificationOtp = false, notificationDigestHint = null,
+                )
+            }
+            state.copy(
+                threads = listOfNotNull(open),
+                readConversationVisit = state.readConversationVisit?.let { visit ->
+                    open?.let { ReadConversationVisit(it, visit.query) }
+                },
+                isDraftingReply = false, replyDraftStatus = null, draftRevision = state.draftRevision + 1,
+            )
+        }
+    }
+
+    internal fun discardRevokedRows() {
+        val current = smsProvider.permissionsSnapshot()
+        val previous = _uiState.value.permissions
+        if ((previous.readSms && !current.readSms) || (previous.readContacts && !current.readContacts)) {
+            providerRevision++
+            applySnapshot(current.copy(readSms = false), null)
+        }
+    }
+
+    internal fun loadEarlier() {
+        if (pageLimit < Int.MAX_VALUE - MESSAGE_PAGE_SIZE) pageLimit += MESSAGE_PAGE_SIZE
+        providerRevision++
+    }
+
+    internal suspend fun refreshOffMainThread(
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        target: MessageNotice? = null,
+    ): Boolean {
+        val revision = ++providerRevision
+        val before = _uiState.value
+        val limit = pageLimit
+        val perms = smsProvider.permissionsSnapshot()
+        val page = if (perms.readSms) withContext(dispatcher) {
+            smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor)
+        } else null
+        if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision ||
+            before.conversationVisit != _uiState.value.conversationVisit
+        ) {
+            discardRevokedRows()
+            return false
+        }
+        applySnapshot(perms, page)
+        return true
+    }
+
+    private fun applySnapshot(perms: SmsPermissionsSnapshot, page: MessagePage?) {
+        if (perms.readSms && page == null) {
+            _uiState.update { it.copy(permissions = perms, dataSource = MessagesDataSource.PROVIDER_UNAVAILABLE) }
+            return
+        }
+        _uiState.update { state ->
+            if (page == null) {
+                val systemOpen = state.activeThreadId?.startsWith("sys-thread-") == true
+                val safe = if (systemOpen) state.enterThread(null) else state
+                safe.copy(
                     permissions = perms,
+                    threads = state.threads.filterNot { it.id.startsWith("sys-thread-") },
                     dataSource = MessagesDataSource.PERMISSION_REQUIRED,
+                    moreThreads = false, earlierMessages = false, unreadTotal = null,
                 )
             } else {
+                val sysThreads = page.threads
                 val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
                 val matchedSys = activeLocal?.let { local ->
                     sysThreads.forAddress(local.phoneNumber)
                 }
-                val mergedRaw = if (activeLocal != null && matchedSys == null) {
+                val mergedThreads = if (activeLocal != null && matchedSys == null) {
                     listOf(activeLocal) + sysThreads
                 } else {
                     sysThreads
                 }
                 val nextActiveId = when {
                     matchedSys != null -> matchedSys.id
-                    state.activeThreadId != null && mergedRaw.any { it.id == state.activeThreadId } -> state.activeThreadId
+                    state.activeThread?.let { previous ->
+                        mergedThreads.any { candidate ->
+                            candidate.id == previous.id && (candidate.phoneNumber == previous.phoneNumber ||
+                                SmsSendGate.sameRecipient(candidate.phoneNumber, previous.phoneNumber))
+                        }
+                    } == true -> state.activeThreadId
                     else -> null
                 }
-                val activeUnread = if (markActiveThreadRead && nextActiveId != null) {
-                    mergedRaw.firstOrNull { it.id == nextActiveId && it.unreadCount > 0 }
-                } else {
-                    null
-                }
-                activeUnreadToClear = activeUnread
-                val mergedThreads = if (activeUnread != null) {
-                    mergedRaw.map { thread ->
-                        if (thread.id == activeUnread.id) thread.copy(unreadCount = 0) else thread
-                    }
-                } else {
-                    mergedRaw
-                }
-                syncedTotalUnread = MessagesOrganizer.totalUnreadCount(mergedThreads)
-                state.copy(
+                val before = if (state.activeThreadId != null && nextActiveId == null) state.enterThread(null) else state
+                before.copy(
                     permissions = perms,
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
                     dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                    moreThreads = page.more, earlierMessages = page.earlier, unreadTotal = page.unreadTotal,
+                    noticeMissing = false,
                     readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
                 )
             }
-        }
-        val cleared = activeUnreadToClear
-        if (cleared != null) {
-            smsProvider.markThreadRead(cleared.id)
-            notificationController.cancelForAddress(cleared.phoneNumber)
-        }
-        if (syncedTotalUnread == 0) {
-            notificationController.cancelAll()
         }
     }
 
@@ -390,24 +473,67 @@ class MessagesStore(
     }
 
     fun openThread(threadId: String) {
-        val openedThread = _uiState.value.threads.firstOrNull { it.id == threadId }
-        smsProvider.markThreadRead(threadId)
-        var remainingUnread = 0
         _uiState.update { state ->
-            val updated = state.threads.map { thread ->
-                if (thread.id == threadId) thread.copy(unreadCount = 0) else thread
-            }
-            remainingUnread = MessagesOrganizer.totalUnreadCount(updated)
-            val opened = if (state.activeThreadId == threadId && state.readConversationVisit == null) {
-                state
-            } else state.enterThread(threadId)
-            opened.copy(threads = updated)
+            val thread = state.threads.firstOrNull { it.id == threadId } ?: return@update state
+            val opened = if (state.activeThreadId == threadId && state.readConversationVisit == null) state else state.enterThread(threadId)
+            if (threadId.startsWith("sys-thread-")) opened
+            else opened.copy(threads = state.threads.map { if (it === thread) it.copy(unreadCount = 0) else it })
         }
-        if (openedThread != null) {
-            notificationController.cancelForAddress(openedThread.phoneNumber)
+    }
+
+    internal fun openNotice(target: MessageNotice): Boolean {
+        val before = _uiState.value
+        if (!canReadConversationRows(before)) return false
+        val thread = before.threads.singleOrNull { row -> row.messages.any { !it.fromMe && it.notice == target } }
+        if (thread == null) {
+            _uiState.compareAndSet(before, before.copy(noticeMissing = true))
+            return false
         }
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
+        val next = if (before.activeThreadId == thread.id) before else before.enterThread(thread.id)
+        return _uiState.compareAndSet(before, next.copy(
+            noticeAnchor = target, newChatDraft = null, attachmentVisit = null, readConversationVisit = null,
+            noticeMissing = false, earlierMessages = before.earlierMessages,
+        ))
+    }
+
+    internal suspend fun acknowledgeShown(
+        before: MessagesUiState, visible: Set<String>,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        current: () -> Boolean = { true },
+    ) {
+        val thread = before.activeThread ?: return
+        if (!thread.id.startsWith("sys-thread-") || !canReadConversationRows(before)) return
+        fun stillHere(): Boolean {
+            val live = _uiState.value
+            return current() && live.conversationVisit == before.conversationVisit &&
+                live.draftOwner == before.draftOwner && live.activeThread == thread &&
+                live.readConversationVisit == null && live.attachmentVisit == null && live.newChatDraft == null &&
+                canReadConversationRows(live)
+        }
+        val rows = thread.messages.filter {
+            it.id in visible && !it.fromMe && it.notice != null && (it.unread || it.notice == before.noticeAnchor)
+        }
+        if (rows.isEmpty() || !stillHere()) return
+        val acknowledged = withContext(dispatcher) {
+            rows.mapNotNull { message ->
+                currentCoroutineContext().ensureActive()
+                val notice = requireNotNull(message.notice)
+                if (!stillHere() || message.unread && !smsProvider.markShownRead(thread.id, notice)) return@mapNotNull null
+                notificationController.cancelShown(notice)
+                message.id.takeIf { message.unread }
+            }.toSet()
+        }
+        if (acknowledged.isEmpty() || !stillHere()) return
+        providerRevision++
+        val updated = thread.copy(
+            unreadCount = (thread.unreadCount - acknowledged.size).coerceAtLeast(0),
+            messages = thread.messages.map { if (it.id in acknowledged) it.copy(unread = false) else it },
+        )
+        _uiState.update { state ->
+            state.copy(
+                threads = state.threads.map { if (it == thread) updated else it },
+                unreadTotal = state.unreadTotal?.let { (it - acknowledged.size).coerceAtLeast(0) },
+            )
         }
     }
 
@@ -430,6 +556,12 @@ class MessagesStore(
         return visit.takeIf { _uiState.compareAndSet(before, opened) }
     }
 
+    internal fun back(before: MessagesUiState): Boolean {
+        if (!before.handlesBack || _uiState.value !== before) return false
+        val after = if (before.activeThreadId != null) before.enterThread(null) else before.copy(searchQuery = "")
+        return _uiState.compareAndSet(before, after)
+    }
+
     fun closeThread() {
         _uiState.update { it.enterThread(null) }
     }
@@ -448,6 +580,11 @@ class MessagesStore(
 
     private fun MessagesUiState.enterThread(threadId: String?) = copy(
         activeThreadId = threadId,
+        noticeAnchor = null,
+        noticeMissing = false,
+        earlierMessages = false,
+        conversationVisit = conversationVisit + 1,
+        draftRevision = draftRevision + 1,
         composerText = "",
         attachmentVisit = null,
         lastSendError = null,
@@ -467,6 +604,38 @@ class MessagesStore(
                     message = message.trim(),
                 ),
                 lastSendError = null,
+            )
+        }
+    }
+
+    internal fun draftOwnerChanged(owner: String) {
+        if (_uiState.value.draftOwner == owner) return
+        providerRevision++
+        _uiState.update { state ->
+            state.enterThread(null).copy(
+                draftOwner = owner, searchQuery = "", newChatDraft = null,
+                threads = state.threads.filterNot { it.id.startsWith("msg-") },
+            )
+        }
+    }
+
+    internal fun currentDraft(before: MessagesUiState): Boolean {
+        val current = _uiState.value
+        val thread = current.activeThread ?: return false
+        val target = before.activeThread ?: return false
+        return current.draftOwner == before.draftOwner && current.conversationVisit == before.conversationVisit &&
+            current.draftRevision == before.draftRevision && current.composerText == before.composerText &&
+            (thread.phoneNumber == target.phoneNumber || SmsSendGate.sameRecipient(thread.phoneNumber, target.phoneNumber)) &&
+            current.newChatDraft == null && current.attachmentVisit == null
+    }
+
+    internal fun submitted(before: MessagesUiState) {
+        if (!currentDraft(before)) return
+        providerRevision++
+        _uiState.update {
+            it.copy(
+                composerText = "", isDraftingReply = false, draftRevision = it.draftRevision + 1,
+                lastSendError = null, replyDraftStatus = null,
             )
         }
     }
@@ -494,7 +663,7 @@ class MessagesStore(
             val after = if (before.composerText == text && before.replyDraftStatus == null) {
                 before
             } else {
-                before.copy(composerText = text, replyDraftStatus = null)
+                before.copy(composerText = text, replyDraftStatus = null, draftRevision = before.draftRevision + 1, isDraftingReply = false)
             }
             if (_uiState.compareAndSet(before, after)) return after
         }
@@ -503,59 +672,37 @@ class MessagesStore(
     suspend fun generateAiReplyDraft(): Boolean {
         val current = _uiState.value
         val thread = current.activeThread ?: return false
-        if (current.composerText.isNotBlank()) return false
-        if (!MessagesReplyDraftCodec.canDraftForThread(thread)) {
+        if (current.isDraftingReply || current.composerText.isNotBlank() || !MessagesReplyDraftCodec.canDraftForThread(thread)) {
             return false
         }
-        _uiState.update { it.copy(isDraftingReply = true, replyDraftStatus = null) }
-        return try {
-            when (val result = replyDraftClient.requestReplyDraft(thread)) {
-                is MessagesReplyDraftOutcome.Drafted -> {
-                    var applied = false
-                    _uiState.update { state ->
-                        if (state.activeThreadId == thread.id && state.composerText.isBlank()) {
-                            applied = true
-                            state.copy(
-                                composerText = result.draft,
-                                isDraftingReply = false,
-                                replyDraftStatus = null,
-                            )
-                        } else {
-                            state.copy(isDraftingReply = false)
-                        }
-                    }
-                    applied
-                }
-                MessagesReplyDraftOutcome.Empty -> {
-                    _uiState.update { state ->
-                        if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                            state.copy(isDraftingReply = false)
-                        } else {
-                            state.copy(
-                                isDraftingReply = false,
-                                replyDraftStatus = "No reply needed for this thread.",
-                            )
-                        }
-                    }
-                    false
-                }
-                is MessagesReplyDraftOutcome.Error -> {
-                    _uiState.update { state ->
-                        if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                            state.copy(isDraftingReply = false)
-                        } else {
-                            state.copy(
-                                isDraftingReply = false,
-                                replyDraftStatus = result.message,
-                            )
-                        }
-                    }
-                    false
-                }
-            }
-        } finally {
-            _uiState.update { it.copy(isDraftingReply = false) }
+        val revision = current.draftRevision + 1
+        _uiState.update { it.copy(isDraftingReply = true, draftRevision = revision, replyDraftStatus = null) }
+        val result = try {
+            replyDraftClient.requestReplyDraft(thread)
+        } catch (e: CancellationException) {
+            _uiState.update { if (it.draftRevision == revision) it.copy(isDraftingReply = false) else it }
+            throw e
+        } catch (_: Exception) {
+            MessagesReplyDraftOutcome.Error("Reply drafting unavailable.")
         }
+        val state = _uiState.value
+        if (revision != state.draftRevision) return false
+        if (state.activeThread != thread || state.composerText.isNotBlank()) {
+            _uiState.update { it.copy(isDraftingReply = false) }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                isDraftingReply = false,
+                composerText = (result as? MessagesReplyDraftOutcome.Drafted)?.draft.orEmpty(),
+                replyDraftStatus = when (result) {
+                    MessagesReplyDraftOutcome.Empty -> "No reply needed for this thread."
+                    is MessagesReplyDraftOutcome.Error -> result.message
+                    is MessagesReplyDraftOutcome.Drafted -> null
+                },
+            )
+        }
+        return result is MessagesReplyDraftOutcome.Drafted
     }
 
     fun dismissDigest() {
@@ -606,7 +753,7 @@ class MessagesStore(
      */
     fun sendMessage(
         explicitBody: String? = null,
-        userInitiatedTap: Boolean = true,
+        userInitiatedTap: Boolean = false,
     ): SmsDispatchOutcome {
         if (!userInitiatedTap) return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
         val thread = _uiState.value.activeThread ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
@@ -618,33 +765,30 @@ class MessagesStore(
             body = body,
             userInitiatedTap = true,
         )
-        if (outcome == SmsDispatchOutcome.BLOCKED_SAFETY_GATE) {
-            _uiState.update { state ->
-                state.copy(
-                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
-                    attachmentVisit = null,
-                    lastSendError = "Enter a valid phone number to send a text message.",
-                )
+        providerRevision++
+        val delivery = when (outcome) {
+            SmsDispatchOutcome.SUBMITTED_TO_CARRIER -> "Awaiting confirmation · SMS"
+            SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent · SMS"
+            else -> {
+                val reason = when (outcome) {
+                    SmsDispatchOutcome.BLOCKED_NO_PERMISSION -> "Allow SMS access to send this message."
+                    SmsDispatchOutcome.UNKNOWN -> "Carrier confirmation unavailable. Check the conversation before sending again."
+                    SmsDispatchOutcome.BLOCKED_SIM -> "Choose a SIM before sending."
+                    SmsDispatchOutcome.BLOCKED_CALL -> "Finish the call before sending."
+                    SmsDispatchOutcome.BLOCKED_SAFETY_GATE -> "Enter a valid phone number to send a text message."
+                    else -> "Message could not be sent via carrier. Check signal or SIM and try again."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
+                        attachmentVisit = null,
+                        lastSendError = reason,
+                    )
+                }
+                return outcome
             }
-            return outcome
         }
-        if (outcome == SmsDispatchOutcome.FAILED_CARRIER_ERROR) {
-            _uiState.update { state ->
-                state.copy(
-                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
-                    attachmentVisit = null,
-                    lastSendError = "Message could not be sent via carrier. Check signal or SIM and try again.",
-                )
-            }
-            return outcome
-        }
-
         epochClock += 60L
-        val delivery = when {
-            outcome == SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent - SMS"
-            thread.transport == MessageTransportKind.RCS -> "Delivered - RCS"
-            else -> "Saved locally"
-        }
         val bubble = MessageBubble(
             id = "out-${++messageCounter}",
             fromMe = true,
@@ -655,7 +799,6 @@ class MessagesStore(
             timestampEpochMs = epochClock * 1_000L,
         )
 
-        var remainingUnread = 0
         _uiState.update { state ->
             val updated = state.threads.map { candidate ->
                 if (candidate.id == thread.id) {
@@ -669,17 +812,12 @@ class MessagesStore(
                     candidate
                 }
             }
-            remainingUnread = MessagesOrganizer.totalUnreadCount(updated)
             state.copy(
                 threads = updated,
                 composerText = if (explicitBody == null) "" else state.composerText,
                 attachmentVisit = null,
                 lastSendError = null,
             )
-        }
-        notificationController.cancelForAddress(thread.phoneNumber)
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
         }
         return outcome
     }
@@ -702,9 +840,9 @@ class MessagesStore(
         val existing = if (byName) {
             threads.singleOrNull { it.senderName.equals(rawName, ignoreCase = true) }
         } else {
-            threads.forAddress(cleanPhone)
+            threads.forAddress(cleanPhone, navigationOnly = !userInitiatedSend && initialMessage.isBlank())
         }
-        if (userInitiatedSend && SmsSendGate.destination(existing?.phoneNumber ?: cleanPhone) == null) {
+        if (userInitiatedSend && SmsSendGate.destination(cleanPhone) == null) {
             _uiState.update { state ->
                 state.copy(
                     newChatDraft = state.newChatDraft ?: NewChatDraft(rawName, phoneNumber, initialMessage),
@@ -747,22 +885,23 @@ class MessagesStore(
             messages = emptyList(),
         )
 
-        var remainingUnread = 0
         _uiState.update { state ->
             val nextThreads = listOf(created) + state.threads
-            remainingUnread = MessagesOrganizer.totalUnreadCount(nextThreads)
             state.copy(
                 threads = nextThreads,
                 activeThreadId = newId,
+                noticeAnchor = null,
+                noticeMissing = false,
+                earlierMessages = false,
+                conversationVisit = state.conversationVisit + 1,
+                draftRevision = state.draftRevision + 1,
+                isDraftingReply = false,
+                replyDraftStatus = null,
                 readConversationVisit = null,
                 newChatDraft = null,
                 attachmentVisit = null,
                 composerText = if (userInitiatedSend) "" else initialMessage.trim(),
             )
-        }
-        notificationController.cancelForAddress(cleanPhone)
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
         }
 
         if (userInitiatedSend && initialMessage.isNotBlank()) {
