@@ -270,6 +270,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onNewAlarm = { store.openNewAlarmDraft() },
                     onEditAlarm = { store.openEditAlarmDraft(it) },
                     onToggleAlarm = { store.toggleAlarm(it) },
+                    onAcknowledgeMissed = { store.acknowledgeMissedAlarm(it) },
                     onDeleteAlarm = { store.deleteAlarm(it) },
                     onDraftTimeChange = store::updateAlarmDraftTime,
                     onDraftToggleDay = store::toggleAlarmDraftDay,

@@ -325,6 +325,7 @@ internal fun ClockScreen(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onDraftTimeChange: (Long, Int, Int) -> Unit,
     onDraftToggleDay: (Long, Int) -> Unit,
@@ -412,6 +413,7 @@ internal fun ClockScreen(
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
                 onToggleAlarm = onToggleAlarm,
+                onAcknowledgeMissed = onAcknowledgeMissed,
                 onDeleteAlarm = onDeleteAlarm,
                 onOpenNewTimerPage = onOpenTimerCreator,
                 onStartPresetTimer = onStartPresetTimer,
@@ -475,6 +477,7 @@ private fun ClockMainShell(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onOpenNewTimerPage: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
@@ -575,6 +578,7 @@ private fun ClockMainShell(
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
+                    onAcknowledgeMissed = onAcknowledgeMissed,
                     onDeleteAlarm = onDeleteAlarm,
                     onNewAlarm = onNewAlarm,
                     modifier = Modifier.weight(1f),
@@ -983,6 +987,7 @@ private fun AlarmsTabContent(
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1084,6 +1089,7 @@ private fun AlarmsTabContent(
                     palette = palette,
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm.id) },
+                    onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
                     onDelete = { onDeleteAlarm(alarm.id) },
                 )
             }
@@ -1097,6 +1103,7 @@ private fun OgAlarmCard(
     palette: OgClockPalette,
     onClick: () -> Unit,
     onToggle: () -> Unit,
+    onAcknowledgeMissed: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatAlarmTimeParts(alarm.hour, alarm.minute)
@@ -1108,7 +1115,7 @@ private fun OgAlarmCard(
     val customSound = alarm.ringtoneTitle.takeIf {
         it.isNotBlank() && !it.equals("Default alarm", ignoreCase = true)
     }.orEmpty()
-    val detailLine = listOf(alarm.label.trim(), repeatText, customSound)
+    val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1183,6 +1190,15 @@ private fun OgAlarmCard(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = palette.popover,
                 ) {
+                    if (alarm.missed) {
+                        DropdownMenuItem(
+                            text = { Text("Dismiss missed alarm", color = palette.foreground) },
+                            onClick = {
+                                menuExpanded = false
+                                onAcknowledgeMissed()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Edit", color = palette.foreground) },
                         leadingIcon = {

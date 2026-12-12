@@ -647,6 +647,7 @@ class ClockAgentSyncTest {
 
         val repeatingSettled = store.uiState.value.alarms.first { it.id == "agent-a1" }
         assertFalse(repeatingSettled.isRinging)
+        assertTrue(repeatingSettled.missed)
         assertTrue(repeatingSettled.enabled)
         assertTrue(repeatingSettled.nextTriggerEpochMs > nowMs)
         val scheduledRepeating = scheduledAlarms.first { it.id == "agent-a1" }
@@ -654,6 +655,7 @@ class ClockAgentSyncTest {
 
         val oneShotSettled = store.uiState.value.alarms.first { it.id == "agent-a2" }
         assertFalse(oneShotSettled.isRinging)
+        assertTrue(oneShotSettled.missed)
         assertFalse(oneShotSettled.enabled)
         assertEquals(0L, oneShotSettled.nextTriggerEpochMs)
         assertTrue(scheduledAlarms.none { it.id == "agent-a2" })

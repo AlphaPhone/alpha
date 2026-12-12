@@ -30,12 +30,80 @@ class ClockLogicTest {
         assertTrue(ClockAlarmReceiver.shouldFireAlarm(reboot(alarm), now))
         assertEquals(alarm, ClockAlarmReceiver.restoreAlarm(alarm, now, ZoneOffset.UTC, true, null))
         val stale = alarm.copy(nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS - 1)
-        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L), reboot(stale))
+        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L, missed = true), reboot(stale))
         val repeating = reboot(stale.copy(daysMask = 127))
         assertTrue(repeating.enabled && !repeating.isRinging && repeating.nextTriggerEpochMs > now)
         assertEquals(alarm.nextTriggerEpochMs, reboot(alarm.copy(isRinging = false)).nextTriggerEpochMs)
     }
 
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun restoreDoesNotSkipDueAlarmsOrResurrectMissedOneShots() {
+        val now = 1_800_000_000_000L
+        val due = AlarmRecord("morning", 7, 30, nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS + 1)
+        val stale = due.copy(nextTriggerEpochMs = due.nextTriggerEpochMs - 1)
+        for (reboot in listOf(true, false)) {
+            for (clockChanged in listOf(true, false)) {
+                fun restore(value: AlarmRecord, snooze: Long? = null) =
+                    ClockAlarmReceiver.restoreAlarm(value, now, ZoneOffset.UTC, clockChanged, snooze, reboot)
+                assertEquals(due, restore(due))
+                assertEquals(due, restore(due, due.nextTriggerEpochMs))
+                assertTrue(ClockAlarmReceiver.shouldFireAlarm(restore(due), now))
+                assertFalse(ClockAlarmReceiver.shouldFireAlarm(stale, now))
+                assertEquals(stale.copy(enabled = false, nextTriggerEpochMs = 0L, missed = true), restore(stale))
+                val next = restore(stale.copy(daysMask = 127))
+                assertTrue(next.enabled && !next.isRinging && next.nextTriggerEpochMs > now)
+                assertEquals(next, restore(next))
+            }
+        }
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun gapPreservesWallMinutesAndFallOverlapCanUseTheSecondOccurrence() {
+        val zone = ZoneId.of("America/New_York")
+        val spring = LocalDateTime.of(2026, 3, 8, 0, 0).atZone(zone)
+        val fall = LocalDateTime.of(2026, 11, 1, 1, 30).atZone(zone)
+        fun trigger(hour: Int, from: Long) = AlarmScheduleCalculator.computeNextTriggerEpochMs(hour, 30, 0, from, zone)
+        assertEquals(spring.withHour(3).withMinute(30).toInstant().toEpochMilli(), trigger(2, spring.toInstant().toEpochMilli()))
+        assertEquals(fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(), trigger(1, fall.toInstant().toEpochMilli()))
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun missedAlarmSurvivesReopeningAndOnlyItsOwnNoticeCanBeCleared() {
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val start = 1_800_000_000_000L
+        var now = start
+        val alarm = AlarmRecord("wake", 8, 15, isRinging = true, nextTriggerEpochMs = start)
+        val request = ClockAlarmAudioRequest("wake", RingingAlert.Kind.ALARM, "Alarm", "", null, true, start)
+        persistence.upsertAlarm(alarm)
+        fun open() = ClockStore(persistence, scheduler, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
+        val initial = open()
+        assertEquals(ClockStore.MAX_RINGING_AGE_MS, request.silenceAfter(start - 1))
+        assertNull(request.copy(kind = RingingAlert.Kind.TIMER).silenceAfter(start))
+        now += ClockStore.MAX_RINGING_AGE_MS - 1
+        initial.tick()
+        assertEquals("wake", initial.uiState.value.ringingAlert?.id)
+        assertEquals(1L, request.silenceAfter(now))
+        now++
+        initial.tick()
+        assertNull(initial.uiState.value.ringingAlert)
+        assertEquals(0L, request.silenceAfter(now))
+        assertTrue("wake" in scheduler.canceledAlarmIds)
+        val reopened = open()
+        val missed = reopened.uiState.value.alarms.single()
+        assertTrue(missed.missed)
+        assertFalse(missed.enabled)
+        val body = ClockJsonCodec.encodeSyncSnapshotBody(1, listOf(missed), emptyList(), null,
+            emptyList(), emptyList(), emptyMap(), emptyMap(), now)
+        assertTrue(body.contains(""""missed":true"""))
+        assertFalse(reopened.acknowledgeMissedAlarm(missed.copy(label = "different")))
+        assertTrue(reopened.acknowledgeMissedAlarm(missed))
+        assertFalse(reopened.acknowledgeMissedAlarm(missed))
+        assertEquals(missed.copy(missed = false), open().uiState.value.alarms.single())
+    }
 
     private class RecordingScheduler : ClockAlertScheduler {
         val scheduledAlarms = mutableListOf<AlarmRecord>()

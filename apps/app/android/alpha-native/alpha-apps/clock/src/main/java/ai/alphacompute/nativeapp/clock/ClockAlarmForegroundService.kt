@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +30,12 @@ data class ClockAlarmAudioRequest(
     val vibrate: Boolean,
     val occurrenceMs: Long = 0L,
 ) {
+    internal fun silenceAfter(now: Long): Long? {
+        if (kind != RingingAlert.Kind.ALARM) return null
+        val limit = ClockStore.MAX_RINGING_AGE_MS
+        return if (occurrenceMs <= 0L) limit else (limit - (now - occurrenceMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+    }
+
     fun toRingingAlert(): RingingAlert = RingingAlert(
         id = id,
         kind = kind,
@@ -153,6 +160,7 @@ class ClockAlarmForegroundService : Service() {
     private lateinit var coordinator: ClockAlarmPlaybackCoordinator
     private val scope = MainScope()
     private var ownerWatch: Job? = null
+    private var silenceAlarm: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -166,6 +174,7 @@ class ClockAlarmForegroundService : Service() {
             val ringingId = activeAlertId
             if (stopId == null || ringingId == null || stopId == ringingId) {
                 ownerWatch?.cancel()
+                silenceAlarm?.cancel()
                 coordinator.stopAlert(null)
                 activeAlertId = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -200,6 +209,17 @@ class ClockAlarmForegroundService : Service() {
         }
         activeAlertId = request.id
         ownerWatch?.cancel()
+        silenceAlarm?.cancel()
+        request.silenceAfter(System.currentTimeMillis())?.let { remaining ->
+            if (remaining == 0L) {
+                silence(request.id)
+                return START_NOT_STICKY
+            }
+            silenceAlarm = scope.launch {
+                delay(remaining)
+                silence(request.id)
+            }
+        }
         coordinator.onForegroundServicePromoted(request)
         AlertAddress.parse(request.id)?.ownerScope?.let { owner ->
             ownerWatch = scope.launch {
@@ -209,18 +229,21 @@ class ClockAlarmForegroundService : Service() {
                         val first = withTimeoutOrNull(3_000L) { probe.alertSession.first { it != null } }
                         if (first?.ownerScope == owner) probe.alertSession.first { it?.ownerScope != owner }
                     }
-                    if (activeAlertId == request.id) {
-                        coordinator.stopAlert(request.id)
-                        activeAlertId = null
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    }
+                    silence(request.id)
                 } finally {
                     probe.unbind()
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun silence(id: String) {
+        if (activeAlertId != id) return
+        coordinator.stopAlert(id)
+        activeAlertId = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
