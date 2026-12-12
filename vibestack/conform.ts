@@ -14,7 +14,10 @@ import { exec, startGroup } from "./run.ts";
 import type { Step } from "./simulate.ts";
 import { resolveDirectCargoCommand } from "./targets/shared.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
-import { cachedFileData, COUNTEREXAMPLES, discoverCargoWorkspaceMembers, DRIVERS, fileDigest, filesUnder, indent, invalidateCheckInputs, packageRunsFormalTools, readCargoPackageName, sha, testInputs, TRACES, workspacePackages, type Remember, type Reported } from "./util.ts";
+import { pythonImports, scanPythonLines } from "./testing/python-evidence.ts";
+import { rustCodeLines, rustPaths } from "./testing/rust-lex.ts";
+import { traceDigest } from "./trace-values.ts";
+import { cachedFileData, COUNTEREXAMPLES, discoverCargoWorkspaceMembers, DRIVERS, fileDigest, filesUnder, indent, invalidateCheckInputs, packageRunsFormalTools, readCargoPackageName, testInputs, TRACES, workspacePackages, type Remember, type Reported } from "./util.ts";
 
 export type Simulated = Found<any> & { traces: Sent<any>[][] };
 export interface Machine { domain: Oracle<any, any>; model: Model; found: Simulated }
@@ -710,8 +713,7 @@ function normalizeShellModuleName(raw: string): string | undefined {
   return raw;
 }
 
-function stripSimpleComments(text: string, kind: "c" | "py"): string {
-  if (kind === "py") return text.replace(/#[^\n]*/g, "");
+function stripSimpleComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
 }
 
@@ -764,57 +766,36 @@ export function shelled(root: string): Set<string> {
     ...srcFiles.filter((f) => f.endsWith(".rs")),
     ...cargoMembers.flatMap((member) => filesUnder(root, `${member}/src`).filter((f) => f.endsWith(".rs"))),
   ];
-  const rustFiles = [...new Set(rustCandidates)].filter((f) => !/(?:^|\/)src\/bin\/driver[^/]*\.rs$/.test(f)).sort();
+  const rustFiles = [...new Set(rustCandidates)].filter((f) => !/(?:^|\/)src\/bin\/driver[^/]*(?:\/main)?\.rs$/.test(f)).sort();
   if (rustFiles.length > 0) {
     const genCrate = readCargoCrateName(path.join(root, "gen", "Cargo.toml"));
     const isGenCrate = (crate: string) => crate === "gen" || crate === genCrate || crate.endsWith("_gen");
     for (const file of rustFiles) {
-      const clean = stripSimpleComments(fs.readFileSync(path.join(root, file), "utf8"), "c");
-      for (const m of clean.matchAll(/\buse\s+([A-Za-z_][A-Za-z0-9_]*)::(?:\{([^}]+)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
-        if (!isGenCrate(m[1]!)) continue;
-        if (m[2]) {
-          for (const part of m[2].split(",")) {
-            const seg = part.trim().split("::")[0]?.split(/\s+as\s+/)[0]?.trim();
-            const norm = seg ? normalizeShellModuleName(seg) : undefined;
-            if (norm) names.add(norm);
-          }
-        } else if (m[3]) {
-          const norm = normalizeShellModuleName(m[3]);
-          if (norm) names.add(norm);
-        }
-      }
-      for (const m of clean.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)::/g)) {
-        if (!isGenCrate(m[1]!)) continue;
-        const norm = normalizeShellModuleName(m[2]!);
-        if (norm) names.add(norm);
-      }
-      for (const m of clean.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)_machine::/g)) {
-        const norm = normalizeShellModuleName(`${m[1]!}_machine`);
+      const code = rustCodeLines(fs.readFileSync(path.join(root, file), "utf8")).join("\n");
+      const aliases = new Set<string>();
+      for (const { path: [crate, module], name } of rustPaths(code, true)) {
+        if (!crate) continue;
+        const generated = isGenCrate(crate) || aliases.has(crate);
+        if (generated && !module) aliases.add(name);
+        const raw = generated ? module : crate.endsWith("_machine") ? crate : undefined;
+        if (!raw || raw === "*" || raw.endsWith("_conformance")) continue;
+        const norm = normalizeShellModuleName(raw);
         if (norm) names.add(norm);
       }
     }
   }
 
   for (const file of collectPythonShellFiles(root)) {
+    if (/(?:^|\/)(?:tests?\/|test_[^/]+\.py$|[^/]+_test\.py$|driver_[^/]+\.py$)/.test(file)) continue;
     const found = cachedFileData<string[]>(path.join(root, file), "shelled", (bytes) => {
       const raw = bytes.toString("utf8");
       if (!raw.includes("gen")) return [];
-      const clean = stripSimpleComments(raw, "py");
       const out: string[] = [];
-      for (const m of clean.matchAll(/^\s*from\s+gen\.([A-Za-z_][A-Za-z0-9_]*)\s+import\b/gm)) {
-        const norm = normalizeShellModuleName(m[1]!);
+      for (const { module } of pythonImports(scanPythonLines(raw.split("\n")).code)) {
+        const [pkg, item] = module.split(".");
+        if (pkg !== "gen" || !item || item === "*" || item.endsWith("_conformance")) continue;
+        const norm = normalizeShellModuleName(item);
         if (norm) out.push(norm);
-      }
-      for (const m of clean.matchAll(/^\s*import\s+gen\.([A-Za-z_][A-Za-z0-9_]*)/gm)) {
-        const norm = normalizeShellModuleName(m[1]!);
-        if (norm) out.push(norm);
-      }
-      for (const m of clean.matchAll(/^\s*from\s+gen\s+import\s+([^\n]+)/gm)) {
-        for (const part of m[1]!.replace(/[()]/g, "").split(",")) {
-          const item = part.trim().split(/\s+as\s+/i, 1)[0]?.trim();
-          const norm = item ? normalizeShellModuleName(item) : undefined;
-          if (norm) out.push(norm);
-        }
       }
       return [...new Set(out)];
     });
@@ -823,7 +804,7 @@ export function shelled(root: string): Set<string> {
 
   for (const file of srcFiles.filter((f) => f.endsWith(".sol") && !f.startsWith("src/gen/"))) {
     const found = cachedFileData<string[]>(path.join(root, file), "shelled", (bytes) => {
-      const clean = stripSimpleComments(bytes.toString("utf8"), "c");
+      const clean = stripSimpleComments(bytes.toString("utf8"));
       const out: string[] = [];
       for (const m of clean.matchAll(/\bcontract\s+[A-Za-z_][A-Za-z0-9_]*\s+is\s+([^{]+)/g)) {
         for (const base of m[1]!.split(",")) {
@@ -1033,7 +1014,6 @@ export async function conformance(
     const name = path.basename(file, ".ts"), machine = machines.get(name);
     if (!machine) return { file, machine: undefined, problem: "no state-machine spec has this name", summary: "" };
     const beforeCe = counterexamplesDigest(root, name);
-    const foundData = serialize(machine.found);
     let driverWave: DriverWave | undefined;
     const run = async () => {
       if (!activeWave) {
@@ -1046,7 +1026,7 @@ export async function conformance(
       wave.inFlight++;
       let verdict: DriverVerdict;
       try {
-        verdict = await driven(root, name, foundData, mode, wrote, getVibeRegister());
+        verdict = await driven(root, name, serialize(machine.found), mode, wrote, getVibeRegister());
       } finally {
         wave.inFlight--;
         if (wave.inFlight === 0) {
@@ -1067,7 +1047,7 @@ export async function conformance(
     const { problem, summary } = await (inputs === undefined
       ? run()
       : withTracesTools(runsTools, () => remember(
-        JSON.stringify(["typed-driver-v1", name, inputs, beforeCe, createHash("sha256").update(foundData).digest("hex")]),
+        JSON.stringify(["typed-driver-v2", name, inputs, beforeCe, traceDigest(machine.found)]),
         run,
         (r) => !r.problem && driverWave?.afterInputs === inputs && counterexamplesDigest(root, name) === beforeCe,
       )));
@@ -1085,9 +1065,10 @@ export async function conformance(
   const externalDrivers = resolveExternalDrivers(options?.owner?.drivers, scripts);
   const extRunsTools = externalDrivers.length ? packageRunsFormalTools(root, "traces") : false;
   let activeExtWave: DriverWave | undefined;
-  const cachedExtInputs = externalDrivers.some((d) => d.config?.cache)
-    ? (options?.inputFingerprint?.("driver", mode) ?? testInputs(root, mode, "driver"))
-    : undefined;
+  const driverInputs = (fresh: boolean) => options?.inputFingerprint
+    ? options.inputFingerprint("driver", mode)
+    : testInputs(root, mode, "driver", { fresh });
+  const cachedExtInputs = externalDrivers.some((d) => d.config?.cache) ? driverInputs(false) : undefined;
   const extOutcomes = await Promise.all(externalDrivers.map(async ({ specName, label, config }) => {
     const machine = machines.get(specName);
     if (!machine || !config) {
@@ -1098,7 +1079,6 @@ export async function conformance(
       };
     }
     const beforeCe = counterexamplesDigest(root, specName);
-    const foundJson = stringifyWire(machine.found);
     const extInputs = config.cache ? cachedExtInputs : undefined;
     let driverWave: DriverWave | undefined;
     const runExt = async (): Promise<{ problem?: string }> => {
@@ -1116,12 +1096,15 @@ export async function conformance(
       } finally {
         wave.inFlight--;
         if (wave.inFlight === 0) {
-          invalidateCheckInputs(root);
-          wave.afterInputs = cachedExtInputs === undefined
-            ? undefined
-            : (options?.inputFingerprint?.("driver", mode) ?? testInputs(root, mode, "driver", { fresh: true }));
-          if (activeExtWave === wave) activeExtWave = undefined;
-          wave.resolve();
+          try {
+            invalidateCheckInputs(root);
+            wave.afterInputs = cachedExtInputs === undefined ? undefined : driverInputs(true);
+          } catch {
+            wave.afterInputs = undefined;
+          } finally {
+            if (activeExtWave === wave) activeExtWave = undefined;
+            wave.resolve();
+          }
         }
       }
       await wave.done;
@@ -1129,7 +1112,7 @@ export async function conformance(
     };
     const outcome = await (config.cache && extInputs !== undefined
       ? withTracesTools(extRunsTools, () => remember(
-        JSON.stringify(["ext-driver-v2", specName, config, extInputs, beforeCe, sha(foundJson)]),
+        JSON.stringify(["ext-driver-v3", specName, config, extInputs, beforeCe, traceDigest(machine.found)]),
         runExt,
         (r) => !r.problem && driverWave?.afterInputs === extInputs && counterexamplesDigest(root, specName) === beforeCe,
       ))

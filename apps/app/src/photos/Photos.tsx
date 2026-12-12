@@ -1103,6 +1103,7 @@ function PhotosReady({
   const { actions, menu, chooseImage } = buildPhotosTools({
     selection, inTrash, favourites, album, albumList, browser, canStart, emptyBin, owner, binOwner, talk, binTalk, start,
   });
+  // spec/app/photos/index.md, "Story: Scan text from a selected image"
   const canScan = scan.state !== undefined && scan.can({ type: "startImage", frame: scan.state.images + 1 }, "Phone");
   if (!inTrash && opened === 0 && browser && owner(chooseImage)) {
     menu.push({ label: "Choose image", icon: <Image />, run: () => { rememberScanReturn(state); talk(chooseImage); } });

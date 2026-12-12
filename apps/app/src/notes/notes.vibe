@@ -271,10 +271,13 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
     try (try VoiceReview).put(undefined)
   }
   try ignore(list.send({ type: "ownerChanged", owner }, phone))
+  // spec/app/notes/editor.md, "Story: Another owner never sees my draft"
   try ignore(editor.send({ type: "ownerChanged", owner }, phone))
+  // spec/app/notes/trash.md, "Story: Another owner never sees my deleted notes"
   try ignore(trash.send({ type: "ownerChanged", owner }, phone))
   try ignore((try Recovery.Machine).send({ type: "ownerChanged", owner }, phone))
   try ignore(link.send({ type: "ownerChanged", owner }, phone))
+  // spec/app/notes/voice.md, "Story: Another owner never hears my voice notes"
   try ignore(voice.send({ type: "ownerChanged", owner }, phone))
   try ignore((try Actions.Machine).send({ type: "ownerChanged", owner }, phone))
   try ownerRecords(owner)
@@ -319,13 +322,19 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
 }
 
 effect function leaveNotes() {
+  // spec/app/notes/index.md, "Story: Leave Notes and come back"
   try ignore((try Notes.Machine).send({ type: "left" }, phone))
   try (try NoteEditor).left()
   try ignore((try Trash.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/linkNote.md, "Story: Leave a link note"
   try ignore((try Link.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/actions.md, "Story: Leave the menu"
   try ignore((try Actions.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/previous.md, "Story: Leave the notes from before"
   try ignore((try Previous.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/microphone.md, "Story: Leave Notes while Android asks"
   try ignore((try Mic.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/recording.md, "Story: Leave Notes while recording"
   try ignore((try Recorder.Machine).send({ type: "left" }, phone))
 }
 

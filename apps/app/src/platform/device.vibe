@@ -244,13 +244,18 @@ const buttons: Stream.Stream<Button> = Stream.suspend(() => Stream.merge(
  * without a change is no news, and a listener that has gone is removed with it.
  */
 function heard(): Stream.Stream<boolean> {
-  return Stream.suspend(() => {
+  return Stream.callback<boolean>((queue) => effect {
+    const source = pages()
     let was = showing()
-    return Stream.filter(Stream.map(Stream.fromEventListener(pages(), "visibilitychange"), () => showing()), (now) => {
-      const told = news(was, now)
+    const changed = () => {
+      const now = showing()
+      if (news(was, now)) Queue.offerUnsafe(queue, now)
       was = now
-      return told
-    })
+    }
+    try acquireRelease(
+      sync(() => source.addEventListener("visibilitychange", changed)),
+      () => sync(() => source.removeEventListener("visibilitychange", changed)),
+    )
   })
 }
 

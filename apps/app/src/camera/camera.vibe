@@ -657,6 +657,7 @@ export effect function shutter(): void!!Camera.Machine {
   const machine = try Camera.Machine
   const state = try machine.get()
   if (state.mode === "Video" && state.film.stage !== "Running" && !allows(state.mic)) return
+  // spec/app/camera/recording.md, "Story: Record a video"
   const event: Camera.Event = state.mode === "Photo"
     ? { type: "shutter" }
     : state.film.stage === "Running"

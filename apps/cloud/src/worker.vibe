@@ -229,6 +229,7 @@ export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaV
       const bound = bindingsOf(env)
       if (bound === undefined) return profileUnavailable()
       const path = new URL(request.url).pathname
+      // spec/cloud/index.md, "Story: Come back to Alpha after authorizing a connection in my browser"
       const asset = path === "/slack" ? "/alpha-slack-assets/opener"
         : isSlackBrowserReturn(path) ? "/alpha-slack-assets/return"
         : /^\/alpha-slack-assets\/assets\/[A-Za-z0-9_@.-]+$/.test(path) ? path : undefined

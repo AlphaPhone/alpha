@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { checkChromiumReady, chromiumVerificationFiles, installChromium, resolveChromiumPath } from "./chromium.ts";
 import { detectOwnerLang, loadConfig, parsePnpmWorkspacePackages, workspaceMemberDirs, type ResolvedVibestackConfig, type TargetLang, type VerifyStageMode } from "./config.ts";
 import { evaluatorIdentity, type PinnedEvaluator, pinnedEvaluators } from "./installed.ts";
+import { auditCargoTomlLints } from "./lint-polyglot.ts";
 import { cachedDafnyDir, exec, findBin, findDafny, onPath } from "./run.ts";
 import { agentsImportFor, claudeMdImportsOldBlock, claudeMdReads, GENERATED_AGENT_DIRECTORIES, holdsMarkedBlock, toolGuardStatus, vibestackCommand, worktreeHookStatus } from "./skill-links.ts";
 import { readDafnyVersionFast, resolveSolver } from "./toolchain.ts";
@@ -50,6 +51,7 @@ const cmdHint = (hasNode: boolean, args: string): string => (hasNode ? vibestack
 export interface DoctorReport {
   ok: boolean;
   checks: DoctorCheck[];
+  next?: string;
 }
 
 const DAFNY_VERSION = "4.11.0";
@@ -888,6 +890,7 @@ interface ActiveTargetContext {
   readonly pythonUsesTy: boolean;
   readonly pythonTypesModes: ReadonlySet<string>;
   readonly pythonNeedsTests: boolean;
+  readonly rustAuditSkipped: boolean;
 }
 
 const WEB_LANGS = new Set<TargetLang>(["vibelang", "ts"]);
@@ -1025,6 +1028,8 @@ function resolveActiveTargetContext(root: string): ActiveTargetContext {
   const pythonTypesModes = new Set<string>();
   let sawPythonOwner = false;
   let pythonNeedsTests = false;
+  let sawRustOwner = false;
+  let sawRustAuditActive = false;
   const recordPythonOwner = (typesMode: string | undefined, testsMode: string | undefined) => {
     sawPythonOwner = true;
     if (typesMode) {
@@ -1033,17 +1038,23 @@ function resolveActiveTargetContext(root: string): ActiveTargetContext {
     }
     if (testsMode !== "skip") pythonNeedsTests = true;
   };
+  const recordRustAudit = (auditMode: string | undefined) => {
+    sawRustOwner = true;
+    if (auditMode !== "skip") sawRustAuditActive = true;
+  };
 
   if (ownerConfigs.length > 0) {
     for (const owner of ownerConfigs) {
       const absDir = owner.dir ? path.join(resolvedRoot, owner.dir) : resolvedRoot;
       for (const lang of owner.targets) addTarget(lang, absDir, owner.stages.verify);
       if (owner.targets.includes("python")) recordPythonOwner(owner.stages.types, owner.stages.tests);
+      if (owner.targets.includes("rust") || owner.targets.includes("solana")) recordRustAudit(owner.stages.audit);
     }
     if (rawDefaultLang && !targetsSet.has(rawDefaultLang)) {
       addTarget(rawDefaultLang, resolvedRoot, config?.rootOwner.stages.verify ?? "none");
     }
     if (config?.rootOwner.targets.includes("python")) recordPythonOwner(config.rootOwner.stages.types, config.rootOwner.stages.tests);
+    if (config?.rootOwner.targets.includes("rust") || config?.rootOwner.targets.includes("solana")) recordRustAudit(config.rootOwner.stages.audit);
     const rootExploreActive = Boolean(config?.explore?.command || config?.explore?.url)
       && config?.rootOwner.stages.explore !== "skip";
     hasWebOwner = rootExploreActive || ownerConfigs.some((owner) => {
@@ -1067,6 +1078,7 @@ function resolveActiveTargetContext(root: string): ActiveTargetContext {
     }
     addTarget(rootLang, resolvedRoot, config?.rootOwner.stages.verify ?? "none");
     if (rootLang === "python") recordPythonOwner(config?.rootOwner.stages.types, config?.rootOwner.stages.tests);
+    if (rootLang === "rust" || rootLang === "solana") recordRustAudit(config?.rootOwner.stages.audit);
     const hasConfiguredExplore = Boolean(
       config?.explore?.command
       || config?.explore?.url
@@ -1089,6 +1101,7 @@ function resolveActiveTargetContext(root: string): ActiveTargetContext {
     pythonUsesTy,
     pythonTypesModes,
     pythonNeedsTests: sawPythonOwner ? pythonNeedsTests : true,
+    rustAuditSkipped: sawRustOwner && !sawRustAuditActive,
   };
 }
 
@@ -1186,10 +1199,10 @@ function buildTargetProbes(
       }
       add({ name: "pytest", bin: "pytest", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: ctx.pythonNeedsTests ? "fail" : "warn", missingDetail: "pytest not found (install via `uv add --dev pytest` or `uv sync`)" });
       if (ctx.verifyModesByTarget.get("python")?.has("crosshair")) {
-        add({ name: "crosshair", bin: "crosshair", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'crosshair not found (required when verify is "crosshair"; install via `uv add --dev crosshair-tool`)' });
+        add({ name: "crosshair", bin: "crosshair", versionArgs: ["check", "--help"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'crosshair not found (required when verify is "crosshair"; install via `uv add --dev crosshair-tool`)' });
       }
       if (ctx.verifyModesByTarget.get("python")?.has("audit")) {
-        add({ name: "pip-audit", bin: "pip-audit", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "warn", missingDetail: 'pip-audit not found (recommended when verify is "audit"; install via `uv tool install pip-audit`)' });
+        add({ name: "pip-audit", bin: "pip-audit", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'pip-audit not found (required when verify is "audit"; install via `uv tool install pip-audit`)' });
       }
     } else if (target === "solidity") {
       const verifyModes = ctx.verifyModesByTarget.get("solidity");
@@ -1240,6 +1253,14 @@ export async function checkTargetToolchains(root: string, options: TargetToolcha
     const found = probe.overridePath ?? findBinary(probe.bin, probe.extraDirs);
     if (!found) return { name: probe.name, status: probe.missingStatus, detail: probe.missingDetail };
     const version = await readVersion(found, probe.versionArgs, resolvedRoot);
+    if (!version && (probe.name === "cargo-kani" || probe.name === "verus")) {
+      return { name: probe.name, status: "fail", detail: `${probe.bin} --version failed (${found}). Repair the selected verifier and rerun doctor` };
+    }
+    if (probe.name === "crosshair") {
+      return version
+        ? { name: probe.name, status: "ok", detail: `CrossHair check available (${found})` }
+        : { name: probe.name, status: "fail", detail: `crosshair check --help failed (${found})` };
+    }
     return {
       name: probe.name,
       status: "ok",
@@ -1354,6 +1375,10 @@ export async function installPolyglotToolchains(root: string, options: TargetToo
       if (needsAudit && !findBinary("cargo-audit", cargoDirs)) {
         const res = await runInstall(cargoBin, ["install", "--locked", "cargo-audit"], resolvedRoot);
         if (res.ok) actions.push("cargo install --locked cargo-audit");
+      }
+      if (projectHasFileInDirs(resolvedRoot, rustDirs, "deny.toml") && !ctx.rustAuditSkipped && !findBinary("cargo-deny", cargoDirs)) {
+        const res = await runInstall(cargoBin, ["install", "--locked", "cargo-deny"], resolvedRoot);
+        if (res.ok) actions.push("cargo install --locked cargo-deny");
       }
       if (ctx.targets.includes("solana")) {
         const solanaDirs = ctx.dirsByTarget.get("solana") ?? [];
@@ -1482,11 +1507,27 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
     if (options.includeOptionalNextest !== false || hasNextestConfig) {
       await probeOptional("cargo-nextest", "cargo-nextest", cargoDirs, "cargo-nextest not found (optional faster Rust test runner; install via `cargo install cargo-nextest`)");
     }
+    const hasDenyToml = projectHasFileInDirs(resolvedRoot, rustDirs, "deny.toml");
+    const denyRequired = hasDenyToml && !ctx.rustAuditSkipped;
     if (hasAuditVerify) {
-      await probeOptional("cargo-audit", "cargo-audit", cargoDirs, "cargo-audit not found (required when verify is \"audit\"; install via `cargo install cargo-audit`)");
+      await probeOptional(
+        "cargo-audit",
+        "cargo-audit",
+        cargoDirs,
+        'cargo-audit not found (required when verify is "audit"; install via `cargo install --locked cargo-audit`)',
+        findBinary("cargo-deny", cargoDirs) ? "warn" : "fail",
+      );
     }
-    if (hasAuditVerify || projectHasFileInDirs(resolvedRoot, rustDirs, "deny.toml")) {
-      await probeOptional("cargo-deny", "cargo-deny", cargoDirs, "cargo-deny not found (install via `cargo install cargo-deny`)");
+    if (hasAuditVerify || denyRequired) {
+      await probeOptional(
+        "cargo-deny",
+        "cargo-deny",
+        cargoDirs,
+        denyRequired
+          ? "deny.toml requires cargo-deny. Run `cargo install --locked cargo-deny` and rerun doctor"
+          : "cargo-deny not found (install via `cargo install --locked cargo-deny`)",
+        denyRequired ? "fail" : "warn",
+      );
     }
   }
 
@@ -1618,19 +1659,16 @@ export function checkPolyglotLintConfigs(root: string): DoctorCheck | undefined 
 
   if (ctx.targets.includes("rust") || ctx.targets.includes("solana")) {
     const rustDirs = new Set<string>([...(ctx.dirsByTarget.get("rust") ?? []), ...(ctx.dirsByTarget.get("solana") ?? []), resolvedRoot]);
+    const seen = new Set<string>();
     for (const dir of [...rustDirs].sort()) {
-      const cargoPath = path.join(dir, "Cargo.toml");
-      if (!fs.existsSync(cargoPath)) continue;
-      const rel = path.relative(resolvedRoot, cargoPath).split(path.sep).join("/");
-      try {
-        const text = fs.readFileSync(cargoPath, "utf8");
-        if (/\[(?:workspace\.)?lints\.rust\][\s\S]*?\bunsafe_code\s*=\s*(?:"allow"|'allow'|\{[^}]*level\s*=\s*["']allow["'])/.test(text)) {
-          problems.push(`${rel} weakens [lints.rust] unsafe_code to "allow"`);
-        }
-        if (/\[(?:workspace\.)?lints\.clippy\][\s\S]*?\b(?:unwrap_used|expect_used|panic|todo|unimplemented|dbg_macro)\s*=\s*(?:"allow"|'allow'|\{[^}]*level\s*=\s*["']allow["'])/.test(text)) {
-          problems.push(`${rel} weakens strict [lints.clippy] safety lint to "allow"`);
-        }
-      } catch { /* ignore */ }
+      for (const issue of auditCargoTomlLints(dir)) {
+        const abs = path.resolve(dir, issue.file);
+        const key = `${abs}:${issue.line}:${issue.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const rel = path.relative(resolvedRoot, abs).split(path.sep).join("/");
+        problems.push(`${rel}: ${issue.message}`);
+      }
     }
   }
 
@@ -1671,6 +1709,17 @@ export async function doctor(root: string, options: DoctorOptions = {}): Promise
     ? { name: "node", status: "ok", detail: `v${process.versions.node} (${process.execPath})` }
     : { name: "node", status: "fail", detail: `v${process.versions.node} found; requires Node >=${MIN_NODE}` };
 
+  try {
+    loadConfig(root);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const command = cmdHint(fs.existsSync(path.join(root, "package.json")), "doctor");
+    return {
+      ok: false,
+      checks: [nodeCheck, { name: "configuration", status: "fail", detail }],
+      next: `repair the named configuration entry in ${JSON.stringify(root)}, then run \`${command}\` there before installing tools`,
+    };
+  }
   const targetCtx = resolveActiveTargetContext(root);
   const hasNode = targetCtx.hasNodeProject;
   const install = options.install ?? "none";
@@ -1717,10 +1766,23 @@ export async function doctor(root: string, options: DoctorOptions = {}): Promise
     ...(hookCheck ? [hookCheck] : []),
     ...(guardCheck ? [guardCheck] : []),
   ];
-  return { ok: checks.every((c) => c.status !== "fail"), checks };
+  const failed = checks.find((c) => c.status === "fail");
+  const recover = !installAll && [dafnyCheck, quintCheck, chromiumCheck].some((c) =>
+    c && c.status !== "ok" && c.detail.includes("doctor --install"));
+  const run = (args: string) => `\`${cmdHint(hasNode, args)}\``;
+  const next = failed?.name === "node" || failed?.name === "pnpm"
+    ? `repair ${failed.name} as shown above and rerun ${run("doctor")}`
+    : recover
+      ? `run ${run("doctor --install")} to provision missing tools, then run ${run("check")}`
+      : failed
+        ? `fix ${failed.name} and the other failed checks above. Rerun ${run("doctor")} and continue with ${run("check")} when it passes`
+        : `run ${run("check")} in the project and follow its next step`;
+  return { ok: !failed, checks, next };
 }
 
 export function formatDoctorReport(report: DoctorReport): string {
   const icon = { ok: "✓", warn: "!", fail: "✗" } as const;
-  return report.checks.map((c) => `${icon[c.status]} ${c.name.padEnd(10)} ${c.detail}`).join("\n");
+  const lines = report.checks.map((c) => `${icon[c.status]} ${c.name.padEnd(10)} ${c.detail}`);
+  if (report.next) lines.push("", `next: ${report.next}`);
+  return lines.join("\n");
 }

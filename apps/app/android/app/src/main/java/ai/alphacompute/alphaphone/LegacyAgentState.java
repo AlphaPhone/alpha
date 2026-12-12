@@ -1,4 +1,3 @@
-// spec/platform/storage.md, "Story: Keep what the earlier on-device agent stored"; spec/platform/storage.md, "The earlier agent's store and runtime are moved aside by rename, and never opened, changed or deleted"
 package ai.alphacompute.alphaphone;
 
 import java.io.IOException;

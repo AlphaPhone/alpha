@@ -439,6 +439,7 @@ function emptyReminders(nowMs: number): RemindersSnapshot {
 }
 
 function appendTombstone(existing: readonly string[], id: string): string[] {
+  // spec/kit/merge.md, "Story: Keep one copy of what both sides change"
   return remembered(existing.filter((entry) => entry !== id), [id]);
 }
 

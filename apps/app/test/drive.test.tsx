@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/drive/access.md, "Story: Connect and switch Google Drive accounts with explicit read/write grants"
+// spec/app/drive/access.md, "Story: Do only what the Google Drive grant allows"
 // spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely"
 // spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 // spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/sharing.md, "Story: Two-step confirmation for public links, external sharing, access-proposal approval and permanent deletion"
@@ -125,6 +125,7 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Drive, (d) => d.tab === "FilesTab" && d.listing.status === "Loaded");
 
     const store = rt.runSync(DriveStore);
+    // spec/app/drive/access.md, "Story: Distinguish folders, Workspace files, Office files and binary files"
     const projectsNum = store.fileNumber("folder-projects");
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "enterFolder", folderId: projectsNum }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.folderStack.length === 1 && d.listing.status === "Loaded");
@@ -176,7 +177,8 @@ describe("Alpha Phone Google Drive app", () => {
     const getV = () => rt.runPromise(Effect.flatMap(Viewer, (m) => m.get()));
     const getS = () => rt.runPromise(Effect.flatMap(Sharing, (m) => m.get()));
 
-    await press("Open navigation drawer");
+    // spec/app/drive/index.md, "Story: Browse my Google Drive"
+    await press("Open navigation drawer", "openDrawer");
     await waitState("drawerOpen", getD, (d) => d.drawerOpen);
     await clickByText("Storage");
     await waitState("StorageView", getD, (d) => d.drawerView === "StorageView" && d.listing.status === "Loaded");
@@ -278,7 +280,7 @@ describe("Alpha Phone Google Drive app", () => {
     const { alpha, rt } = await openDriveWorld();
     const store = rt.runSync(DriveStore);
 
-    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "openSearch" }, From.owner)));
+    await press("Search in Drive", "openSearch");
     await until(alpha, rt, Drive, (d) => d.searching);
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({

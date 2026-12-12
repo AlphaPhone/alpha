@@ -46,7 +46,7 @@ describe("approvals", () => {
     }, expires, { presentNow: true }));
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 1).review.showing);
 
-    await pressOnTop("Approve");
+    await pressOnTop("Approve", "approve");
     await until(alpha, alpha.runtime, Approvals, (s) => s.running === 1 && entry(s, 1).stage === "Sent");
     expect(firstExec.started()).toBe(true);
 
@@ -54,7 +54,7 @@ describe("approvals", () => {
       id: 2, proposalId: "prop-2", title: "Archive email", detail: "Archive thread 2", operation: "Change", available: true, execute: secondExec.execute,
     }, expires, { presentNow: true }));
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 2).review.showing);
-    await pressOnTop("Approve");
+    await pressOnTop("Approve", "approve");
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 2).stage === "Claimed");
     expect([firstExec.started(), secondExec.started()]).toEqual([true, false]);
 
@@ -182,7 +182,8 @@ describe("approvals", () => {
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 41).stage === "Approved");
     await first.alpha.runtime.runPromise(submitProposal(ignored, world.now + 60_000, { presentNow: true }));
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 42).review.showing);
-    await pressOnTop("Decline");
+    // spec/app/approvals/proposal.md, "Story: Decide"
+    await pressOnTop("Decline", "decline");
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 42).stage === "Declined");
     const unanswered = await first.alpha.runtime.runPromise(Effect.flatMap(Approvals, (m) => m.get()));
     expect([entry(unanswered, 41).stage, entry(unanswered, 42).told, unheardRuns, first.harness.claimCalls]).toEqual(["Approved", false, 0, ["read-43", "change-40", "change-41"]]);

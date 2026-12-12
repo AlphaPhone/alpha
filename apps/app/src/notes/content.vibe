@@ -69,6 +69,7 @@ export const empty = (): Collection => ({
   owner: "", version: 0, shelf: 0, readAt: 0, rows: [], folders: [], noteByNumber: new Map(), folderByNumber: new Map(), trash: [],
 })
 
+// spec/app/notes/note.md, "Story: Say what a note is"
 const kindFor: Record<NoteFormat["kind"], Kind> = { text: "Text", list: "Checklist", voice: "Voice", link: "Link" }
 
 /** The stored note's kind, including unformatted text from an earlier client. */

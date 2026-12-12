@@ -19,11 +19,6 @@ const makeTempDir = temps.makeTempDir;
 
 afterAll(() => temps.cleanup());
 
-async function typecheckSpecs(specs: Spec[]): Promise<Map<string, any>> {
-  const { irs } = await typecheckSpecsWithQuint(specs, makeTempDir("vs-num-qnt-"));
-  return irs;
-}
-
 async function compileAndLoad(specs: Spec[]): Promise<{ models: Map<string, Model>; modules: Map<string, any>; genDir: string }> {
   const { models } = await compileSpecsWithQuint(specs, makeTempDir("vs-num-qnt-"));
   const genDir = makeTempDir("vs-num-gen-");
@@ -63,6 +58,22 @@ async function compileAndLoad(specs: Spec[]): Promise<{ models: Map<string, Mode
 }
 
 describe("parseIrJson and numericBounds", () => {
+  it("keeps short literals numeric and restores a lone unsafe integer of either sign", () => {
+    const small = '{"value":-999999999999999,"nested":[{"value":"42"},{"value":0}]}';
+    expect(parseIrJson(small)).toStrictEqual(JSON.parse(small));
+    for (const value of [9007199254740993n, -9007199254740993n]) {
+      expect(parseIrJson(`{"value":${value}}`).value).toBe(value);
+    }
+    expect(() => parseIrJson('{"value":1,}')).toThrow(SyntaxError);
+  });
+
+  it("reports Quint type errors without writing an IR file", async () => {
+    const dir = makeTempDir("vs-num-error-");
+    const specs = readSpecs(dir, { "spec/bad.md": "# Bad\n\n## Constants\n\n### Mismatch\n\n```quint\npure val badValue: bool = 42\n```\n" });
+    await expect(typecheckSpecsWithQuint(specs, dir)).rejects.toThrow(/Quint typecheck failed for bad: .*"errors":\[\{/);
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".ir.json"))).toEqual([]);
+  });
+
   it("preserves arbitrary-precision integers in IR JSON while keeping safe numbers and strings intact", () => {
     const maxU256 = ((1n << 256n) - 1n).toString();
     const raw = `{"modules":[{"declarations":[
@@ -306,7 +317,9 @@ pure val tooBig: int = 1000000000000000000
 `;
     const projectDir = makeTempDir("vs-narrow-proj-");
     const specs = readSpecs(projectDir, { "spec/narrow.md": badMd });
-    const irs = await typecheckSpecs(specs);
+    const dir = makeTempDir("vs-num-qnt-");
+    const { irs } = await typecheckSpecsWithQuint(specs, dir);
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".ir.json"))).toEqual([]);
     const s = specs[0];
     const origins = new Map<string, { rule: string; line: number }>();
     for (const r of s.rules) for (const d of r.defs) origins.set(d, { rule: r.key, line: r.line });

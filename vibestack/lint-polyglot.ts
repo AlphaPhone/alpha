@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { TargetLang } from "./config.ts";
 import { onPath } from "./run.ts";
-import { readCargoPackageName } from "./util.ts";
+import { discoverCargoWorkspaceMembers, readCargoPackageName } from "./util.ts";
 
 export interface PolyglotLintIssue {
   readonly rule: string;
@@ -2170,18 +2170,8 @@ function collectRustWorkspaceCrates(ownerDir: string): { ownCrates: Set<string>;
   tryAddManifest("Cargo.toml");
   tryAddManifest("gen/Cargo.toml");
 
-  const rootCargo = path.join(ownerDir, "Cargo.toml");
-  if (fs.existsSync(rootCargo)) {
-    try {
-      const text = fs.readFileSync(rootCargo, "utf8");
-      const m = /\[workspace\][\s\S]*?members\s*=\s*\[([^\]]*)\]/.exec(text);
-      if (m) {
-        for (const item of m[1]!.matchAll(/"([^"]+)"/g)) {
-          const member = item[1]!;
-          if (!member.includes("*")) tryAddManifest(`${member}/Cargo.toml`);
-        }
-      }
-    } catch { /* ignore */ }
+  for (const memberRel of discoverCargoWorkspaceMembers(ownerDir)) {
+    tryAddManifest(memberRel === "." ? "Cargo.toml" : `${memberRel}/Cargo.toml`);
   }
   const genRoot = path.resolve(ownerDir, "gen");
   for (const relManifest of [...new Set(manifests)]) {
@@ -2238,6 +2228,14 @@ function checkCargoTomlLints(ownerDir: string, manifests: readonly string[], iss
       }
     }
   }
+}
+
+export function auditCargoTomlLints(ownerDir: string): PolyglotLintIssue[] {
+  const { manifests } = collectRustWorkspaceCrates(ownerDir);
+  const issues: PolyglotLintIssue[] = [];
+  checkCargoTomlLints(ownerDir, manifests, issues);
+  sortIssues(issues);
+  return issues;
 }
 
 function lintRustOwner(ownerDir: string, lang: "rust" | "solana"): PolyglotLintResult {

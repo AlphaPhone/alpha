@@ -300,6 +300,7 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"
     await press("Directions");
+    // spec/app/maps/navigation.md, "Story: Plan a route"
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.trip.origin === "MyLocation" && s.link.locator === "Nobody");
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
     // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from where the phone is is told as its destination alone

@@ -534,6 +534,7 @@ function useDriveAppActions(
       account: d.account,
       itemId: store.fileNumber(file.id),
       kind,
+      // spec/app/drive/access.md, "Story: Do only what the Google Drive grant allows"
       writable: d.grant.write,
       offlineAvailable: offlineSet.has(file.id),
       sizeBytes: file.size ?? 0,

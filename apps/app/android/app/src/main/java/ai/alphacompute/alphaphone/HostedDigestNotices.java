@@ -1,4 +1,4 @@
-// spec/app/digests/index.md, "Opening a result notice opens the panel on that result, for the owner it was for"
+// spec/app/workflows/list.md, "A digest notice opens the exact saved result and Back keeps the digest history in view"
 package ai.alphacompute.alphaphone;
 
 import android.Manifest;

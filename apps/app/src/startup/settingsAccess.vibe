@@ -19,6 +19,7 @@ import { accessVersion, legacyAccessAsked, legacyAccessSteps, savedAccess } from
 import { StartupSignIn } from "./signIn.vibe"
 import { From } from "../runtime/index.vibe"
 
+// spec/app/startup/steps.md, "Story: Know each access by name"
 const reviewed: Record<Steps.Key, { access: Permission; target: Target }> = {
   Camera: { access: "CameraAccess", target: "AppPermissions" },
   Microphone: { access: "MicrophoneAccess", target: "AppPermissions" },
@@ -68,6 +69,7 @@ export effect function actOnAccess(event: AccessInput, visit: AccessVisit) {
       && Access.panel(state) === visit.panel && state.look === visit.look && Access.shownKey(state) === visit.key
       && (visit.panel === "Review" ? (showing(where, "Settings") || (Effect.runSync(confirmed) && !Access.completed(state))) : Effect.runSync(confirmed))
   }
+  // spec/app/startup/actor.md, "Story: Only the owner answers for the phone"
   if (current(try access.get())) try ignore(access.send(event, From.owner, current))
 }
 

@@ -2,14 +2,39 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { entry } from "../cache.ts";
 import { cacheDirectory, type ResolvedOwnerConfig } from "../config.ts";
 import { exec, formatStamp, onPath, writeWhole } from "../run.ts";
 import type { TestProfile } from "../testing/profile.ts";
 import { fileDigest } from "../util.ts";
+import { rustSettingsFiles } from "./stamps.ts";
 import type { ReplayRequest, StageOutcome } from "./types.ts";
 
 export function isFormatSkipped(stages: ResolvedOwnerConfig["stages"]): boolean {
   return stages.format === "skip" || (stages as { readonly lint?: string }).lint === "skip";
+}
+
+interface PreparedTrace {
+  readonly traceContent: string;
+  readonly kept: Awaited<ReturnType<typeof entry>> | undefined;
+  readonly okSummary: string;
+}
+
+export type PreparedReplay = { readonly immediate: StageOutcome } | PreparedTrace;
+
+export interface ReplayItem extends PreparedTrace {
+  readonly req: ReplayRequest;
+  readonly resolve: (outcome: StageOutcome) => void;
+}
+
+export function missingReplayEvidence(req: ReplayRequest): StageOutcome | undefined {
+  if (req.traces.every((trace) => trace.length) &&
+      req.traces.some((trace) => trace.some((step) => (req.model.stateType && step.state !== undefined) || step.law || step.evaluated))) return undefined;
+  return {
+    ok: false, summary: `no Quint observations to replay for ${req.spec.name}`,
+    detail: "Check the initial state or add sampling sets such as <parameter>Values for the definitions and laws.",
+    cacheable: false,
+  };
 }
 
 export async function runGroupedReplayBatch<TPrep extends object>(
@@ -27,7 +52,7 @@ export async function runGroupedReplayBatch<TPrep extends object>(
       outcomes[i] = p.immediate;
     } else {
       const req = reqs[i]!;
-      const key = `${path.resolve(req.ownerDir)}\0${Boolean(req.wireRoundtrip)}`;
+      const key = `${path.resolve(req.ownerDir)}\0${Boolean(req.wireRoundtrip)}\0${Boolean(req.frozen)}`;
       const list = pendingByGroup.get(key) ?? [];
       list.push({ idx: i, req, prep: p });
       pendingByGroup.set(key, list);
@@ -135,9 +160,9 @@ export function computeOwnerFingerprint(
   return hash.digest("hex");
 }
 
-const TOOL_VERSION_CACHE_VERSION = 1;
+const TOOL_VERSION_CACHE_VERSION = 2;
 const TOOL_VERSION_DISK_LIMIT = 128;
-const toolVersionCache = new Map<string, string | undefined>();
+const toolVersionCache = new Map<string, string>();
 const toolVersionInFlight = new Map<string, Promise<string | undefined>>();
 
 export function clearToolVersionCache(): void {
@@ -148,8 +173,7 @@ export function clearToolVersionCache(): void {
 function binaryStatKey(file: string): string | undefined {
   try {
     const real = fs.realpathSync(file);
-    const stat = fs.statSync(real);
-    return `${real}|${stat.mtimeMs}|${stat.size}`;
+    return `${real}|${formatStamp(fs.statSync(real, { bigint: true }))}`;
   } catch {
     return undefined;
   }
@@ -199,20 +223,17 @@ function writeDiskToolVersion(cacheFile: string, key: string, version: string): 
   } catch { /* best-effort disk cache write */ }
 }
 
-function rustToolchainStamp(cwd: string): string {
-  const envTc = process.env.RUSTUP_TOOLCHAIN ?? "";
-  for (let cur = path.resolve(cwd); ; cur = path.dirname(cur)) {
-    for (const name of ["rust-toolchain.toml", "rust-toolchain"]) {
-      const candidate = path.join(cur, name);
-      if (fs.existsSync(candidate)) {
-        const st = binaryStatKey(candidate);
-        if (st) return `${envTc}|${st}`;
-      }
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur || fs.existsSync(path.join(cur, ".git"))) break;
-  }
-  return envTc;
+function rustToolchainStamp(cwd: string, command: string, args: readonly string[]): string {
+  const rustup = process.env.RUSTUP_HOME || path.join(os.homedir(), ".rustup");
+  const cargo = process.env.CARGO_HOME || path.join(os.homedir(), ".cargo");
+  const subcommand = command === "cargo" && args[0] && !args[0].startsWith("-") ? args[0] : undefined;
+  const plugin = subcommand && findBinaryIn(`cargo-${subcommand}`, [path.join(cargo, "bin")]);
+  const stamps = [
+    rustup, cargo, process.env.RUSTUP_TOOLCHAIN, process.env.RUSTC,
+    subcommand === "kani" ? process.env.KANI_HOME : undefined,
+    plugin && binaryStatKey(plugin), ...rustSettingsFiles(cwd).map((file) => binaryStatKey(file)),
+  ];
+  return JSON.stringify(stamps);
 }
 
 function buildToolProbeKey(exe: string, args: readonly string[], cwd: string): { memKey: string; diskKey?: string } {
@@ -225,10 +246,13 @@ function buildToolProbeKey(exe: string, args: readonly string[], cwd: string): {
     return st ? `${arg}#${st}` : arg;
   });
   const baseName = path.basename(exe).replace(/\.exe$/i, "").toLowerCase();
-  const extraCtx = baseName === "cargo" || baseName === "rustc" ? rustToolchainStamp(resolvedCwd) : "";
-  const memKey = `${exe}\0${exeStat ?? ""}\0${argStamps.join("\0")}\0${extraCtx}\0${resolvedCwd}`;
-  const diskKey = exeStat ? `${exeStat}\0${argStamps.join("\0")}\0${extraCtx}` : undefined;
-  return { memKey, diskKey };
+  const context = /^(?:cargo(?:-.+)?|rustc|rustfmt|verus)$/.test(baseName)
+    ? rustToolchainStamp(resolvedCwd, baseName, args)
+    : /^(?:python[\d.]*|uv|pyright|basedpyright|ruff|mypy|crosshair|ty|pip-audit)$/.test(baseName)
+      ? [process.env.VIRTUAL_ENV, process.env.UV_PROJECT_ENVIRONMENT, process.env.UV_PYTHON, process.env.PYTHONHOME, process.env.PYENV_VERSION]
+      : undefined;
+  const memKey = createHash("sha256").update(JSON.stringify([exe, exeStat, argStamps, context, resolvedCwd])).digest("hex");
+  return { memKey, diskKey: exeStat ? memKey : undefined };
 }
 
 export async function probeToolVersion(
@@ -253,11 +277,12 @@ export async function probeToolVersion(
     try {
       const r = await exec(exe, args, cwd);
       const version = r.status === 0 ? r.stdout.trim().split("\n")[0] : undefined;
-      toolVersionCache.set(memKey, version);
-      if (version && cacheFile && diskKey) writeDiskToolVersion(cacheFile, diskKey, version);
+      if (version) {
+        toolVersionCache.set(memKey, version);
+        if (cacheFile && diskKey) writeDiskToolVersion(cacheFile, diskKey, version);
+      }
       return version;
     } catch {
-      toolVersionCache.set(memKey, undefined);
       return undefined;
     } finally {
       toolVersionInFlight.delete(memKey);

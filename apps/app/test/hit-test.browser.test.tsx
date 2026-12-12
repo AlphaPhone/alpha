@@ -2298,6 +2298,7 @@ describe("Browser hit-test", () => {
     };
     await actThin("Describe to Alpha");
     await generate.click();
+    // spec/app/workflows/builder.md, "Story: Use a draft the agent wrote"
     const staleReview = await prepareUse();
     await discard.click();
     await expect.element(generate).toBeEnabled();

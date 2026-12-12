@@ -3,10 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cacheDirectory, type TargetLang } from "../config.ts";
-import { heading } from "../parse.ts";
-import { findBin, onPath } from "../run.ts";
+import { findBin, localBin, onPath } from "../run.ts";
 import { withCargoLock } from "../targets/shared.ts";
-import { fileCitations, findCodeBraceBlockEnd, readRawCargoPackageName, scanPythonTestDefs, scanRustTestFns } from "../util.ts";
+import { polyglotTestNames } from "../testing/check.ts";
+import { rustTestModule } from "../testing/rust-lex.ts";
+import { parseJunitXml, type ParsedJunitTestCase } from "../testing/junit.ts";
+import { fileCitations, findCodeBraceBlockEnd, readRawCargoPackageName, scanRustTestFns } from "../util.ts";
 import type { QaStory } from "./stories.ts";
 
 export type QaRunnerId = "vitest" | "cargo" | "pytest" | "foundry" | "swift" | "gradle";
@@ -14,6 +16,9 @@ export type QaRunnerId = "vitest" | "cargo" | "pytest" | "foundry" | "swift" | "
 export interface QaAssertionResult {
   readonly fullName: string;
   readonly title: string;
+  readonly pytestName?: string;
+  readonly ancestorTitles?: readonly string[];
+  readonly location?: { readonly line: number; readonly column: number };
   readonly status: "passed" | "failed" | "skipped";
   readonly durationMs: number;
   readonly failureMessages: readonly string[];
@@ -57,14 +62,7 @@ export interface QaRunner {
   runBatch(req: QaBatchRequest): Promise<QaBatchOutcome>;
 }
 
-export interface ParsedJunitTestCase {
-  readonly classname: string;
-  readonly name: string;
-  readonly file?: string;
-  readonly status: "passed" | "failed" | "skipped";
-  readonly durationMs: number;
-  readonly failureMessages: readonly string[];
-}
+export { parseJunitXml };
 
 const SAFE_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_TARGET_NAME_RE = /^[A-Za-z0-9_-]+$/;
@@ -229,80 +227,6 @@ function ownerRelativePath(relFile: string, ownerRelPrefix: string): string {
   return ownerRelPrefix && norm.startsWith(ownerRelPrefix) ? norm.slice(ownerRelPrefix.length) : norm;
 }
 
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#([0-9]+);/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&");
-}
-
-function parseXmlAttributes(rawAttrs: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const attrRe = /([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  for (const match of rawAttrs.matchAll(attrRe)) {
-    const key = match[1]!;
-    const val = match[2] ?? match[3] ?? "";
-    attrs[key] = decodeXmlEntities(val);
-  }
-  return attrs;
-}
-
-/** Zero-dependency JUnit / xUnit XML parser shared by pytest, Swift, and Gradle QA runners. */
-export function parseJunitXml(xml: string): ParsedJunitTestCase[] {
-  const cases: ParsedJunitTestCase[] = [];
-  const testcaseRe = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
-
-  for (const match of xml.matchAll(testcaseRe)) {
-    const attrs = parseXmlAttributes(match[1] ?? "");
-    const body = match[2] ?? "";
-    const classname = attrs.classname ?? "";
-    const name = attrs.name ?? "test";
-    const file = attrs.file;
-    const rawTime = attrs.time ? Number.parseFloat(attrs.time) : 0;
-    const durationMs = Number.isFinite(rawTime) && rawTime >= 0 ? Math.round(rawTime * 1000) : 0;
-
-    const failureMessages: string[] = [];
-    let status: "passed" | "failed" | "skipped" = "passed";
-
-    const failRe = /<(failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
-    for (const fMatch of body.matchAll(failRe)) {
-      status = "failed";
-      const fAttrs = parseXmlAttributes(fMatch[2] ?? "");
-      const msg = (fAttrs.message ?? "").trim();
-      const inner = decodeXmlEntities((fMatch[3] ?? "").trim()).trim();
-      const combined = [msg, inner].filter(Boolean).join("\n");
-      if (combined) failureMessages.push(combined);
-      else failureMessages.push(`${classname ? `${classname}.` : ""}${name} failed`);
-    }
-
-    if (status !== "failed" && /<skipped\b/.test(body)) {
-      status = "skipped";
-    }
-
-    cases.push({
-      classname,
-      name,
-      ...(file ? { file } : {}),
-      status,
-      durationMs,
-      failureMessages,
-    });
-  }
-
-  return cases;
-}
-
 function findToolchainBin(name: string, extraDirs: readonly string[]): string | undefined {
   const fromPath = onPath(name);
   if (fromPath) return fromPath;
@@ -335,7 +259,12 @@ export function buildSwiftTestFilter(filters: readonly string[]): string | undef
   return `(?:^|[./])(${filters.map((f) => f.replaceAll(".", "[./]")).join("|")})$`;
 }
 
-export function matchAssertionToTestName(assertion: QaAssertionResult, testName: string): boolean {
+export function matchAssertionToTestName(assertion: QaAssertionResult, testName: string, file?: string): boolean {
+  if (assertion.pytestName !== undefined) return assertion.pytestName === testName;
+  if (file?.endsWith(".rs")) {
+    return assertion.fullName === testName || (assertion.fullName.startsWith(testName + "::")
+      && /^(?:case_\d+|\w+_\d+_)/.test(assertion.fullName.slice(testName.length + 2)));
+  }
   if (assertion.fullName === testName || assertion.title === testName) return true;
   const baseTitle = assertion.title.replace(/\(.*\)$/, "").split("[", 1)[0]!;
   if (baseTitle === testName) return true;
@@ -382,14 +311,6 @@ function readExistingLines(absFile: string): { text: string; lines: string[] } |
 
 function parsePolyglotTestSpans(lines: readonly string[], runnerId: QaRunnerId): { spans: PolyglotTestSpan[]; isSkippable: (t: string) => boolean } {
   const spans: PolyglotTestSpan[] = [];
-  if (runnerId === "cargo") {
-    spans.push(...scanRustTestFns(lines));
-    return { spans, isSkippable: (t) => !t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("#[") };
-  }
-  if (runnerId === "pytest") {
-    spans.push(...scanPythonTestDefs(lines));
-    return { spans, isSkippable: (t) => !t || t.startsWith("#") || t.startsWith("@") };
-  }
   if (runnerId === "foundry") {
     for (let i = 0; i < lines.length; i += 1) {
       const m = /^\s*function\s+((?:test|invariant)[A-Za-z0-9_]*)\s*\(/.exec(lines[i]!);
@@ -436,14 +357,21 @@ export function resolvePolyglotStoryTests(
   const loaded = readExistingLines(absFile);
   if (!loaded) return undefined;
   const { text, lines } = loaded;
-  const { spans, isSkippable } = parsePolyglotTestSpans(lines, runnerId);
-  if (spans.length === 0) return undefined;
-
   const linesByStory = storyCitationLines(absFile, text, selectedStories, specDir);
   if (!linesByStory) return undefined;
-
-  const spanByStart = new Map<number, PolyglotTestSpan>(spans.map((s) => [s.startLine, s]));
   const result = new Map<string, string[]>();
+  if (runnerId === "cargo" || runnerId === "pytest") {
+    const tests = polyglotTestNames(absFile, specDir);
+    const prefix = runnerId === "cargo" ? rustTestModule(absFile)?.prefix ?? "" : "";
+    for (const [storyId, citeLines] of linesByStory) {
+      const names = new Set(citeLines.flatMap((line) => tests.get(line) ?? []));
+      if (names.size) result.set(storyId, [...names].map((name) => prefix + name).sort());
+    }
+    return result.size ? result : undefined;
+  }
+  const { spans, isSkippable } = parsePolyglotTestSpans(lines, runnerId);
+  if (spans.length === 0) return undefined;
+  const spanByStart = new Map<number, PolyglotTestSpan>(spans.map((s) => [s.startLine, s]));
 
   for (const [storyId, citeLines] of linesByStory) {
     const names = new Set<string>();
@@ -465,6 +393,11 @@ export function resolvePolyglotStoryTests(
   }
 
   return result.size > 0 ? result : undefined;
+}
+
+export function assertionFailure(fullName: string, failures: readonly string[]): string {
+  const detail = failures.join("\n").trim();
+  return detail ? `${detail} (${fullName})` : fullName;
 }
 
 function summarizeAssertions(
@@ -494,8 +427,7 @@ function summarizeAssertions(
     }
     if (a.status === "failed") {
       hasFailed = true;
-      const detail = a.failureMessages.join("\n").trim();
-      messages.push(detail ? `${a.fullName}: ${detail}` : a.fullName);
+      messages.push(assertionFailure(a.fullName, a.failureMessages));
     }
   }
   const allSkipped = assertions.length > 0 && assertions.every((a) => a.status === "skipped");
@@ -530,8 +462,7 @@ function storyCitationLines(
     else targetToStoryIds.set(key, [storyId]);
   };
   for (const story of selectedStories) {
-    add(`${story.spec}\0${story.title}`, story.id);
-    for (const rule of story.rules) add(`${story.spec}\0${heading(rule)}`, story.id);
+    for (const title of story.citationHeadings) add(`${story.spec}\0${title}`, story.id);
   }
 
   const linesByStory = new Map<string, number[]>();
@@ -553,7 +484,7 @@ function extractCitedTestNames(
   specDir: string,
   options: {
     readonly allTests: (lines: readonly string[]) => Map<number, string>;
-    readonly isSkippableBetween: (trimmed: string) => boolean;
+    readonly isSkippableBetween: (trimmed: string, lineNum: number) => boolean;
     readonly validateName: (name: string) => boolean;
   },
 ): string[] | undefined {
@@ -580,7 +511,7 @@ function extractCitedTestNames(
             foundName = candidate;
             break;
           }
-          if (!options.isSkippableBetween(lines[ln - 1]!.trim())) break;
+          if (!options.isSkippableBetween(lines[ln - 1]!.trim(), ln)) break;
         }
       }
       if (!foundName || !options.validateName(foundName)) return undefined;
@@ -759,6 +690,8 @@ function extractLineRegexTestNames(
 // ---------------------------------------------------------------------------
 
 interface VitestJsonAssertionResult {
+  location?: QaAssertionResult["location"];
+  ancestorTitles?: string[];
   fullName?: string;
   title?: string;
   status?: string;
@@ -788,7 +721,7 @@ export const vitestRunner: QaRunner = {
     const configPath = req.configPath
       ? assertPathWithinRoot(req.root, toPosix(path.relative(req.root, req.configPath)))
       : undefined;
-    const vitestBin = findBin("vitest", req.ownerDir) ?? findBin("vitest", req.root);
+    const vitestBin = localBin("vitest", req.ownerDir) ?? findBin("vitest", req.root);
     if (!vitestBin) {
       throw new Error("vitest is not installed; run pnpm install");
     }
@@ -803,6 +736,7 @@ export const vitestRunner: QaRunner = {
       ...(configPath ? ["-c", configPath] : []),
       ...(req.subProject ? ["--project", req.subProject] : []),
       ...(req.testNamePattern ? ["-t", req.testNamePattern] : []),
+      "--includeTaskLocation",
       "--reporter=json",
       "--outputFile",
       reportFile,
@@ -843,10 +777,12 @@ export const vitestRunner: QaRunner = {
                 ? Math.max(0, assertion.duration)
                 : 0;
               const failures = assertion.failureMessages ?? [];
-              assertions.push({ fullName, title, status, durationMs: dur, failureMessages: failures });
+              assertions.push({
+                fullName, title, status, durationMs: dur, failureMessages: failures,
+                ancestorTitles: assertion.ancestorTitles, location: assertion.location,
+              });
               if (status === "failed") {
-                const details = failures.join("\n").trim();
-                messages.push(details ? `${fullName}: ${details}` : fullName);
+                messages.push(assertionFailure(fullName, failures));
               }
             }
             const fileDurationMs =
@@ -855,7 +791,7 @@ export const vitestRunner: QaRunner = {
               && Number.isFinite(item.endTime - item.startTime)
                 ? Math.max(0, Math.round(item.endTime - item.startTime))
                 : Math.max(0, Math.round(assertions.reduce((sum, a) => sum + a.durationMs, 0)));
-            const allSkipped = assertions.length > 0 && assertions.every((assertion) => assertion.status === "skipped");
+            const allSkipped = assertions.every((assertion) => assertion.status === "skipped");
             if (allSkipped && item.status === "passed") {
               messages.push(`all ${assertions.length} test(s) were skipped or not executed (${key})`);
             }
@@ -969,9 +905,10 @@ interface CargoFileTarget {
   readonly absFile: string;
   readonly crateDir: string;
   readonly packageName?: string;
-  readonly targetKind: "test" | "lib" | "all";
+  readonly targetKind: "test" | "lib" | "bin" | "all";
   readonly testTargetName?: string;
   readonly surgicalFns?: readonly string[];
+  readonly ambiguousModule?: string;
 }
 
 export function resolveCargoFileTarget(
@@ -999,18 +936,25 @@ export function resolveCargoFileTarget(
     if (cur === resolvedOwner || cur === path.dirname(cur)) break;
   }
 
-  const crateRel = toPosix(path.relative(crateDir, path.resolve(ownerDir, localRel)));
-  const integrationMatch = /^tests\/([^/]+)\.rs$/.exec(crateRel) ?? /^(?:.*\/)?tests\/([^/]+)\.rs$/.exec(localRel);
-  let targetKind: "test" | "lib" | "all" = "all";
+  const module = rustTestModule(absFile);
+  const crateRel = toPosix(path.relative(crateDir, module?.entry ?? absFile));
+  const integrationMatch = /^tests\/([^/]+)(?:\/main)?\.rs$/.exec(crateRel)
+    ?? (packageName ? null : /^(?:.*\/)?tests\/([^/]+)\.rs$/.exec(localRel));
+  let targetKind: "test" | "lib" | "bin" | "all" = "all";
   let testTargetName: string | undefined;
+  const binName = crateRel === "src/main.rs" ? packageName : /^src\/bin\/([^/]+?)(?:\/main)?\.rs$/.exec(crateRel)?.[1];
   if (integrationMatch && SAFE_TARGET_NAME_RE.test(integrationMatch[1]!)) {
     targetKind = "test";
     testTargetName = integrationMatch[1]!;
-  } else if (crateRel.startsWith("src/") || localRel.startsWith("src/")) {
+  } else if (binName && SAFE_TARGET_NAME_RE.test(binName)) {
+    targetKind = "bin";
+    testTargetName = binName;
+  } else if (crateRel.startsWith("src/") && fs.existsSync(path.join(crateDir, "src/lib.rs"))) {
     targetKind = "lib";
   }
 
-  const surgicalFns = resolveRustSurgicalFunctions(absFile, stories, specDir);
+  if (module?.ambiguous) return { relFile, localRel, absFile, crateDir, packageName, targetKind, testTargetName, ambiguousModule: module.prefix.slice(0, -2) };
+  const surgicalFns = resolveRustSurgicalFunctions(absFile, stories, specDir, !module && targetKind !== "all");
   return { relFile, localRel, absFile, crateDir, packageName, targetKind, testTargetName, surgicalFns };
 }
 
@@ -1045,9 +989,10 @@ function buildCargoTargetArgs(targets: readonly CargoFileTarget[]): string[] {
   const seenTests = new Set<string>();
   let includeLib = false;
   for (const t of targets) {
-    if (t.targetKind === "test" && t.testTargetName && !seenTests.has(t.testTargetName)) {
-      seenTests.add(t.testTargetName);
-      args.push("--test", t.testTargetName);
+    const id = t.targetKind + ":" + t.testTargetName;
+    if ((t.targetKind === "test" || t.targetKind === "bin") && t.testTargetName && !seenTests.has(id)) {
+      seenTests.add(id);
+      args.push("--" + t.targetKind, t.testTargetName);
     } else if (t.targetKind === "lib") {
       includeLib = true;
     }
@@ -1068,8 +1013,8 @@ function matchCompiledArtifact(
     try { artReal = fs.realpathSync(art.srcPath); } catch { artReal = path.resolve(art.srcPath); }
     if (artReal === realAbs) return art;
   }
-  if (target.targetKind === "test" && target.testTargetName) {
-    return artifacts.find((art) => art.targetKinds.includes("test") && art.targetName === target.testTargetName);
+  if ((target.targetKind === "test" || target.targetKind === "bin") && target.testTargetName) {
+    return artifacts.find((art) => art.targetKinds.includes(target.targetKind) && art.targetName === target.testTargetName);
   }
   if (target.targetKind === "lib") {
     return artifacts.find((art) => art.targetKinds.some((k) => k === "lib" || k === "rlib" || k === "proc-macro"));
@@ -1089,8 +1034,9 @@ export function parseCargoTestOutput(stdout: string, stderr = ""): QaAssertionRe
   }
 
   const assertions: QaAssertionResult[] = [];
-  const lineRe = /^test\s+([A-Za-z0-9_:$<>-]+)\s+\.\.\.\s+(ok|FAILED|ignored)\b/gm;
-  for (const match of stdout.matchAll(lineRe)) {
+  const lineRe = /^test\s+([A-Za-z0-9_:$<>-]+)(?: - should panic)?\s+\.\.\.\s+(ok|FAILED|ignored)\b/gm;
+  const harness = stdout.replace(/^failures:\r?\n[\s\S]*?(?=^test result:|(?![\s\S]))/gm, "");
+  for (const match of harness.matchAll(lineRe)) {
     const fullName = match[1]!;
     const rawStatus = match[2]!;
     const title = fullName.split("::").at(-1) ?? fullName;
@@ -1108,32 +1054,20 @@ export function parseCargoTestOutput(stdout: string, stderr = ""): QaAssertionRe
   return assertions;
 }
 
-function resolveRustSurgicalFunctions(absFile: string, stories: readonly QaStory[], specDir: string): string[] | undefined {
-  return extractCitedTestNames(absFile, stories, specDir, {
-    allTests: (lines) => {
-      const map = new Map<number, string>();
-      let sawTestAttr = false;
-      for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i]!.trim();
-        if (/^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/.test(trimmed)) {
-          sawTestAttr = true;
-          continue;
-        }
-        if (sawTestAttr) {
-          const fnMatch = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
-          if (fnMatch) {
-            map.set(i + 1, fnMatch[1]!);
-            sawTestAttr = false;
-            continue;
-          }
-          if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//")) sawTestAttr = false;
-        }
-      }
-      return map;
-    },
-    isSkippableBetween: (t) => !t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("#["),
-    validateName: (n) => SAFE_IDENT_RE.test(n),
-  });
+function resolveRustSurgicalFunctions(absFile: string, stories: readonly QaStory[], specDir: string, targetRoot: boolean): string[] | undefined {
+  const mapped = resolvePolyglotStoryTests(absFile, "cargo", stories, specDir);
+  if (!mapped || !stories.every((story) => mapped.has(story.id))) return undefined;
+  const selected = new Set([...mapped.values()].flat());
+  const lines = readExistingLines(absFile)?.lines;
+  if (!lines || (targetRoot && selected.size >= scanRustTestFns(lines).length)) return undefined;
+  if ([...selected].some((name) => name.split("::").some((part) => !SAFE_IDENT_RE.test(part)))) return undefined;
+  return [...selected].sort();
+}
+
+function cargoTestFilters(target: CargoFileTarget): readonly string[] {
+  if (!target.surgicalFns?.length) return [];
+  if (/\brstest\b/.test(fs.readFileSync(target.absFile, "utf8"))) return target.surgicalFns;
+  return ["--exact", ...target.surgicalFns];
 }
 
 export const cargoRunner: QaRunner = {
@@ -1158,6 +1092,7 @@ export const cargoRunner: QaRunner = {
     const sccacheBin = !process.env.RUSTC_WRAPPER ? findToolchainBin("sccache", cargoExtraDirs) : undefined;
     const cargoPathEnv: Record<string, string> = {
       ...basePathEnv,
+      RUST_TEST_NOCAPTURE: "0",
       ...(sccacheBin ? { RUSTC_WRAPPER: sccacheBin } : {}),
     };
     const limits = qaSpawnLimits();
@@ -1170,6 +1105,12 @@ export const cargoRunner: QaRunner = {
     for (const relFile of req.testFiles) {
       const stories = req.storiesByFile.get(relFile) ?? [];
       const target = resolveCargoFileTarget(req.root, req.ownerDir, req.ownerRelPrefix, relFile, stories, req.specDir);
+      if (target.ambiguousModule) {
+        acc.overallExit = 1;
+        fileResults.set(relFile, summarizeAssertions([], false, 0,
+          `Ambiguous Rust module ${target.ambiguousModule} in ${relFile}. Give each source a unique module name and keep its cited tests in a single Cargo target.`));
+        continue;
+      }
       const key = target.packageName ?? "";
       const list = byPackage.get(key) ?? [];
       list.push(target);
@@ -1184,9 +1125,8 @@ export const cargoRunner: QaRunner = {
         "--no-fail-fast",
         ...pkgArgs,
         ...targetArgs,
-        ...(target.surgicalFns?.length ? target.surgicalFns : []),
         "--",
-        "--nocapture",
+        ...cargoTestFilters(target),
       ];
       const res = await withCargoLock(req.ownerDir, () => spawnSafe(cargoBin, args, req.ownerDir, cargoPathEnv, limits));
       const assertions = parseCargoTestOutput(res.stdout, res.stderr);
@@ -1232,11 +1172,12 @@ export const cargoRunner: QaRunner = {
             const byFile = new Map<string, QaAssertionResult[]>();
             for (const t of wholeTargets) byFile.set(t.relFile, []);
             for (const evt of events) {
-              const hit = wholeTargets.find((t) =>
+              const hits = wholeTargets.filter((t) =>
                 (t.targetKind === "test" && evt.binaryTarget === t.testTargetName)
+                || (t.targetKind === "bin" && evt.binaryTarget === "bin/" + t.testTargetName)
                 || (t.targetKind === "lib" && evt.binaryTarget === "lib"),
               );
-              if (hit) byFile.get(hit.relFile)!.push(evt.assertion);
+              for (const hit of hits) byFile.get(hit.relFile)!.push(evt.assertion);
             }
             for (const t of wholeTargets) {
               const assertions = byFile.get(t.relFile) ?? [];
@@ -1275,7 +1216,7 @@ export const cargoRunner: QaRunner = {
         continue;
       }
 
-      const concreteTargets = pkgTargets.filter((t) => t.targetKind === "test" || t.targetKind === "lib");
+      const concreteTargets = pkgTargets.filter((t) => t.targetKind !== "all");
       const genericTargets = pkgTargets.filter((t) => t.targetKind === "all");
 
       if (concreteTargets.length > 0) {
@@ -1315,7 +1256,7 @@ export const cargoRunner: QaRunner = {
           const runResults = await Promise.all(
             matched.map(async ({ target, executable }) => {
               const fileStart = performance.now();
-              const binArgs = [...(target.surgicalFns ?? []), "--nocapture"];
+              const binArgs = cargoTestFilters(target);
               const res = await spawnSafe(executable, binArgs, target.crateDir, {
                 ...cargoPathEnv,
                 CARGO_MANIFEST_DIR: target.crateDir,
@@ -1377,16 +1318,6 @@ function resolvePytestInvocation(root: string, ownerDir: string): { bin: string;
   return undefined;
 }
 
-function resolvePythonSurgicalFunctions(absFile: string, stories: readonly QaStory[], specDir: string): string[] | undefined {
-  return extractLineRegexTestNames(
-    absFile,
-    stories,
-    specDir,
-    /^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]*)\s*\(/,
-    (t) => !t || t.startsWith("#") || t.startsWith("@"),
-  );
-}
-
 function mapPytestCaseToRelFile(
   tc: ParsedJunitTestCase,
   ownerRelFiles: readonly { relFile: string; localRel: string }[],
@@ -1423,8 +1354,8 @@ function initBatchState(): {
   };
 }
 
-export function buildQaPytestEnv(ownerDir: string): Record<string, string> {
-  const pycacheDir = path.join(cacheDirectory(ownerDir), "pycache");
+export function buildQaPytestEnv(ownerDir: string, reportDir = cacheDirectory(ownerDir)): Record<string, string> {
+  const pycacheDir = path.join(reportDir, "pycache");
   return {
     PYTHONPATH: buildPytestPythonPath(ownerDir),
     PYTHONPYCACHEPREFIX: pycacheDir,
@@ -1437,35 +1368,65 @@ function resolvePythonSurgicalNodeIds(
   stories: readonly QaStory[],
   specDir: string,
 ): string[] | undefined {
-  const fns = resolvePythonSurgicalFunctions(absFile, stories, specDir);
-  if (!fns?.length) return undefined;
-  const loaded = readExistingLines(absFile);
-  if (!loaded) return fns.map((fn) => `${localRel}::${fn}`);
-  const classForLine = new Map<number, string>();
-  let activeClass: { name: string; indent: number } | undefined;
-  for (let i = 0; i < loaded.lines.length; i += 1) {
-    const raw = loaded.lines[i]!;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const indent = raw.length - raw.trimStart().length;
-    if (activeClass && indent <= activeClass.indent) activeClass = undefined;
-    const cls = /^class\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(trimmed);
-    if (cls) {
-      activeClass = { name: cls[1]!, indent };
-      continue;
+  const tests = resolvePolyglotStoryTests(absFile, "pytest", stories, specDir);
+  if (!tests || !stories.every((story) => tests.has(story.id))) return undefined;
+  const selected = new Set([...tests.values()].flat());
+  return [...selected].map((fn) => `${localRel}::${fn}`);
+}
+
+function pytestCaseName(file: string, tc: ParsedJunitTestCase): string {
+  const parts = tc.classname.split(".");
+  const moduleIndex = parts.lastIndexOf(path.basename(file, ".py"));
+  const classes = moduleIndex < 0 ? [] : parts.slice(moduleIndex + 1);
+  return [...classes, tc.name].join("::");
+}
+
+const PYTEST_SELECTION = String.raw`
+import json, os
+from pathlib import Path
+
+base = Path.cwd()
+cases = []
+passed = set()
+
+def record(item, outcome):
+    file = os.path.relpath(item.path, base).replace(os.sep, "/")
+    cases.append((file, item.nodeid.partition("::")[2], outcome))
+
+def pytest_deselected(items):
+    for item in items:
+        record(item, "dropped")
+
+def pytest_runtest_logreport(report):
+    if report.when == "call" and report.passed:
+        passed.add(report.nodeid)
+
+def pytest_sessionfinish(session):
+    for item in session.items:
+        if item.nodeid in passed:
+            record(item, "passed")
+    Path(__file__).with_suffix(f".{os.getpid()}.json").write_text(json.dumps(cases), encoding="utf-8")
+`;
+
+function pytestSelection(dir: string, plugin: string, successful: boolean) {
+  const reports = fs.readdirSync(dir).filter((name) => name.startsWith(plugin + ".") && name.endsWith(".json"));
+  if (!reports.length && successful) throw new Error("pytest did not report which tests it selected");
+  const dropped = new Map<string, Set<string>>();
+  const passed = new Map<string, Set<string>>();
+  for (const report of reports) {
+    const rows: unknown = JSON.parse(fs.readFileSync(path.join(dir, report), "utf8"));
+    if (!Array.isArray(rows)) throw new Error("Invalid pytest selection report");
+    for (const row of rows) {
+      if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || (row[2] !== "passed" && row[2] !== "dropped")) {
+        throw new Error("Invalid pytest selection report");
+      }
+      const outcomes = row[2] === "passed" ? passed : dropped;
+      const cases = outcomes.get(row[0]) ?? new Set<string>();
+      cases.add(row[1]);
+      outcomes.set(row[0], cases);
     }
-    if (activeClass) classForLine.set(i + 1, activeClass.name);
   }
-  const spans = scanPythonTestDefs(loaded.lines);
-  const byName = new Map<string, string[]>();
-  for (const span of spans) {
-    const cls = classForLine.get(span.startLine);
-    const nodeId = cls ? `${localRel}::${cls}::${span.name}` : `${localRel}::${span.name}`;
-    const list = byName.get(span.name) ?? [];
-    list.push(nodeId);
-    byName.set(span.name, list);
-  }
-  return fns.flatMap((fn) => byName.get(fn) ?? [`${localRel}::${fn}`]);
+  return { passed, dropped };
 }
 
 export const pytestRunner: QaRunner = {
@@ -1508,33 +1469,53 @@ export const pytestRunner: QaRunner = {
     const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-qa-pytest-"));
     const reportFile = path.join(reportDir, "junit.xml");
     try {
+      const plugin = "vibestack_qa_" + path.basename(reportDir).slice(-6);
+      fs.writeFileSync(path.join(reportDir, plugin + ".py"), PYTEST_SELECTION);
       const args = [
         ...inv.prefixArgs,
+        "-p", plugin,
         `--junitxml=${reportFile}`,
         "--",
         ...targets,
       ];
       const groupStart = performance.now();
-      const pytestEnv = buildQaPytestEnv(req.ownerDir);
+      const pytestEnv = buildQaPytestEnv(req.ownerDir, reportDir);
+      pytestEnv.PYTHONPATH = reportDir + path.delimiter + pytestEnv.PYTHONPATH;
       fs.mkdirSync(pytestEnv.PYTHONPYCACHEPREFIX!, { recursive: true });
       const res = await spawnSafe(inv.bin, args, req.ownerDir, pytestEnv, limits);
       const groupDur = Math.round(performance.now() - groupStart);
       recordSpawn(acc, res);
 
       const assertionsByFile = new Map<string, QaAssertionResult[]>();
-      for (const f of req.testFiles) assertionsByFile.set(f, []);
+      const { dropped, passed } = pytestSelection(reportDir, plugin, res.exitCode === 0 && !res.timedOut);
+      for (const { relFile, localRel } of ownerRelFiles) {
+        const list: QaAssertionResult[] = [];
+        for (const name of dropped.get(localRel) ?? []) {
+          list.push({
+            fullName: relFile + "::" + name, title: name, pytestName: name.split("[", 1)[0]!,
+            status: "failed", durationMs: 0,
+            failureMessages: ["pytest deselected " + name + ". Remove filters from PYTEST_ADDOPTS or pytest configuration and rerun the story."],
+          });
+        }
+        assertionsByFile.set(relFile, list);
+      }
 
       if (fs.existsSync(reportFile)) {
         const xml = fs.readFileSync(reportFile, "utf8");
         for (const tc of parseJunitXml(xml)) {
           const mapped = mapPytestCaseToRelFile(tc, ownerRelFiles);
           if (!mapped) continue;
+          const name = pytestCaseName(mapped, tc);
+          const unconfirmed = tc.status === "passed" && !passed.get(ownerRelativePath(mapped, req.ownerRelPrefix))?.has(name);
           assertionsByFile.get(mapped)!.push({
             fullName: tc.classname ? `${tc.classname}::${tc.name}` : tc.name,
             title: tc.name,
-            status: tc.status,
+            pytestName: name.split("[", 1)[0]!,
+            status: unconfirmed ? "failed" : tc.status,
             durationMs: tc.durationMs,
-            failureMessages: tc.failureMessages,
+            failureMessages: unconfirmed
+              ? [`pytest did not confirm a passing call for ${name}. Remove --setup-only or --setup-plan from PYTEST_ADDOPTS or pytest configuration and rerun the story.`]
+              : tc.failureMessages,
           });
         }
       }

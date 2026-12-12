@@ -1,6 +1,7 @@
 import { isValidElement, memo, type ReactNode, type Ref, useCallback } from "react";
 import { cn } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
+import { Button } from "../Button.tsx";
 import { AddToHomeSheet } from "./AddToHomeSheet.tsx";
 import { HomeCardRow } from "./HomeCardRow.tsx";
 import { HomeEditBar } from "./HomeEditBar.tsx";
@@ -15,6 +16,8 @@ const TileGrid = memo(HomeTileGrid);
 export type HomeScreenProps = {
   /** The cards drawn above the tiles, in order, each with its key; the row is not drawn without one, keeps its place while cards come and go, and starts again at its first card when that card changes. */
   cards?: readonly ReactNode[];
+  /** Opens Android's confirmation for the qualified system updater. */
+  onEnableSystemUpdates?: () => void;
   /** The tiles shown, in Home's order; left out until what was saved has been read. */
   tiles?: readonly HomeTileItem[];
   /** Home is being edited. */
@@ -80,7 +83,7 @@ const noop = () => undefined;
  * @model spec/app/home/index.md
  */
 export function HomeScreen({
-  cards = [], tiles, editing = false, portraitEditBar = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
+  cards = [], onEnableSystemUpdates, tiles, editing = false, portraitEditBar = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
   onShowHidden, onDone, notice, adding = false, addVisit, addInFrame, hidden = [], onAddToHome, onCloseAdding = noop, className,
 }: HomeScreenProps) {
   const first = String(cards.find(isValidElement)?.key ?? "");
@@ -97,6 +100,7 @@ export function HomeScreen({
         </div>
         {editing || portraitEditBar ? <HomeEditBar key={portraitEditBar ? "portrait" : `${tileGestureScope}:${addVisit ?? ""}`} onShowHidden={onShowHidden} onDone={onDone} notice={notice} className={cn("pb-3", portraitEditBar && "relative z-assistant-sheet")} /> : null}
         <div className="contents" inert={portraitEditBar || undefined}>
+          {onEnableSystemUpdates ? <Button variant="secondary" className="mx-4 mb-3 min-h-11 self-start" onClick={onEnableSystemUpdates}>Enable system updates</Button> : null}
           {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
           <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
           {tiles ? (

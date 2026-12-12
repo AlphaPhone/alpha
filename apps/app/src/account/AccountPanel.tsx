@@ -202,6 +202,7 @@ export function AccountPanel({
                     size="sm"
                     variant="secondary"
                     onClick={() => { void session.send({ type: "askSignOut" }); }}
+                    data-story='spec/app/account/session.md, "Story: Sign out"' data-quint="askSignOut"
                   >
                     Sign out
                   </Button>

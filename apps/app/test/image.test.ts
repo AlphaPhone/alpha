@@ -1,18 +1,19 @@
-import { execFileSync, spawn } from "node:child_process";
+import bridgePolicy from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { X509Certificate, createPrivateKey, createHash, createPublicKey } from "node:crypto";
-import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { verifyDeviceSource } from "@elizaos/os";
+import { enrollUpdater, verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedFieldUpdater, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -343,6 +344,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(await stageWith({ defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
     const admittedDescriptor = await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged });
+    expect(admittedDescriptor.said).toMatch(/Cuttlefish needs a qualified system update feed/);
     expect(admittedDescriptor.tag).not.toBe("StageRefused");
     expect(admittedDescriptor.tag).not.toBe("InvalidDescriptor");
     expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
@@ -493,6 +495,15 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
+    const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
+    const pilotUpdater = (enabled: boolean) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
+      '<manifest package="ai.eliza.systemupdater"/>', {
+        "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
+        os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
+        os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
+        "string-array/os_update_hosts": pilot.hosts.map(host => "<item>" + host + "</item>").join(""),
+      });
+    pilotUpdater(true);
     const pilotTargets = join(directory, "pilot-target-files.zip");
     const checkPilot = async () => {
       execFileSync("python3", ["-c", [
@@ -506,7 +517,12 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
-    expect(await checkPilot()).toMatchObject({ ok: true, value: { verified: true } });
+    const admittedPilot = await checkPilot();
+    expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
+    pilotUpdater(false);
+    const disabledPilot = await checkPilot();
+    expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
+    pilotUpdater(true);
     writeLatinIme("3", "#101010");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
     writeLatinIme("4", "#101010");
@@ -2140,7 +2156,7 @@ it('binds an owner decision to the applied build and preserves an existing signa
   }
 });
 
-it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release")`, async () => {
+it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"; spec/release/os.md, "A private bridge qualifies only the retained v1508 to public v1532 installation")`, async () => {
   const directory = scratch();
   mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
   const evidenceFile = (name: string, contents: unknown) => {
@@ -2197,6 +2213,34 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
+  expect(reviewedFieldUpdater(directory)).toBeUndefined();
+  const fieldTarget = "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.42.1:user/release-keys";
+  const updater = { packageName: "ai.eliza.systemupdater", versionCode: 123456, certificateSha256: digest("platform"),
+    sha256: digest("field installer"), bytes: 102400 };
+  write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 }, signer: { platformCertificateSha256: updater.certificateSha256 } });
+  const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: fieldTarget, buildNumber: "alpha.42.1" },
+    ota: { sha256: digest("field target") }, signedRecord: { sha256: digest("signed record") }, systemUpdater: updater });
+  const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
+  const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
+    targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
+    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: fieldTarget, activeIme: "com.android.inputmethod.latin/.LatinIME",
+      keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+  const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
+    { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
+  stageField(fieldObservation);
+  expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  for (const previousInput of [{ ...fieldObservation.previousInput, keyboard: { theme: 4 } }, { ...fieldObservation.previousInput, navigation: "2" }]) {
+    stageField({ ...fieldObservation, previousInput });
+    expect(() => reviewedFieldUpdater(directory)).toThrow();
+  }
+  stageField({ ...fieldObservation, input: { ...fieldObservation.input, fingerprint: fieldSource.fingerprint } });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  stageField({ ...fieldObservation, input: { ...fieldObservation.input, ok: false } });
+  expect(() => reviewedFieldUpdater(directory)).toThrow();
+  stageField({ ...fieldObservation, installedUpdaterSha256: digest("another installer") });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  stageField({ ...fieldObservation, markerAfter: digest("new data") });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   const versionedManifest = evidenceFile("published-versioned", {
     schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "alpha-v1400"), buildFingerprint: fingerprint(2),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
@@ -2204,6 +2248,42 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-enrollment.json", { ...approval, manifest: versionedManifest });
   expect(reviewedPixelEnrollment(directory)).toMatchObject({ manifestFile: join(directory, versionedManifest.file), manifestUrl: Os.pinned.manifest });
   write(directory, "aosp/pixel10a-enrollment.json", approval);
+  const checkout = join(directory, "checkout");
+  const vendor = join(checkout, "vendor/alphaphone");
+  const guard = join(vendor, "brand/image-features/require-system-updater.mk");
+  mkdirSync(dirname(guard), { recursive: true });
+  copyFileSync(place("aosp/branding/require-system-updater.mk"), guard);
+  cpSync(dirname(place("@elizaos/os/aosp/system-updater/product.mk")), join(vendor, "system-updater"), { recursive: true });
+  const productFile = join(vendor, `${product}.mk`);
+  writeFileSync(productFile, "$(call inherit-product, vendor/alphaphone/system-updater/product.mk)\n");
+  const evaluateNativeProduct = () => spawnSync("make", ["-rRs", "-f", "-", "check-product"], {
+    cwd: checkout, encoding: "utf8", input: `include ${place("aosp/native-suite/native-suite.mk")}\ncheck-product: ; @:\n`,
+  });
+  expect(evaluateNativeProduct().stderr).toContain("Missing vendor/alphaphone/enrollment.json");
+  const receipt = join(vendor, "enrollment.json");
+  const publicCertificate = place("aosp/signing/public/releasekey.x509.pem");
+  const applied = await Effect.runPromise(enrollUpdater({
+    checkout, descriptor: place("aosp/pixel10a.json"),
+    channel: { manifestUrl: Os.pinned.manifest, hosts: reviewedPixelEnrollment(directory).hosts, product, device,
+      otaCertificateSha256: digestOf(new X509Certificate(readFileSync(publicCertificate)).raw) },
+    certificate: publicCertificate, productMakefileSha256: digestOf(readFileSync(productFile)), receipt, execute: true,
+  }).pipe(Effect.provide(NodeServices.layer)));
+  expect(applied.outcome).toBe("EnrollmentWritten");
+  expect(evaluateNativeProduct().status).toBe(0);
+  const enrolledProduct = readFileSync(productFile, "utf8");
+  writeFileSync(productFile, enrolledProduct.replace("$(call inherit-product, vendor/alphaphone/system-update-enrollment/enrollment.mk)", ""));
+  expect(evaluateNativeProduct().stderr).toContain("differ from the verified enrollment");
+  writeFileSync(productFile, enrolledProduct);
+  for (const input of Object.keys(applied.files)) {
+    const absolute = join(checkout, input);
+    const bytes = readFileSync(absolute);
+    rmSync(absolute);
+    expect(evaluateNativeProduct().stderr).toContain(`Missing ${input}`);
+    writeFileSync(absolute, input.endsWith("config.xml") ? bytes.toString().replace(">true<", ">false<") : "");
+    expect(evaluateNativeProduct().stderr).toContain("differ from the verified enrollment");
+    writeFileSync(absolute, bytes);
+  }
+  expect(evaluateNativeProduct().status).toBe(0);
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
   const privateLedger = evidenceFile("disabled-drills", { taken: events.filter((event) => event.type !== "pass" && event.type !== "enable") });
   const drillEvidence = Object.fromEntries(Object.keys(drills).map((drill) => [drill, evidenceFile(drill, { schema: 1, drill, result: "passed" })]));
@@ -2256,6 +2336,199 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-enrollment.json", approval);
   evidenceFile("drill-report", { result: "changed after review" });
   expect(() => reviewedPixelEnrollment(directory)).toThrow("The reviewed enrollment file changed");
+  type SignedRecord = { build: { fingerprint: string; dateUtc: string }; product: string; device: string;
+    certificates: { releasekey: string }; verifiedBoot: { publicKeySha256: string }; payload: { sha256: string; metadata: Record<string,string> };
+    artifacts: { signedTargetFiles: { sizeBytes: number; sha256: string }; ota: { type: string; sizeBytes: number; sha256: string; incrementalFrom: null | { sha256: string } } } };
+  const transport = (name: string, data: SignedRecord) => ({ data, ref: evidenceFile(name, data) });
+  const original = (version: string) => {
+    const bytes = readFileSync(new URL(`fixtures/pixel-release/v${version}.json`, import.meta.url));
+    const file = `aosp/release-evidence/v${version}.json`;
+    writeFileSync(join(directory, file), bytes);
+    return { ref: { file, sha256: digestOf(bytes) }, data: JSON.parse(bytes.toString()) as SignedRecord };
+  };
+  const older = original("1508");
+  const newerPublic = original("1532");
+  const bridge = transport("incremental-package", { ...newerPublic.data, payload: { ...newerPublic.data.payload, metadata: { ...newerPublic.data.payload.metadata, "pre-build":older.data.build.fingerprint } }, artifacts: { ...newerPublic.data.artifacts,
+    ota: { type: "incremental", sizeBytes: 1100, sha256: digest("unique incremental"), incrementalFrom: { sha256: older.data.artifacts.signedTargetFiles.sha256 } } } });
+  const identity = (r: typeof older) => ({ fingerprint: r.data.build.fingerprint, otaSha256: r.data.artifacts.ota.sha256,
+    signedTargetsSha256: r.data.artifacts.signedTargetFiles.sha256, recordSha256: r.ref.sha256, payloadSha256: r.data.payload.sha256 });
+  const source = identity(older), target = identity(newerPublic), incremental = identity(bridge);
+  const immutable = (object: string, sha256: string, bytes = 100) => ({ bucket: "alpha-aosp-lab-20261024-private-apks", object, generation: "100", bytes, sha256 });
+  const sourceObject = (stem: string, sha: string) => immutable("pixel-builds/100/1/sign/" + stem, sha);
+  const publishedPartitions = readFileSync(new URL("fixtures/pixel-release/v1508-v1532-partitions.tsv", import.meta.url), "utf8").trimEnd().split("\n");
+  const partitions = publishedPartitions.map(line => {
+    const [name, priorBytes, priorHash, targetBytes, targetHash] = line.split("\t");
+    return { name, prior:{sizeBytes:Number(priorBytes),sha256:priorHash}, target:{sizeBytes:Number(targetBytes),sha256:targetHash},
+      sourceOperations:1, extents:{hash_tree_data_extent:{start:0,blocks:1},hash_tree_extent:{start:1,blocks:1},
+        fec_data_extent:{start:0,blocks:2},fec_extent:{start:2,blocks:1}} };
+  });
+  const verified = { schema:"alpha-pixel-bridge-verification/v1", source, target, bridge:incremental,
+    avbPublicKeySha256:avb,otaCertificateSha256:certificate,minorVersion:9,blockSize:4096,partitions };
+  const proof = evidenceFile("bridge-proof", verified);
+  const prefix = `private/pixel-bridges/${source.signedTargetsSha256}/${target.signedTargetsSha256}/${digest("100:1").slice(0, 32)}/`;
+  const owner = { run: "100", attempt: "1", signAttempt: "1", controllerCommit: "a".repeat(40) };
+  const [originalSource, originalTarget] = bridgePolicy.sources;
+  if (!originalSource || !originalTarget) throw new Error("Missing original signed releases");
+  const signed = { schema: "alpha-pixel-historical-signing/v1", ...owner, commit: owner.controllerCommit, signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40),
+    privateBridgeSelection: "original-v1508-v1532", privateBridges: [{ sourceRecord: originalSource.record, sourceTargets: originalSource.targetFiles,
+      sourceOta: originalSource.ota, targetRecord: originalTarget.record, targetFiles: originalTarget.targetFiles, targetOta: originalTarget.ota,
+      ota: immutable(prefix + "incremental.zip", incremental.otaSha256, 1100), record: immutable(prefix + "incremental.json", bridge.ref.sha256),
+      verification: immutable(prefix + "verification.json", proof.sha256) }] };
+  const signer = evidenceFile("retained-signer", signed);
+  const packet = { schema: "alpha-pixel-historical-qualification/v1", signer: { ...owner, receipt: { review: signer, stored: sourceObject("receipt.json", signer.sha256) } },
+    incrementalRecord: bridge.ref, verification: proof, publishedRelease: newerPublic.ref };
+  const hardware = digest("one spare"), marker = digest("unique user marker");
+  const boot = (fingerprint: string, slot: string) => ({ tag: "OnAndroid", device: "stallion", fingerprint, slot, selinux: "Enforcing",
+    flashLocked: false, verifiedBoot: { tag: "BootRead", booted: "Orange" } });
+  const observe = (at: number, fingerprint: string, slot: string) => ({ at: String(at), deviceSha256: hardware, boot: boot(fingerprint, slot), markerSha256: marker });
+  const pre = observe(1000, source.fingerprint, "SlotA"), post = observe(7000, target.fingerprint, "SlotB");
+  const event = (at: number, phase: string, observed?: unknown, note?: string) => ({ at: new Date(at).toISOString(), phase, observed, note });
+  const eventsOnSpare = [event(2000,"AwaitingSideload",pre.boot),event(3000,"Sideloading",{tag:"InSideload"}),
+    event(3500,"AwaitingSideload",undefined,"operator interrupted sideload"),event(4500,"Sideloading",{tag:"InSideload"}),
+    event(5000,"Transferred"),event(6000,"Verified",post.boot)];
+  const journal = { schema: 1, kind: "aosp-ota-update-journal", binding: { serial: hardware, channel: "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1", installedRecord: source.recordSha256,
+    candidateRecord: incremental.recordSha256, ota: incremental.otaSha256 }, state: { phase: "Verified", start: { originalSlot: "SlotA", installedBuild: source.fingerprint, candidateBuild: target.fingerprint } },
+    events: eventsOnSpare };
+  const privateJournal = join(directory,"sdk-device-journal.json"), saltFile = join(directory,"private-salt"), projected = join(directory,"review-journal.json");
+  writeFileSync(saltFile, Buffer.alloc(32,0x19), {mode:0o600});
+  writeFileSync(privateJournal,JSON.stringify({...journal,binding:{...journal.binding,serial:"fixture-handset-serial"},
+    events:[...eventsOnSpare,event(6100,"Verified",post.boot,"private operator diagnostics")]}));
+  expect(await run("review-ota-journal","--journal",privateJournal,"--device-salt",saltFile,"--output",projected)).toMatchObject({ok:true});
+  const projection = readFileSync(projected,"utf8");
+  expect(projection).not.toContain("fixture-handset-serial");
+  expect(projection).not.toContain("private operator diagnostics");
+  const projectedIdentity = Schema.decodeUnknownSync(Schema.Struct({rawSha256:Schema.String,journal:Schema.Struct({binding:Schema.Struct({serial:Schema.String})})}))(JSON.parse(projection));
+  expect(projectedIdentity.rawSha256).toBe(digestOf(readFileSync(privateJournal)));
+  expect(projectedIdentity.journal.binding.serial).toMatch(/^[0-9a-f]{64}$/);
+  const journalFile = (name: string, j: typeof journal) => evidenceFile(name, { schema: "alpha-private-ota-journal-review/v1", deviceSha256: hardware, rawSha256: digest(name + "-raw"), journal: j });
+  const installed = journalFile("real-signed-journal", journal);
+  const back = observe(9000,source.fingerprint,"SlotA");
+  const recovered = journalFile("rollback-journal", { ...journal, state: { ...journal.state, phase: "RolledBack" }, events: [...eventsOnSpare.filter(e => e.phase !== "Verified"),
+    event(7500, "FallingBack",{currentSlot:"SlotB",updatedUnconfirmed:true,originalBootable:true,snapshot:"Snapshotted"}),event(8000, "RolledBack", back.boot)] });
+  const dig = (drill: string, data: object) => evidenceFile("physical-" + drill, { schema: 1, result: "passed", drill, ...data });
+  const physical = { "signed-update": dig("signed-update",{ journal: installed, device: { before: pre, after: post } }),
+    "interrupted-update": dig("interrupted-update",{ journal: installed, returned: observe(4000,source.fingerprint,"SlotA") }),
+    "compatible-rollback": dig("compatible-rollback",{ recovery:{mechanism:"unconfirmed-slot",journal:recovered,returned:back} }),
+    "stock-recovery": dig("stock-recovery",{ device:"stallion", sourceRelease:"alpha-v1508", deviceSha256: hardware, reviewedStockReceiptSha256:digest("stock raw"),
+      factory:{sha256:Os.stockFactoryImage,buildId:"CP3A.261005.005"}, returnedToStock:{observedAt:new Date(1000).toISOString(), bootComplete:true,
+        verifiedBootDigest:digest("stock vbmeta"), fingerprint:"google/stallion/stallion:17/CP3A.261005.005/123:user/release-keys",
+        sdkObserved:boot("google/stallion/stallion:17/CP3A.261005.005/123:user/release-keys","SlotA"),sdkProblems:[]},
+      sourceEvidence:{"stock-flash-test":digest("flash"),"stock-verify-test":digest("verify")} }) };
+  const publishedBytes = readFileSync(new URL("fixtures/pixel-release/v1532-publication.json",import.meta.url));
+  const historicalManifest = {file:"aosp/release-evidence/historical-full.json",sha256:digestOf(publishedBytes)};
+  writeFileSync(join(directory,historicalManifest.file),publishedBytes);
+  const publication = {run:"48788653797",attempt:"1",commit:"ec4b6ef2ebd4099dd1add969220b5e7264d752f3"};
+  const historicalEvents = events.map(e => e.type === "check" ? { ...e, base: { ...e.base, build: e.base.build ? Number(older.data.build.dateUtc) : 0 },
+    goal: { ...e.goal, build: Number(e.goal.build === 1 ? older.data.build.dateUtc : newerPublic.data.build.dateUtc) } } : e);
+  const config = { ...privateApproval, publication, knownGood: older.ref, publishedRelease: newerPublic.ref, manifest: historicalManifest,
+    ledger: evidenceFile("historical-private-ledger", { taken: historicalEvents.filter(e => e.type !== "pass" && e.type !== "enable") }),
+    historicalApply: evidenceFile("historical-application", packet), evidence: physical };
+  write(directory, "aosp/pixel10a-ota-channel.json", { product, device, otaCertificateSha256: certificate, avbPublicKeySha256: avb, downgradeAllowed: false,
+    recovery: { knownGoodRelease: { buildFingerprint: source.fingerprint, otaSha256: source.otaSha256, recordFile: older.ref.file } },
+    drills: { signedUpdate:"passed", interruptedUpdate:"passed", compatibleRollback:"passed", stockRecovery:"passed" } });
+  const privateGate = () => reviewedPixelQualification(directory);
+  write(directory, "aosp/pixel10a-qualification.json", config);
+  expect(privateGate().historical?.objects).toHaveLength(4);
+  const crossedSigner = evidenceFile("crossed-historical-target", { ...signed, privateBridges: signed.privateBridges.map(item => ({
+    ...item, targetFiles: { ...item.targetFiles, generation: (BigInt(item.targetFiles.generation) + 1n).toString() },
+  })) });
+  const crossedPacket = evidenceFile("crossed-historical-packet", { ...packet, signer: { ...packet.signer,
+    receipt: { review: crossedSigner, stored: sourceObject("receipt.json", crossedSigner.sha256) } } });
+  write(directory, "aosp/pixel10a-qualification.json", { ...config, historicalApply: crossedPacket });
+  expect(privateGate).toThrow(/exact private incremental/);
+  write(directory, "aosp/pixel10a-qualification.json", config);
+  const floors = Object.fromEntries(["0","1","2","3","4"].map(k => [k,1791158400]));
+  const factoryRecovery = {mechanism:"signed-known-good-factory",before:post,restored:{at:"12000",deviceSha256:hardware,boot:pre.boot,priorMarkerAbsent:true},
+    flash:{at:"8000",finishedAt:"10000",ledgerSha256:digest("wipe"),verificationLedgerSha256:digest("known good boot"),stage:"known-good",
+      step:"wipe-and-install-bound-factory",factorySha256:"36a4da01c50d139dd178467906f285beebcbdbdf2a9ac0bf1251f6e25493183c",factoryBytes:1897703026,
+      sourceRecordSha256:target.recordSha256,targetRecordSha256:source.recordSha256,otaCertificateSha256:certificate,avbPublicKeySha256:avb,
+      sourceVbmetaSha256:"ca8c4ba2006ddce93ee6e5b466245bdb137d6ac0e41848b7a22a9d10640d1419",
+      restoredVbmetaSha256:"384a0c8dfae4be390bbe8902802ef75f0b7ef3a60e641efdf453b67d8cdf0517",snapshot:"none",
+      signedSource:floors,signedTarget:floors,hardwareGetvar:{0:null,1:null,2:null,3:null,4:null}}};
+  const restore = (recovery: typeof factoryRecovery) => {
+    write(directory,"aosp/pixel10a-qualification.json",{...config,evidence:{...physical,"compatible-rollback":evidenceFile("factory-recovery",
+      {schema:1,drill:"compatible-rollback",result:"passed",recovery})}});
+    return privateGate();
+  };
+  expect(restore(factoryRecovery).historical?.objects.map(o => o.object)).toContain("pixel-builds/48471311755/1/sign/fastboot-image.zip");
+  expect(() => restore({...factoryRecovery,before:{...post,boot:pre.boot}})).toThrow("requires the verified public target boot");
+  expect(() => restore({...factoryRecovery,flash:{...factoryRecovery.flash,signedTarget:{...floors,0:1791158399}}})).toThrow("lower an installed rollback floor");
+  const omitted = evidenceFile("partial-bridge-proof",{...verified,partitions:partitions.slice(1)});
+  const incompleteSigner = evidenceFile("partial-signer",{...signed,privateBridges:signed.privateBridges.map(entry =>
+    ({...entry,verification:{...entry.verification,sha256:omitted.sha256}}))});
+  const incomplete = evidenceFile("historical-incomplete",{...packet,verification:omitted,signer:{...packet.signer,receipt:{
+    review:incompleteSigner,stored:{...packet.signer.receipt.stored,sha256:incompleteSigner.sha256}}}});
+  write(directory, "aosp/pixel10a-qualification.json",{...config,historicalApply:incomplete});
+  expect(privateGate).toThrow("partition identities differ");
+  const substituted = journalFile("wrong-full-in-journal", { ...journal, binding: { ...journal.binding, ota: target.otaSha256 } });
+  write(directory, "aosp/pixel10a-qualification.json", { ...config, evidence: { ...physical, "signed-update": dig("signed-update", { journal: substituted, device: {before:pre,after:post} }) } });
+  expect(privateGate).toThrow("not bound to the verified archive");
+  const signedEvidence = dig("signed-update", {journal:installed,device:{before:pre,after:post}});
+  const { historicalApply: _application, ...noBridge } = config;
+  write(directory, "aosp/pixel10a-qualification.json", { ...noBridge, evidence: { ...physical, "signed-update": signedEvidence } });
+  expect(privateGate).toThrow("canonical v1532 full was never verified");
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, publication, knownGood: older.ref, manifest: historicalManifest, historicalApply: config.historicalApply,
+    ledger: evidenceFile("historical-fleet-ledger", { taken: historicalEvents }), evidence: { ...Object.fromEntries(Object.keys(gates).map(gate => [gate, evidenceFile("history-gate-" + gate, {gate})])), ...physical, "signed-update": signedEvidence } });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("separate full cable and unattended observations");
+  const correctedSourceSha256 = "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625";
+  const written = evidenceFile("scheduled-enrollment",{outcome:"EnrollmentWritten",product,device,productMakefileBefore:approval.productMakefileSha256,manifestUrl,otaCertificateSha256:certificate});
+  const sdkChannel = evidenceFile("cable-channel",{product,device,otaCertificateSha256:certificate,avbPublicKeySha256:avb,downgradeAllowed:false});
+  const complete = (runId: string, timestamp: string) => {
+    const root = `pixel-builds/${runId}/1/`;
+    const fp = fingerprint(Number(timestamp));
+    const pkg = transport("full-" + runId, { ...newerPublic.data, build: { ...newerPublic.data.build, dateUtc:timestamp, fingerprint:fp },
+      payload:{ sha256:digest("payload" + runId),metadata:{"ota-type":"AB","post-build":fp,"post-timestamp":timestamp} },
+      artifacts:{ signedTargetFiles:{sizeBytes:1024,sha256:digest("targets"+runId)},
+        ota:{type:"full",incrementalFrom:null,sizeBytes:100,sha256:digest("full"+runId)} } });
+    const receipt = { ...signed, schema:"alpha-pixel-signing/v1", run:runId, buildAttempt:"1", builderImageId:"34", privateBridgeSelection:undefined, privateBridges:[], enrollment:{qualificationSha256:digest("qualification"+runId),receipt:immutable(root+"build/enrollment.json",written.sha256)}, record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
+      ota:immutable(`signed/os-ota/${pkg.data.artifacts.signedTargetFiles.sha256}/${digest(runId+":1").slice(0,32)}/ota.zip`,pkg.data.artifacts.ota.sha256),
+      targetFiles:immutable(root+"sign/signed-target-files.zip",pkg.data.artifacts.signedTargetFiles.sha256),
+      image:immutable(root+"sign/fastboot-image.zip",digest("factory"+runId)) };
+    const ref = evidenceFile("signer-"+runId,receipt);
+    return { root, pkg, receipt, link:{record:pkg.ref, signer:{...owner,run:runId,receipt:{review:ref,stored:immutable(root+"sign/receipt.json",ref.sha256)}}} };
+  };
+  const corrected = complete("200","1800000000"), successor = complete("201","1800000100");
+  const ci = identity(corrected.pkg), next = identity(successor.pkg);
+  const origin = (at: number) => observe(at,ci.fingerprint,"SlotA");
+  const destination = (at: number) => observe(at,next.fingerprint,"SlotB");
+  const fullBoot = { before:origin(10000),after:destination(16000) };
+  const native = { ...journal, state:{phase:"Verified",start:{installedBuild:ci.fingerprint,candidateBuild:next.fingerprint,originalSlot:"SlotA"}},
+    binding:{ ...journal.binding, channel:sdkChannel.sha256, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
+    events:[event(11000,"AwaitingSideload",fullBoot.before.boot),event(12000,"Sideloading",{tag:"InSideload"}),event(13000,"Transferred"),event(15000,"Verified",fullBoot.after.boot)] };
+  const f = corrected.receipt;
+  const capture = <T extends {sha256:string;bytes:number}>(a:T) => ({ ...a, observedSha256:a.sha256,observedBytes:a.bytes });
+  const compiler = { schema:"alpha-pixel-build/v1",commit:f.commit,sdkCommit:f.sdkCommit,run:f.run,attempt:"1",buildAttempt:"1",
+    targetFiles:immutable(corrected.root+"build/target-files.zip",digest("unsigned")),
+    recoveryEvidence:{symbols:immutable(corrected.root+"build/recovery/update_engine_sideload.symbols",digest("symbols")),
+      postinstallSource:immutable(corrected.root+"build/recovery/postinstall_runner_action.cc",correctedSourceSha256)} };
+  const builder = evidenceFile("corrected-build",compiler);
+  const recovery = evidenceFile("corrected-recovery",{ qualified:true,oldEngine:false,qualificationBasis:"protected-compiler",fingerprint:ci.fingerprint,
+    run:f.run,signReceiptSha256:corrected.link.signer.receipt.review.sha256,buildReceiptSha256:builder.sha256,vendorBootSha256:digest("vendor boot"),otaVendorBootSha256:digest("vendor boot"),
+    patchManifestSha256:"70e9c48da2223116ea256e5fc5ec5a05e26791c9675317b107aeadf5e8f655a7",patchSha256:"4d66038bd4ffcbbea2facd7e8db632fc8970cd6582ab62cf4bba42c0f8accc17",
+    compiledSourceSha256:correctedSourceSha256,sdkCommit:f.sdkCommit,alphaCommit:f.commit,engine:{elfSha256:digest("corrected"),textSha256:digest("code"),
+      gnuBuildId:"d".repeat(32),sideloadMain:true,mappingDiagnostic:true},symbolsSha256:compiler.recoveryEvidence.symbols.sha256,
+    codeReferences:[{symbol:"PostinstallRunnerAction::PerformAction",pc:"0x1104",instruction:"ADRP+ADD"}],
+    compilerObjects:{symbols:capture(compiler.recoveryEvidence.symbols),postinstallSource:capture(compiler.recoveryEvidence.postinstallSource)},
+    archives:{ factory:capture(f.image),ota:capture(f.ota),signedTargetFiles:capture(f.targetFiles),compilerTargetFiles:capture(compiler.targetFiles)} });
+  const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,
+    journal:journalFile("corrected-sideload",native),channel:sdkChannel,recoveryAttestationSha256:recovery.sha256 });
+  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:{before:origin(20000),after:destination(30000)},
+    enrollment:written,systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
+      archiveSha256:next.otaSha256,manifestUrl,schedulerHistorySha256:digest("scheduler"),originTransferLogSha256:digest("transfer"),engineStatusEvidenceSha256:digest("engine"),
+      enteredRecovery:false,manuallyRequested:false,engineStatus:"UPDATED_NEED_REBOOT"} };
+  const admit = (auto: typeof scheduled) => {
+    const unattended = evidenceFile("daemon-full",auto);
+    const historicalApply = evidenceFile("fleet-packet",{...packet,fullDrills:{correctedRecovery:recovery,cable,unattended,
+      compilerReceipt:{review:builder,stored:immutable(corrected.root+"build/receipt.json",builder.sha256)}}});
+    write(directory, "aosp/pixel10a-enrollment.json", { ...approval, publication, knownGood:older.ref,manifest:historicalManifest,historicalApply,
+      ledger:evidenceFile("historical-fleet-ledger",{taken:historicalEvents}),evidence:{...Object.fromEntries(Object.keys(gates).map(gate =>
+        [gate,evidenceFile("gate-leg-"+gate,{gate})])),...physical,"signed-update":signedEvidence}});
+    return reviewedPixelEnrollment(directory);
+  };
+  expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
+  expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,manuallyRequested:true}})).toThrow();
+  expect(() => admit({...scheduled,enrollment:{...written,sha256:digest("unrelated enablement")}})).toThrow("protected enrollment receipt");
+  expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,archiveSha256:incremental.otaSha256}})).toThrow("separate complete full update");
 });
 
 describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a preserving OS update\")", () => {
@@ -2297,6 +2570,14 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const request = { targetFiles: enrolled, targetFilesSha256: digestOf(readFileSync(enrolled)), out: join(directory, "signed") };
     const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
     expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
+    const { source: old, target: current } = bridgePolicy.retainedPair;
+    for (const override of [
+      { bridgeSourceDigests: [old, current] }, { packReviewedHistoricalPair: true },
+      { bridgeSourceDigests: ["f".repeat(64)] }, { bridgeSourceDigests: [old, old] },
+      { additionalIncrementalSources: [{ file: "elsewhere", sha256: old }] },
+      { retainedIncremental: { source: old, signedTarget: current } }, { packReviewedHistoricalPair: "other" },
+    ]) expect(() => pixelSigningRequest(write(directory, "unreviewed-bridge.json", { ...request, ...override }))).toThrow();
+
     expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
     expect(() => pixelSigningRequest(write(directory, "source-override.json", { ...request, apkSourceCertificateSha256: {} }))).toThrow(/executable or policy overrides/);
     await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));
@@ -2371,9 +2652,12 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/ab_partitions.txt": partitions, "META/apkcerts.txt": `${signers}\n`,
       "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`, ...more,
     });
-    const read = async (zip: string) => (await osBuildOf(zip, plan, ours, ours.reviewedTargets[0])).build;
+    const read = async (zip: string) => {
+      const { build, updaterOnReviewedChannel } = await osBuildOf(zip, plan, ours, ours.reviewedTargets[0]);
+      return { ...build, updaterOnReviewedChannel };
+    };
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
-    expect(await read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
+    expect(await read(build())).toEqual({ updaterOnReviewedChannel: false, signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
     expect(await read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
     expect(await read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
     expect((await osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0])).build.bootKeysKept).toBe(false);
@@ -2748,6 +3032,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     });
     const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
     const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
+    for (const fragment of ["alpha_cf_x86_64_phone.mk", "alpha-suite.mk"]) {
+      const build = spawnSync("make", ["-f", join(output, fragment)], { cwd: directory, encoding: "utf8" });
+      expect([build.status, build.stderr]).toEqual([2, expect.stringContaining("Cuttlefish needs a qualified system update feed")]);
+    }
     const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
     const bp = readFileSync(join(output, "Android.bp"), "utf8");
     const configFs = readFileSync(join(output, "config.fs"), "utf8");
@@ -3011,6 +3299,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(releaseSignerSha256).toMatch(/^[0-9a-f]{64}$/);
 
     const output = join(directory, "staged-native-cf");
+    const wrongPixelKeyboard = await run("suite", "stage", "--target", "pixel10a", "--output", output, "--apks-dir", apksDir,
+      "--aosp-source", source, "--with-native-ui", "--with-heliboard");
+    expect(wrongPixelKeyboard).toMatchObject({ ok: false, tag: "UsageError" });
+    expect(wrongPixelKeyboard.ok ? undefined : wrongPixelKeyboard.said).toContain("compact dark LatinIME");
+    expect(existsSync(output)).toBe(false);
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,

@@ -286,6 +286,7 @@ export function typescript({ header, typedefs, vals, funs, sig, typeOf, doc, loc
   // A secret's brand, what generated code reads one as, and a check's brand are types of the machine runtime beside the module.
   const runtime = ["Checked", "Plain", "Secret"].filter((n) => out.some((line) => new RegExp(`\\b${n}<`).test(line)));
   if (runtime.length) out.splice(header.length, 0, `import type { ${runtime.join(", ")} } from "./_machine.ts";`);
+  if (!print.proof && !typedefs.length && !vals.length && !funs.length && !opaques.length && !header.some((line) => line.startsWith("import "))) out.push("export {};");
   return [...out, ``].join("\n");
 }
 

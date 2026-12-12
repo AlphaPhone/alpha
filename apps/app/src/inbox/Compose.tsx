@@ -123,6 +123,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const closeContacts = { type: "closePeople" } as const;
   const morePeople = { type: "morePeople", draft } as const;
   const write = { type: "write", now: untimed } as const;
+  // spec/app/inbox/letter.md, "Story: Change a draft"
   const change = (next: Partial<Words>) => {
     if (!can(write, "Owner")) return;
     const before = lettersStore.words(draft);
@@ -195,6 +196,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     void runtime.runPromise(Effect.flatMap(MailSignIn, (signIn) => signIn.consent(intent, popup)));
   } : undefined;
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
+  // spec/app/inbox/letter.md, "Story: Save a draft to Gmail"
   const saving = { type: "prepare", kind: letter.gmail === 0 ? "SaveDraft" : "ReplaceDraft", access, letter, kept: kept && addressed, again: false } as const;
   const lookUp = { type: "lookUp", access } as const;
   const checkCopy = kept && addressed && can(lookUp, "Owner") ? () => void send(lookUp, From.owner) : undefined;
