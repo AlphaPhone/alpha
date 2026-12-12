@@ -6,8 +6,12 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -60,6 +64,11 @@ data class VaultCredentialDraft(
     override fun toString(): String =
         "VaultCredentialDraft(editingId=$editingId, label=$label, username=$username, website=$website, password=***)"
 }
+
+class VaultCorruptionException(
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 interface VaultCipher {
     @Throws(GeneralSecurityException::class)
@@ -255,10 +264,6 @@ class AlphaKeystorePasswordVault(
     }
 
     private fun persistLocked(records: List<VaultCredentialRecord>) {
-        val parent = vaultFile.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
         val json = encodeRecordsJson(records)
         val plaintext = json.toByteArray(StandardCharsets.UTF_8)
         val envelope = try {
@@ -266,30 +271,68 @@ class AlphaKeystorePasswordVault(
         } finally {
             plaintext.fill(0)
         }
-        val tempFile = File(vaultFile.parentFile ?: File("."), "${vaultFile.name}.tmp")
-        tempFile.writeBytes(envelope)
-        restrictOwnerOnly(tempFile)
-        if (vaultFile.exists() && !vaultFile.delete()) {
-            tempFile.delete()
-            throw IOException("Unable to replace encrypted password vault file.")
-        }
-        if (!tempFile.renameTo(vaultFile)) {
-            vaultFile.writeBytes(envelope)
-            tempFile.delete()
-        }
-        restrictOwnerOnly(vaultFile)
+        writeAtomically(vaultFile, envelope)
     }
 
     private fun restrictOwnerOnly(file: File) {
-        runCatching {
+        try {
             file.setReadable(false, false)
             file.setReadable(true, true)
             file.setWritable(false, false)
             file.setWritable(true, true)
+        } catch (_: SecurityException) {
+            Unit
+        }
+    }
+
+    internal fun writeAtomically(targetFile: File, bytes: ByteArray) {
+        val dir = targetFile.parentFile ?: File(".")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val tempFile = File(dir, "${targetFile.name}.tmp")
+        var moved = false
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            restrictOwnerOnly(tempFile)
+            try {
+                Files.move(
+                    tempFile.toPath(),
+                    targetFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                moved = true
+            } catch (_: AtomicMoveNotSupportedException) {
+                try {
+                    Files.move(
+                        tempFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                    moved = true
+                } catch (_: IOException) {
+                    if (tempFile.renameTo(targetFile)) {
+                        moved = true
+                    } else {
+                        throw IOException("Unable to atomically replace encrypted password vault file.")
+                    }
+                }
+            }
+            restrictOwnerOnly(targetFile)
+        } finally {
+            if (!moved && tempFile.exists()) {
+                tempFile.delete()
+            }
         }
     }
 
     companion object {
+        private const val CURRENT_SCHEMA_VERSION = 1
         private const val UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
         private const val LOWER = "abcdefghijkmnopqrstuvwxyz"
         private const val DIGITS = "23456789"
@@ -376,14 +419,25 @@ class AlphaKeystorePasswordVault(
         }
 
         internal fun parseRecordsJson(raw: String): List<VaultCredentialRecord> {
-            val root = SettingsJson.parseObject(raw) ?: return emptyList()
-            val entries = root.arr("entries")?.objects().orEmpty()
-            return entries.mapNotNull { obj ->
+            val root = SettingsJson.parseObject(raw)
+                ?: throw VaultCorruptionException("Decrypted password vault payload is malformed.")
+            val schemaVersion = root.int("schemaVersion")
+            if (schemaVersion != null && schemaVersion > CURRENT_SCHEMA_VERSION) {
+                throw VaultCorruptionException("Unsupported password vault schema version: $schemaVersion.")
+            }
+            val entriesArr = root.arr("entries")
+                ?: throw VaultCorruptionException("Decrypted password vault is missing entries list.")
+            val parsed = ArrayList<VaultCredentialRecord>(entriesArr.items.size)
+            for (item in entriesArr.items) {
+                val obj = item as? SettingsJsonValue.Obj
+                    ?: throw VaultCorruptionException("Decrypted password vault entry is malformed.")
                 val id = obj.str("id")?.trim().orEmpty()
                 val label = obj.str("label")?.trim().orEmpty()
                 val password = obj.str("password").orEmpty()
-                if (id.isEmpty() || label.isEmpty()) return@mapNotNull null
-                VaultCredentialRecord(
+                if (id.isEmpty() || label.isEmpty()) {
+                    throw VaultCorruptionException("Decrypted password vault entry is missing required fields.")
+                }
+                parsed += VaultCredentialRecord(
                     id = id,
                     label = label,
                     username = obj.str("username").orEmpty(),
@@ -395,6 +449,7 @@ class AlphaKeystorePasswordVault(
                     revision = obj.int("revision") ?: 1,
                 )
             }
+            return parsed
         }
     }
 }

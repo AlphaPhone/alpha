@@ -121,6 +121,22 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             assertEquals(1_765_300_000_123L, bp.getLong("capturedAt"));
             assertEquals("Ingredients: flank steak, limes, cilantro, warm corn tortillas.", bp.getString("text"));
             assertFalse(bp.getBoolean("truncated"));
+
+            String payloadText = payload.getString("text");
+            assertTrue(payloadText.contains("https://recipes.example.com/tacos"));
+            assertTrue(payloadText.contains("Page text: Ingredients: flank steak"));
+
+            JSONObject crossAppPayload = client.existingTurnPayload("Open Maps and search coffee near me", snapshot, true);
+            assertNotNull(crossAppPayload);
+            String crossAppText = crossAppPayload.getString("text");
+            assertTrue(crossAppText.contains("Open Maps and search coffee near me"));
+            assertTrue(crossAppText.contains("https://recipes.example.com/tacos"));
+            assertFalse(crossAppText.contains("Page text:"));
+            assertFalse(crossAppText.contains("Ingredients: flank steak"));
+            assertEquals(
+                "Ingredients: flank steak, limes, cilantro, warm corn tortillas.",
+                crossAppPayload.getJSONObject("metadata").getJSONObject("browserPage").getString("text")
+            );
         } finally {
             client.close();
         }

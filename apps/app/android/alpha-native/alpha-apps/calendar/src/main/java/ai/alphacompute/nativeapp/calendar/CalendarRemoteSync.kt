@@ -828,7 +828,30 @@ object CalendarSyncJsonParser {
             grantId = grantId,
             cancellationMode = cancellationMode,
             backedByLifeOps = true,
+            conferenceUrl = extractConferenceUrl(obj),
         )
+    }
+
+    private fun extractConferenceUrl(obj: String): String? {
+        val direct = BinderJsonCodec.extractStringField(
+            obj,
+            "hangoutLink",
+            "conferenceUrl",
+            "conferenceUri",
+            "meetingUrl",
+            "videoLink",
+        )
+        CalendarMeetingLinkExtractor.sanitizeMeetingUrl(direct)?.let { return it }
+        val confSlice = extractObjectSlice(obj, "conferenceData") ?: return null
+        val entryPoints = extractArraySlice(confSlice, "entryPoints") ?: return null
+        for (entry in splitTopLevelObjects(entryPoints)) {
+            val entryType = BinderJsonCodec.extractStringField(entry, "entryPointType")
+            if (entryType == null || entryType.equals("video", ignoreCase = true)) {
+                val uri = BinderJsonCodec.extractStringField(entry, "uri")
+                CalendarMeetingLinkExtractor.sanitizeMeetingUrl(uri)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun extractProviderVersion(obj: String): String? {
@@ -956,6 +979,7 @@ object CalendarSyncJsonParser {
                 editable = false,
                 providerVersion = BinderJsonCodec.extractStringField(obj, "etag", "providerVersion"),
                 grantId = grantId ?: BinderJsonCodec.extractStringField(obj, "grantId"),
+                conferenceUrl = extractConferenceUrl(obj),
             )
         }
     }

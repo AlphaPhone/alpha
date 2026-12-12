@@ -144,7 +144,7 @@ Alpha cannot block a number yet, naming no other app or Android setting to block
 it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
+`MAPS_PLACE`, `NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while

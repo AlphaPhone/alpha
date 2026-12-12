@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.vault
 
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import java.util.Locale
@@ -66,26 +67,58 @@ sealed interface AutofillSaveDecision {
     ) : AutofillSaveDecision
 }
 
+sealed interface AutofillSaveOutcome {
+    data object Skipped : AutofillSaveOutcome
+    data class Upsert(
+        val draft: VaultCredentialDraft,
+        val isUpdate: Boolean,
+    ) : AutofillSaveOutcome
+    data class Failed(
+        val reason: String,
+    ) : AutofillSaveOutcome
+}
+
 object AlphaAutofillSession {
     const val UNLOCK_TTL_MS: Long = 120_000L
 
     private val lockObj = Any()
-    private var unlockedUntilMs: Long = 0L
 
-    fun markUnlocked(nowMs: Long = System.currentTimeMillis(), ttlMs: Long = UNLOCK_TTL_MS) {
+    @Volatile
+    internal var monotonicClockMs: () -> Long = ::defaultMonotonicClockMs
+    private var unlockedUntilMs: Long = 0L
+    private var hasUnlockDeadline: Boolean = false
+
+    internal fun defaultMonotonicClockMs(): Long = try {
+        SystemClock.elapsedRealtime()
+    } catch (_: Throwable) {
+        System.nanoTime() / 1_000_000L
+    }
+
+    internal fun resetClockForTest() {
         synchronized(lockObj) {
-            unlockedUntilMs = nowMs + ttlMs.coerceAtLeast(0L)
+            monotonicClockMs = ::defaultMonotonicClockMs
+            unlockedUntilMs = 0L
+            hasUnlockDeadline = false
         }
     }
 
-    fun isUnlocked(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun markUnlocked(nowMs: Long = monotonicClockMs(), ttlMs: Long = UNLOCK_TTL_MS) {
         synchronized(lockObj) {
-            unlockedUntilMs > nowMs
+            val clampedTtl = ttlMs.coerceAtLeast(0L)
+            unlockedUntilMs = nowMs + clampedTtl
+            hasUnlockDeadline = clampedTtl > 0L
+        }
+    }
+
+    fun isUnlocked(nowMs: Long = monotonicClockMs()): Boolean =
+        synchronized(lockObj) {
+            hasUnlockDeadline && nowMs < unlockedUntilMs
         }
 
     fun lock() {
         synchronized(lockObj) {
             unlockedUntilMs = 0L
+            hasUnlockDeadline = false
         }
     }
 }
@@ -411,7 +444,14 @@ object AlphaAutofillEngine {
                 val normalized = normalizeHost(node.webDomain)
                 if (normalized.isNotEmpty()) {
                     webDomain = normalized
-                    webScheme = node.webScheme.trim().lowercase(Locale.ROOT).ifEmpty { "https" }
+                    val rawDomainLower = node.webDomain.trim().lowercase(Locale.ROOT)
+                    webScheme = node.webScheme.trim().lowercase(Locale.ROOT).ifEmpty {
+                        when {
+                            rawDomainLower.startsWith("http://") -> "http"
+                            rawDomainLower.startsWith("https://") -> "https"
+                            else -> "https"
+                        }
+                    }
                 }
             }
         }
@@ -513,7 +553,7 @@ object AlphaAutofillEngine {
             var bestScore = 0
             var matchedTarget = ""
 
-            if (targetWebHost != null && recordHost.isNotEmpty()) {
+            if (targetWebHost != null && recordHost.isNotEmpty() && isWebSchemeAllowed(form.webScheme, record.website)) {
                 when {
                     recordHost == targetWebHost -> {
                         bestScore = 100
@@ -563,6 +603,77 @@ object AlphaAutofillEngine {
         )
     }
 
+    internal fun isWebSchemeAllowed(formScheme: String?, recordWebsite: String): Boolean {
+        val targetScheme = formScheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (targetScheme.isEmpty() || targetScheme == "https") return true
+        if (targetScheme == "http") {
+            return recordWebsite.trim().lowercase(Locale.ROOT).startsWith("http://")
+        }
+        return false
+    }
+
+    fun mergeSaveContexts(forms: List<ParsedAutofillForm>): ParsedAutofillForm? {
+        val latest = forms.lastOrNull() ?: return null
+        if (latest.usernameValue.isNotBlank() || forms.size < 2) {
+            return latest
+        }
+        val latestPkg = latest.packageName.trim().lowercase(Locale.ROOT)
+        val latestHost = latest.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
+        val latestRegistrable = latestHost?.let(::registrableDomain).orEmpty()
+        val latestIsBrowser = isBrowserPackage(latestPkg)
+        if (latestIsBrowser && latestHost == null) {
+            return latest
+        }
+
+        for (idx in forms.lastIndex - 1 downTo 0) {
+            val earlier = forms[idx]
+            val candidateUser = earlier.usernameValue.trim()
+            if (candidateUser.isEmpty()) continue
+            if (!earlier.packageName.trim().equals(latestPkg, ignoreCase = true)) continue
+            if (latestHost != null) {
+                val earlierHost = earlier.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
+                if (earlierHost == null) continue
+                val sameDomain = earlierHost == latestHost ||
+                    (latestRegistrable.isNotEmpty() && registrableDomain(earlierHost) == latestRegistrable)
+                if (!sameDomain) continue
+            }
+            return latest.copy(
+                usernameNodeId = latest.usernameNodeId ?: earlier.usernameNodeId,
+                usernameValue = candidateUser,
+            )
+        }
+        return latest
+    }
+
+    fun evaluateSaveRequest(
+        deviceSecure: Boolean,
+        forms: List<ParsedAutofillForm>,
+        loadExisting: () -> List<VaultCredentialRecord>,
+        appDisplayName: String? = null,
+    ): AutofillSaveOutcome {
+        if (!deviceSecure) {
+            return AutofillSaveOutcome.Failed("Set a screen lock before saving passwords to Alpha Password Vault.")
+        }
+        val form = mergeSaveContexts(forms) ?: return AutofillSaveOutcome.Skipped
+        if (form.passwordValue.isEmpty()) {
+            return AutofillSaveOutcome.Skipped
+        }
+        val existing = try {
+            loadExisting()
+        } catch (_: Throwable) {
+            return AutofillSaveOutcome.Failed("Could not read Alpha Password Vault.")
+        }
+        return when (val decision = buildSaveDraft(form, existing, appDisplayName)) {
+            AutofillSaveDecision.Skip,
+            AutofillSaveDecision.Unchanged,
+            -> AutofillSaveOutcome.Skipped
+            is AutofillSaveDecision.Upsert -> AutofillSaveOutcome.Upsert(
+                draft = decision.draft,
+                isUpdate = decision.isUpdate,
+            )
+        }
+    }
+
     fun buildSaveDraft(
         form: ParsedAutofillForm,
         existingRecords: List<VaultCredentialRecord>,
@@ -581,6 +692,7 @@ object AlphaAutofillEngine {
             return AutofillSaveDecision.Skip
         }
         val canonicalWebsite = when {
+            targetWebHost != null && form.webScheme?.trim().equals("http", ignoreCase = true) -> "http://$targetWebHost"
             targetWebHost != null -> targetWebHost
             targetPkg.isNotEmpty() -> "$ANDROID_APP_SCHEME$targetPkg"
             else -> return AutofillSaveDecision.Skip

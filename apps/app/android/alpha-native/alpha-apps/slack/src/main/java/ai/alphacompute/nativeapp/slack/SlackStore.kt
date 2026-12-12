@@ -113,6 +113,7 @@ class SlackStore(
 ) {
     private val _uiState = MutableStateFlow(initialStateFromPersistedOAuth())
     val uiState: StateFlow<SlackUiState> = _uiState.asStateFlow()
+    private val attemptedPeerLookupsByAccount = mutableMapOf<String, MutableSet<String>>()
 
     private fun initialStateFromPersistedOAuth(): SlackUiState {
         val persisted = oauthStateStore.load() ?: return SlackUiState()
@@ -153,9 +154,9 @@ class SlackStore(
                     )
                 }
                 if (nextAccountId != null) {
+                    refreshDirectory(nextAccountId)
                     refreshConversations(isBackgroundPoll = isBackgroundPoll)
                     refreshDrafts()
-                    refreshDirectory(nextAccountId)
                     val ch = _uiState.value.activeChannelId
                     if (ch != null) {
                         loadChannelMessages(nextAccountId, ch, markRead = false, isBackgroundPoll = isBackgroundPoll)
@@ -165,9 +166,11 @@ class SlackStore(
                         }
                     }
                 } else {
+                    attemptedPeerLookupsByAccount.clear()
                     _uiState.update {
                         it.copy(
                             conversations = emptyList(),
+                            directory = emptyMap(),
                             activeChannelId = null,
                             openedFromConversation = null,
                             activeThreadTs = null,
@@ -358,6 +361,7 @@ class SlackStore(
                 openedFromConversation = null,
                 activeThreadTs = null,
                 conversations = emptyList(),
+                directory = emptyMap(),
                 messages = emptyList(),
                 threadReplies = emptyList(),
                 searchMatches = emptyList(),
@@ -369,8 +373,8 @@ class SlackStore(
                 errorBanner = null,
             )
         }
-        refreshConversations()
         refreshDirectory(accountId)
+        refreshConversations()
     }
 
     fun setWorkspaceSwitcherOpen(open: Boolean) {
@@ -433,8 +437,11 @@ class SlackStore(
         }
         when (val res = api.listConversations(accountId, state.section, state.searchQuery)) {
             is SlackApiResult.Ok -> {
-                val sorted = sortConversations(res.value)
                 _uiState.update { current ->
+                    if (current.activeAccount?.accountId != accountId) return@update current
+                    val account = current.activeAccount
+                    val enriched = res.value.map { enrichConversation(it, current.directory, account) }
+                    val sorted = sortConversations(enriched, current.directory, account)
                     current.copy(
                         conversations = sorted,
                         loadingConversations = false,
@@ -442,6 +449,7 @@ class SlackStore(
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
+                resolveUnresolvedDirectPeers(accountId)
             }
             is SlackApiResult.Error -> _uiState.update { it.copy(loadingConversations = false, errorBanner = res.message) }
             is SlackApiResult.Unreachable -> _uiState.update { it.copy(loadingConversations = false, unreachable = true, errorBanner = res.message) }
@@ -887,6 +895,8 @@ class SlackStore(
                     kind = "direct",
                     name = person?.name?.ifBlank { channelId } ?: channelId,
                     title = person?.displayName?.ifBlank { channelId } ?: channelId,
+                    peer = person?.id,
+                    peerImage = person?.image,
                 )
                 _uiState.update {
                     it.copy(
@@ -952,6 +962,7 @@ class SlackStore(
         _uiState.update { it.copy(signOutConfirmOpen = false) }
         return when (val res = api.signOut(accountId)) {
             is SlackApiResult.Ok -> {
+                attemptedPeerLookupsByAccount.remove(accountId)
                 refreshAll()
                 true
             }
@@ -994,11 +1005,90 @@ class SlackStore(
         when (val res = api.findUsers(accountId, "")) {
             is SlackApiResult.Ok -> {
                 _uiState.update { state ->
-                    state.copy(directory = state.directory + res.value.associateBy { it.id })
+                    if (state.activeAccount?.accountId != accountId) return@update state
+                    val nextDir = state.directory + res.value.associateBy { it.id }
+                    val account = state.activeAccount
+                    val enriched = state.conversations.map { enrichConversation(it, nextDir, account) }
+                    state.copy(
+                        directory = nextDir,
+                        conversations = sortConversations(enriched, nextDir, account),
+                        openedFromConversation = state.openedFromConversation?.let { enrichConversation(it, nextDir, account) },
+                    )
                 }
             }
             else -> {}
         }
+    }
+
+    private suspend fun resolveUnresolvedDirectPeers(accountId: String) {
+        val snapshot = _uiState.value
+        if (snapshot.activeAccount?.accountId != accountId) return
+        val attempted = attemptedPeerLookupsByAccount.getOrPut(accountId) { mutableSetOf() }
+        val unresolvedPeers = snapshot.conversations
+            .asSequence()
+            .mapNotNull { SlackTextFormatter.unresolvedPeerId(it) }
+            .distinct()
+            .filter { peerId -> peerId !in snapshot.directory && peerId !in attempted }
+            .take(MAX_PEER_LOOKUPS_PER_REFRESH)
+            .toList()
+        if (unresolvedPeers.isEmpty()) return
+
+        val resolved = linkedMapOf<String, SlackUser>()
+        for (peerId in unresolvedPeers) {
+            if (_uiState.value.activeAccount?.accountId != accountId) return
+            when (val res = api.findUsers(accountId, peerId)) {
+                is SlackApiResult.Ok -> {
+                    if (attempted.size < MAX_ATTEMPTED_PEER_CACHE) {
+                        attempted.add(peerId)
+                    }
+                    val exact = res.value.firstOrNull { it.id == peerId }
+                    if (exact != null) {
+                        resolved[peerId] = exact
+                    }
+                }
+                is SlackApiResult.Error -> {
+                    if (attempted.size < MAX_ATTEMPTED_PEER_CACHE) {
+                        attempted.add(peerId)
+                    }
+                }
+                is SlackApiResult.Unreachable -> return
+            }
+        }
+        if (resolved.isEmpty()) return
+        _uiState.update { state ->
+            if (state.activeAccount?.accountId != accountId) return@update state
+            val nextDir = state.directory + resolved
+            val account = state.activeAccount
+            val enriched = state.conversations.map { enrichConversation(it, nextDir, account) }
+            state.copy(
+                directory = nextDir,
+                conversations = sortConversations(enriched, nextDir, account),
+                openedFromConversation = state.openedFromConversation?.let { enrichConversation(it, nextDir, account) },
+            )
+        }
+    }
+
+    private fun enrichConversation(
+        conversation: SlackConversation,
+        directory: Map<String, SlackUser>,
+        activeAccount: SlackAccount?,
+    ): SlackConversation {
+        if (conversation.kind != "direct") return conversation
+        val peerId = SlackTextFormatter.unresolvedPeerId(conversation)
+            ?: conversation.peer?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedTitle = SlackTextFormatter.resolvedDirectTitleOrNull(conversation, directory, activeAccount)
+        val peerImage = conversation.peerImage?.takeIf { it.isNotBlank() }
+            ?: peerId?.let { directory[it]?.image?.takeIf(String::isNotBlank) }
+        val nextTitle = resolvedTitle ?: conversation.title
+        val nextPeer = conversation.peer ?: peerId
+        if (nextTitle == conversation.title && peerImage == conversation.peerImage && nextPeer == conversation.peer) {
+            return conversation
+        }
+        return conversation.copy(
+            title = nextTitle,
+            peer = nextPeer,
+            peerImage = peerImage,
+        )
     }
 
     private suspend fun loadChannelMessages(
@@ -1058,6 +1148,8 @@ class SlackStore(
     companion object {
         const val DEFAULT_OAUTH_TTL_MS = 10 * 60_000L
         const val OAUTH_EXPIRED_MESSAGE = "Slack sign-in expired. Tap Connect workspace to try again."
+        private const val MAX_PEER_LOOKUPS_PER_REFRESH = 12
+        private const val MAX_ATTEMPTED_PEER_CACHE = 512
 
         internal fun resolveOAuthDeadlineMs(serverExpiresAt: Long, startedAtMs: Long): Long = when {
             serverExpiresAt >= 1_000_000_000_000L -> serverExpiresAt
@@ -1065,12 +1157,16 @@ class SlackStore(
             else -> startedAtMs + DEFAULT_OAUTH_TTL_MS
         }
 
-        fun sortConversations(conversations: List<SlackConversation>): List<SlackConversation> =
+        fun sortConversations(
+            conversations: List<SlackConversation>,
+            directory: Map<String, SlackUser> = emptyMap(),
+            activeAccount: SlackAccount? = null,
+        ): List<SlackConversation> =
             conversations.sortedWith(
                 compareByDescending<SlackConversation> { it.mentions > 0 }
                     .thenByDescending { it.unread > 0 }
                     .thenByDescending { it.latestTs.toDoubleOrNull() ?: 0.0 }
-                    .thenBy { it.displayTitle.lowercase(Locale.ROOT) },
+                    .thenBy { SlackTextFormatter.formatTitle(it, directory, activeAccount).lowercase(Locale.ROOT) },
             )
 
         fun isSensitiveThread(channelId: String, messages: List<SlackMessage>): Boolean =
@@ -1102,7 +1198,11 @@ object SlackContextBuilder {
                 route = if (sensitive) "/slack/channel/redacted" else "/slack/channel/${conv.id}",
                 screen = if (state.activeThreadTs != null) "thread" else "conversation",
                 focusedEntityId = if (sensitive) null else conv.id,
-                summary = if (sensitive) "Slack verification thread (redacted)" else "${account.teamName} ${conv.displayTitle}",
+                summary = if (sensitive) {
+                    "Slack verification thread (redacted)"
+                } else {
+                    "${account.teamName} ${SlackTextFormatter.formatTitle(conv, state.directory, account)}"
+                },
                 sensitive = sensitive,
                 metadata = mapOf(
                     "workspace" to account.teamName,
