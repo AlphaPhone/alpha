@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { sleepMs } from "../lib/sleep.ts";
 import type { CommandResult } from "../runner.ts";
+import { agentIpcIssue } from "./alpha-next-ipc.ts";
 import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
 import { ALPHA_PACKAGE as CORE, visibleKeyboardFrame } from "./qa/device-adb.ts";
@@ -389,7 +390,10 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         && !steps.some(step => step.status === "failed")) await check("voice-cross-app", async () => {
       if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
       for (const pkg of [ASSISTANT, CORE]) {
-        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(shell("dumpsys", "package", pkg))) {
+        const dump = shell("dumpsys", "package", pkg);
+        const ipcProblem = agentIpcIssue(pkg, dump);
+        if (ipcProblem) throw new MissingPrerequisite(ipcProblem);
+        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(dump)) {
           throw new MissingPrerequisite("Microphone permission required for " + pkg);
         }
       }

@@ -2251,6 +2251,8 @@ sys.exit(2)
         "#!/bin/sh",
         'cd "$(dirname "$0")" || exit 1',
         'case "$3:$4" in',
+        '  shell:"pm list packages ai.alphacompute.") echo package:ai.alphacompute.os.overlay; echo package:ai.alphacompute.unrelated ;;',
+        '  shell:"dumpsys package ai.alphacompute.os.overlay") cat overlay-package ;;',
         '  root:*|wait-for-device:*|shell:"dumpsys package "*) ;;',
         '  shell:"test -f "*) echo yes ;;',
         '  shell:*"update_engine_client --follow"*) cat update-status ;;',
@@ -2282,7 +2284,22 @@ sys.exit(2)
       expect(unknownStage?.detail).toContain("no update status");
 
       const signed = { ...localApks, coreCertSha256: parsedCore.certSha256, coreVersionCode: 704 };
-      const direct = await executePixelDeploy({ ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) });
+      const directInstall = { ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) };
+      const overlay = path.join(tmpModels, "overlay-package");
+      const request = [
+        "Packages:",
+        "  Package [ai.alphacompute.os.overlay] (abc):",
+        "    requested permissions:",
+        "      ai.alphacompute.permission.AGENT_IPC",
+        "    install permissions:",
+      ].join("\n");
+      fs.writeFileSync(overlay, request);
+      const denied = await executePixelDeploy(directInstall);
+      expect(denied.stages.at(-1)).toMatchObject({
+        stage: "install-thin-apks", status: "failed", detail: "Missing ai.alphacompute.permission.AGENT_IPC install grant for ai.alphacompute.os.overlay. Verify Core's signer and reinstall matching APKs after Core.",
+      });
+      fs.appendFileSync(overlay, "\n      ai.alphacompute.permission.AGENT_IPC: granted=true\n");
+      const direct = await executePixelDeploy(directInstall);
       expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-thin-apks", status: "passed" }));
       expect([observed("local-install"), observed("updater-state"), observed("updater-job")]).toEqual(["installed", "disabled", "scheduled"]);
       expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);

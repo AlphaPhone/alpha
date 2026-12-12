@@ -11,6 +11,7 @@ import {
   inspectThinAppLaunchLog,
   type ControlTelemetryInspection,
 } from "./alpha-next-emulator.ts";
+import { installedAgentIpcProblem } from "./alpha-next-ipc.ts";
 import {
   ACCESSIBILITY_SERVICE_COMPONENT,
   CORE_AUTH_BACKUP_DIR,
@@ -586,11 +587,15 @@ export async function executePixelDeploy(options: {
   for (const thinRel of localApks.thinApkPaths) {
     adbRun(adbPath, serial, ["install", "-r", "-g", path.join(rootDir, thinRel)], 120_000);
   }
+  const ipcProblem = await installedAgentIpcProblem(rootDir, args => adbShell(adbPath, serial, args.join(" ")));
   stages.push({
     stage: "install-thin-apks",
-    status: "passed",
-    detail: `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
+    status: ipcProblem ? "failed" : "passed",
+    detail: ipcProblem ?? `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
   });
+  if (ipcProblem) {
+    return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };
+  }
 
   const modelOut = stageLocalModels(adbPath, serial, discoveredModels);
   stages.push(modelOut.stage);
