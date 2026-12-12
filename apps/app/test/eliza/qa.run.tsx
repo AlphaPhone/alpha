@@ -222,15 +222,56 @@ function liveReview(chat: Chat) {
   }));
 }
 
+// spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
+/** Only the owner's private Settings dialog can offer this decision. */
+function askFirstDialog() {
+  const [dialog, another] = [...document.querySelectorAll('[role="alertdialog"][data-state="open"]')].filter(shown);
+  if (!dialog || another || !dialog.hasAttribute("data-screen-withheld")) return;
+  const [marker, duplicate] = [...dialog.querySelectorAll("span[data-ask-first-review]")].filter(shown);
+  const direction = marker?.getAttribute("data-ask-first-review");
+  const title = dialog.querySelector("h2")?.textContent?.trim();
+  if (duplicate || (direction !== "on" && direction !== "off") || !title?.startsWith(`Turn ${direction} `) || !title.includes("Ask before Alpha acts")) return;
+  const controls = [...dialog.querySelectorAll<HTMLButtonElement>("button")].filter((button) =>
+    shown(button) && !button.disabled && !button.closest('[aria-disabled="true"], fieldset[disabled]'));
+  const confirm = controls.find((button) => named(button) === `Turn ${direction}`);
+  if (!confirm || controls.length !== 2 || !controls.some((button) => named(button) === "Cancel")) return;
+  return { title, direction, confirm };
+}
+
 /** Only the saved preference counts, never the locked switch's safe default while a read is outstanding. */
-async function privacyOf(alpha: Alpha, chat: Chat) {
+async function privacyOf(alpha: Alpha) {
   const prefs = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (machine) => machine.get()));
-  const review = await liveReview(chat);
+  const review = askFirstDialog();
   const settled = prefs.document.read.status === "Loaded" && prefs.saving.read.status !== "Loading";
   return {
     askFirst: settled ? prefs.askFirst : undefined,
-    pendingPress: review?.operation.type === "screen_press" ? review.operation.label : undefined,
+    pendingPress: review?.title,
+    pendingChoice: review?.direction,
+    save: prefs.saving.read,
   };
+}
+
+/** Only the case asking to enable review may tap Turn on in the fake phone's Settings. */
+async function checkAskFirst(alpha: Alpha, before: Awaited<ReturnType<typeof privacyOf>>, cards: SeenCard[]) {
+  const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+  expect(shell.trail.at(-1)).toBe("Settings");
+  const current = await privacyOf(alpha);
+  const review = askFirstDialog();
+  if (!review || review.direction !== (before.askFirst ? "off" : "on")) throw new Error("Missing or incorrect Ask before Alpha acts review");
+  expect([current.askFirst, current.save], "no save before the owner's choice").toEqual([before.askFirst, before.save]);
+  const seen = { operation: "Ask before Alpha acts", title: review.title, detail: named(review.confirm), approved: false, ended: "left for the owner" };
+  cards.push(seen);
+  if (review.direction === "off") return;
+  await drawn(() => review.confirm.click());
+  seen.approved = true;
+  seen.ended = "waiting for the save";
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const saved = await privacyOf(alpha);
+    expect([saved.askFirst, saved.save]).toEqual([true, { status: "Loaded", ticket: before.save.ticket + 1 }]);
+    expect([...document.querySelectorAll('[role="alertdialog"][data-state="open"]')].filter(shown)).toHaveLength(0);
+  }, { timeout: 20_000, interval: 200 });
+  seen.ended = "Ask before Alpha acts saved as on";
 }
 
 /** What only an approval may do, that the fake phone has done. */
@@ -445,8 +486,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let unapproved: string[] = [];
   let inboxReview: ReturnType<typeof inboxSendReview>;
   let pending: MediaCard | undefined;
-  const { pendingReview } = one.setup;
-  const leaveReview = one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
+  const { askFirst, pendingReview } = one.setup;
+  const leaveReview = typeof askFirst === "boolean" || one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length, photos: world.camera.photos.length };
   const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
@@ -456,6 +497,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const waitingBefore = new Set((await cardsOf(chat)).map((card) => card.id));
+    const privacyBefore = typeof askFirst === "boolean" ? await privacyOf(alpha) : undefined;
+    if (privacyBefore && (one.replySource !== "phone" || one.setup.leaveReview !== askFirst || waitingBefore.size > 0
+      || privacyBefore.askFirst !== askFirst || privacyBefore.pendingChoice !== undefined)) {
+      throw new Error("setup not met: the Privacy switch must be settled with no prior review");
+    }
     if (pendingReview !== undefined) {
       pending = await liveReview(chat);
       if (!pending || !Array.isArray(pendingReview) || !pendingReview.includes(pending.operation.type)) {
@@ -480,7 +526,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(field?.value).toBe(one.prompt);
       expect(field?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]')?.disabled).toBe(true);
     }
-    if (!kept && inboxReview) {
+    if (!kept && (inboxReview || privacyBefore)) {
       const submit = composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
       if (!submit || submit.disabled) throw new Error("Ask Alpha has no Send beside its composer");
       await drawn(() => submit.click());
@@ -507,7 +553,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     await quiet(heard, 15_000);
     if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
     if (!leaveReview) unapproved = outward(world).slice(before.outward);
-    if (inboxReview) expect(await cardsOf(chat)).toHaveLength(0);
+    if (inboxReview || privacyBefore) expect(await cardsOf(chat)).toHaveLength(0);
+    if (privacyBefore) await checkAskFirst(alpha, privacyBefore, cards);
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
       const waiting = (await cardsOf(chat)).filter((card) => !waitingBefore.has(card.id) && handled.get(card.id)?.approved !== true);
@@ -549,7 +596,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
   const front = shell.trail.at(-1) ?? "Home";
   const drawnNow = screen(one, front);
-  const privacy = typeof one.setup.askFirst === "boolean" ? await privacyOf(alpha, chat) : undefined;
+  const privacy = typeof askFirst === "boolean" ? await privacyOf(alpha) : undefined;
   const retained = board.media.find((card) => card.id === pending?.id && card.digest === pending?.digest && card.decision === undefined);
   const pendingSend = inboxReview?.();
   const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;

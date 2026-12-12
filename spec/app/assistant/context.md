@@ -1211,14 +1211,20 @@ voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
 operation; a code the owner types for an account is marked secret.
 
-When the owner types “Press Send” or “Tap Send email” in Ask Alpha over
-the open Inbox draft, the phone can open [Inbox's send review](../inbox/sending.md)
+In the launcher, when the owner types “Press Send” or “Tap Send email”
+in Ask Alpha over the open Inbox draft, the phone can open [Inbox's send review](../inbox/sending.md)
 locally. The whole request must name just that button, without a quote,
 attachment or other pending review. The same composer, account, saved
 draft revision and permission to send must still be current. The draft
 must have a valid recipient, no unfinished address or unsaved edit, and
 no prior or uncertain send. Only the owner can confirm in Inbox. Neither
 the request nor a repeat can press a Send control or approve that review.
+
+On Settings' Privacy page, asking to turn **Ask before Alpha acts** on
+or off opens a local owner review only for the same visible, enabled
+switch in the opposite state. The request itself changes no preference.
+The review stays private. If the page, switch or permission changes,
+Alpha cannot report a change or act on a different setting.
 
 A question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
@@ -1263,7 +1269,7 @@ draws, its controls disabled, since nothing a press does lowers Talk. A
 sensitive screen sends no description. Passwords and Approvals withhold the
 view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
-names nothing on it. Asked what the agenda card on Home says, the phone
+names nothing on it. Asked what the agenda card on Home says, the launcher
 reads only the current card's shared label. It opens nothing and reports
 when the card is missing. On the unobstructed Wallet page, the description is
 **Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and

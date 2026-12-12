@@ -281,8 +281,9 @@ ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run 
 ```
 
 For a split Android debug build, use the same checkout for Core and the
-native suite. Both commands create or reuse the debug key in
-`apps/app/android/.android-user`, in either order. The example leaves out
+native suite. Run the commands in either order. Both create or reuse the
+debug key in the generated `.android-user` directory under
+`apps/app/android`. The example leaves out
 Telegram credentials. For direct Gradle diagnostics in the generated
 Core project, set `ANDROID_USER_HOME` to that same absolute directory.
 A different signer prevents signature-protected communication with Core.
@@ -314,8 +315,17 @@ checks the microphone handoff. After any interruption, check the reported
 consent and recording state before continuing. A changed account, window
 or draft can prevent safe cleanup.
 
-On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
-from the same Android foundation Core run, signed with one lab key.
+For the `live-*` journeys, use a separate disposable API 36 emulator
+with accessibility services off. Keep accessibility enabled for the
+overlay lab above.
+These journeys inspect the focused window with `uiautomator dump`, which
+can disconnect an accessibility service and close the sheet it hosts.
+The driver checks before each inspection and leaves those settings
+unchanged.
+
+Install Core, Alpha OS Settings and Clock from the same Android
+foundation Core run, signed with one lab key. Grant Core permission
+to display over other apps.
 Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
 `alpha-native-companion-debug` artifacts. Core needs the signed Settings
 provider to read the See screen preference. Finish Alpha's welcome setup

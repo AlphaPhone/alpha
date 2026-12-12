@@ -1944,6 +1944,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
+            readonly smsCompose?: boolean;
             readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
             readonly tools?: readonly { name: string; parameters: unknown }[];
@@ -1967,7 +1968,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
           });
-          const headers = new Map([[capabilitiesHeader, "screen.control.v1"], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
+          const capabilities = options.smsCompose ? "screen.control.v1,sms.compose.v1,sms.compose.v2" : "screen.control.v1";
+          const headers = new Map([[capabilitiesHeader, capabilities], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
           const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
           const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
@@ -2327,7 +2329,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
         for (const words of ["Put Wallet on my Home screen", "Move the Camera tile to the first spot on my Home screen", "Remove Notes from Home"]) {
-          expect(await ask(words, home)).toMatchObject({ text: expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u), toolCalls: [] });
+          const guidance = await ask(words, home);
+          expect(guidance).toHaveProperty("text", expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u));
+          expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
@@ -2480,6 +2484,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           required: ["cue", "to"], properties: { to: { minItems: 1, maxItems: 1, items: { enum: [emailReference] } } },
         } }] });
         expect(JSON.stringify(prepared)).not.toContain(email);
+        const plainInbox = { view: inbox.view, renderer: true, tools: inbox.tools, displayed: inbox.displayed } as const;
+        expect(await ask(newMail, plainInbox)).toMatchObject({ toolCalls: [{ name: draftTool.name, arguments: { cue: "", to: [email] } }] });
+        expect(await ask(newMail + " and send", plainInbox)).toMatchObject(inference);
         for (const unsafe of [{ signed: false }, { sensitive: true }, { displayed: [] }, { shownPrefix: newMail },
           { shownPrefix: "Create a new email to " + phoneReference }, { reading: { layer: "Compose", text: "Draft" } }]) {
           expect(await ask(newMail, { ...inbox, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
@@ -2488,6 +2495,28 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask('Edit the email title to be "Site visit"', composing)).toMatchObject(proposal({ type: "screen_fill", label: "Subject", value: "Site visit" }));
         expect(await ask('Draft email text "Tuesday works"', { ...composing, hosted: true })).toMatchObject(hostedFill("Message", "Tuesday works"));
         expect(await ask('Draft email text "Tuesday works" and press Send', composing)).toMatchObject(inference);
+        const sms = { type: "object", additionalProperties: false, required: ["type", "target"], properties: {
+          type: { type: "string", enum: ["sms_compose"] }, body: { type: "string" }, draft: { type: "boolean" },
+          target: { type: "object", required: ["kind"], properties: {
+            kind: { type: "string", enum: ["contact", "number"] }, query: { type: "string" }, number: { type: "string" },
+          } },
+        } };
+        const smsTool = { ...proposalTool, parameters: { ...proposalParameters, properties: {
+          ...proposalParameters.properties, operation: { anyOf: [...proposalParameters.properties.operation.anyOf, sms] },
+        } } };
+        const ready = { view: "home", tools: [smsTool, draftTool], smsCompose: true } as const;
+        const words = 'Send Ada a text "Meet at noon"';
+        expect(await ask(words, ready)).toMatchObject(proposal({ type: "sms_compose", target: { kind: "contact", query: "Ada" }, body: "Meet at noon" }));
+        const proposed = await ask(words, { ...ready, hosted: true });
+        expect(proposed).toMatchObject({ toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
+          operation: { anyOf: [{ required: ["type", "target", "body"], properties: {
+            target: { properties: { kind: { enum: ["contact"] }, query: { enum: ["Ada"] } } }, body: { enum: ["Meet at noon"] },
+          } }] },
+        } } }] });
+        expect(JSON.stringify(proposed)).not.toMatch(/sms_send|INBOX_COMPOSE_EMAIL|"draft"/u);
+        expect(await ask(words, { ...ready, smsCompose: false, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        expect(await ask(words + " then approve", ready)).toMatchObject(inference);
+        expect(await ask(words, { ...ready, signed: false })).toMatchObject(inference);
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";

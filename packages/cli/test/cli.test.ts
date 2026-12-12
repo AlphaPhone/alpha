@@ -199,14 +199,18 @@ describe("project CLI", () => {
         },
       },
     });
+  });
 
+  test('qa lint checks the shipped cases against the installed agent and phone policy (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', async () => {
     const lint = createRecorder();
     expect(await runCli({ argv: ["qa", "lint", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: lint.io })).toBe(0);
-    expect((parseJson(lint.out()) as { data: { problems: readonly string[] } }).data.problems).toEqual([]);
+    expect(parseJson(lint.out())).toMatchObject({ ok: true, command: "qa", data: { problems: [] } });
+  });
 
+  test('qa surface accounts for the shipped cases and their active journeys (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', async () => {
     const accounting = createRecorder();
     expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
-    expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
+    expect(parseJson(accounting.out())).toMatchObject({ ok: true, command: "qa", data: { stale: [], unclaimed: [] } });
   });
 
   test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
