@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.telegram
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
@@ -308,6 +309,8 @@ class TelegramAppTest {
         assertEquals(listOf("user:2", ""), probe.frontCalls)
         store.setResumed(true)
         assertTrue(store.uiState.value.checkingIdentity)
+        assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+        assertNull(TelegramScreenFrameCache().frame(store.uiState.value))
         assertEquals("", probe.frontCalls.last())
         store.refreshStatusAndData()
         assertFalse(store.uiState.value.checkingIdentity)
@@ -505,6 +508,76 @@ class TelegramAppTest {
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
+    fun telegramRowsAndSearchMaskCredentialsWithoutChangingSearchOrFilters() {
+        val message = TelegramMessage(7, "user:2", 10, "Dinner at 1900", out = false)
+        val login = message.copy(text = "Login code 123456")
+        val thread = TelegramChat(message.chat, "Alex", unread = 1, lastMessage = login)
+        val results = TelegramSearchResults("login", emptyList(), listOf(login))
+        val state = TelegramUiState(
+            status = TelegramAccountStatus(true, TelegramAuthStage.AUTHENTICATED),
+            chats = listOf(thread), searchQuery = results.query, searchResults = results, filter = TelegramChatFilter.UNREAD,
+        )
+        val row = state.displayedChats.single()
+        val last = requireNotNull(row.lastMessage)
+        assertEquals("Private message", last.telegramListPreview(row.chat))
+        assertEquals("Private message", requireNotNull(state.searchResults).messages.single().telegramListPreview())
+        assertEquals("Private message", message.copy(chat = "user:777000", text = "12345").telegramListPreview())
+        assertEquals("Private message", message.copy(out = true, text = "tg://login?token=synthetic").telegramListPreview())
+        val file = TelegramMessageMedia("file", "media", "text/plain", name = login.text)
+        assertEquals("Private message", message.copy(text = "", media = file).telegramListPreview())
+        assertEquals("Private message", message.telegramListPreview("user:3"))
+        assertEquals("Private", login.text.telegramListLabel())
+        assertEquals("Alex", row.title.telegramListLabel())
+        assertEquals(message.text, message.telegramListPreview())
+        assertEquals("Login code 123456", last.text)
+        assertEquals(TelegramChatFilter.UNREAD, state.filter)
+        assertTrue(state.canOfferScreen())
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun privateTelegramVisitsRetireControlsAndWithholdCredentialsAtTheDraftBoundary() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val client = BinderResidentAgentClient(probe, "tg-test")
+        client.connect()
+        val api = TelegramApiClient(client)
+        val store = TelegramStore(api)
+        store.refreshStatusAndData()
+        store.openChat("user:2")
+        val ordinary = store.uiState.value
+        val frames = TelegramScreenFrameCache()
+        val first = requireNotNull(frames.frame(ordinary))
+        assertFalse(ordinary.needsSecureWindow())
+        assertTrue(TelegramUiState().needsSecureWindow())
+        assertTrue(ordinary.copy(checkingIdentity = true).needsSecureWindow())
+        assertTrue(ordinary.copy(signOutConfirmOpen = true).needsSecureWindow())
+        assertTrue(ordinary.copy(composerText = "Login code 123456").needsSecureWindow())
+        val chat = requireNotNull(ordinary.activeChat)
+        val sent = ordinary.messages.first { it.out }
+        val before = probe.requestTimeouts.size
+        val credential = "Login code 123456"
+        for ((thread, message) in listOf(
+            chat.copy(title = credential) to sent,
+            chat.copy(lastMessage = sent.copy(text = credential)) to sent,
+            chat to sent.copy(text = "tg://login?token=synthetic"),
+            chat to sent.copy(text = "", media = TelegramMessageMedia("file", "media", "text/plain", name = credential)),
+            chat to sent.copy(chat = "user:3"),
+        )) {
+            val protectedState = ordinary.copy(chats = listOf(thread), messages = listOf(message))
+            assertTrue(protectedState.needsSecureWindow())
+            val context = TelegramContextBuilder.fromState(protectedState)
+            assertTrue(context.sensitive)
+            assertNull(context.focusedEntityId)
+            assertFalse(context.toBoundedSnapshotJson().contains(credential))
+            assertNull(frames.frame(protectedState))
+            assertTrue(api.requestReplyDraft(thread, protectedState.messages) is ReplyDraftResult.Failed)
+        }
+        assertEquals(before, probe.requestTimeouts.size)
+        assertFalse(requireNotNull(frames.frame(ordinary)).visit === first.visit)
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
     fun screenActionsContextRedactionProposalsAndAgentOpenRespectSafety() = runTest {
         val probe = FakeTelegramProbe().apply {
             stage = "Authenticated"
@@ -611,6 +684,7 @@ class TelegramAppTest {
         assertEquals("Later", store.uiState.value.searchQuery)
         act(CLEAR_SEARCH_LABEL)
         act(TELEGRAM_NEW_CHAT_LABEL)
+        assertFalse(store.uiState.value.needsSecureWindow())
         act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
         assertEquals("@synthetic", store.uiState.value.newChatUsername)
         assertNull(store.uiState.value.activeChatId)

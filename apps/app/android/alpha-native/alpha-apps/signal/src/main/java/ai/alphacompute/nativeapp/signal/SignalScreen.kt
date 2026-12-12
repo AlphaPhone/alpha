@@ -141,6 +141,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -369,6 +370,7 @@ internal fun SignalScreen(
 
     uiState.pendingDeleteMessage?.let { target ->
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = onDismissDeleteMessage,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Delete message?") },
@@ -421,6 +423,7 @@ internal fun SignalScreen(
 
     if (uiState.unlinkConfirmOpen) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { onUnlinkConfirmChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Unlink this device?") },
@@ -2243,6 +2246,7 @@ private fun SignalSafetyNumberDialog(
 ) {
     val groups = safety.digitGroups
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         title = { Text("Safety number") },
@@ -2297,6 +2301,7 @@ private fun SignalSettingsDialog(
     var unlink by remember(uiState.linkedDevices) { mutableStateOf<SignalLinkedDevice?>(null) }
     unlink?.let { device ->
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { unlink = null },
             title = { Text("Unlink this companion?") },
             text = { Text(device.name) },
@@ -2316,6 +2321,7 @@ private fun SignalSettingsDialog(
         return
     }
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         title = { Text("Signal settings") },

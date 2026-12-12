@@ -21,6 +21,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -107,13 +108,14 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
     private var activeEmailReview by mutableStateOf<InboxEmailReview?>(null)
-    private var noticeReceipt: String? = null
+    private var noticeReceipt by mutableStateOf<String?>(null)
     private var openingNotice: Job? = null
     private var imageSettings: Job? = null
     private var imagesReady by mutableStateOf(false)
     private var noticeQuestion: InboxNotice? = null
     private var noticeSettings by mutableStateOf<GoogleMailAccount?>(null)
-    private var screenForeground = false
+    private var screenForeground by mutableStateOf(false)
+    private val covered get() = noticeSettings != null || activeEmailReview != null || noticeReceipt != null
     private val visit = MutableStateFlow<InboxVisit?>(null)
     private val placements = ScreenPlacements(InboxGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<InboxScreenFrame?>(null)
@@ -164,12 +166,17 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         val activeThemeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
         AlphaAppTheme(themeMode = activeThemeMode) {
             val uiState = store.uiState.collectAsState().value
-            val contextSnapshot = remember(uiState) { InboxContextBuilder.fromState(uiState) }
+            val obscured = covered
+            val contextSnapshot = remember(uiState, obscured) { InboxContextBuilder.fromState(uiState, obscured) }
+            SideEffect {
+                if (contextSnapshot.sensitive) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else if (session === agentTransport.ownerSession.value) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && session === agentTransport.ownerSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            LaunchedEffect(isActivityResumed, screenForeground, obscured, uiState) {
+                if (isActivityResumed && screenForeground && obscured == covered && session === activeSession &&
+                    session === agentTransport.ownerSession.value && uiState === store.uiState.value
+                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
             }
 
             LaunchedEffect(isActivityResumed, uiState.pendingAuthUrl) {
@@ -415,13 +422,13 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenForeground = topResumed
+        if (!topResumed) contextPublisher.clear()
         if (!topResumed) retireScreenVisit() else currentScreen()
     }
 
     override fun currentScreen(): InboxScreenFrame? {
         if (!screenForeground || !isActivityResumed || activeSession == null ||
-            activeSession !== agentTransport.ownerSession.value || noticeSettings != null ||
-            activeEmailReview != null || noticeReceipt != null
+            activeSession !== agentTransport.ownerSession.value || covered
         ) {
             if (visit.value != null) retireScreenVisit()
             return null
