@@ -21,6 +21,21 @@ public final class AlphaControlPolicyTest {
     }
 
     @Test
+    public void delayedLockStopsObservationAndControlWhileStillAllowingCleanup() {
+        check(!AlphaAccessibilityService.interactiveOwner(null), "missing device state is protected");
+        for (String operation : List.of("capture_screen", "app_launch_package", "ui_read_tree", "tap", "profile_apply")) {
+            check(!AlphaUiControlExecutor.allowsScreenState(operation, false), "must refuse " + operation);
+            check(AlphaUiControlExecutor.allowsScreenState(operation, true), "can check other gates for " + operation);
+        }
+        check(AlphaUiControlExecutor.allowsScreenState("virtual_display_release", false), "can release");
+        check(AlphaUiControlExecutor.allowsScreenState("profile_restore", false), "can restore");
+        check(AlphaControlPolicy.isBlockedTarget("com.android.phone", "com.android.phone.EmergencyDialer"), "emergency dialer");
+        check(AlphaControlPolicy.isBlockedTarget("com.example.phone", ".emergency.EmergencyInfo"), "OEM emergency info");
+        check(AlphaControlPolicy.isSystemSecurityOverlayPackage("com.android.emergency"), "emergency dialog");
+        check(!AlphaControlPolicy.isBlockedTarget("com.android.dialer", ".DialtactsActivity"), "ordinary dialer");
+    }
+
+    @Test
     public void captureCannotFollowAnAppSwitchOrWindowReplacement() {
         var clear = new AlphaAccessibilityService.CapturedObservation(3, "reader", "Book", null,
             AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
@@ -467,6 +482,7 @@ public final class AlphaControlPolicyTest {
         CountDownLatch workerBlocked = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);
         CountDownLatch interruptPosted = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
         AlphaUiControlExecutor interruptExecutor = new AlphaUiControlExecutor(
             null,
             (method, path, body) -> {
@@ -483,6 +499,7 @@ public final class AlphaControlPolicyTest {
                 }
                 if ("POST".equals(method) && "/api/alpha-control/interrupt".equals(path)) {
                     interruptPosted.countDown();
+                    if (new String(body, StandardCharsets.UTF_8).contains("screen_locked")) locked.countDown();
                 }
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
@@ -496,6 +513,8 @@ public final class AlphaControlPolicyTest {
             check(workerBlocked.await(2, TimeUnit.SECONDS), "poll worker entered blocked transport request");
             interruptExecutor.onPhysicalPreemption("org.mozilla.firefox");
             check(interruptPosted.await(500, TimeUnit.MILLISECONDS), "interrupt must fire immediately on dedicated thread while poll worker is blocked");
+            AlphaAccessibilityService.interruptForScreenOff();
+            check(locked.await(1, TimeUnit.SECONDS), "screen-off must interrupt while worker is blocked");
         } finally {
             releaseWorker.countDown();
             interruptExecutor.stop();

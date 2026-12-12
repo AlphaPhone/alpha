@@ -13,7 +13,6 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import android.app.ActivityOptions;
-import android.app.KeyguardManager;
 import android.app.assist.AssistContent;
 import android.app.assist.AssistStructure;
 import android.content.ComponentName;
@@ -209,6 +208,11 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     @Override public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
+        if (isDeviceLocked()) {
+            preparedExternalScreen = null;
+            hide();
+            return;
+        }
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             if (args != null && args.containsKey(CAMERA_RETARGET)) {
                 CoreAssistVisit visit = coreAssistVisit;
@@ -910,8 +914,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     private boolean isDeviceLocked() {
-        KeyguardManager keyguard = getContext().getSystemService(KeyguardManager.class);
-        return keyguard == null || keyguard.isDeviceLocked() || keyguard.isKeyguardLocked();
+        return !AlphaIpcContract.isInteractiveAndUnlocked(getContext());
     }
 
     private static String extractAssistSummary(AssistStructure structure, StringBuilder out, int[] visited) {

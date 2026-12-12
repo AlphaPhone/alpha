@@ -1702,13 +1702,11 @@ class OverlayStateTest {
 
     @Test
     fun notificationDigestHardening_redactsSensitiveTitlesBoundsFeedAndFailsClosedOnKeyguard() {
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = true, deviceLocked = false))
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = true))
-        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = null, deviceLocked = null))
-        assertFalse(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = false))
-        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(null))
-        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(false))
-        assertTrue(AlphaOverlayAgentClient.resolveUserUnlocked(true))
+        for (path in listOf("/api/chat", "/api/alpha/control/resume", "/api/alpha/notifications/feed")) {
+            assertFalse(AlphaOverlayAgentClient.allowsDispatch(path, false))
+            assertTrue(AlphaOverlayAgentClient.allowsDispatch(path, true))
+        }
+        assertTrue(AlphaOverlayAgentClient.allowsDispatch(AlphaOverlayBrokerProtocol.PATH_CONTROL_STOP, false))
 
         val nowMs = 1_765_000_000_000L
         val leakJson = """

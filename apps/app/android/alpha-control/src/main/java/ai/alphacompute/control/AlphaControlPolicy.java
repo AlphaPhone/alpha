@@ -248,7 +248,7 @@ public final class AlphaControlPolicy {
     public static boolean isBlockedTarget(String packageName, String activityName) {
         if (packageName == null) return true;
         String pkg = packageName.trim();
-        if (pkg.isEmpty() || BLOCKED_PACKAGES.contains(pkg)) return true;
+        if (pkg.isEmpty() || BLOCKED_PACKAGES.contains(pkg) || isEmergencySurface(pkg, activityName)) return true;
         List<String> restricted = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
         if (restricted == null || activityName == null) return false;
         String activity = activityName.trim().toLowerCase(Locale.ROOT);
@@ -257,6 +257,11 @@ public final class AlphaControlPolicy {
             if (activity.contains(marker.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
+    }
+
+    public static boolean isEmergencySurface(String packageName, String activityName) {
+        return "com.android.emergency".equals(packageName) || "com.google.android.apps.safetyhub".equals(packageName)
+            || (activityName != null && activityName.toLowerCase(Locale.ROOT).contains("emergency"));
     }
 
     /** Whether {@code rawUrl} is a valid HTTPS URL without embedded userinfo or control bytes. */
@@ -294,7 +299,8 @@ public final class AlphaControlPolicy {
 
     /** Whether {@code packageName} is an OS security overlay window (permissions, installer, credentials, VPN, certs). */
     public static boolean isSystemSecurityOverlayPackage(String packageName) {
-        return packageName != null && SYSTEM_SECURITY_OVERLAY_PACKAGES.contains(packageName.trim());
+        return packageName != null && (SYSTEM_SECURITY_OVERLAY_PACKAGES.contains(packageName.trim())
+            || isEmergencySurface(packageName.trim(), null));
     }
 
     /** Detect private or incognito browsing windows across Firefox, Chrome, Brave, Edge, Opera, Vivaldi, and Samsung Internet. */
@@ -403,6 +409,10 @@ public final class AlphaControlPolicy {
         boolean sensitiveFocused
     ) {
         if (keyguardLocked || deviceLocked || !userUnlocked) return ScreenProtection.ScreenLocked;
+        return classifyUnlockedScreen(flagSecure, privateTab, sensitiveFocused);
+    }
+
+    static ScreenProtection classifyUnlockedScreen(boolean flagSecure, boolean privateTab, boolean sensitiveFocused) {
         if (privateTab) return ScreenProtection.PrivateTab;
         if (flagSecure) return ScreenProtection.SecureFlag;
         if (sensitiveFocused) return ScreenProtection.SensitiveView;

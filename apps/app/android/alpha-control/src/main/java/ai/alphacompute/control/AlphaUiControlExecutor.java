@@ -369,6 +369,18 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     @Override
+    public void onScreenOff() {
+        synchronized (opStateLock) {
+            interruptionVersion.incrementAndGet();
+            acknowledgedObservation = null;
+            ownerObservation = null;
+        }
+        clearTakeoverSyncState();
+        sessionManager.stopSession("screen_locked");
+        submitInterrupt(() -> postInterrupt("screen_locked", null));
+    }
+
+    @Override
     public void onPhysicalPreemption(String packageName) {
         interruptionVersion.incrementAndGet();
         clearTakeoverSyncState();
@@ -428,6 +440,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private int postObservation(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
         AlphaAccessibilityService.ScreenshotCapture shot, boolean discloseContent,
         AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current, Readback readback) {
+        int version = interruptionVersion.get();
         if (prepared == null && shot == null) lastObservedPackage = obs.packageName;
         try {
             JSONObject payload = new JSONObject();
@@ -470,7 +483,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("readbackOpId", readback.opId());
                 if (readback.result() != null) payload.put("result", readback.result());
             }
-            if (!current.getAsBoolean() || (prepared != null && !service.preparedOwnerCurrent(prepared))) return 0;
+            if (version != interruptionVersion.get() || !current.getAsBoolean()
+                || (appContext != null && !AlphaAccessibilityService.interactiveOwner(appContext))
+                || (prepared != null && !service.preparedOwnerCurrent(prepared))) return 0;
             TransportResponse response = sendJson("POST", ROUTE_OBSERVE, payload);
             if (shot != null && !current.getAsBoolean()) return 0;
             if (response != null && response.status == 200) {
@@ -484,9 +499,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                         if (published == null || !current.getAsBoolean()) return 0;
                         lastObservedPackage = published.packageName;
                     }
-                    acknowledgedObservation = new AcknowledgedObservation(
-                        service, assigned, discloseContent ? published.localRevision : 0, published.packageName, published.primaryWindowId
-                    );
+                    synchronized (opStateLock) {
+                        if (interruptionVersion.get() != version) return 0;
+                        acknowledgedObservation = new AcknowledgedObservation(
+                            service, assigned, discloseContent ? published.localRevision : 0, published.packageName, published.primaryWindowId
+                        );
+                    }
                 }
                 return assigned;
             }
@@ -574,6 +592,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     /** Execute a validated typed control operation against Android APIs with strict safety checks. */
     public StepOutcome executeOperation(JSONObject op, int boundSnapId, String expectedPackage) {
         String type = op.optString("type", "");
+        if (appContext != null && !allowsScreenState(type, AlphaAccessibilityService.interactiveOwner(appContext))) {
+            return new StepOutcome("refused", "SCREEN_PROTECTED", null);
+        }
         boolean isProfileOp = "profile_preview".equals(type) || "profile_apply".equals(type) || "profile_restore".equals(type);
         if (!isProfileOp && !"virtual_display_release".equals(type) && AlphaControlPolicy.isBlockedTarget(expectedPackage, null)) {
             return new StepOutcome("refused", "BLOCKED_PACKAGE", null);
@@ -981,7 +1002,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if (virtual != null) {
             current = () -> {
                 var active = sessionManager.currentSnapshot();
-                return version == interruptionVersion.get() && observation == acknowledgedObservation
+                return AlphaAccessibilityService.interactiveOwner(appContext)
+                    && version == interruptionVersion.get() && observation == acknowledgedObservation
                     && active.sessionId == virtual.sessionId && active.displayId == virtual.displayId
                     && active.state == VirtualDisplaySessionManager.SessionState.RUNNING
                     && active.mode == VirtualDisplaySessionManager.ExecutionMode.VIRTUAL_DISPLAY
@@ -1150,7 +1172,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
     private BooleanSupplier interruptedSince(AlphaAccessibilityService service, int operationInterruptionVersion) {
         return () -> Thread.currentThread().isInterrupted()
-            || interruptionVersion.get() != operationInterruptionVersion || AlphaAccessibilityService.live() != service;
+            || interruptionVersion.get() != operationInterruptionVersion || AlphaAccessibilityService.live() != service
+            || !AlphaAccessibilityService.interactiveOwner(service);
     }
 
     private void settleActuation() {
@@ -1495,6 +1518,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             default:
                 return false;
         }
+    }
+
+    static boolean allowsScreenState(String type, boolean interactive) {
+        return interactive || "profile_restore".equals(type) || "virtual_display_release".equals(type);
     }
 
     static String checkLiveForegroundForOp(

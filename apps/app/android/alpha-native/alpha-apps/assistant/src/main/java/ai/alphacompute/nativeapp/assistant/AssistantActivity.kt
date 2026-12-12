@@ -391,7 +391,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false) {
-        if (!requireOwner() || store.uiState.value.isSending || !canStartScreenThread()) return
+        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {
@@ -410,7 +410,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun retryActivePrompt() {
-        if (!requireOwner() || store.uiState.value.isSending || !canStartScreenThread()) return
+        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {

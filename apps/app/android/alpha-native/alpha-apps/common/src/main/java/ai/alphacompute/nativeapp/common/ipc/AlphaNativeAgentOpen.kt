@@ -243,21 +243,30 @@ class AlphaNativeAgentOpenActivity : Activity() {
         val owner = incoming.getStringExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE)
         val epoch = incoming.getLongExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 0)
         val requestedAt = incoming.getLongExtra(AlphaIpcContract.EXTRA_REQUESTED_ELAPSED_MS, -1)
-        if (owner.isNullOrBlank() || epoch <= 0 || !fresh(requestedAt, SystemClock.elapsedRealtime())) {
+        if (!AlphaCrossAppIntents.isUnlocked(this) || owner.isNullOrBlank() || epoch <= 0 ||
+            !fresh(requestedAt, SystemClock.elapsedRealtime())
+        ) {
             request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return
         }
         val probe = AndroidBinderBrokerProbe(applicationContext)
         var transferred = false
+        var interrupted = false
+        var pending: String? = null
+        val screenOff = AlphaCrossAppIntents.onScreenOff(applicationContext) {
+            interrupted = true
+            pending?.let(::rejectHandoff)
+        }
         try {
             if (!probe.tryBind({}, {})) return
             val session = withTimeoutOrNull(3_000L) { probe.ownerSession.first { it != null } }
             if (session == null || session !== probe.ownerSession.value ||
                 !admit(session, owner, epoch, requestedAt, SystemClock.elapsedRealtime()) ||
-                isFinishing || isDestroyed
+                interrupted || isFinishing || isDestroyed || !AlphaCrossAppIntents.isUnlocked(this)
             ) return
             request.admission = session
-            val token = enqueueHandoff(request, probe = probe, requestedAt = requestedAt)
+            val token = enqueueHandoff(request, probe = probe, requestedAt = requestedAt, screenOff = screenOff)
+            pending = token
             expireUnclaimed(token, requestedAt)
             launch.action = AlphaAgentOpenContract.ACTION_AGENT_OPEN
             launch.putExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF, token)
@@ -270,11 +279,12 @@ class AlphaNativeAgentOpenActivity : Activity() {
                 startActivity(launch)
                 transferred = true
             } catch (_: RuntimeException) {
-                consumeHandoffToken(token)
+                pendingHandoffs.remove(token)
                 request.reply(false, null, AlphaAgentOpenContract.FAIL_BROKEN)
             }
         } finally {
             if (!transferred) {
+                screenOff.close()
                 probe.unbind()
                 request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             }
@@ -301,9 +311,15 @@ class AlphaNativeAgentOpenActivity : Activity() {
             val verified: VerifiedAgentOpen,
             val createdAtMs: Long,
             val probe: BinderBrokerProbe?,
+            val screenOff: AutoCloseable?,
         ) {
-            fun reject() {
+            fun release() {
+                screenOff?.close()
                 probe?.unbind()
+            }
+
+            fun reject() {
+                release()
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             }
         }
@@ -325,10 +341,11 @@ class AlphaNativeAgentOpenActivity : Activity() {
             nowMs: Long = SystemClock.elapsedRealtime(),
             probe: BinderBrokerProbe? = null,
             requestedAt: Long = nowMs,
+            screenOff: AutoCloseable? = null,
         ): String {
             evictStaleLocked(nowMs)
             val token = UUID.randomUUID().toString()
-            pendingHandoffs[token] = PendingEntry(verified, requestedAt, probe)
+            pendingHandoffs[token] = PendingEntry(verified, requestedAt, probe, screenOff)
             return token
         }
 
@@ -342,13 +359,17 @@ class AlphaNativeAgentOpenActivity : Activity() {
                 entry.reject()
                 return null
             }
-            entry.probe?.unbind()
+            entry.release()
             return entry.verified
+        }
+
+        internal fun rejectHandoff(token: String) {
+            pendingHandoffs.remove(token)?.reject()
         }
 
         private fun expireUnclaimed(token: String, requestedAt: Long) {
             Handler(Looper.getMainLooper()).postDelayed(
-                { pendingHandoffs.remove(token)?.reject() },
+                { rejectHandoff(token) },
                 (requestedAt + HANDOFF_TTL_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L),
             )
         }

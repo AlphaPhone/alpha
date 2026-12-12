@@ -1,10 +1,10 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.MainActivity;
 import ai.alphacompute.control.AlphaAccessibilityService;
-import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
@@ -66,8 +66,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
         if (!BuildConfig.ALPHA_CORE_HEADLESS || Build.VERSION.SDK_INT < 33 || liveService.get() == null
             || !isActiveService(context, new ComponentName(context, AlphaVoiceInteractionService.class))
             || (AlphaAccessibilityService.live() == null && !Settings.canDrawOverlays(context))) return false;
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        if (keyguard == null || keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) return false;
+        if (!AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
         Context app = context.getApplicationContext();
         long expires = SystemClock.uptimeMillis() + AlphaFloatingOverlayController.ASSIST_ENTRY_TTL_MS;
         return new Handler(Looper.getMainLooper()).post(
@@ -83,7 +82,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     /** Shows only an already-bound {@link VoiceInteractionSession} overlay, returning {@code false} when unbound. */
     public static boolean showActiveOverlay(Context context, Bundle args) {
         AlphaVoiceInteractionService service = liveService.get();
-        if (service == null) return false;
+        if (service == null || !AlphaIpcContract.isInteractiveAndUnlocked(service)) return false;
         if (context != null) {
             ensureResidentAgentStarted(context);
         }
@@ -112,6 +111,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
 
     /** Shows the active Ask Alpha overlay, expanding {@link AlphaFloatingOverlayController} in headless {@code core} mode or falling back to {@link MainActivity#openTextAsk}. */
     public static boolean showOverlay(Context context, Bundle args) {
+        if (!AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
         if (showActiveOverlay(context, args)) return true;
         if (BuildConfig.ALPHA_CORE_HEADLESS && context != null) {
             ensureResidentAgentStarted(context);

@@ -10,7 +10,6 @@ import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
-import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -23,9 +22,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
-import android.os.PowerManager;
 import android.os.SystemClock;
-import android.os.UserManager;
 import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
@@ -1189,11 +1186,7 @@ final class AlphaNativeScreen {
     }
 
     private boolean unlockedOwner() {
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        UserManager users = context.getSystemService(UserManager.class);
-        PowerManager power = context.getSystemService(PowerManager.class);
-        return power != null && power.isInteractive() && users != null && users.isSystemUser() && users.isUserUnlocked()
-            && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
+        return AlphaIpcContract.isInteractiveAndUnlocked(context);
     }
 
     private boolean current(Target target) {

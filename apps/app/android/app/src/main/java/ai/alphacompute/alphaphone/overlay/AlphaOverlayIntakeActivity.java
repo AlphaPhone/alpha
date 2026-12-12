@@ -6,7 +6,6 @@ import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Activity;
-import android.app.KeyguardManager;
 import android.content.pm.PackageManager;
 import android.content.ClipData;
 import android.content.Intent;
@@ -86,9 +85,7 @@ public final class AlphaOverlayIntakeActivity extends Activity {
             return;
         }
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            KeyguardManager lock = getSystemService(KeyguardManager.class);
-            if (lock == null || lock.isKeyguardLocked() || lock.isDeviceLocked()
-                || !AlphaFloatingOverlayService.isForegroundPrimaryUser(this)) return;
+            if (!AlphaIpcContract.isInteractiveAndUnlocked(this)) return;
             Intent draft = draftIntent(intent);
             if (draft != null) openDraft(draft);
             return;

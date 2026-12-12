@@ -53,6 +53,41 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void delayedLockAndScreenOffCancelPendingAssistWithoutReplayingOnWake() {
+        var host = Robolectric.buildActivity(Activity.class).setup();
+        var app = host.get().getApplication();
+        var display = shadowOf(app.getSystemService(android.os.PowerManager.class));
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        try {
+            lock.setIsDeviceLocked(false);
+            lock.setKeyguardLocked(false);
+            display.setIsInteractive(true);
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
+            assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+            setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry(
+                "claim", AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TYPE,
+                SystemClock.uptimeMillis() + 5_000, null, null));
+            assertTrue(overlay.hasPendingAssistEntry());
+            display.setIsInteractive(false);
+            assertFalse(AlphaIpcContract.isInteractiveAndUnlocked(app));
+            assertFalse(overlay.hasPendingAssistEntry());
+            android.content.BroadcastReceiver receiver = getField(overlay, "screenReceiver");
+            receiver.onReceive(app, new Intent(Intent.ACTION_SCREEN_OFF));
+            display.setIsInteractive(true);
+            assertNull(overlay.takeAssistEntry("claim"));
+            lock.setKeyguardLocked(true);
+            assertFalse(AlphaIpcContract.isInteractiveAndUnlocked(app));
+            lock.setKeyguardLocked(false);
+            lock.setIsDeviceLocked(true);
+            assertFalse(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        } finally {
+            display.setIsInteractive(true);
+            lock.setIsDeviceLocked(false);
+            lock.setKeyguardLocked(false);
+            host.pause().stop().destroy();
+        }
+    }
+
     @Test public void overlayDiagnosticsExposeConsentAndTargetContinuityWithoutContent() {
         var host = Robolectric.buildActivity(Activity.class).setup();
         try {

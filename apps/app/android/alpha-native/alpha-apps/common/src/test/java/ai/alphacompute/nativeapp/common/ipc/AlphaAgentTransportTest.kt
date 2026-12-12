@@ -13,6 +13,15 @@ import org.junit.Test
 class AlphaAgentTransportTest {
 
     @Test
+    fun chatRoutesRequireAnInteractiveScreenWithoutBlockingBackgroundDelivery() {
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/chat"))
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/conversations"))
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/conversations/chat-1/messages"))
+        assertFalse(AlphaBinderContract.requiresInteractiveScreen("/api/health"))
+        assertFalse(AlphaBinderContract.requiresInteractiveScreen("/api/alpha/control/stop"))
+    }
+
+    @Test
     fun onlyTheSameLiveOwnerAndEpochKeepTheSameSession() {
         val owner = "a".repeat(64)
         val next = "b".repeat(64)

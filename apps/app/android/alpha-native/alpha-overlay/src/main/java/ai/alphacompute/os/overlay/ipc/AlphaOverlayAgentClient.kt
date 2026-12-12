@@ -4,7 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
-import android.app.KeyguardManager
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResidentSessions
 import android.content.ComponentName
@@ -17,7 +17,6 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import android.os.UserManager
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -490,7 +489,7 @@ class AlphaOverlayAgentClient internal constructor(
         val timeout = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha Core did not respond before timing out.")
         val canDispatch = {
             activeContext == null || !activeContext.isSensitive &&
-                (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext) && !isDeviceLocked() && isUserUnlocked()) &&
+                (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) &&
                 contextCurrent()
         }
         suspend fun post(id: String?): BinderHttpResponse? {
@@ -663,7 +662,8 @@ class AlphaOverlayAgentClient internal constructor(
                 )
             }
         }
-        val entries = window.digest(isDeviceLocked(), isUserUnlocked())
+        val visible = AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+        val entries = window.digest(!visible, visible)
             ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(200, "Could not read notifications.")
         return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries, window.partial)
     }
@@ -678,16 +678,6 @@ class AlphaOverlayAgentClient internal constructor(
             pm.getApplicationLabel(info)?.toString()?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
-
-    private fun isDeviceLocked(): Boolean = runCatching {
-        val km = appContext?.getSystemService(KeyguardManager::class.java)
-        resolveDeviceLocked(km?.isKeyguardLocked, km?.isDeviceLocked)
-    }.getOrDefault(true)
-
-    private fun isUserUnlocked(): Boolean = runCatching {
-        val um = appContext?.getSystemService(UserManager::class.java)
-        resolveUserUnlocked(um?.isUserUnlocked)
-    }.getOrDefault(false)
 
     private suspend fun executeRequest(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
@@ -715,7 +705,7 @@ class AlphaOverlayAgentClient internal constructor(
         }
         val deferred = CompletableDeferred<BinderHttpResponse?>()
         try {
-            if (!canDispatch()) {
+            if (!canDispatch() || (appContext != null && !allowsDispatch(frame.path, AlphaIpcContract.isInteractiveAndUnlocked(appContext)))) {
                 return@withContext BinderHttpResponse(412, "", "CONTEXT_EXPIRED", "Context changed. Review your message before trying again.")
             }
             if (session !== ownerSession.value) return@withContext null
@@ -972,11 +962,7 @@ class AlphaOverlayAgentClient internal constructor(
             )
         }
 
-        internal fun resolveDeviceLocked(keyguardLocked: Boolean?, deviceLocked: Boolean?): Boolean {
-            if (keyguardLocked == null && deviceLocked == null) return true
-            return keyguardLocked == true || deviceLocked == true
-        }
-
-        internal fun resolveUserUnlocked(userUnlocked: Boolean?): Boolean = userUnlocked == true
+        internal fun allowsDispatch(path: String, interactive: Boolean): Boolean =
+            interactive || path == AlphaOverlayBrokerProtocol.PATH_CONTROL_STOP
     }
 }

@@ -8,13 +8,13 @@ import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
-import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -529,12 +529,12 @@ public final class AlphaFloatingOverlayController implements
             if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                AlphaAccessibilityService.clearAssistWebUri();
+                AlphaAccessibilityService.interruptForScreenOff();
+                cancelAssistEntry();
                 keyguardHidden = true;
                 interactionGeneration.incrementAndGet();
                 mainHandler.post(() -> {
                     clearPendingVoiceHandoff();
-                    cancelAssistEntry();
                     pickerHidden = false;
                     AlphaOverlayAttachments.clearPickerSession();
                     clearPendingExpand();
@@ -1822,7 +1822,8 @@ public final class AlphaFloatingOverlayController implements
         boolean blockedTarget
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
-        boolean protectedWindow = protectedScreen || isPermissionController(packageName);
+        boolean protectedWindow = protectedScreen || isPermissionController(packageName)
+            || AlphaControlPolicy.isEmergencySurface(packageName, activityName);
         String cleanPkg = hasPackage ? packageName.trim() : "";
         String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
@@ -9572,8 +9573,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean isDeviceLocked() {
-        KeyguardManager keyguard = appContext.getSystemService(KeyguardManager.class);
-        return keyguard == null || keyguard.isKeyguardLocked() || keyguard.isDeviceLocked();
+        return !AlphaIpcContract.isInteractiveAndUnlocked(appContext);
     }
 
     private int dp(int value) {

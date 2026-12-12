@@ -45,6 +45,9 @@ object AlphaBinderContract {
 
     const val PATH_CONVERSATIONS = "/api/conversations"
     const val PATH_CHAT = "/api/chat"
+
+    internal fun requiresInteractiveScreen(path: String): Boolean =
+        path == PATH_CHAT || path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"
@@ -1188,7 +1191,9 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return@withContext false
                 val bytes = frame.inlineBodyBytes().takeUnless { it.isEmpty() }
                 PfdStreams.pack(bytes, AlphaBinderContract.MAX_PFD_BODY_BYTES).use { payload ->
-                    if (!isCurrent()) return@withContext false
+                    if (!isCurrent() || (AlphaBinderContract.requiresInteractiveScreen(frame.path) &&
+                        !AlphaCrossAppIntents.isUnlocked(context))
+                    ) return@withContext false
                     broker.request(
                         frame.callId, frame.method, frame.path, payload.inlineBody(),
                         payload.bodyFd(), frame.headersJson, callback,
@@ -1285,10 +1290,7 @@ object AlphaCrossAppIntents {
         return AutoCloseable { context.unregisterReceiver(receiver) }
     }
 
-    fun isUnlocked(context: Context): Boolean {
-        val lock = context.getSystemService(android.app.KeyguardManager::class.java) ?: return false
-        return !lock.isDeviceLocked && !lock.isKeyguardLocked
-    }
+    fun isUnlocked(context: Context): Boolean = AlphaIpcContract.isInteractiveAndUnlocked(context)
 
     suspend fun canResolve(context: Context, action: String): Boolean = withContext(Dispatchers.Default) {
         val intent = Intent(action)

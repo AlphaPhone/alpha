@@ -6,7 +6,6 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import android.os.SystemClock
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.assist.AssistContent
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -879,8 +878,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (!topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
             pendingInitialPrompt != null || attachmentDecodeJobs.any { it.isActive }
         ) return false
-        val keyguard = getSystemService(KeyguardManager::class.java) ?: return false
-        return !keyguard.isDeviceLocked && !keyguard.isKeyguardLocked
+        return AlphaCrossAppIntents.isUnlocked(this)
     }
 
     private fun hideSoftKeyboard() {

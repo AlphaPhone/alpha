@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaAppAsk;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import android.os.ResultReceiver;
@@ -196,13 +197,14 @@ public final class AlphaFloatingOverlayService extends Service {
         if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
             AlphaAgentService.Session serving = AlphaAgentService.servingSession(this);
             ResultReceiver finalWords = AlphaVoiceContinuation.source(intent);
-            if (!acceptsVoiceHandoff(intent, serving, android.os.SystemClock.elapsedRealtime())
+            if (!AlphaIpcContract.isInteractiveAndUnlocked(this)
+                || !acceptsVoiceHandoff(intent, serving, android.os.SystemClock.elapsedRealtime())
                 || (intent.hasExtra(AlphaVoiceContinuation.EXTRA) && finalWords == null)) {
                 AlphaVoiceContinuation.decline(finalWords);
                 return START_STICKY;
             }
             java.util.function.BooleanSupplier sameOwner = () -> activeInstance == this
-                && serving.equals(AlphaAgentService.servingSession(this));
+                && AlphaIpcContract.isInteractiveAndUnlocked(this) && serving.equals(AlphaAgentService.servingSession(this));
             controller.continueVoiceFromHandoff(
                 intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
@@ -213,7 +215,7 @@ public final class AlphaFloatingOverlayService extends Service {
                 sameOwner
             );
         } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
-            && acceptsAppAsk(intent, AlphaAppAsk.requiresOwner(intent) ? AlphaAgentService.servingSession(this) : null,
+            && AlphaIpcContract.isInteractiveAndUnlocked(this) && acceptsAppAsk(intent, AlphaAppAsk.requiresOwner(intent) ? AlphaAgentService.servingSession(this) : null,
                 android.os.SystemClock.elapsedRealtime())) {
             controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
         }

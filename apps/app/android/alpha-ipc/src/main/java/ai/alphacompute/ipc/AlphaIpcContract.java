@@ -1,6 +1,10 @@
 package ai.alphacompute.ipc;
 
+import android.app.KeyguardManager;
 import android.content.Context;
+import android.os.Build;
+import android.os.PowerManager;
+import android.os.UserManager;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.Set;
@@ -117,6 +121,21 @@ public final class AlphaIpcContract {
     );
 
     private AlphaIpcContract() {}
+
+    public static boolean isInteractiveAndUnlocked(Context context) {
+        if (context == null) return false;
+        try {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+            UserManager users = context.getSystemService(UserManager.class);
+            return power != null && power.isInteractive()
+                && keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked()
+                && users != null && users.isSystemUser() && users.isUserUnlocked()
+                && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || users.isUserForeground());
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
 
     public static boolean isExplicitScreenRead(String request) {
         return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();

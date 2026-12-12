@@ -59,11 +59,11 @@ class AlphaQuickSettingsTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val launch = Runnable {
-            if (opening?.isCompleted == false || isLocked) return@Runnable
+            if (opening?.isCompleted == false || isLocked || !AlphaIpcContract.isInteractiveAndUnlocked(this)) return@Runnable
             opening = scope.launch {
                 openQuickSettingsAssist(
                     openCore = ::openCoreAssist,
-                    openStandalone = { if (!isLocked) launchAssistSheet() },
+                    openStandalone = { if (!isLocked && AlphaIpcContract.isInteractiveAndUnlocked(this@AlphaQuickSettingsTileService)) launchAssistSheet() },
                 )
             }
         }
@@ -99,7 +99,7 @@ class AlphaQuickSettingsTileService : TileService() {
         try {
             if (!bindService(intent, connection, Context.BIND_AUTO_CREATE)) return false
             val binder = withTimeoutOrNull(CORE_BIND_TIMEOUT_MS) { connected.await() } ?: return false
-            if (isLocked) return false
+            if (isLocked || !AlphaIpcContract.isInteractiveAndUnlocked(this)) return false
             return withContext(Dispatchers.IO) {
                 IAlphaPlatformBroker.Stub.asInterface(binder).openAlphaQuickSettingsAssist()
             }
