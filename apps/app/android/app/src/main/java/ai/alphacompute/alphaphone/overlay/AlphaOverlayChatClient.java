@@ -2459,11 +2459,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             metadata.put("overlayContext", meta);
             attachBrowserPageMetadata(metadata, screen);
 
-            String context = screen.summary == null ? "" : screen.summary;
-            boolean includeInlinePageText = !metadata.has("browserPage")
-                || readingScreen
-                || shouldAttachScreenVisual(prompt, screen);
-            if (includeInlinePageText
+            boolean omitInlineBrowserScreenContext = isBrowserAppPackage(screen.packageName)
+                && metadata.has("browserPage")
+                && !readingScreen
+                && !shouldAttachScreenVisual(prompt, screen);
+            String context = omitInlineBrowserScreenContext
+                ? ""
+                : (screen.summary == null ? "" : screen.summary);
+            if (!omitInlineBrowserScreenContext
                 && isBrowserAppPackage(screen.packageName)
                 && screen.browserPage != null
                 && screen.browserPage.text() != null
