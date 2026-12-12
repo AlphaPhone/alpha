@@ -191,7 +191,34 @@ function labDevice(adb: Adb, avd: string) {
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
   }
-  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control };
+  async function open(host: string) {
+    const activity = await launch(host);
+    await sleepMs(1700);
+    requireEvidence(focus() === activity, "The screen changed before asking for its contents");
+    live();
+    key("ASSIST");
+    await focused(SHEET);
+  }
+  async function closeIdleSheet() {
+    for (let attempt = 0; attempt < 3 && on(focus(), SHEET); attempt++) {
+      const sheet = live();
+      if (sheet.mode !== "SHEET") break;
+      if (sheet.composerBusy !== "false" || sheet.turnInFlight !== "false" || sheet.attachments !== "0") {
+        throw new MissingPrerequisite("A previous draft, active turn or voice session is still present");
+      }
+      if (!on(focus(), SHEET)) break;
+      key("BACK");
+      await sleepMs(400);
+    }
+    requireEvidence(!on(focus(), SHEET), "Assistant sheet stayed open after Back");
+  }
+  async function dismiss(host: string) {
+    requireEvidence(on(focus(), SHEET), "Sheet lost focus before Back");
+    await closeIdleSheet();
+    await focused(host);
+    await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
+  }
+  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss };
 }
 
 export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
@@ -208,7 +235,9 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
 
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
-  const { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control } = labDevice(adb, avd);
+  const {
+    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss,
+  } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET, read = live) {
     if (key === "capture" || key === "remove") verifyDevice();
@@ -249,33 +278,6 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     await tapOverlay("remove");
     await waitFor(live, state => state.attachments === "0" && state.composerBusy === "false", "Attachment remained after removal");
     staged = undefined;
-  }
-  async function open(host: string) {
-    const activity = await launch(host);
-    await sleepMs(1700);
-    requireEvidence(focus() === activity, "The screen changed before asking for its contents");
-    live();
-    key("ASSIST");
-    await focused(SHEET);
-  }
-  async function closeIdleSheet() {
-    for (let attempt = 0; attempt < 3 && on(focus(), SHEET); attempt++) {
-      const sheet = live();
-      if (sheet.mode !== "SHEET") break;
-      if (sheet.composerBusy !== "false" || sheet.turnInFlight !== "false" || sheet.attachments !== "0") {
-        throw new MissingPrerequisite("A previous draft, active turn or voice session is still present");
-      }
-      if (!on(focus(), SHEET)) break;
-      key("BACK");
-      await sleepMs(400);
-    }
-    requireEvidence(!on(focus(), SHEET), "Assistant sheet stayed open after Back");
-  }
-  async function dismiss(host: string) {
-    requireEvidence(on(focus(), SHEET), "Sheet lost focus before Back");
-    await closeIdleSheet();
-    await focused(host);
-    await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
   }
   const steps: Evidence[] = [];
   async function check(stage: Stage, run: () => string | Promise<string>) {
