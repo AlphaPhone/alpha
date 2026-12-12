@@ -2,7 +2,9 @@ package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaContextObserver;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
@@ -104,6 +106,7 @@ public final class AlphaContextRegistryService extends Service {
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private final RemoteCallbackList<IAlphaContextObserver> observers = new RemoteCallbackList<>();
     private final Map<IBinder, ClientRegistration> clientRegistrations = new ConcurrentHashMap<>();
+    private volatile ClientRegistration browserSource;
     private final Object appBarLock = new Object();
     private ForegroundAppBarOwner foregroundAppBarOwner;
     private long newestAppBarTopSinceNanos;
@@ -226,6 +229,10 @@ public final class AlphaContextRegistryService extends Service {
             }
             try {
                 clientToken.linkToDeath(recipient, 0);
+                if (AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg) &&
+                    AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg)) {
+                    browserSource = registration;
+                }
             } catch (RemoteException alreadyDead) {
                 clientRegistrations.remove(clientToken, registration);
                 handleClientDied(callingPkg, clientToken);
@@ -256,6 +263,18 @@ public final class AlphaContextRegistryService extends Service {
             return nativeView.equalsIgnoreCase(view) || id.equalsIgnoreCase(view);
         }
         return true;
+    }
+
+    /** Returns only the signed Browser's live client while it owns a nonsensitive foreground publication. */
+    public static IAlphaBrowserPageSource currentBrowserSource() {
+        var service = liveInstance;
+        var registration = service == null ? null : service.browserSource;
+        if (registration == null || service.clientRegistrations.get(registration.token()) != registration) return null;
+        synchronized (STATE_LOCK) {
+            if (currentContext == null || currentContext.expired(System.currentTimeMillis()) || currentContext.sensitive()
+                || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(currentContext.packageName())) return null;
+        }
+        return IAlphaBrowserPageSource.Stub.asInterface(registration.token());
     }
 
     /** In-process accessor for AlphaCore's {@code AlphaVoiceInteractionSession} to read unexpired active app context. */
@@ -476,6 +495,7 @@ public final class AlphaContextRegistryService extends Service {
             registration.unlink();
         }
         clientRegistrations.clear();
+        browserSource = null;
         observers.kill();
         super.onDestroy();
     }

@@ -54,6 +54,69 @@ import org.robolectric.shadows.ShadowChoreographer;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var current = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, current::get);
+        var handler = shadowOf(Looper.getMainLooper());
+        AlphaOverlayChatClient client = getField(overlay, "chatClient");
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, "BrowserActivity", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(overlay.beginBrowserDraft("other", 5));
+            assertNull(overlay.beginBrowserDraft("owner", 4));
+            String ticket = overlay.beginBrowserDraft("owner", 5);
+            assertNotNull(ticket);
+            assertFalse(overlay.commitBrowserDraft("invalid", "ignored"));
+            assertTrue(overlay.commitBrowserDraft(ticket, "  Which?\n\nTwo examples.  "));
+            assertFalse(overlay.commitBrowserDraft(ticket, "repeat"));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            EditText field = getField(overlay, "inputField");
+            assertEquals("  Which?\n\nTwo examples.  ", field.getText().toString());
+            assertNull(getField(overlay, "capturedScreen"));
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            field.setText("My work");
+            ticket = overlay.beginBrowserDraft("owner", 5);
+            assertTrue(overlay.commitBrowserDraft(ticket, "Add this"));
+            assertEquals("My work\n\nAdd this", field.getText().toString());
+            ticket = overlay.beginBrowserDraft("owner", 5);
+            assertNotNull(ticket);
+            field.setText("My work");
+            assertFalse(overlay.commitBrowserDraft(ticket, "stale"));
+            assertEquals("My work", field.getText().toString());
+            field.setText("");
+            ticket = overlay.beginBrowserDraft("owner", 5);
+            assertNotNull(ticket);
+            field.setText("transient");
+            field.setText("");
+            assertFalse(overlay.commitBrowserDraft(ticket, "changed then cleared"));
+            ticket = overlay.beginBrowserDraft("owner", 5);
+            assertNotNull(ticket);
+            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+            assertFalse(overlay.commitBrowserDraft(ticket, "stale epoch"));
+            current.set(owner);
+            ticket = overlay.beginBrowserDraft("owner", 5);
+            assertNotNull(ticket);
+            client.startNewConversation();
+            assertFalse(overlay.commitBrowserDraft(ticket, "another chat"));
+            assertEquals("", field.getText().toString());
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

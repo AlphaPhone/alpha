@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import kotlinx.coroutines.CoroutineScope
@@ -7,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Publishes a checked page only during a resumed visit with a live owner and current sharing choice. */
 internal class BrowserPageSharing(
@@ -22,6 +24,8 @@ internal class BrowserPageSharing(
     private var sharing: Job? = null
     private var ownerScope: String? = null
     private var approved: ResidentSession? = null
+    private var grant = Any()
+    private var reading = false
     private var held: BrowserUiState? = null
     private var previousTabs = emptyMap<String, Long>()
 
@@ -46,7 +50,41 @@ internal class BrowserPageSharing(
             previousTabs[page.id] != page.pageTextRevision
     }
 
+    suspend fun freshPage(
+        ownerScope: String,
+        epoch: Long,
+        tab: String,
+        revision: String,
+        address: String,
+        read: suspend (BrowserTab) -> ExtractedPagePayload?,
+    ): String? {
+        val state = pages.value
+        val page = state.activeTab ?: return null
+        val owner = approved ?: return null
+        val approval = grant
+        if (reading || owner.ownerScope != ownerScope || owner.epoch != epoch ||
+            page.id != tab || page.pageTextRevision.toString() != revision ||
+            AlphaContextContract.publishableHttpUrl(page.url) != address ||
+            state.activeSheet != BrowserSheet.NONE || state.clearing || state.isEditingOmnibox || state.findState.active
+        ) return null
+        fun current() = grant === approval && pages.value === state && held == null && permits(page)
+        if (!current()) return null
+        reading = true
+        return try {
+            val result = withTimeoutOrNull(1_500L) { read(page) } ?: return null
+            if (!current() || result.sensitiveWithheld) return null
+            val checked = BrowserPageTextSanitizer.sanitize(result.text, result.truncated)
+            if (checked.sensitiveWithheld) return null
+            val fresh = page.copy(pageText = checked.text, pageTextTruncated = checked.truncated)
+            val snapshot = BrowserContextBuilder.fromState(state.copy(tabs = listOf(fresh)), browserPageShared = true)
+            snapshot.takeUnless { it.sensitive || it.browserPage == null }?.toBoundedSnapshotJson()
+        } finally {
+            reading = false
+        }
+    }
+
     fun withholdForDraft() {
+        grant = Any()
         held = pages.value
         clear()
     }
@@ -66,6 +104,7 @@ internal class BrowserPageSharing(
 
     private fun refresh(owner: ResidentSession?) {
         approved = null
+        grant = Any()
         held = null
         revokeReview()
         sharing?.cancel()

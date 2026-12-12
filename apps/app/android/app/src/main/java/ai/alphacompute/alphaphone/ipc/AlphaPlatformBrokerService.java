@@ -9,11 +9,14 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.InboxNoticeDelivery;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaBrowserDraftSource;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
@@ -324,6 +327,28 @@ public final class AlphaPlatformBrokerService extends Service {
                 initialQuery,
                 startVoice
             );
+        }
+
+        @Override public String beginBrowserDraft(String ownerScope, long epoch) {
+            if (!browserCaller() || ownerScope == null || epoch <= 0L) return null;
+            return onOverlayMain(() -> {
+                var controller = AlphaFloatingOverlayController.shared(AlphaPlatformBrokerService.this);
+                String ticket = controller.beginBrowserDraft(ownerScope, epoch);
+                if (ticket != null) AlphaFloatingOverlayService.start(AlphaPlatformBrokerService.this);
+                return ticket;
+            });
+        }
+
+        @Override public boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source) {
+            if (!browserCaller() || ticket == null || ticket.length() != 36 || source == null) return false;
+            String words;
+            try {
+                words = source.takeDraft(ticket);
+            } catch (android.os.RemoteException | RuntimeException unavailable) {
+                return false;
+            }
+            return Boolean.TRUE.equals(onOverlayMain(() -> AlphaFloatingOverlayController
+                .shared(AlphaPlatformBrokerService.this).commitBrowserDraft(ticket, words)));
         }
 
         @Override public boolean openAlphaQuickSettingsAssist() {
@@ -776,6 +801,28 @@ public final class AlphaPlatformBrokerService extends Service {
             return routes == null ? null : routes.toString();
         } catch (IOException | JSONException unavailable) {
             return null;
+        }
+    }
+
+    private boolean browserCaller() {
+        return BuildConfig.ALPHA_CORE_HEADLESS && !destroyed &&
+            AlphaCameraCaptureHandoff.signedOnlyPackage(this, Binder.getCallingUid(), AlphaIpcContract.NATIVE_BROWSER_PACKAGE);
+    }
+
+    private <T> T onOverlayMain(java.util.concurrent.Callable<T> action) {
+        var loop = android.os.Looper.getMainLooper();
+        if (android.os.Looper.myLooper() == loop) return null;
+        var request = new java.util.concurrent.FutureTask<>(() -> destroyed ? null : action.call());
+        if (!new android.os.Handler(loop).post(request)) return null;
+        try {
+            return request.get(1_500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failed) {
+            return null;
+        } finally {
+            request.cancel(false);
         }
     }
 

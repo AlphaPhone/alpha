@@ -240,6 +240,32 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, context.put("sensitive", true).toString()));
     }
 
+    @Test public void anExplicitRefreshMayReplaceOnlyTheActivePagesTextAndNeverAnotherVisit() throws Exception {
+        var page = new JSONObject().put("tabId", "tab-1").put("revision", "3")
+            .put("url", "https://example.com/story").put("title", "Headline")
+            .put("text", "").put("capturedAt", 20L);
+        var snapshot = new JSONObject().put("screen", "page").put("browserPage", page);
+        var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser").put("route", "/browser/tab/tab-1").put("snapshot", snapshot);
+        var before = AlphaOverlayChatClient.applyActiveContext(null, context.toString());
+        assertNotNull(before.browserPage);
+        page.put("text", "Unverified text reported by the page: the fresh paragraph");
+        var updated = AlphaOverlayChatClient.mergeFreshBrowserPage(before, snapshot.toString());
+        assertNotNull(updated);
+        assertTrue(updated.browserPage.text().contains("fresh paragraph"));
+        assertEquals("", before.browserPage.text());
+        for (String key : List.of("tabId", "revision", "url", "capturedAt", "title")) {
+            var changed = new JSONObject(snapshot.toString());
+            changed.getJSONObject("browserPage").put(key, "changed");
+            assertNull(key, AlphaOverlayChatClient.mergeFreshBrowserPage(before, changed.toString()));
+        }
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, null));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, "bad"));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, snapshot.put("sensitive", true).toString()));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before,
+            snapshot.put("sensitive", false).put("screen", "private").toString()));
+    }
+
     @Test public void externalBrowserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
         AlphaOverlayChatClient.ScreenSnapshot snap = AlphaOverlayChatClient.snapshotFromObservation(
             "com.android.chrome",

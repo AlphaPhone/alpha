@@ -281,6 +281,8 @@ class BrowserLogicTest {
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
     }
 
+    private fun draftDispatcher(add: BrowserDraftTicket) = BrowserAskAlphaDispatcher { add }
+
     private suspend fun BrowserStore.openFixtureDraft(page: BrowserTab? = uiState.value.activeTab) =
         askAlphaAboutActivePage(page) { "My question\n\nEdited excerpt" }
 
@@ -309,7 +311,7 @@ class BrowserLogicTest {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
         val overlayCalls = mutableListOf<String>()
-        val dispatcher = BrowserAskAlphaDispatcher { currentPrompt ->
+        val dispatcher = draftDispatcher { currentPrompt ->
             overlayCalls += requireNotNull(currentPrompt())
             assertNull(currentPrompt())
             true
@@ -348,7 +350,7 @@ class BrowserLogicTest {
             val sessions = MutableStateFlow<ResidentSession?>(session())
             val ready = CompletableDeferred<Unit>()
             var calls = 0
-            val dispatcher = BrowserAskAlphaDispatcher { read ->
+            val dispatcher = draftDispatcher { read ->
                 ready.await()
                 calls++
                 read() != null
@@ -388,7 +390,7 @@ class BrowserLogicTest {
         val ready = CompletableDeferred<Unit>()
         var lookup: (() -> String?)? = null
         var attempts = 0
-        val dispatcher = BrowserAskAlphaDispatcher { read ->
+        val dispatcher = draftDispatcher { read ->
             attempts++
             lookup = read
             ready.await()
@@ -431,9 +433,36 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun aDraftMustBePinnedToTheVerifiedOwnerBeforeReadingAndNoOlderBrokerCanOpenIt() = runTest {
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val loading = CompletableDeferred<BrowserDraftTicket?>()
+        val dispatcher = BrowserAskAlphaDispatcher {
+            assertTrue(it === owner)
+            loading.await()
+        }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.askAlphaAboutActivePage(store.uiState.value.activeTab) { error("No stale review") }
+        }
+        sessions.value = session(2)
+        loading.complete(BrowserDraftTicket { error("No stale draft") })
+        assertFalse(pending.await())
+        val legacy = createStore(askAlphaDispatcher = BrowserAskAlphaDispatcher { null }, sessions = sessions)
+        val other = legacy.uiState.value.activeTabId
+        legacy.onWebPageFinished(other, url, "Story", false, false)
+        legacy.onWebPageTextExtracted(other, url, "")
+        assertFalse(legacy.askAlphaAboutActivePage(legacy.uiState.value.activeTab) { error("Missing ticket") })
+    }
+
+    @Test
     fun freshReviewTransfersOnlyTheWordsConfirmedAndRejectsAnOlderCardOrRepeatedTap() = runTest {
         val calls = mutableListOf<String>()
-        val dispatcher = BrowserAskAlphaDispatcher { read -> calls.add(requireNotNull(read())) }
+        val dispatcher = draftDispatcher { read -> calls.add(requireNotNull(read())) }
         val store = createStore(askAlphaDispatcher = dispatcher, sessions = MutableStateFlow(session()))
         val url = "https://example.com/docs"
         val id = store.uiState.value.activeTabId
@@ -820,6 +849,63 @@ class BrowserLogicTest {
         assertTrue(requireNotNull(shown?.browserPage).text.contains("fresh"))
         sharing.pause()
         assertNull(shown)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onlyAnExplicitReadWithTheSameLiveGrantAndPageReturnsText() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val sharing = BrowserPageSharing(backgroundScope, sessions, store.uiState, { true }, {}, {})
+        var reads = 0
+        suspend fun read(scope: String = owner.ownerScope, epoch: Long = owner.epoch, tab: String = id,
+            revision: String = "1", address: String = url) = sharing.freshPage(scope, epoch, tab, revision, address) {
+            reads++
+            ExtractedPagePayload("Updated paragraph", false, false)
+        }
+        assertNull(read())
+        sharing.resume()
+        runCurrent()
+        assertNull(read(scope = "other"))
+        assertNull(read(epoch = 2))
+        assertNull(read(tab = "other"))
+        assertNull(read(revision = "2"))
+        assertNull(read(address = url + "?secret"))
+        assertEquals(0, reads)
+        assertFalse(BrowserPageExtractionCodec.PAGE_FIELD_CHECK_SCRIPT.contains("createTreeWalker"))
+        assertTrue(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT.contains("createTreeWalker"))
+        val first = requireNotNull(read())
+        assertTrue(first.contains("Unverified text"))
+        assertTrue(first.contains("Updated paragraph"))
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+        sharing.withholdForDraft()
+        assertNull(read())
+        sharing.releaseDraft()
+        for (change in listOf("consent", "navigation", "epoch")) {
+            val pending = CompletableDeferred<ExtractedPagePayload?>()
+            val delayed = async(start = CoroutineStart.UNDISPATCHED) {
+                sharing.freshPage(owner.ownerScope, owner.epoch, id, "1", url) { pending.await() }
+            }
+            assertNull(read())
+            when (change) {
+                "consent" -> sharing.choiceChanged()
+                "navigation" -> {
+                    store.setActiveSheet(BrowserSheet.HISTORY)
+                    store.setActiveSheet(BrowserSheet.NONE)
+                }
+                "epoch" -> sessions.value = session(2)
+            }
+            runCurrent()
+            pending.complete(ExtractedPagePayload("Stale", false, false))
+            assertNull(change, delayed.await())
+        }
+        sharing.pause()
+        assertEquals(1, reads)
     }
 
     @Test

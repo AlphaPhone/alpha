@@ -51,7 +51,7 @@ object BrowserAutofillPolicy {
 object BrowserPageExtractionCodec {
     const val HYDRATION_RETRY_DELAY_MS: Long = 450L
 
-    val PAGE_TEXT_EXTRACTION_SCRIPT: String = """
+    private val fieldChecks = """
         (()=>{
           const deadline=performance.now()+300,late=()=>performance.now()>deadline;
           if(!['text/html','application/xhtml+xml','text/plain'].includes(document.contentType||'')){
@@ -75,6 +75,11 @@ object BrowserPageExtractionCodec {
               return {withheld:'sensitive-page'};
             }
           }
+    """.trimIndent()
+
+    val PAGE_FIELD_CHECK_SCRIPT = fieldChecks + "\nreturn {text:'',truncated:false};\n})()"
+
+    val PAGE_TEXT_EXTRACTION_SCRIPT = fieldChecks + "\n" + """
           const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
           const root=regions.length===1?regions[0]:document.body;
           if(!root)return {text:'',truncated:false};
@@ -417,7 +422,7 @@ class BrowserWebViewPool(
                         finishedUrl.isNotBlank() &&
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
                     ) {
-                        extractVisiblePageText(
+                        checkPageFields(
                             managed = managed,
                             tabId = tab.id,
                             expectedUrl = finishedUrl,
@@ -507,7 +512,7 @@ class BrowserWebViewPool(
         }
     }
 
-    private fun extractVisiblePageText(
+    private fun checkPageFields(
         managed: ManagedWebView,
         tabId: String,
         expectedUrl: String,
@@ -519,7 +524,7 @@ class BrowserWebViewPool(
         if (!BrowserUrlEngine.isEligibleForPageTextExtraction(expectedCanonical)) return
         val webView = managed.webView
         runCatching {
-            webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
+            webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_FIELD_CHECK_SCRIPT) { raw ->
                 if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return@evaluateJavascript
                 val currentUrl = webView.url
                 if (AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
@@ -533,7 +538,7 @@ class BrowserWebViewPool(
                 if (parsed.text.isBlank() && allowHydrationRetry) {
                     webView.postDelayed(
                         {
-                            extractVisiblePageText(
+                            checkPageFields(
                                 managed = managed,
                                 tabId = tabId,
                                 expectedUrl = expectedCanonical,
@@ -545,7 +550,7 @@ class BrowserWebViewPool(
                     )
                     return@evaluateJavascript
                 }
-                onPageTextExtracted(tabId, expectedCanonical, parsed.text, parsed.truncated, false)
+                onPageTextExtracted(tabId, expectedCanonical, "", false, false)
             }
         }
     }

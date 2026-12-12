@@ -1,12 +1,16 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaBrowserPageReply
+import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderContextRegistryChannel
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -17,6 +21,7 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,6 +35,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -62,7 +68,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
-        contextPublisher = AlphaContextPublisher.create(applicationContext, "browser")
+        contextPublisher = AlphaContextPublisher(
+            "browser", AndroidBinderContextRegistryChannel(applicationContext),
+            clientTokenProvider = { PageSource(this) },
+        )
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
             transport = transport,
@@ -200,6 +209,29 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     displayedState = uiState
                     currentScreen()
                 }
+            }
+        }
+    }
+
+    private class PageSource(activity: BrowserActivity) : IAlphaBrowserPageSource.Stub() {
+        private val browser = WeakReference(activity)
+
+        override fun readPage(
+            ownerScope: String?, epoch: Long, tabId: String?, revision: String?, url: String?,
+            reply: IAlphaBrowserPageReply?,
+        ) {
+            val host = browser.get() ?: return
+            if (reply == null || ownerScope == null || tabId == null || revision == null || url == null ||
+                !AlphaCrossAppIntents.hasTrustedCore(host) ||
+                !AlphaCameraCaptureHandoff.signedOnlyPackage(host, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
+            ) return
+            host.lifecycleScope.launch {
+                fun foreground() = host.isActivityResumed && host.pendingAsk?.isActive != true &&
+                    !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
+                val fresh = if (foreground()) {
+                    host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, host.webViewPool::readPage)
+                } else null
+                runCatching { reply.onPage(fresh?.takeIf { foreground() }) }
             }
         }
     }

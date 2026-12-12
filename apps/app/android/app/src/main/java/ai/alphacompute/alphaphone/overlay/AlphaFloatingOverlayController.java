@@ -569,6 +569,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private record ChatOrigin(long generation, Object presentation, long revision, DraftBinding binding) {}
+    private record BrowserTicket(String token, ChatOrigin origin, long startedAt) {}
+    private BrowserTicket browserTicket;
     private static final int HISTORY_LIMIT = 25;
     private static final int SAVED_TEXT_LIMIT = 65_536;
     private final java.util.Map<Slot, RehostDraft> conversationDrafts = new java.util.HashMap<>();
@@ -1654,6 +1656,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        browserTicket = null;
         activeBackup = null;
         conversationDrafts.clear();
         AlphaAgentBrokerService.clearRecentNativeCaller();
@@ -5482,6 +5485,43 @@ public final class AlphaFloatingOverlayController implements
 
     private ChatOrigin chatOrigin() {
         return new ChatOrigin(interactionGeneration.get(), sheetPresentation, composerRevision, currentDraftBinding());
+    }
+
+    private boolean acceptsBrowserDraft(ChatOrigin origin) {
+        return BuildConfig.ALPHA_CORE_HEADLESS && Looper.myLooper() == Looper.getMainLooper()
+            && origin.binding() != null && !isDeviceLocked() && !isSensitiveHidden() && canOpenAssist(null)
+            && !protectedForeground && !sheetDismissing && pendingExpand == null && !hasPendingComposerWork()
+            && !controlActive && externalScreenReveal == null && screenFocusYield == null
+            && (inputField == null || inputField.length() == 0 || origin.binding().equals(draftBinding));
+    }
+
+    /** Pins the current conversation and draft revision without exposing either to Browser. */
+    public String beginBrowserDraft(String ownerScope, long epoch) {
+        ChatOrigin origin = chatOrigin();
+        if (!acceptsBrowserDraft(origin) || epoch <= 0L || origin.binding().owner().epoch() != epoch ||
+            !origin.binding().owner().ownerScope().equals(ownerScope)) return null;
+        browserTicket = new BrowserTicket(UUID.randomUUID().toString(), origin, SystemClock.elapsedRealtime());
+        return browserTicket.token();
+    }
+
+    /** Consumes one reviewed draft on the main thread, preserving any unchanged text and never sending. */
+    public boolean commitBrowserDraft(String ticket, String words) {
+        var pending = browserTicket;
+        if (pending == null || !pending.token().equals(ticket)) return false;
+        browserTicket = null;
+        long elapsed = SystemClock.elapsedRealtime() - pending.startedAt();
+        if (elapsed < 0L || elapsed >= 300_000L || words == null || words.isBlank() || words.length() > 5_002
+            || !pending.origin().equals(chatOrigin()) || !acceptsBrowserDraft(pending.origin())) return false;
+        if (rootView == null) ensureWindowAttached(true);
+        if (rootView == null || inputField == null || !pending.origin().equals(chatOrigin())
+            || !acceptsBrowserDraft(pending.origin())) return false;
+        String before = inputField.getText().toString();
+        String next = before.isEmpty() ? words : before + "\n\n" + words;
+        if (next.length() > SAVED_TEXT_LIMIT) return false;
+        expandSheet(null, PillAction.TYPE, null, true);
+        inputField.setText(next);
+        inputField.setSelection(inputField.length());
+        return true;
     }
 
     private void chatSwitchNotice(String message) {

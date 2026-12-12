@@ -13,7 +13,9 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlBridgeClient;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaBrowserPageReply;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
@@ -399,7 +401,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final int MAX_BROWSER_PAGE_TEXT_CHARS = 6_000;
     private static final int MAX_BROWSER_A11Y_TEXT_CHARS = 4_000;
     private static final Pattern BROWSER_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}$");
-    private static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
+    private static final String NATIVE_BROWSER_PACKAGE = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private volatile SpeechDispatch speechDispatchOverride;
@@ -835,6 +837,56 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         var current = applyActiveContext(new ScreenSnapshot(source.packageName, source.appLabel, null, false, false, "", 0),
             currentContext);
         return source.browserPage.equals(current.browserPage);
+    }
+
+    static ScreenSnapshot mergeFreshBrowserPage(ScreenSnapshot source, String fresh) {
+        if (source == null || !source.canShare() || !NATIVE_BROWSER_PACKAGE.equals(source.packageName)
+            || fresh == null || fresh.isBlank() || fresh.length() > AlphaIpcContract.MAX_CONTEXT_SNAPSHOT_BYTES) return null;
+        try {
+            var snapshot = new JSONObject(fresh);
+            if (snapshot.optBoolean("sensitive", false) || !"page".equals(snapshot.optString("screen"))) return null;
+            var checked = activeBrowser(source, source.appLabel, snapshot.optJSONObject("browserPage"));
+            var before = source.browserPage;
+            var after = checked.browserPage;
+            if (after == null || !before.tabId().equals(after.tabId()) || !before.revision().equals(after.revision())
+                || before.capturedAt() != after.capturedAt() || !before.url().equals(after.url())
+                || !before.title().equals(after.title())) return null;
+            return checked;
+        } catch (JSONException malformed) {
+            return null;
+        }
+    }
+
+    private ScreenSnapshot freshBrowserPage(ScreenSnapshot source) {
+        if (closed.get() || !listener.isSeeScreenEnabled() || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            || !sameBrowserPage(source, AlphaContextRegistryService.currentActiveContextJson())) return null;
+        var owner = AlphaAgentService.servingSession(appContext);
+        var browser = AlphaContextRegistryService.currentBrowserSource();
+        if (owner == null || browser == null) return null;
+        var page = source.browserPage;
+        var response = new CompletableFuture<String>();
+        try {
+            browser.readPage(owner.ownerScope(), owner.epoch(), page.tabId(), page.revision(), page.url(),
+                new IAlphaBrowserPageReply.Stub() {
+                    @Override public void onPage(String json) {
+                        if (AlphaCameraCaptureHandoff.signedOnlyPackage(appContext, android.os.Binder.getCallingUid(),
+                            NATIVE_BROWSER_PACKAGE)) response.complete(json);
+                    }
+                });
+            String fresh = response.get(1_500L, TimeUnit.MILLISECONDS);
+            if (closed.get() || !listener.isSeeScreenEnabled() || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+                || !owner.equals(AlphaAgentService.servingSession(appContext))
+                || !sameBrowserPage(source, AlphaContextRegistryService.currentActiveContextJson())) return null;
+            return mergeFreshBrowserPage(source, fresh);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (android.os.RemoteException | java.util.concurrent.ExecutionException
+            | java.util.concurrent.TimeoutException | RuntimeException unavailable) {
+            return null;
+        } finally {
+            response.cancel(false);
+        }
     }
 
     static ScreenSnapshot applyActiveContext(ScreenSnapshot base, String activeContextJson) {
@@ -2074,6 +2126,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 payload = buildDescriptionPayload(prompt, description.metadata(), quotedText, forkContext);
             } else if (!readingScreen || !ownedScreen || hasUserAttachments) {
                 var visible = screen != null && screen.prepared != null && !screen.prepared.isCurrent() ? screen.withoutContent() : screen;
+                if (nativePage && visible == screen) {
+                    visible = freshBrowserPage(screen);
+                    if (visible == null && !hasUserAttachments && shouldAttachScreenVisual(prompt, screen)) {
+                        finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                        return;
+                    }
+                }
                 payload = existingTurnPayload(prompt, visible, seeScreen, readingScreen, userAttachments, quotedText, forkContext);
             }
             if (!turnCurrent.getAsBoolean()) return;
@@ -2197,10 +2256,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private String readExternalScreen(ScreenSnapshot source, BooleanSupplier current, Supplier<Runnable> reveal) {
         if (NATIVE_BROWSER_PACKAGE.equals(source.packageName)) {
-            if (!current.getAsBoolean() || !listener.isSeeScreenEnabled()
-                || !sameBrowserPage(source, AlphaContextRegistryService.currentActiveContextJson())) return SCREEN_UNAVAILABLE;
-            String text = source.browserPage.text();
-            return text.isBlank() ? source.summary : source.summary + "\n" + text;
+            if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            var fresh = freshBrowserPage(source);
+            if (fresh == null || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            String text = fresh.browserPage.text();
+            return text.isBlank() ? fresh.summary : fresh.summary + "\n" + text;
         }
         if (!current.getAsBoolean() || source.prepared == null || reveal == null) return SCREEN_UNAVAILABLE;
         Runnable restore = reveal.get();

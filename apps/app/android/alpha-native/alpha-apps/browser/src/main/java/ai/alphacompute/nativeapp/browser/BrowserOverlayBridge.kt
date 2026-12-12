@@ -1,13 +1,17 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaBrowserDraftSource
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Binder
 import android.os.IBinder
 import android.os.RemoteException
 import kotlinx.coroutines.CompletableDeferred
@@ -16,7 +20,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 fun interface BrowserAskAlphaDispatcher {
-    suspend fun openPageDraft(currentPrompt: () -> String?): Boolean
+    suspend fun begin(owner: ResidentSession): BrowserDraftTicket?
+}
+
+fun interface BrowserDraftTicket {
+    suspend fun add(currentPrompt: () -> String?): Boolean
 }
 
 class AndroidBrowserOverlayBridge(context: Context) : BrowserAskAlphaDispatcher {
@@ -59,22 +67,38 @@ class AndroidBrowserOverlayBridge(context: Context) : BrowserAskAlphaDispatcher 
         runCatching { appContext.unbindService(binding) }
     }
 
-    override suspend fun openPageDraft(currentPrompt: () -> String?): Boolean {
+    override suspend fun begin(owner: ResidentSession): BrowserDraftTicket? {
         connect()
-        val binding = connection ?: return false
-        val binder = withTimeoutOrNull(1_500L) { binding.ready.await() } ?: return false
-        return withContext(Dispatchers.IO) {
+        val binding = connection ?: return null
+        val binder = withTimeoutOrNull(1_500L) { binding.ready.await() } ?: return null
+        fun current() = connection === binding && binder.isBinderAlive && AlphaCrossAppIntents.isUnlocked(appContext)
+        val broker = IAlphaPlatformBroker.Stub.asInterface(binder) ?: return null
+        val ticket = withContext(Dispatchers.IO) {
             try {
-                if (connection !== binding || !binder.isBinderAlive || !AlphaCrossAppIntents.isUnlocked(appContext)) {
-                    return@withContext false
-                }
-                val broker = IAlphaPlatformBroker.Stub.asInterface(binder) ?: return@withContext false
-                val draft = currentPrompt() ?: return@withContext false
-                broker.openAlphaOverlay("browser", draft, false)
+                if (current()) broker.beginBrowserDraft(owner.ownerScope, owner.epoch) else null
             } catch (_: RemoteException) {
-                false
+                null
             } catch (_: RuntimeException) {
-                false
+                null
+            }
+        }?.takeIf { it.length == 36 } ?: return null
+        return BrowserDraftTicket { prompt ->
+            withContext(Dispatchers.IO) {
+                try {
+                    current() && broker.commitBrowserDraft(ticket, object : IAlphaBrowserDraftSource.Stub() {
+                        override fun takeDraft(claim: String?): String? {
+                            if (claim != ticket || !current() || !AlphaCameraCaptureHandoff.signedOnlyPackage(
+                                    appContext, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE,
+                                )
+                            ) return null
+                            return prompt()
+                        }
+                    })
+                } catch (_: RemoteException) {
+                    false
+                } catch (_: RuntimeException) {
+                    false
+                }
             }
         }
     }

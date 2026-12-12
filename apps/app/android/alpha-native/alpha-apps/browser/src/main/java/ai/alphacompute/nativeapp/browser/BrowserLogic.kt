@@ -753,9 +753,10 @@ class BrowserStore(
         fun current() = request.isActive && _uiState.value === page && ownerSession.value === owner
         val unused = AtomicBoolean(true)
         val opened = try {
-            if (owner == null || askAlphaDispatcher == null) false else {
+            val ticket = if (owner == null || !current()) null else askAlphaDispatcher?.begin(owner)
+            if (ticket == null || !current()) false else {
                 val prompt = review(tab)?.takeIf { it.isNotBlank() } ?: return false
-                current() && askAlphaDispatcher.openPageDraft {
+                current() && ticket.add {
                     if (unused.compareAndSet(true, false) && current()) prompt else null
                 }
             }
