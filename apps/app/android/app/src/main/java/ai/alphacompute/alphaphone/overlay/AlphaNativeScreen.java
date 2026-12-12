@@ -276,7 +276,7 @@ final class AlphaNativeScreen {
 
     private record Target(ActivityId activity, App app, Roots roots) {}
 
-    private record Control(String role, String label) {
+    record Control(String role, String label) {
         static Control parse(Object role, Object label) {
             if (!(role instanceof String kind) || !(label instanceof String name)) return null;
             return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
@@ -303,7 +303,8 @@ final class AlphaNativeScreen {
             && control != null && "button".equals(control.role()) && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean reviewsNativeMessageDraft(App app, String layer, Control control) {
+    private static boolean reviewsNativeDraft(App app, String layer, Control control) {
+        if (NativeAppScreens.needsReview(app.activity(), layer, control)) return true;
         if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
         if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
         return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
@@ -356,6 +357,8 @@ final class AlphaNativeScreen {
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
             if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
+            boolean split = NativeAppScreens.view(activity) != null;
+            Set<Control> seen = new HashSet<>();
             Set<String> ids = new HashSet<>();
             Set<Integer> recentPositions = new HashSet<>();
             boolean expandedRecent = false;
@@ -372,6 +375,14 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 if (app == BROWSER && extras.size() != 6) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
+                if (split) {
+                    if (extras.size() != 6 || control == null || !seen.add(control)) return null;
+                    if (NativeAppScreens.withheld(activity, place, control)) {
+                        layer = place;
+                        revision = version;
+                        continue;
+                    }
+                }
                 if (app == BROWSER && "browser-page".equals(place) && control != null &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
                     revision = version;
@@ -396,8 +407,7 @@ final class AlphaNativeScreen {
                 revision = version;
                 layer = place;
             }
-            if (app == BROWSER && byControl.isEmpty()) return null;
-            // Retry is also a page-error label. Only the complete signed Library surface can offer it.
+            if (byControl.isEmpty()) return null;
             if (app == BROWSER && byControl.containsKey(LIBRARY_RETRY)
                 && !byControl.keySet().equals(BROWSER.layers().get("browser-library"))) return null;
             var panel = NativeSettingsScreen.Panel.at(layer);
@@ -472,7 +482,7 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if (reviewsNativeMessageDraft(app, layer, control)) return "destructive";
+            if (reviewsNativeDraft(app, layer, control)) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -501,7 +511,7 @@ final class AlphaNativeScreen {
                     if (control.reviewId() != null) reviewable.put(index);
                     else if (control.action() != null) {
                         actionable.put(index);
-                        if (reviewsNativeMessageDraft(app, offer.layer(), target)
+                        if (reviewsNativeDraft(app, offer.layer(), target)
                             || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
@@ -614,8 +624,11 @@ final class AlphaNativeScreen {
                 case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
                 default -> "This saves an unsent draft in the current conversation.";
             };
-            String label = "slack".equals(app) ? "Slack" : "Telegram";
-            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            String label = Character.toUpperCase(app.charAt(0)) + app.substring(1);
+            if (Set.of("slack", "telegram", "signal").contains(app)) {
+                return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            }
+            return text + "\n\n" + label + "\n\nThis replaces the current “" + control.label() + "” draft field.";
         }
     }
 
@@ -650,7 +663,7 @@ final class AlphaNativeScreen {
     }
 
     static boolean isOwnedScreenPackage(String packageName) {
-        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
+        return NativeAppScreens.owns(packageName) || APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
             || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
     }
 
@@ -658,6 +671,8 @@ final class AlphaNativeScreen {
         if (BROWSER_ACTIVITY.equals(component)) return BROWSER;
         App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
         if (nativeApp != null) return nativeApp;
+        String view = NativeAppScreens.view(component);
+        if (view != null) return new App(component, view, NativeAppScreens.layers(component));
         ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
         return thin == null ? null : new App(component, thin.app().view(), Map.of());
     }
@@ -994,7 +1009,7 @@ final class AlphaNativeScreen {
         if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
-        if (reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control)) {
+        if (reviewsNativeDraft(offered.target().app(), offered.offer().layer(), control)) {
             return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
         }
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
@@ -1027,7 +1042,7 @@ final class AlphaNativeScreen {
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
-        boolean needsReview = thinReview || reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control);
+        boolean needsReview = thinReview || reviewsNativeDraft(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;
