@@ -1560,14 +1560,14 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     </div>
   ) : undefined;
   return <NoteRows data-screen-withheld={selecting ? "" : undefined}
-    state={state.read.status === "Failed" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty ? "listed" : "loading"}
+    state={state.read.status === "Failed" || state.read.status === "Idle" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty ? "listed" : "loading"}
     message="Notes unavailable"
     pinned={shown.filter((item) => item.pinned).map(row)}
     others={shown.filter((item) => !item.pinned).map(row)}
     filter={state.folders.find((item) => item.id === state.filter)?.name}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
     clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-thin-control": "notes-list", "data-consequence": "none" } : undefined}
-    onRetry={can({ type: "refresh" }) ? () => void runtime.runPromise(enter()) : undefined}
+    onRetry={() => void runtime.runPromise(enter())}
     emptyActions={emptyActions}
   />;
 });

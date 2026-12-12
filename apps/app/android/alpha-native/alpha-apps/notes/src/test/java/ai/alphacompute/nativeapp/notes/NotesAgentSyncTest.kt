@@ -22,6 +22,17 @@ import org.junit.Test
 
 class NotesAgentSyncTest {
 
+    private fun noteRow(id: String, title: String, body: String, fields: String = "") =
+        """{"id":"$id","title":"$title","body":"$body","color":"yellow"$fields,"createdAt":"2026-12-08T18:00:00Z","updatedAt":"2026-12-08T18:00:00Z"}"""
+
+    private fun stateOf(revision: Int, active: String, deleted: String = ""): String {
+        val trash = if (deleted.isEmpty()) "" else """{"note":$deleted,"deletedAt":"2026-12-08T18:02:00Z"}"""
+        return """{"notes":[$active],"revision":$revision,"trash":[$trash]}"""
+    }
+
+    private fun committed(state: String, note: String) =
+        """{"requestId":"notes-fixture","success":true,"result":{"success":true,"text":"Saved","state":$state,"data":{"note":$note}}}"""
+
     private class FakeNotesBrokerProbe(
         var connected: Boolean = true,
         var handler: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
@@ -91,6 +102,124 @@ class NotesAgentSyncTest {
             agentClient = NotesAgentClient(probe = probe, nowEpochSecProvider = { 1_765_240_000L }),
             onSyncEvent = { events += it },
         )
+    }
+
+    @Test
+    fun partialInvalidOrOlderReadsCannotEraseTheLastCompleteCollection() = runTest {
+        val row = noteRow("saved-1", "Retain", "Body")
+        val valid = stateOf(8, row)
+        var reply = """{"success":true,"data":$valid}"""
+        val probe = FakeNotesBrokerProbe { BrokerResponseFrame(it.callId, 200, reply) }
+        val disk = InMemoryNotesPersistence()
+        assertTrue(buildStore(probe, disk).syncWithAgent())
+        val store = buildStore(probe, disk)
+        for (invalid in listOf(
+            stateOf(7, ""), stateOf(8, ""), stateOf(9, "$row,{}"), stateOf(9, "$row,$row"),
+            stateOf(9, row, row), stateOf(9, row.replace("Body", "raw\nline")),
+            """{"notes":null,"revision":9}""", """{"notes":{},"revision":9}""", """{"notes":[]}""",
+            """{"notes":[],"revision":9.5}""", """{"notes":[],"revision":9,"revision":10}""",
+            """{"notes":[],"revision":999999999999}""", """{"notes":[],"revision":9,"trash":[null]}""",
+            """{"notes":[],"revision":9,"extra":""" + "[".repeat(1000) + "]".repeat(1000) + "}",
+        )) {
+            reply = """{"success":true,"data":$invalid}"""
+            assertFalse(invalid.take(120), store.syncWithAgent())
+            assertEquals("Retain", disk.loadAll().single().title)
+            assertEquals("saved-1", store.uiState.value.notes.single().id)
+        }
+        reply = """{"success":false,"data":${stateOf(9, "")}}"""
+        assertFalse(store.syncWithAgent())
+        reply = """{"success":true,"data":${stateOf(9, "")}}"""
+        assertTrue(store.syncWithAgent())
+        assertTrue(disk.loadAll().isEmpty())
+    }
+
+    @Test
+    fun unconfirmedOrForeignUpdateReceiptsRetainTheDirtyCopyAfterClosingAndRestart() = runTest {
+        val original = noteRow("saved-1", "Title", "Old")
+        val changed = noteRow("saved-1", "Title", "New")
+        val foreign = noteRow("saved-2", "Other", "Other data")
+        var current = stateOf(4, original)
+        var reply = "{}"
+        val probe = FakeNotesBrokerProbe { frame ->
+            val body = if (frame.method == "GET") """{"success":true,"data":$current}""" else reply
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val disk = InMemoryNotesPersistence()
+        val store = buildStore(probe, disk)
+        assertTrue(store.syncWithAgent())
+        store.openNote("saved-1")
+        store.updateNoteBody("saved-1", "New")
+        store.closeEditor()
+        val saved = committed(stateOf(6, changed), changed)
+        for (unexpected in listOf(
+            "{}", """{"success":false}""", saved.replace("true", "false"),
+            saved.replace(""""text":"Saved",""", ""), saved.replace(""""requestId":"notes-fixture",""", ""),
+            committed(stateOf(6, foreign), foreign), committed(stateOf(6, original), changed),
+            committed(stateOf(4, changed), changed), committed(stateOf(6, "", changed), changed),
+        )) {
+            reply = unexpected
+            assertFalse(store.pushUpsert("saved-1"))
+            assertEquals(listOf("saved-1"), store.pendingDirtyNoteIds())
+            assertEquals("New", disk.loadAll().single().body)
+        }
+        current = stateOf(5, "")
+        val restored = buildStore(probe, disk)
+        assertFalse(restored.syncWithAgent())
+        assertEquals("New", restored.uiState.value.notes.single().body)
+        assertEquals(listOf("saved-1"), restored.pendingDirtyNoteIds())
+        reply = saved
+        assertTrue(restored.pushUpsert("saved-1"))
+        assertTrue(restored.pendingDirtyNoteIds().isEmpty())
+        assertTrue(probe.requests.none { it.bodyJson.orEmpty().contains("create-note") })
+    }
+
+    @Test
+    fun aDelayedCreateCannotResurrectALocallyDeletedNote() = runTest {
+        val row = noteRow("saved-1", "Short lived", "")
+        val pending = CompletableDeferred<Unit>()
+        val sent = CompletableDeferred<Unit>()
+        val probe = FakeNotesBrokerProbe { frame ->
+            val body = if (frame.method == "GET") """{"success":true,"data":${stateOf(0, "")}}""" else {
+                sent.complete(Unit)
+                pending.await()
+                committed(stateOf(1, row), row)
+            }
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val disk = InMemoryNotesPersistence()
+        val events = mutableListOf<NotesSyncEvent>()
+        val store = buildStore(probe, disk, events)
+        val id = store.createNote(initialTitle = "Short lived", openInEditor = false)
+        val result = async { store.pushUpsert(id) }
+        sent.await()
+        store.deleteNote(id)
+        pending.complete(Unit)
+        assertTrue(result.await())
+        assertTrue(store.uiState.value.notes.isEmpty())
+        assertTrue(disk.loadAll().isEmpty())
+        assertEquals(NotesSyncEvent.Delete("saved-1"), events.last())
+        store.undoDelete()
+        assertEquals("saved-1", store.uiState.value.notes.single().id)
+    }
+
+    @Test
+    fun staleTrashReviewNeverRestoresOrErasesAReplacementEntry() = runTest {
+        val row = noteRow("saved-1", "Old", "Body")
+        var state = stateOf(3, "", row)
+        val probe = FakeNotesBrokerProbe { frame ->
+            if (frame.method == "GET") BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":$state}""")
+            else {
+                state = stateOf(5, "", row).replace("18:02:00Z", "18:03:00Z")
+                BrokerResponseFrame(frame.callId, 409, "{}")
+            }
+        }
+        val store = buildStore(probe)
+        assertTrue(store.syncWithAgent())
+        val old = store.uiState.value.trashedNotes.single()
+        assertFalse(store.restoreTrashedNote(old.note.id, old.deletedAtIso))
+        assertFalse(store.eraseTrashedNote(old.note.id, old.deletedAtIso))
+        assertFalse(store.emptyTrash())
+        assertEquals(1, probe.requests.count { it.method == "POST" })
     }
 
     @Test
@@ -167,7 +296,7 @@ class NotesAgentSyncTest {
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"success":true,"result":{"success":true,"state":{"notes":[$noteJson],"revision":$revision,"trash":[]},"data":{"note":$noteJson}}}""",
+                        committed(stateOf(revision, noteJson), noteJson),
                     )
                 }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"update-note\"") -> {
@@ -176,7 +305,7 @@ class NotesAgentSyncTest {
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"success":true,"result":{"success":true,"state":{"notes":[$noteJson],"revision":$revision,"trash":[]},"data":{"note":$noteJson}}}""",
+                        committed(stateOf(revision, noteJson), noteJson),
                     )
                 }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"delete-note\"") -> {
@@ -187,7 +316,7 @@ class NotesAgentSyncTest {
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"success":true,"result":{"success":true,"state":{"notes":[],"revision":$revision,"trash":[{"note":$noteJson,"deletedAt":"2026-12-08T18:02:00Z"}]},"data":{"note":$noteJson}}}""",
+                        committed(stateOf(revision, "", noteJson), noteJson),
                     )
                 }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"restore-note\"") -> {
@@ -202,7 +331,7 @@ class NotesAgentSyncTest {
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"success":true,"result":{"success":true,"state":{"notes":[$noteJson],"revision":$revision,"trash":[]},"data":{"note":$noteJson}}}""",
+                            committed(stateOf(revision, noteJson), noteJson),
                         )
                     }
                 }
@@ -274,21 +403,19 @@ class NotesAgentSyncTest {
         var deleteRequests = 0
         val probe = FakeNotesBrokerProbe(connected = true) { frame ->
             val body = frame.bodyJson.orEmpty()
-            fun snapJson(): String {
-                val arr = remoteNotes.entries.joinToString(",") { (id, pair) ->
-                    """{"id":"$id","title":"${pair.first}","body":"${pair.second}","color":"yellow","createdAt":"2026-12-08T18:00:00Z","updatedAt":"2026-12-08T18:00:00Z"}"""
-                }
-                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
-            }
+            fun snapJson(deleted: String = "") = stateOf(revision, remoteNotes.entries.joinToString(",") { (id, pair) ->
+                noteRow(id, pair.first, pair.second)
+            }, deleted)
             when {
                 frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
                     BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"delete-note\"") -> {
                     deleteRequests += 1
                     val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
-                    remoteNotes.remove(id)
+                    val (title, text) = requireNotNull(remoteNotes.remove(id))
+                    val deleted = noteRow(id, title, text)
                     revision += 1
-                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()}}}""")
+                    BrokerResponseFrame(frame.callId, 200, committed(snapJson(deleted), deleted))
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -337,7 +464,7 @@ class NotesAgentSyncTest {
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"success":true,"result":{"success":true,"state":{"notes":[$noteJson],"revision":8,"trash":[]},"data":{"note":$noteJson}}}""",
+                            committed(stateOf(8, noteJson), noteJson),
                         )
                     }
                 }
@@ -362,25 +489,23 @@ class NotesAgentSyncTest {
         var revision = 3
         val probe = FakeNotesBrokerProbe(connected = true) { frame ->
             val body = frame.bodyJson.orEmpty()
-            fun snapshotJson(): String {
-                val arr = remoteNotes.entries.joinToString(",") { (id, pair) ->
-                    """{"id":"$id","title":"${pair.first}","body":"${pair.second}","color":"yellow","createdAt":"2026-12-08T18:00:00Z","updatedAt":"2026-12-08T18:00:00Z"}"""
-                }
-                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
-            }
+            fun snapshotJson(deleted: String = "") = stateOf(revision, remoteNotes.entries.joinToString(",") { (id, pair) ->
+                noteRow(id, pair.first, pair.second)
+            }, deleted)
             when {
                 frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
                     BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapshotJson()}}""")
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"delete-note\"") -> {
                     revision += 1
-                    remoteNotes.remove("remote-del")
-                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapshotJson()}}}""")
+                    val (title, text) = requireNotNull(remoteNotes.remove("remote-del"))
+                    val deleted = noteRow("remote-del", title, text)
+                    BrokerResponseFrame(frame.callId, 200, committed(snapshotJson(deleted), deleted))
                 }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"create-note\"") -> {
                     revision += 1
                     remoteNotes["remote-offline-1"] = "Offline Idea" to "Captured on airplane"
-                    val made = """{"id":"remote-offline-1","title":"Offline Idea","body":"Captured on airplane","color":"yellow","createdAt":"2026-12-08T18:05:00Z","updatedAt":"2026-12-08T18:05:00Z"}"""
-                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapshotJson()},"data":{"note":$made}}}""")
+                    val made = noteRow("remote-offline-1", "Offline Idea", "Captured on airplane")
+                    BrokerResponseFrame(frame.callId, 200, committed(snapshotJson(), made))
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -589,13 +714,13 @@ class NotesAgentSyncTest {
         var updateAttempts = 0
         val probe = FakeNotesBrokerProbe(connected = true) { frame ->
             val body = frame.bodyJson.orEmpty()
-            fun snapJson(): String {
-                val arr = remoteFolderById.entries.joinToString(",") { (id, fid) ->
-                    val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
-                    """{"id":"$id","title":"Note $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:10:00Z"}"""
-                }
-                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
+            fun row(id: String): String {
+                val folder = remoteFolderById[id]?.let { ""","folderId":"$it"""" }.orEmpty()
+                val fields = ""","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folder}}"""
+                return if (id == "canon-2") noteRow(id, "Trip Plan", "Book train", fields)
+                else noteRow(id, "Note $id", "Body $id", fields)
             }
+            fun snapJson() = stateOf(revision, remoteFolderById.keys.joinToString(",", transform = ::row))
             when {
                 frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
                     BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
@@ -609,10 +734,7 @@ class NotesAgentSyncTest {
                         val folderMatch = Regex("\"folderId\":\"([^\"]+)\"").find(body)
                         remoteFolderById[id] = folderMatch?.groupValues?.get(1)
                         revision += 1
-                        val fid = remoteFolderById[id]
-                        val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
-                        val noteJson = """{"id":"$id","title":"Note $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:15:00Z"}"""
-                        BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()},"data":{"note":$noteJson}}}""")
+                        BrokerResponseFrame(frame.callId, 200, committed(snapJson(), row(id)))
                     }
                 }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"create-note\"") -> {
@@ -620,9 +742,7 @@ class NotesAgentSyncTest {
                     val fid = folderMatch?.groupValues?.get(1)
                     remoteFolderById["canon-2"] = fid
                     revision += 1
-                    val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
-                    val noteJson = """{"id":"canon-2","title":"Trip Plan","body":"Book train","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:20:00Z","updatedAt":"2026-12-09T10:20:00Z"}"""
-                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()},"data":{"note":$noteJson}}}""")
+                    BrokerResponseFrame(frame.callId, 200, committed(snapJson(), row("canon-2")))
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -670,18 +790,15 @@ class NotesAgentSyncTest {
         )
         val probe = FakeNotesBrokerProbe(connected = true) { frame ->
             val body = frame.bodyJson.orEmpty()
-            fun snapJson(): String {
-                val arr = remoteNotes.entries.joinToString(",") { (id, folderPair) ->
-                    val fid = folderPair.first
-                    val fname = folderPair.second
-                    val fPart = buildString {
-                        if (fid != null) append(""","folderId":"$fid"""")
-                        if (fname != null) append(""","folderName":"$fname"""")
-                    }
-                    """{"id":"$id","title":"Title $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$fPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}"""
+            fun row(id: String): String {
+                val (folder, name) = remoteNotes.getValue(id)
+                val fields = buildString {
+                    if (folder != null) append(""","folderId":"$folder"""")
+                    if (name != null) append(""","folderName":"$name"""")
                 }
-                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
+                return noteRow(id, "Title $id", "Body $id", ""","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$fields}}""")
             }
+            fun snapJson() = stateOf(revision, remoteNotes.keys.joinToString(",", transform = ::row))
             when {
                 frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
                     BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
@@ -690,7 +807,7 @@ class NotesAgentSyncTest {
                     val fid = Regex("\"folderId\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
                     remoteNotes[id] = fid to null
                     revision += 1
-                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()}}}""")
+                    BrokerResponseFrame(frame.callId, 200, committed(snapJson(), row(id)))
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -752,12 +869,9 @@ class NotesAgentSyncTest {
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"restore-note\"") -> {
                     trashed = false
                     revision += 1
-                    val restoredActive = """{"id":"remote-42","title":"Trip Packing","body":"Charger","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"},{"id":"trash-9","title":"Old Draft","body":"Keep","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T09:00:00Z","updatedAt":"2026-12-09T09:00:00Z"}"""
-                    BrokerResponseFrame(
-                        frame.callId,
-                        200,
-                        """{"success":true,"result":{"success":true,"state":{"notes":[$restoredActive],"revision":$revision,"trash":[]}}}""",
-                    )
+                    val restored = noteRow("trash-9", "Old Draft", "Keep")
+                    val active = noteRow("remote-42", "Trip Packing", "Charger") + "," + restored
+                    BrokerResponseFrame(frame.callId, 200, committed(stateOf(revision, active), restored))
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }

@@ -279,14 +279,20 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   const voice = try Voice.Machine
   try forgetOwner()
   const identity = ownerAt() catch () => ""
-  if (sameVisit !== undefined && (identity === "" || (try list.get()).owner !== 0 || !(try sameVisit()))) return
   const owner = identity === "" ? 0 : numberOf("owner", identity)
-  if ((try list.get()).owner !== owner) {
+  const previous = try list.get()
+  const shown = (try content.collection()).owner
+  const changed = previous.owner !== owner || (shown !== "" && shown !== identity)
+  if (sameVisit !== undefined && (!(try sameVisit()) || (!changed &&
+    (previous.read.status === "Loaded" || previous.read.status === "Loading")))) return
+  const cold = owner === 0 && previous.read.status === "Idle" && shown === ""
+  if (changed) {
     try (try NoteEditor).keep()
-    try content.clear()
     try (try VoiceReview).put(undefined)
   }
-  try ignore(list.send({ type: "ownerChanged", owner }, phone))
+  try content.bindOwner(identity)
+  // spec/app/notes/index.md, "Story: Come back after a restart"
+  if (!cold || previous.writing.outcome !== "Unknown") try ignore(list.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/editor.md, "Story: Another owner never sees my draft"
   try ignore(editor.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/trash.md, "Story: Another owner never sees my deleted notes"
@@ -294,14 +300,17 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   try ignore((try Recovery.Machine).send({ type: "ownerChanged", owner }, phone))
   try ignore(link.send({ type: "ownerChanged", owner }, phone))
   // spec/app/notes/voice.md, "Story: Another owner never hears my voice notes"
-  try ignore(voice.send({ type: "ownerChanged", owner }, phone))
+  const savedVoice = try voice.get()
+  if (!cold || savedVoice.showing || savedVoice.writing.outcome !== "Unknown") {
+    try ignore(voice.send({ type: "ownerChanged", owner }, phone))
+  }
   try ignore((try Actions.Machine).send({ type: "ownerChanged", owner }, phone))
   try ownerRecords(owner)
   try ownerEarlier(owner)
   try ignore((try Transfer.Machine).send({ type: "ownerChanged", owner }, phone))
   if (owner === 0) return
   const recovered = try exit(content.readDraft(identity))
-  if (sameVisit !== undefined && !(try sameVisit())) return
+  if ((try list.get()).owner !== owner || (sameVisit !== undefined && !(try sameVisit()))) return
   const held = try editor.get()
   const draft = Exit.isSuccess(recovered) ? recovered.value : undefined
   if (Exit.isFailure(recovered)) {
@@ -364,8 +373,7 @@ const opening = started(effect {
   let wasFront = false
   try Stream.runForEach(Stream.merge(visit, serving), effect (event) => {
     if (event.kind === "serving") {
-      const list = try Notes.Machine
-      if (!wasFront || (try list.get()).owner !== 0 || !(try inFront())) return
+      if (!wasFront || !(try inFront())) return
       const visitTrail = (try shell.get()).trail
       try enter(() => effect { return (try shell.get()).trail === visitTrail && (try inFront()) })
       return

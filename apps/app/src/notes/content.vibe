@@ -188,7 +188,7 @@ export service NoteContent {
   collection(): Collection!!
   folderList(owner: string): (readonly NoteFolder[] | undefined)!!
   publish(owner: string, state: NotesSnapshot): Collection!UnreadableNotes
-  clear(): void!!
+  bindOwner(owner: string): void!!
   draft(): (DraftWords | undefined)!!
   showDraft(draft: DraftWords | undefined): void!!
   keepDraft(draft: DraftWords): boolean!!
@@ -208,6 +208,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
   const vault = try Vault
   const time = try Time
   let state = { collection: empty(), draft: undefined as DraftWords | undefined }
+  let session = { owner: "" }
   const browserFolders = new Map<string, typeof FolderFile.Type>()
   const fallbackDraft = new Map<string, DraftWords>()
   const saves = new Map<number, DraftWords>()
@@ -245,9 +246,13 @@ export const noteContent = Layer.effect(NoteContent, effect {
       return document?.folders
     },
     effect publish(owner: string, reply: NotesSnapshot) {
+      const active = session
+      if (owner === "" || owner !== active.owner) throw new UnreadableNotes({ kind: "collection" })
       const version = reply.revision + 1
       const document = try folders(owner)
-      if (state.collection.owner === owner && state.collection.version > version) return state.collection
+      const readAt = try time.now()
+      if (active !== session) throw new UnreadableNotes({ kind: "collection" })
+      if (state.collection.version > version) return state.collection
       const ordered = reply.notes.toSorted((a, b) => moment(b) - moment(a))
       const notes = new Map(ordered.map((note) => [numberOf("note", note.id), note]))
       const folderMap = new Map(document.folders.map((folder) => [numberOf("folder", folder.id), folder]))
@@ -257,14 +262,21 @@ export const noteContent = Layer.effect(NoteContent, effect {
         return { id, revision: version, kind: kindOf(note), ...sourced(note), folder: folder === undefined ? 0 : numberOf("folder", folder), pinned: note.format?.data.pinned === true }
       })
       const collection: Collection = {
-        owner, version, shelf: document.revision, readAt: try time.now(), rows, folders: Array.from(folderMap, ([id, folder]) => ({ id, name: folder.name })),
+        owner, version, shelf: document.revision, readAt, rows, folders: Array.from(folderMap, ([id, folder]) => ({ id, name: folder.name })),
         noteByNumber: notes, folderByNumber: folderMap, trash: reply.trash ?? [],
       }
       state = { ...state, collection }
       emit()
       return collection
     },
-    clear: () => sync(() => { state = { collection: empty(), draft: undefined }; saves.clear(); written = undefined; emit() }),
+    bindOwner: (owner: string) => sync(() => {
+      if (session.owner === owner) return
+      session = { owner }
+      state = { collection: empty(), draft: undefined }
+      saves.clear()
+      written = undefined
+      emit()
+    }),
     draft: () => sync(() => state.draft),
     showDraft: (draft: DraftWords | undefined) => sync(() => { state = { ...state, draft }; emit() }),
     keepDraft: (draft: DraftWords) => gate.withPermit(effect {
