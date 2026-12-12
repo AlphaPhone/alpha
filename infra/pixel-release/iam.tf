@@ -9,7 +9,7 @@ locals {
   ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
-    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin", "system-updater.apk"]
   }
   guest_objects = {
     for lane, files in local.guest_files : lane => format(
@@ -107,6 +107,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
+    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
     "assertion.event_name == 'workflow_dispatch'",
   ])
 
@@ -139,6 +140,7 @@ resource "google_iam_workload_identity_pool_provider" "signer" {
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.environment == 'release'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
+    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
     "assertion.job_workflow_ref == 'AlphaPhone/alpha/.github/workflows/pixel-sign.yml@${local.signer_commit}'",
     "assertion.job_workflow_sha == '${local.signer_commit}'",
   ])
@@ -267,7 +269,7 @@ resource "google_iam_workload_identity_pool_provider" "host" {
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
-    "(assertion.workflow_ref == '${local.host_workflow}' || (assertion.workflow_ref == '${local.workflow_ref}' && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
+    "((assertion.workflow_ref == '${local.host_workflow}' && int(assertion.run_number) > ${local.last_legacy_run.host}) || (assertion.workflow_ref == '${local.workflow_ref}' && int(assertion.run_number) > ${local.last_legacy_run.pixel} && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
     "assertion.event_name in ['push', 'workflow_dispatch']",
   ])
 
@@ -464,6 +466,7 @@ resource "google_iam_workload_identity_pool_provider" "publisher" {
     "assertion.environment == 'release'",
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.workflow_ref == 'AlphaPhone/alpha/.github/workflows/release-os-ota-publish.yml@refs/heads/main'",
+    "int(assertion.run_number) > ${local.last_legacy_run.publish}",
   ])
 
   oidc {
@@ -492,6 +495,18 @@ resource "google_storage_bucket_iam_member" "publisher_downloads" {
       "(resource.name.startsWith('${local.build_path}') &&",
       "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin') || resource.name.endsWith('/sign/release-record.json'))))",
     ])
+  }
+}
+
+resource "google_storage_bucket_iam_member" "publisher_enrollment_receipts" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.publisher.member
+
+  condition {
+    title       = "read_production_pixel_enrollment_receipts"
+    description = "Verify the applied fleet enrollment receipt for the approved Pixel build."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/enrollment.json')"
   }
 }
 
@@ -554,6 +569,47 @@ resource "google_storage_bucket_iam_member" "qualification_read" {
   condition {
     title      = "read_qualification_${each.key}_inputs"
     expression = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", each.value)}))"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "historical_bridge_qualification_reader" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["qa-sign"].member
+
+  condition {
+    title = "read_retained_v1508_to_v1532_evidence"
+    expression = join(" && ", [
+      "resource.type == 'storage.googleapis.com/Object'",
+      format("(resource.name == '%s48471311755/1/sign/fastboot-image.zip' || (resource.name.startsWith('%s') && resource.name.endsWith('/sign/receipt.json')) || (resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)))",
+        local.build_path, local.build_path, local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+      join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"])),
+    ])
+  }
+}
+
+resource "google_storage_bucket_iam_member" "historical_bridge_enrollment_reader" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title = "read_retained_v1508_to_v1532_bridge_for_enrollment"
+    expression = format("resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)",
+      local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+    join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"]))
+  }
+}
+
+resource "google_storage_bucket_iam_member" "historical_full_drill_enrollment_reader" {
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title = "read_protected_qualification_full_drill_evidence"
+    expression = format("resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('%s') && (%s)", local.qualification_path,
+    join(" || ", [for file in ["sign/receipt.json", "sign/release-record.json", "sign/ota.zip", "build/receipt.json", "build/enrollment.json"] : "resource.name.endsWith('/${file}')"]))
   }
 }
 

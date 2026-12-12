@@ -115,7 +115,7 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
-      "ignoreBinaries": ["adb", "flock", "gcloud", "pactl", "pw-record"],
+      "ignoreBinaries": ["adb", "flock", "gcloud", "keytool", "pactl", "pw-record"],
       "ignoreDependencies": [
         "vibestack"
       ]

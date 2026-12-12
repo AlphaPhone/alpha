@@ -1,6 +1,6 @@
-// spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"
+// spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
 import type { AndroidRoleStatus, DeviceSettingsStatus, FilesAccess, LibraryScopeKind, LocationPermissionStatus, MirrorStatus, NativeCrashEntry, PasswordsClient, SettingsHandoff, StorageVolume, SystemClient, SystemFacts, SystemSettingsPage, SystemVolumeStream, VolumeChange } from "@elizaos/os-bridges"
-import type { Opened, Target } from "../../gen/app__settings__android.ts"
+import { systemUpdateAction, type SystemUpdateAction, type Opened, type Target } from "../../gen/app__settings__android.ts"
 import type { Access, AccessGrant, Alert, Holder, Reading } from "../../gen/app__settings__facts.ts"
 import { storageKnown } from "../../gen/app__settings__facts.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
@@ -52,7 +52,7 @@ module held {
   interface SettingsHost {
     settingsFacts(): Promise<unknown>
     diagnosticsFacts(): Promise<unknown>
-    openSettings(input: { page: "screen-lock" | "all-files" | "system-update" }): Promise<{ status: "opened"; specific: boolean }>
+    openSettings(input: { page: "screen-lock" | "all-files" | "system-update" | "field-system-update" }): Promise<{ status: "opened"; specific: boolean }>
     passwordProviderStatus(): Promise<unknown>
     openPasswordProvider(input: { action: PasswordProviderAction }): Promise<unknown>
     accessPermissionStatus(input: { permission: AppPermission }): Promise<unknown>
@@ -169,8 +169,8 @@ export service SystemSettings {
   askStartupAccess(access: Access): Option.Option<StartupAccessReading>!!
   /** The phone's locale and whether its clock is set to 24 hours, or none where it could not be read. */
   localeInfo(): Option.Option<{ readonly locale: string; readonly hour24: boolean }>!!
-  /** Whether Android on this phone provides a system updater settings screen. */
-  systemUpdaterAvailable(): boolean!!
+  /** Which system update action this phone can offer the owner. */
+  systemUpdateOffer(): SystemUpdateAction!!
   /** Android's dialog for the Home role; returns when it closes. Whether Alpha holds the role is read again, never taken from the dialog. */
   requestHome(): void!!
   /** Android's own page for `target`, for Alpha itself where the page is about Alpha. */
@@ -262,6 +262,7 @@ function filesGrantOf(access: FilesAccess | undefined): Grant | undefined {
 const HostFacts = Schema.Struct({
   androidRelease: Schema.optionalKey(Schema.NonEmptyString),
   systemUpdaterAvailable: Schema.optionalKey(Schema.Boolean),
+  fieldUpdaterEligible: Schema.optionalKey(Schema.Boolean),
   bootCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   permissions: Schema.optionalKey(Schema.Struct({
     Camera: Schema.optionalKey(Schema.Boolean),
@@ -487,8 +488,8 @@ effect function opening(target: Target, channel: string): Opened!! {
       const opened = try openCarrierSettings(target === "SimCards" ? "sim" : "apn")
       return opened === "exact" ? "Exactly" : opened === "nearby" ? "Nearby" : "NotAtAll"
     }
-    if (target === "ScreenLock" || target === "AllFilesAccess" || target === "SystemUpdate") {
-      const page = target === "ScreenLock" ? "screen-lock" : target === "AllFilesAccess" ? "all-files" : "system-update"
+    if (target === "ScreenLock" || target === "AllFilesAccess" || target === "SystemUpdate" || target === "FieldSystemUpdate") {
+      const page = target === "ScreenLock" ? "screen-lock" : target === "AllFilesAccess" ? "all-files" : target === "FieldSystemUpdate" ? "field-system-update" : "system-update"
       const reply = try tryPromise(() => hostOf().openSettings({ page }))
       return reply.status === "opened" ? reply.specific ? "Exactly" : "Nearby" : "NotAtAll"
     }
@@ -538,7 +539,10 @@ export const phoneSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => observedStartupAccess(access, false),
   askStartupAccess: askedStartupAccess,
   localeInfo: () => settled(async () => (await systemOf()).getLocaleInfo()),
-  systemUpdaterAvailable: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.systemUpdaterAvailable === true),
+  systemUpdateOffer: () => Effect.map(hostFacts(), (facts) => {
+    const phone = Option.getOrUndefined(facts)
+    return systemUpdateAction(phone?.fieldUpdaterEligible === true, phone?.systemUpdaterAvailable === true)
+  }),
   requestHome: () => ignore(tryPromise(async () => (await systemOf()).requestRole({ role: "home" }))),
   open: opening,
   problems: () => Effect.map(settled(async () => (await systemOf()).crashLog()), Option.map((log) => log.entries.map(problemOf))),
@@ -556,7 +560,7 @@ export const browserSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => Effect.map(browserAccess(access), Option.map((read) => ({ ...read, requestable: false }))),
   askStartupAccess: () => succeed(Option.none<StartupAccessReading>()),
   localeInfo: () => succeed(Option.none<{ readonly locale: string; readonly hour24: boolean }>()),
-  systemUpdaterAvailable: () => succeed(false),
+  systemUpdateOffer: () => succeed<SystemUpdateAction>("NoSystemUpdate"),
   requestHome: () => Effect.void,
   open: () => succeed<Opened>("NotAtAll"),
   problems: () => succeed(Option.none<ReadonlyArray<Problem>>()),

@@ -72,7 +72,8 @@ function link(value: unknown) {
   return parent;
 }
 
-async function completedPublication(receipts: Pick<Receipts, "read">, sha: string) {
+/** Reads the protected receipts for an already published stable OTA. */
+export async function completedPublication(receipts: Pick<Receipts, "read">, sha: string) {
   const parent = link(await receipts.read("parent/" + sha));
   const claim = claimFor(await receipts.read("next/" + parent), parent);
   if (ota(claim.publication) !== sha || link(await receipts.read("published/" + sha)) !== parent) throw mismatch();

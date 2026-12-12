@@ -228,9 +228,9 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
       writeFileSync(join(work, "gh"), ["#!/usr/bin/env python3", "import json,pathlib,sys", "root=pathlib.Path(__file__).parent",
         "route=sys.argv[-1].split('repos/AlphaPhone/alpha/',1)[1]", "if route.endswith('/zip'): sys.stdout.buffer.write((root/'receipt.zip').read_bytes())",
         "else: print(json.loads((root/'routes.json').read_text())[route])", ""].join("\n"), { mode: 0o755 });
-      const offer = (inputDefaultsTargetFilesSha256: string | undefined, generation: string) => {
+      const offer = (inputDefaultsTargetFilesSha256: string | undefined, generation: string, updaterTargetFilesSha256: string | null = target) => {
         writeFileSync(join(work, "private-storage-receipt.json"), encodeJson({ schema: "alpha-preserving-os-ota/v1", privateStorage: storage,
-          inputDefaultsTargetFilesSha256, outputObject: object, bytes: 55, sha256: digest, targetFingerprint: TEST_KEYS_FP_NEXT, wipeData: false, platformAPEXOrAVBKeysRotated: false }));
+          inputDefaultsTargetFilesSha256, ...(updaterTargetFilesSha256 && { updaterTargetFilesSha256 }), outputObject: object, bytes: 55, sha256: digest, targetFingerprint: TEST_KEYS_FP_NEXT, wipeData: false, platformAPEXOrAVBKeysRotated: false }));
         rmSync(join(work, "receipt.zip"), { force: true });
         execFileSync("zip", ["-q", "receipt.zip", "private-storage-receipt.json"], { cwd: work });
         const archive = readFileSync(join(work, "receipt.zip")), archiveSha = sha256Hex(archive);
@@ -246,6 +246,8 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
       };
       expect(offer(target, "78")).not.toThrow();
       expect(offer(undefined, "78")).toThrow(/requires a signed OTA/);
+      expect(offer(target, "78", null)).toThrow(/requires a signed OTA/);
+      expect(offer(target, "78", digest)).toThrow(/requires a signed OTA/);
       expect(offer(target, "79")).toThrow(/different stored object or generation/);
     } finally { rmSync(work, { recursive: true, force: true }); }
   });
