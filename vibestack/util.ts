@@ -980,7 +980,7 @@ export function nodeTestEnvironment(): string {
  * A fingerprint of what a package's tests or its typecheck read: its files but `PROSE` and the simulations' traces, and
  * the top of its gen/ (an owner's is mirrored from the root's), the fixtures nested under its test/, the workspace packages it depends on, the lock file
  * and the fuzzing budget. Of a workspace package depended on, only what a dependent can load: not its spec/, Markdown
- * outside fixtures/, tests, drivers, traces or counterexamples, nor the packages nested in it, nor its gen/ unless its
+ * outside fixtures/, tests, drivers, traces or counterexamples, nor unexported packages nested in it, nor its gen/ unless its
  * scripts or its manifest reach into it, nor what git ignores unless it names it (`dependencyFiles`).
  */
 export function testInputs(root: string, mode: TestProfile = "normal", read: Inputs = "tests", options?: { fresh?: boolean }): string | undefined {
@@ -1087,7 +1087,7 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
       }
     }
     let gen = own || /(?:^|["/.])gen\//.test(JSON.stringify([pkg.exports, pkg.main, pkg.module, pkg.types]));
-    for (const file of own ? packageFiles(from, keep, { fixtures: true }) : dependencyFiles(from, keep)) {
+    for (const file of own ? packageFiles(from, keep, { fixtures: true, includeExports: true }) : dependencyFiles(from, keep)) {
       const checkGen = !gen && /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file);
       if (update(from, file, checkGen)) gen = true;
     }
@@ -1374,13 +1374,21 @@ export const danglingCitations = (root: string, specs: Spec[], dir = ""): string
 /** A directory no stage reads in a package: build output, dependencies, saved explorations and hidden directories. */
 export const UNREAD = /^(node_modules|dist|build|out|coverage|storybook-static|__traces__|__screenshots__|target|__pycache__|cache|broadcast|\..*)$/;
 
+function exportsFrom(target: unknown, directory: string): boolean {
+  if (typeof target === "string") return target.startsWith(`./${directory}/`) && !target.split("/").includes("..");
+  return target !== null && typeof target === "object" && Object.values(target).some(value => exportsFrom(value, directory));
+}
+
 /**
  * A package's files under `dir` that `keep` accepts, as paths from it: not gen/, build output, dependencies, hidden
  * directories (such as `.cache/`), `.DS_Store` or the worktree registry, nor the packages nested in it, which are checked on their own, except,
- * with `fixtures`, those under a test/ directory, which its tests read; and in no directory `enters` refuses.
+ * with `fixtures`, those under test/, or with `includeExports`, those the package exports from. Only enter directories `enters` accepts.
  */
 export function packageFiles(root: string, keep: (file: string) => boolean,
-  { dir = "", fixtures = false, enters = () => true }: { dir?: string; fixtures?: boolean; enters?: (dir: string) => boolean } = {}): string[] {
+  { dir = "", fixtures = false, includeExports = false, enters = () => true }: {
+    dir?: string; fixtures?: boolean; includeExports?: boolean; enters?: (dir: string) => boolean;
+  } = {}): string[] {
+  const targets: unknown = includeExports ? manifest(root).exports : undefined;
   const out: string[] = [];
   let declaredOwners: Set<string> | undefined;
   let specDir = "spec";
@@ -1409,7 +1417,7 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
       const nested = isDeclared || (!isCargoMember && OWNER_MANIFEST_FILES.some((file) =>
         !(androidSource && file.startsWith("build.gradle")) && fs.existsSync(path.join(root, rel, file))));
       const skip = nested && (e.name === "gen" || !fixtures || !/(?:^|\/)test\//.test(rel));
-      if (!skip && enters(rel)) walk(rel);
+      if ((!skip || exportsFrom(targets, rel)) && enters(rel)) walk(rel);
     }
   };
   walk(dir);
@@ -1524,7 +1532,7 @@ export function dependencyFiles(root: string, keep: (file: string) => boolean): 
     return false;
   };
   const reached = new Set<string>();
-  for (const file of packageFiles(root, keep, { enters })) {
+  for (const file of packageFiles(root, keep, { enters, includeExports: true })) {
     if (ignored.has(file)) unnamed.set(file, () => [file]);
     else reached.add(file);
   }

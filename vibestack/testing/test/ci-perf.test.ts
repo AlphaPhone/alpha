@@ -65,6 +65,27 @@ describe("U1: sharded test receipts, typecheck receipts, and remote spec-cache s
     expect(generated).not.toBe(configured);
     write("apps/api/gen/counter.ts", "export const step = 2;");
     expect(fingerprint()).not.toBe(generated);
+
+    write("package.json", JSON.stringify({ exports: { "./kit": { import: ["./tools/kit.ts"] } } }));
+    write("tools/package.json", '{"private":true,"type":"module"}');
+    write("tools/kit.ts", "export const enabled = true;");
+    write("tools/test/kit.test.ts", "test('one', () => {});");
+    write("tools-extra/package.json", "{}");
+    write("tools/demo/package.json", "{}");
+    write("apps/web/package.json", JSON.stringify({ dependencies: { kit: "workspace:*" } }));
+    fs.mkdirSync(path.join(root, "apps/web/node_modules"));
+    fs.symlinkSync(root, path.join(root, "apps/web/node_modules/kit"), "junction");
+    const receipts = () => [testInputs(root), fingerprint()];
+    const initial = receipts();
+    expect(initial.every(Boolean)).toBe(true);
+    write("tools-extra/kit.ts", "export const other = true;");
+    write("tools/demo/app.ts", "export const demo = true;");
+    expect(receipts()).toEqual(initial);
+    write("tools/test/kit.test.ts", "test('two', () => {});");
+    expect(testInputs(root)).not.toBe(initial[0]);
+    expect(fingerprint()).toBe(initial[1]);
+    write("tools/kit.ts", "export const enabled = false;");
+    expect(fingerprint()).not.toBe(initial[1]);
   });
 
   it("accepts complete 1..N sharded test receipts and rejects incomplete or mismatched shards", () => {
