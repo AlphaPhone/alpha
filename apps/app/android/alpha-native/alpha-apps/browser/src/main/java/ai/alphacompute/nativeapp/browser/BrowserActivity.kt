@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.browser
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -29,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -41,7 +43,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var webViewPool: BrowserWebViewPool
     private var isActivityResumed by mutableStateOf(false)
     private var browserPageShared by mutableStateOf(false)
-    private var shareLookup: kotlinx.coroutines.Job? = null
+    private var shareLookup: Job? = null
+    private var pendingAsk: Job? = null
+    private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
@@ -183,6 +187,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        pendingAsk?.cancel()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -197,6 +202,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) { pendingAsk?.cancel() }
         webViewPool.onResume()
         shareLookup?.cancel()
         shareLookup = lifecycleScope.launch {
@@ -206,6 +212,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        pendingAsk?.cancel()
+        screenOff?.close()
+        screenOff = null
         privateReview?.dismiss()
         shareLookup?.cancel()
         browserPageShared = false
@@ -242,8 +251,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun triggerAskAlphaAboutPage(expected: BrowserTab?): Boolean {
-        if (!isActivityResumed || store.buildAskAlphaPromptForActivePage(expected) == null) return false
-        lifecycleScope.launch { store.askAlphaAboutActivePage(expected) }
+        if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this) ||
+            store.buildAskAlphaPromptForActivePage(expected) == null
+        ) return false
+        if (pendingAsk?.isActive == true) return true
+        pendingAsk = lifecycleScope.launch { store.askAlphaAboutActivePage(expected) }
         return true
     }
 

@@ -6,12 +6,18 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import android.view.View
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,8 +32,10 @@ class BrowserLogicTest {
         persistence: BrowserPersistence = InMemoryBrowserPersistence(),
         clock: () -> Long = { 1_764_700_000_000L },
         askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
+        sessions: StateFlow<ResidentSession?> = MutableStateFlow(null),
     ): BrowserStore {
         val probe = object : BinderBrokerProbe {
+            override val ownerSession = sessions
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() = Unit
         }
@@ -269,10 +277,14 @@ class BrowserLogicTest {
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
     }
 
+    private fun session(epoch: Long = 1L, owner: String = "a"): ResidentSession =
+        requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""))
+
     @Test
     fun askAlphaRoutesThroughPlatformOverlayBridgeWithoutCallingForbiddenChatRoutes() = runTest {
         val recordedBrokerPaths = mutableListOf<String>()
         val probe = object : BinderBrokerProbe {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(session())
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -289,12 +301,11 @@ class BrowserLogicTest {
         }
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
-        val overlayCalls = mutableListOf<Triple<String, String, Boolean>>()
-        val dispatcher = object : BrowserAskAlphaDispatcher {
-            override suspend fun openOverlay(entrySource: String, initialPrompt: String, startVoice: Boolean): Boolean {
-                overlayCalls += Triple(entrySource, initialPrompt, startVoice)
-                return true
-            }
+        val overlayCalls = mutableListOf<String>()
+        val dispatcher = BrowserAskAlphaDispatcher { currentPrompt ->
+            overlayCalls += requireNotNull(currentPrompt())
+            assertNull(currentPrompt())
+            true
         }
         val store = BrowserStore(transport = transport, askAlphaDispatcher = dispatcher)
         assertTrue(store.navigateActiveTab("https://alphacompute.ai/docs"))
@@ -302,9 +313,8 @@ class BrowserLogicTest {
 
         assertTrue(store.askAlphaAboutActivePage())
         assertEquals(1, overlayCalls.size)
-        assertEquals("browser", overlayCalls.single().first)
-        assertTrue(overlayCalls.single().second.contains("https://alphacompute.ai/docs"))
-        assertFalse(overlayCalls.single().third)
+        assertTrue(overlayCalls.single().contains("https://alphacompute.ai/docs"))
+        assertTrue(overlayCalls.single().contains("Alpha Docs"))
         assertFalse(recordedBrokerPaths.any { it.startsWith("/api/conversations") || it.startsWith("/api/chat") })
         val reviewed = store.uiState.value.activeTab
         assertNotNull(store.reviewedPage(reviewed))
@@ -323,6 +333,90 @@ class BrowserLogicTest {
         store.onWebPageFinished(privateId, "https://private.example.org", "Private", false, false)
         assertFalse(store.askAlphaAboutActivePage())
         assertEquals(1, overlayCalls.size)
+    }
+
+    @Test
+    fun delayedBrokerNeverReceivesAnOldPageEvenIfTheSameTabOrOwnerReturns() = runTest {
+        for (change in listOf("tab", "reload", "sensitive", "menu", "epoch", "owner", "disconnect", "rebind")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val ready = CompletableDeferred<Unit>()
+            var calls = 0
+            val dispatcher = BrowserAskAlphaDispatcher { read ->
+                ready.await()
+                calls++
+                read() != null
+            }
+            val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+            val id = store.uiState.value.activeTabId
+            val url = "https://example.org/story"
+            store.onWebPageFinished(id, url, "Story", false, false)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.askAlphaAboutActivePage() }
+            when (change) {
+                "tab" -> {
+                    store.openNewTab(isPrivate = true)
+                    store.selectTab(id)
+                }
+                "reload" -> {
+                    store.onWebPageStarted(id, url)
+                    store.onWebPageFinished(id, url, "Story", false, false)
+                }
+                "sensitive" -> store.onWebPageTextExtracted(id, url, "", false, true)
+                "menu" -> store.setActiveSheet(BrowserSheet.MENU)
+                "epoch" -> sessions.value = session(2)
+                "owner" -> sessions.value = session(owner = "b")
+                "disconnect" -> sessions.value = null
+                "rebind" -> sessions.value = session()
+            }
+            ready.complete(Unit)
+            assertFalse(change, pending.await())
+            assertEquals(change, 1, calls)
+            assertNull(change, store.uiState.value.statusBanner)
+        }
+    }
+
+    @Test
+    fun cancelledAndFailedBindsRetireThePromptAndNeverDispatchAFallback() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(null)
+        val ready = CompletableDeferred<Unit>()
+        var lookup: (() -> String?)? = null
+        var attempts = 0
+        val dispatcher = BrowserAskAlphaDispatcher { read ->
+            attempts++
+            lookup = read
+            ready.await()
+            false
+        }
+        val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Page", false, false)
+        assertFalse(store.askAlphaAboutActivePage())
+        assertEquals(0, attempts)
+        sessions.value = session()
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.askAlphaAboutActivePage() }
+        val abandoned = requireNotNull(lookup)
+        opening.cancel()
+        assertNull(abandoned())
+        opening.join()
+        ready.complete(Unit)
+        assertFalse(store.askAlphaAboutActivePage())
+        assertEquals(2, attempts)
+        assertNull(requireNotNull(lookup)())
+        assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun aPageDraftUsesOnlyPublicHttpsAndDoesNotRepeatAddressSecretsInItsTitle() {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        for (url in listOf("http://example.org/", "https://example.org/checkout", "https://vault.example.org/")) {
+            store.onWebPageFinished(id, url, "Secret", false, false)
+            assertNull(store.buildAskAlphaPromptForActivePage())
+        }
+        val url = "https://example.org/docs?token=private#secret"
+        store.onWebPageFinished(id, url, url, false, false)
+        val draft = requireNotNull(store.buildAskAlphaPromptForActivePage())
+        assertTrue(draft.endsWith("URL: https://example.org/docs"))
+        assertFalse(draft.contains("private"))
+        assertFalse(draft.contains("secret"))
     }
 
     @Test

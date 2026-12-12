@@ -9,7 +9,10 @@ import ai.alphacompute.nativeapp.common.ipc.BrowserPageContext
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,7 +62,8 @@ data class BrowserTab(
         get() = committed && !isLoading && !isBlank && errorMessage == null
 
     val canAskAlpha: Boolean
-        get() = shareable && !isPrivate && !pageTextSensitive && !BrowserUrlEngine.isSensitivePageUrl(url)
+        get() = shareable && isSecure && !isPrivate && !pageTextSensitive &&
+            !BrowserUrlEngine.isSensitivePageUrl(url) && AlphaContextContract.publishableHttpUrl(url) != null
 
     val displayHost: String
         get() = BrowserUrlEngine.displayHost(url)
@@ -122,6 +126,7 @@ class BrowserStore(
     private val askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
     private val privateBrowsingSupported: Boolean = true,
 ) {
+    private val ownerSession = transport.ownerSession
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
 
@@ -738,19 +743,27 @@ class BrowserStore(
     }
 
     suspend fun askAlphaAboutActivePage(expected: BrowserTab? = _uiState.value.activeTab): Boolean {
+        val page = _uiState.value
+        if (page.activeSheet != BrowserSheet.NONE || page.clearing || page.isEditingOmnibox) return false
         val prompt = buildAskAlphaPromptForActivePage(expected) ?: return false
+        val owner = ownerSession.value
+        val request = currentCoroutineContext()
+        fun current() = request.isActive && _uiState.value === page && ownerSession.value === owner
+        val unused = AtomicBoolean(true)
         val opened = try {
-            askAlphaDispatcher?.openOverlay("browser", prompt, false) == true
+            owner != null && askAlphaDispatcher?.openPageDraft {
+                if (unused.compareAndSet(true, false) && current()) prompt else null
+            } == true
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: RuntimeException) {
             false
+        } finally {
+            unused.set(false)
         }
-        if (!opened && reviewedPage(expected) != null) {
+        if (!opened && current()) {
             _uiState.update {
-                it.copy(
-                    statusBanner = "Ask Alpha overlay is not available right now.",
-                )
+                if (it === page) it.copy(statusBanner = "Ask Alpha overlay is not available right now.") else it
             }
         }
         return opened

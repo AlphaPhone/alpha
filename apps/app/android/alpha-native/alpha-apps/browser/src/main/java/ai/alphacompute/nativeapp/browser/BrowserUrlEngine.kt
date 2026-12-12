@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -280,9 +281,12 @@ object BrowserUrlEngine {
         return host.removePrefix("www.")
     }
 
-    fun buildAskAlphaPrompt(title: String, url: String): String {
-        val cleanUrl = sanitizeWebUrl(url) ?: url.trim()
-        val cleanTitle = title.trim()
+    fun buildAskAlphaPrompt(title: String, url: String): String? {
+        val cleanUrl = AlphaContextContract.publishableHttpUrl(url) ?: return null
+        if (!cleanUrl.startsWith("https://") || isSensitivePageUrl(url)) return null
+        val cleanTitle = if ('?' in url || '#' in url) "" else {
+            AlphaContextContract.sanitizeSummary(title, AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS)
+        }
         return if (cleanTitle.isNotEmpty() && cleanTitle != cleanUrl) {
             "Summarize and answer questions about this web page:\nTitle: $cleanTitle\nURL: $cleanUrl"
         } else {
