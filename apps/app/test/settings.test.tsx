@@ -1105,7 +1105,7 @@ describe("Settings", () => {
     await review("off");
     await pressOnTop("Turn off");
     await until(launcher, launcher.runtime, Prefs.Machine, (state) => !state.askFirst && state.saving.read.status === "Loaded");
-    expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}").askFirst).toBe(false);
+    expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toMatchObject({ askFirst: false });
   });
 
   it("A consent the host refused after a read is told again at the next read (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
