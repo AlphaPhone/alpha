@@ -839,7 +839,7 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 );
 
 async function screenTarget(
-  runtime: IAgentRuntime, request: string, tools: readonly unknown[], signal?: AbortSignal, roomId?: string,
+  runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
 ): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
   const opening = /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
@@ -857,12 +857,34 @@ async function screenTarget(
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || Date.now() - turn.startedAt >= SCREEN_TURN_MS) return undefined;
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
-  if (!screen || observation?.sensitive !== false) return undefined;
-  if (homeEdit) return screen.view === "home" && screen.layer === undefined && turn.ownerText === request
+  if (observation?.sensitive !== false) return undefined;
+  if (homeEdit) return screen?.view === "home" && screen.layer === undefined && turn.ownerText === request
     && turn.message.content.text === request ? { type: "home-edit" } : undefined;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
+  if (opening) {
+    if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
+      || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
+      || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
+    const view = opening.toLowerCase();
+    if (!screen) {
+      const metadata = asRecord(turn.message.content.metadata);
+      if (provider !== "local" || observation.view !== "home" || metadata.screen !== undefined
+        || turn.message.content.source !== "device" || message.content.text !== request
+        || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
+        || metadata.quote !== undefined || metadata.pendingReviews !== undefined || metadata.askBeforeActing === true
+        || voiceUi?.viewDelivery !== "completed-action" || !voiceUi.uiClientId || voiceUi.uiClientId !== metadata.viewClientId
+        || !voiceUi.uiViews || view === "home" || view === "back") return undefined;
+    } else if ((screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
+      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
+    const allowed = asRecord(properties.view).enum;
+    if (Array.isArray(allowed) && !allowed.includes(view)) return undefined;
+    const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
+    if (!names?.includes(view) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(view))) return undefined;
+    return { turn, tool, name: "VIEWS", view };
+  }
+  if (!screen) return undefined;
   if (sms) {
     const [, query, body] = sms;
     const offered = asRecord(properties.operation).anyOf;
@@ -908,19 +930,6 @@ async function screenTarget(
     }
     return { turn, tool, name: "INBOX_COMPOSE_EMAIL", recipient };
   }
-  if (opening) {
-    if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
-      || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
-      || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
-    if ((screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
-      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
-    const view = opening.toLowerCase();
-    const allowed = asRecord(properties.view).enum;
-    if (Array.isArray(allowed) && !allowed.includes(view)) return undefined;
-    const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
-    if (!names?.includes(view) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(view))) return undefined;
-    return { turn, tool, name: "VIEWS", view };
-  }
   const command = authenticatedScreenCommand(request, turn, screen);
   if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } },
     command.type === "unavailable" ? command.action : command.type)) return undefined;
@@ -965,7 +974,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
     params.toolChoice = "none";
     return;
   }
-  const target = await screenTarget(runtime, question, params.tools, signal, roomId);
+  const target = await screenTarget(runtime, question, params.tools, "hosted", signal, roomId);
   if (!target) return;
   if ("type" in target) {
     const content = target.type === "home-edit"
@@ -1518,7 +1527,7 @@ async function exactScreenTool(
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
   if (params.attachments?.length) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
-  const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), params.signal);
+  const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), "local", params.signal);
   if (!target) return undefined;
   if ("type" in target) return target.type === "home-edit"
     ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }

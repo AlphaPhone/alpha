@@ -118,6 +118,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
     );
     private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+    private static final Pattern HOME_APP_REQUEST = Pattern.compile("(?i:(?:open|show) (?:my )?([a-z]{1,80})[.!]?)");
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
     private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
@@ -2844,6 +2845,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String text = baseText;
         JSONObject metadata = new JSONObject();
         if (shareScreen) {
+            if (!readingScreen && !hasUserAttachments && HOME_LAUNCHER_PACKAGES.contains(screen.packageName)) {
+                var opening = HOME_APP_REQUEST.matcher(baseText);
+                if (opening.matches() && AlphaHeadlessViewOpenHandler.isAppName(opening.group(1))) {
+                    screen = screen.withoutContent();
+                }
+            }
             JSONObject meta = new JSONObject()
                 .put("packageName", screen.packageName)
                 .put("appLabel", screen.appLabel)
