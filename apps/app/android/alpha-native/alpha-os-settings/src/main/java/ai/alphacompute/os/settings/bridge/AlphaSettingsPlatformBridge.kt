@@ -595,13 +595,18 @@ class AndroidSettingsPlatformBridge(
     internal data class CloudBinding(val key: String? = null, val session: String? = null)
 
     companion object {
+        private val planSwitchRoute = Regex("/api/v1/subscriptions/((upgrade|downgrade)/(review|confirm)|upgrade/cmd_[0-9a-f]{32}/payment)")
+
         internal fun cloudBinding(method: String, path: String, owner: String?): CloudBinding? {
             val session = when (path) {
                 AccountBillingController.PATH_SUBSCRIPTION_PORTAL,
                 AccountBillingController.PATH_SUBSCRIPTION_CANCEL,
                 AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO -> method == "POST"
                 AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW -> method == "GET"
-                else -> return CloudBinding(key = owner)
+                else -> {
+                    if (!planSwitchRoute.matches(path)) return CloudBinding(key = owner)
+                    method == "POST"
+                }
             }
             return if (session && !owner.isNullOrBlank()) CloudBinding(session = owner) else null
         }

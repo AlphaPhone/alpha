@@ -34,6 +34,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -194,6 +195,12 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             fun currentVisit() = isActivityResumed && store === residentStore &&
                 activeSession != null && activeSession === agentClient.ownerSession.value &&
                 accountRevision == store.accountRevision && visit == store.chatVisit && !store.uiState.value.checkingIdentity
+            LaunchedEffect(
+                store, isActivityResumed, uiState.panelVisit, uiState.activeThreadTs, uiState.messages,
+                uiState.threadReplies, uiState.searchMatches, uiState.ownerSheetOpen, uiState.unreachable,
+            ) {
+                if (currentVisit()) store.resolveVisibleMentions()
+            }
             val avatarLoader = remember(store, accountRevision) {
                 SlackAvatarLoader.createBitmapLoader()
             }
@@ -214,7 +221,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
                 onSectionChange = { section -> accountScope.launch { store.setSection(section) } },
                 onSearchChange = store::updateSearchQuery,
-                onRunSearch = { accountScope.launch { store.runSearch() } },
+                onRunSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runSearch() } },
                 onOpenConversation = { ch -> accountScope.launch { store.openConversation(ch) } },
                 onCloseConversation = { accountScope.launch { store.closeConversation() } },
                 onOpenThread = { ts -> accountScope.launch { store.openThread(ts) } },
@@ -247,6 +254,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onNewDmDialogChange = store::setNewDmDialogOpen,
                 onNewDmQueryChange = { q -> accountScope.launch { store.searchPeopleForDm(q) } },
                 onSelectDmUser = { uid -> accountScope.launch { store.openDirectWithUser(uid) } },
+                onMemberProfile = { member -> if (currentVisit()) store.showMemberProfile(uiState, member) },
+                onMessageProfile = { member ->
+                    accountScope.launch { if (currentVisit()) store.openDirectWithUser(member.id, member) }
+                },
                 onApproveDraft = { draft -> accountScope.launch { store.approveDraft(draft) } },
                 onDeclineDraft = { draft -> accountScope.launch { store.declineDraft(draft) } },
                 onSignOutConfirmChange = store::setSignOutConfirmOpen,
