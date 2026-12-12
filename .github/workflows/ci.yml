@@ -1,9 +1,6 @@
 name: ci
 
 # Parallel, scope-aware CI pipeline for Alpha:
-# - `changes` computes exact scope flags on PRs and default-branch pushes (always full
-#   on `main`), probes the trimmed pinned Eliza checkout cache, and runs the offline
-#   Pixel host input drift check.
 # - Precomputes root Quint simulations across 4 LPT-balanced shards only when spec or
 #   toolchain inputs changed (otherwise `verify` restores cached `.spec-cache` receipts).
 # - Fans out build/typecheck/parallel+cached lint/analyze/non-app tests, 6x sharded
@@ -33,6 +30,9 @@ jobs:
   changes:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       selftests: ${{ steps.scope.outputs.selftests }}
       vibestack: ${{ steps.scope.outputs.vibestack }}
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.ref == 'refs/heads/develop' && 64 || 2 }}
           filter: blob:none
           sparse-checkout: |
             .github
@@ -83,12 +83,12 @@ jobs:
           else
             echo "cached=false" >> "$GITHUB_OUTPUT"
           fi
+      - id: base
+        if: github.repository != 'lalalune/vibestack'
+        uses: ./.github/actions/verified-base
       - id: scope
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-          IS_UPSTREAM_VIBESTACK: ${{ github.repository == 'lalalune/vibestack' }}
-          BEFORE_SHA: ${{ github.event.before }}
+          BASE: ${{ steps.base.outputs.sha }}
         run: |
           selftests=true
           vibestack=true
@@ -96,18 +96,7 @@ jobs:
           code=true
           app_tests=true
           app_browser_tests=true
-          can_diff=false
-          if [[ $IS_UPSTREAM_VIBESTACK != true ]]; then
-            if [[ $EVENT_NAME == pull_request ]]; then
-              can_diff=true
-            elif [[ $EVENT_NAME == push && $IS_DEFAULT_BRANCH == true && -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]]; then
-              parent=$(git rev-parse --verify HEAD^1 2>/dev/null || true)
-              if [[ $parent == "$BEFORE_SHA" ]]; then
-                can_diff=true
-              fi
-            fi
-          fi
-          if [[ $can_diff == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD) && [[ -n $changed ]]; then
+          if [[ -n $BASE ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD) && [[ -n $changed ]]; then
             if ! awk '
               /^"/ || /^(vibestack|\.agents|patches)\// ||
               /^\.github\/(workflows\/ci\.yml|actions\/setup\/)/ ||
