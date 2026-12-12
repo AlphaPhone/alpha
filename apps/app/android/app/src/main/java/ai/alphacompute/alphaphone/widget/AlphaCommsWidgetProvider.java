@@ -1,8 +1,9 @@
 package ai.alphacompute.alphaphone.widget;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
-import android.app.PendingIntent;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
+import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
@@ -99,7 +100,9 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_HEADLINE,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_headline, "No new messages")
+                BuildConfig.ALPHA_CORE_HEADLESS
+                    ? AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_open, "Open messages")
+                    : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_headline, "No new messages")
             )
         );
         views.setViewVisibility(R.id.alpha_comms_eyebrow, View.GONE);

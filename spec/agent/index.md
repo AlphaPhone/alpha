@@ -29,7 +29,9 @@ then `check`).
 > process cannot appear in my current session. The Mail widget shows an
 > unread count or an empty inbox only when my connected mailbox confirms
 > it. When the mailbox is unavailable, the widget offers to open Inbox
-> without showing an old sender, subject or count.
+> without showing an old sender, subject or count. My Day, Brief and
+> Comms widgets tell me when they can check only some sources. They
+> remove old summaries when access disappears.
 
 ### An unreadable credential store pauses startup and preserves the current account
 
@@ -597,6 +599,30 @@ pure def lawMailWidgetRetiresOldData(sameSession: bool, readable: bool, valid: b
   val result = mailWidgetResult(sameSession, readable, valid, unread, more)
   (not(sameSession) implies result == DiscardMail) and
     ((sameSession and not(readable and valid)) implies result == MailUnavailable)
+```
+
+### Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list
+
+Each widget replaces its last summary when a refresh finishes for the
+current session, even if every source is now unavailable. A failed or
+incomplete read cannot confirm that everything is clear. A partial
+summary can include current results. Day preserves the local calendar
+date of an all-day event, keeps ongoing events until their exclusive end
+and labels tomorrow's events. Comms can replace a positive SMS count
+with zero after the messages are read. Losing SMS permission clears the
+previous count and headline.
+
+```quint
+type WidgetSummary = SkipWidgetUpdate | WidgetUnknown | WidgetPartial | WidgetEmpty | WidgetItems
+pure def widgetSummary(sameSession: bool, complete: bool, hasItems: bool): WidgetSummary =
+  if (not(sameSession)) SkipWidgetUpdate
+  else if (complete) (if (hasItems) WidgetItems else WidgetEmpty)
+  else if (hasItems) WidgetPartial else WidgetUnknown
+pure def lawWidgetEmptyNeedsEverySource(sameSession: bool, complete: bool, hasItems: bool): bool =
+  val result = widgetSummary(sameSession, complete, hasItems)
+  ((result == WidgetEmpty) == (sameSession and complete and not(hasItems))) and
+    ((sameSession and not(complete) and not(hasItems)) implies result == WidgetUnknown) and
+    ((result == SkipWidgetUpdate) == not(sameSession))
 ```
 
 ### A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder
