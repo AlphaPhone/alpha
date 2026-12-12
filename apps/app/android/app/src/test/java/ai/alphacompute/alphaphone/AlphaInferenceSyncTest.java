@@ -42,6 +42,28 @@ public final class AlphaInferenceSyncTest {
     return reply(request, null, null);
   }
 
+  // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+  @Test public void aLocalTurnRequiresTheSameLaunchOrConfirmedModeRevision() {
+    assertEquals(-1L, sync.localRevision(1));
+    sync.confirmMode(1, "own-key");
+    assertEquals(-1L, sync.localRevision(1));
+    sync.confirmMode(2, "local");
+    long first = sync.localRevision(2);
+    assertTrue(first >= 0);
+    assertEquals(-1L, sync.localRevision(3));
+    sync.select(2, "cloud", "tiny", () -> true, this::confirm);
+    assertEquals(-1L, sync.localRevision(2));
+    work.remove().run();
+    assertEquals(-1L, sync.localRevision(2));
+    sync.select(2, "local", "tiny", () -> true, this::confirm);
+    assertEquals(-1L, sync.localRevision(2));
+    work.remove().run();
+    assertTrue(sync.localRevision(2) > first);
+    sync.select(2, "local", "tiny", () -> true, request -> reply(request, "mode", "cloud"));
+    work.remove().run();
+    assertEquals(-1L, sync.localRevision(2));
+  }
+
   @Test public void failuresRemainClosedUntilRetryConfirmsWithoutReplayingAPrompt() {
     AtomicInteger attempts = new AtomicInteger();
     sync.select(5, "local", "tiny", () -> true, request -> {

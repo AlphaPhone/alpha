@@ -40,6 +40,7 @@ kotlin {
 
 dependencies {
     implementation(project(":alpha-apps:common"))
+    implementation(project(":alpha-ipc"))
 
     implementation("androidx.exifinterface:exifinterface:1.4.2")
 

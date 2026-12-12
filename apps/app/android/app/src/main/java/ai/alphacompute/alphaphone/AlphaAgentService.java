@@ -263,6 +263,30 @@ public final class AlphaAgentService extends AgentService {
     return new Session(epoch, owner.scope());
   }
 
+  static void noteTextLaunch(long epoch, String mode) {
+    INFERENCE.confirmMode(epoch, mode);
+  }
+
+  // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+  /** Capture before dispatch, outside the policy lock. A preference alone never proves local inference. */
+  public static BooleanSupplier localInferenceForTurn(Context context, AgentChannel channel, long epoch) {
+    if (context == null || channel != AgentService.channel()) return null;
+    long revision = INFERENCE.localRevision(epoch);
+    if (revision < 0) return null;
+    var session = localSession(context, epoch, revision);
+    return session == null ? null : () -> session.equals(localSession(context, epoch, revision));
+  }
+
+  private static Session localSession(Context context, long epoch, long revision) {
+    try {
+      var session = servingSession(context);
+      return session != null && session.epoch() == epoch && isLocalLlmMode(context)
+          && INFERENCE.localRevision(epoch) == revision ? session : null;
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
   // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
   public static String inferenceDisclosure(Context context) {
     if (context == null) return null;
@@ -666,6 +690,7 @@ public final class AlphaAgentService extends AgentService {
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
     }
+    noteTextLaunch(epoch, selected.mode());
   }
 
   static void injectResidentBridges(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,

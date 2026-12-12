@@ -740,6 +740,50 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals(1, approvedExecutor.collapseCalls);
     }
 
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void aStoredReplyAndItsTerminalFrameHandOffEachActionOnceAcrossChunks() throws Exception {
+        String client = AlphaHeadlessViewOpenHandler.newClientId();
+        var actions = new JSONArray().put(browserOpenResult(client, "https://example.com/news", true, false))
+            .put(new JSONObject().put("action", "MAPS_SELECT").put("data", new JSONObject()
+                .put("place", new JSONObject().put("name", "Ferry Building").put("formattedAddress", "1 Ferry Bldg"))));
+        var ready = new JSONObject().put("type", "reply_ready").put("actionResults", actions);
+        var done = new JSONObject().put("type", "done").put("messageId", "reply-1")
+            .put("userMessageId", "request-1").put("actionResults", actions);
+        var scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+        var maps = scanner.acceptChunk(("data: " + ready + "\n\n").getBytes(StandardCharsets.UTF_8));
+        assertNotNull(maps);
+        var opened = scanner.takeBrowserOpen(false);
+        assertNotNull(opened);
+        assertNull(scanner.acceptChunk(("data: " + done + "\n\n").getBytes(StandardCharsets.UTF_8)));
+        assertNull(scanner.takeBrowserOpen(false));
+        assertNull(scanner.finish());
+        assertNull(scanner.takeBrowserOpen(true));
+        assertEquals(maps.requestId(), scanner.latest().requestId());
+        assertEquals(opened.requestKey(), scanner.latestBrowserOpen().requestKey());
+        var later = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+        assertNotNull(later.acceptEvent(ready));
+        assertFalse(opened.requestKey().equals(later.takeBrowserOpen(false).requestKey()));
+    }
+
+    @Test public void aBrowserReviewRequiresSuccessfulTerminalAndTransportEnd() throws Exception {
+        String client = AlphaHeadlessViewOpenHandler.newClientId();
+        var actions = new JSONArray().put(browserOpenResult(client, "https://example.com/news", false, false));
+        var ready = new JSONObject().put("type", "reply_ready").put("actionResults", actions);
+        for (boolean failed : List.of(false, true)) {
+            var scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+            scanner.acceptEvent(ready);
+            assertNull(scanner.takeBrowserOpen(false));
+            assertNull(scanner.takeBrowserOpen(true));
+            var done = new JSONObject().put("type", "done").put("messageId", "answer").put("actionResults", actions);
+            if (failed) done.put("failureKind", "timeout");
+            scanner.acceptEvent(done);
+            assertNull(scanner.takeBrowserOpen(false));
+            if (failed) assertNull(scanner.takeBrowserOpen(true));
+            else assertNotNull(scanner.takeBrowserOpen(true));
+            assertNull(scanner.takeBrowserOpen(true));
+        }
+    }
+
     @Test public void sseViewScannerExtractsBothViewsAndBrowserOpenAcrossChunkedLines() throws Exception {
         String clientId = AlphaHeadlessViewOpenHandler.newClientId();
         JSONObject viewsEvent = new JSONObject()

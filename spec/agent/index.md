@@ -576,7 +576,10 @@ separate calls, over the dates and workspaces requested, or the past week
 if no date is given. Each search is limited to 20 results. The recap names
 the dates and workspaces it reviewed, says when more matches or workspaces
 were not read, and summarizes the results, including who sent the incoming
-messages. Mentions in channels are searched separately when the account
+messages. Summaries call the system members `USLACK` and `USLACKBOT`
+Slack and Slackbot when identified by member id. Display names never
+change the conversation or the text under review. Mentions in channels
+are searched separately when the account
 supplies the owner's mention. For the scheduled communications recap, the
 agent runs an automatic date-only read across a bounded set of the owner's
 connected workspaces. It describes the search coverage and reports any
@@ -586,7 +589,7 @@ even if the owner calls them a title. It goes to the Slack draft review
 and is posted only upon approval.
 
 ```quint
-pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
 pure val slackSendGuidance: str = "To send a direct message to a named person, set person to their name and text to the exact quoted words if provided, even if they are phrased as a title. Slack messages have a body only. After preparing it, direct the owner to review the draft in Slack."
 ```
 
@@ -1935,8 +1938,11 @@ can reuse the model or open a fresh stream if the reset fails.
 Gemma 4 receives the turn boundaries declared by the installed model.
 Only its public answer and completed tool calls leave the inference host.
 A private channel, even one cut short, supplies neither an answer nor a
-tool call. A screen request and its local model share the time left on
-the same turn. An answer that arrives after expiry is unavailable.
+tool call. A local text stream for a resident turn and a request about
+the screen share that turn's three-minute deadline. Planning and model
+startup use the same time as answering. Each call gets at most the time
+left, even when there is no screen description. Cancellation stops the
+wait earlier. An answer that arrives after expiry is unavailable.
 
 An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
@@ -1990,6 +1996,19 @@ The phone still checks the current view, any required review and the
 outcome before it reports a change.
 
 ```quint
+pure val nativeTurnLimitMs = 180000
+
+pure def localTimeLeft(elapsedMs: int): int =
+  if (elapsedMs <= 0) nativeTurnLimitMs
+  else if (elapsedMs >= nativeTurnLimitMs) 0
+  else nativeTurnLimitMs - elapsedMs
+
+pure def lawLocalTimeNeverRestarts(elapsedMs: int, laterMs: int): bool =
+  (laterMs >= elapsedMs) implies
+    (0 <= localTimeLeft(laterMs) and localTimeLeft(laterMs) <= localTimeLeft(elapsedMs)
+      and localTimeLeft(elapsedMs) <= nativeTurnLimitMs
+      and ((localTimeLeft(laterMs) == 0) == (laterMs >= nativeTurnLimitMs)))
+
 pure def localScreenFactAllowed(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
   sameTurn and clear and toolFree and index > 0 and index <= count
 

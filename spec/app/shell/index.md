@@ -150,8 +150,9 @@ These apps draw one bar that addresses the person on screen or Alpha, so
 Ask Alpha's bar is not drawn over them: Ask Alpha rests there as the small
 white pill the owner can stow it to anywhere ([Dock](../assistant/dock.md)),
 floating over the app below its bar, so it is always within reach; a tap
-on it shows the compact pill, and a drag up opens the sheet over the app. On Home and every other
-app Ask Alpha's bar or pill is drawn unless the owner stowed it.
+on it shows the compact pill, and a drag up opens the sheet over the app.
+The bar or pill stays in reach on Home and in other apps, with a clear
+viewfinder for standalone Camera as described below.
 
 The signed standalone Phone, Messages and Contacts apps also keep their
 own bottom controls when Ask Alpha rests: over them Core draws no bar, only
@@ -162,8 +163,8 @@ app reports its foreground again, or another app comes to the front. Opening Ask
 from the bar raises it over the app, and an active voice session or action
 shows its bar while it runs and leaves the pill stowed for after.
 The full-screen app on the phone's main display reports when Android gives
-it or takes away the foreground. Core accepts the report only from these
-signed apps and releases the space when that activity leaves or its process
+it or takes away the foreground. Core accepts a communications bar only from
+these signed apps and releases the space when that activity leaves or its process
 ends. The bar and the pill work with Accessibility off.
 
 ```quint
@@ -184,6 +185,29 @@ pure def lawAReportedAppBarStowsCoreUntilTheOwnerUnstows(s: Shell, unstowed: boo
 
 pure def lawCoreStowsOnlyAtRest(s: Shell, reported: bool, unstowed: bool, swiped: bool): bool =
   coreStowed(s, reported, unstowed, swiped) implies s.assistant == Bar
+```
+
+### Standalone Camera keeps the resting dock off its controls
+
+When signed standalone Camera has the foreground full screen on the main
+display, its shutter and other controls stay clear. Ask Alpha's resting
+bar and stowed pill are hidden and let touches through. The owner can still
+invoke Ask Alpha. Its open sheet, active voice session and action controls
+stay available on an unlocked, unprotected screen. When they finish, the
+resting dock stays hidden until Camera leaves the foreground.
+
+This works with Accessibility off. Camera reports only its foreground visit
+through the same signed channel as the communications apps. The report
+grants no access to screen contents or controls. Leaving full screen,
+losing the foreground or losing the reporting process releases the space.
+An earlier visit cannot replace or release a newer report.
+
+```quint
+pure def cameraHidesDock(s: Shell, cameraReported: bool, voiceActive: bool, controlActive: bool): bool =
+  cameraReported and s.assistant == Bar and not(voiceActive or controlActive)
+
+pure def lawCameraKeepsActiveAskAlpha(s: Shell, voiceActive: bool, controlActive: bool): bool =
+  (s.assistant != Bar or voiceActive or controlActive) implies not(cameraHidesDock(s, true, voiceActive, controlActive))
 ```
 
 ### Back closes one layer: Ask Alpha by a step, then the app on top

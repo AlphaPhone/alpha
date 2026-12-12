@@ -1022,8 +1022,11 @@ In Contacts, Phone, Messages, Files, Maps and Photos, the number in a row
 control counts from the start of the current ordered list, even after the
 owner scrolls past position 60. Only fully visible rows may be offered.
 Rows behind the resting Ask Alpha bar or the owner's keyboard are
-unavailable. The limit on controls in a single offer still applies. The
-owner app checks the same row and position again before acting. Core can describe public
+unavailable. While Ask Alpha has focus, the list keeps the keyboard inset
+it had when the owner left it, including zero. Typing a request cannot
+hide a row or reveal one under the owner's keyboard. The limit on controls
+in a single offer still applies. The owner app checks the same row and
+position again before acting. Core can describe public
 selections such as the active Recents filter while keeping personal row
 contents and field values private.
 

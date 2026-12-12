@@ -89,6 +89,49 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         app = RuntimeEnvironment.getApplication();
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void localAdviceRequiresCurrentProofForBothStreamedAndOwnedFailures() throws Exception {
+        var listener = new RecordingListener();
+        var none = AlphaOverlayChatClient.ErrorAction.NONE;
+        String advice = "Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.";
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            for (String kind : List.of("provider_issue", "no_provider", "missing_capability")) {
+                var expected = new AlphaOverlayChatClient.TurnError(advice, "provider_issue".equals(kind), none);
+                var result = new AlphaCoreScreenTurn.Result(AlphaCoreScreenTurn.End.FAILED, "", kind, -1L);
+                var event = new JSONObject().put("type", "done").put("failureKind", kind).put("message", "private");
+                var reply = new AlphaOverlayChatClient.StreamedReply("Hello");
+                reply.localInference = () -> true;
+                assertTrue(client.consumeEventObject(event, reply, null, false));
+                assertEquals(List.of(expected), listener.failures);
+                assertEquals(expected, AlphaOverlayChatClient.coreScreenFailure(result, reply.localInference));
+                listener.failures.clear();
+
+                var stale = new AlphaOverlayChatClient.StreamedReply("Hello");
+                stale.localInference = () -> false;
+                assertTrue(client.consumeEventObject(event, stale, null, false));
+                var changed = AlphaOverlayChatClient.coreScreenFailure(result, stale.localInference);
+                assertEquals(List.of(changed), listener.failures);
+                assertFalse(changed.message().contains("Local AI"));
+                assertFalse(changed.retryable());
+                assertEquals(none, changed.action());
+                listener.failures.clear();
+            }
+            for (var event : List.of(
+                new JSONObject().put("type", "done").put("failureKind", "provider_issue").put("cutOffEffect", "applied"),
+                new JSONObject().put("type", "done").put("failureKind", "provider_issue").put("cloudCode", "allowance_exhausted"),
+                new JSONObject().put("type", "error").put("failureKind", "provider_issue"),
+                new JSONObject().put("type", "done").put("failureKind", "timeout"),
+                new JSONObject().put("type", "done").put("failureKind", "aborted"))) {
+                var reply = new AlphaOverlayChatClient.StreamedReply("Hello");
+                reply.localInference = () -> { throw new AssertionError("Outcome must take precedence"); };
+                assertTrue(client.consumeEventObject(event, reply, null, false));
+                assertEquals(List.of(AlphaOverlayChatClient.classifyTurnFailure(event)), listener.failures);
+                listener.failures.clear();
+            }
+        }
+    }
+
     @Test
     public void ownedDirectActionAppsAllowScreenCaptureWhenScreenClearWithoutScrapingNodes() {
         List<AlphaAccessibilityService.SerializedNode> sampleNodes = List.of(
@@ -585,7 +628,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             var account = AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT;
             record Example(String mode, String kind, String message, boolean retry, AlphaOverlayChatClient.ErrorAction action) {}
             for (var example : List.of(
-                new Example("local", "no_provider", "Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.", false, none),
+                new Example("local", "provider_issue", AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR, true, none),
                 new Example("cloud", "no_provider", AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR, true, AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI),
                 new Example("cloud", "credential_invalid", AlphaOverlayChatClient.AUTH_REQUIRED_ERROR, true, account),
                 new Example("cloud", "insufficient_credits", AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR, true, account),
@@ -616,6 +659,89 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             channel.retire(1);
             if (previous == null) AlphaPreferencesProvider.removeForCore(app, mode);
             else AlphaPreferencesProvider.writeForCore(app, mode, previous);
+        }
+    }
+
+    // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
+    @Test
+    public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
+            .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+            new AlphaNativeScreen.Description(metadata, "Notes", current));
+        String expected = "[Prior conversation context]\nEarlier\n[/Prior conversation context]\n\n"
+            + "[Replying to]\nQuoted\n[/Replying to]\n\nExplain";
+        for (boolean refused : List.of(false, true)) {
+            var requests = new CopyOnWriteArrayList<JSONObject>();
+            var handed = new CopyOnWriteArrayList<String>();
+            var channel = newTestChannel("Ordinary", requests);
+            var listener = new RecordingListener();
+            assertTrue(channel.open(1, "owned-quote", Path.of("/tmp/owned-quote.sock")));
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                    handed.add(turn.input().optString("text"));
+                    turn.end(refused ? AlphaCoreScreenTurn.End.UNAVAILABLE : AlphaCoreScreenTurn.End.FINISHED, "Owned");
+                }, () -> null);
+                client.resetConversationForFork("Earlier");
+                client.sendPrompt("Explain", null, true, false, offer, access, List.of(), "Quoted");
+                assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(expected), handed);
+                assertEquals(List.of(refused ? "Ordinary" : "Owned"), listener.replies);
+                assertFalse(client.draftRoute().forked());
+                assertEquals(refused ? 1 : 0, requests.size());
+                if (refused) {
+                    assertEquals(expected, requests.get(0).getString("text"));
+                    assertEquals("Quoted", requests.get(0).getJSONObject("metadata").getString("quote"));
+                }
+                var next = new CountDownLatch(1);
+                listener.nextSettled.set(next);
+                client.sendPrompt("Next", null, false, false, null, null);
+                assertTrue(next.await(5, TimeUnit.SECONDS));
+                assertEquals("Next", requests.get(requests.size() - 1).getString("text"));
+                assertTrue(listener.errors.isEmpty());
+            } finally {
+                channel.retire(1);
+            }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void lostOwnedScreenReceiptKeepsSettledWordsWithoutResendingOrOfferingReplay() throws Exception {
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
+            .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+            new AlphaNativeScreen.Description(metadata, "Notes", current));
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Unexpected replay", requests);
+        var listener = new RecordingListener();
+        assertTrue(channel.open(1, "owned-lost", Path.of("/tmp/owned-lost.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            for (String lost : List.of("deadline", "unavailable", "exception")) {
+                var settled = new CountDownLatch(1);
+                listener.nextSettled.set(settled);
+                var preview = new JSONObject().put("kind", "preview").put("text", "Settled.");
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                    turn.reply(preview);
+                    switch (lost) {
+                        case "deadline" -> org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(turn.remainingMillis() + 1));
+                        case "unavailable" -> turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                        default -> throw new IllegalStateException("lost bridge");
+                    }
+                }, () -> null);
+                client.sendPrompt("Check my note", null, true, false, offer, access);
+                assertTrue(settled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(
+                    "Settled.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.",
+                    false, AlphaOverlayChatClient.ErrorAction.NONE)), listener.failures);
+                listener.failures.clear();
+                assertTrue(listener.replies.isEmpty());
+                assertTrue(requests.isEmpty());
+            }
+        } finally {
+            channel.retire(1);
         }
     }
 

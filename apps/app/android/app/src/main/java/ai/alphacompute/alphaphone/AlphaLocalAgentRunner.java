@@ -648,6 +648,7 @@ public final class AlphaLocalAgentRunner {
         return false;
       }
       handoffEpoch = 0L;
+      AlphaAgentService.noteTextLaunch(epoch, activeMode);
       publishedOwner = activeOwner;
       status = new Status(Phase.RUNNING, epoch, null, null);
       return true;

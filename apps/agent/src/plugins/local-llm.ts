@@ -8,7 +8,7 @@ import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlR
 import { deviceTurnFor, plannerProfileOf, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
-import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
+import { brainPin, localLlmControlLimit, localTextProvider, localTimeLeft } from "../../gen/agent.ts";
 import { homeTileInstructions } from "./app-guide.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
@@ -892,7 +892,7 @@ async function screenTarget(
   const message = await liveTurnMessage(runtime, signal);
   if (!message || (roomId !== undefined && message.roomId !== roomId) || message.content.inReplyTo || message.content.attachments?.length) return undefined;
   const turn = deviceTurnFor(runtime, message);
-  if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || Date.now() - turn.startedAt >= SCREEN_TURN_MS) return undefined;
+  if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
@@ -999,7 +999,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
     const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
     if (browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || (unqualifiedQuestion.test(question) && !observation && !screen)) return;
     const shared = String(owner.content);
-    const visible = screen && observation?.sensitive === false && Date.now() - turn.startedAt < SCREEN_TURN_MS
+    const visible = screen && observation?.sensitive === false && localTimeLeft(Date.now() - turn.startedAt) > 0
       && shared.includes(`view: ${screen.view}`) ? screen : undefined;
     const { facts, partial } = visible ? screenFacts(visible, read, shared) : { facts: [], partial: false };
     const note = facts.length === 0 ? "The current screen description is unavailable." : [
@@ -1416,8 +1416,6 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
 }
 
 const SCREEN_SELECTION_TOKENS = 32;
-/** ThinNotesObservation.ACTION_TURN_LIMIT_MS bounds a native Ask Alpha turn, including time already spent planning. */
-const SCREEN_TURN_MS = 180_000;
 const screenNoun = /^(?:app|screen|view|panel|dialog|sheet|menu|tab|window|button|control|field|input|option|label|form|page|heading|title)s?$/u;
 const readWords = new Set((
   "what which where is are am do does can could i you see visible open available shown displayed looking at on the it its " +
@@ -1533,7 +1531,7 @@ async function localScreenRead(
   if (!selected) return answer();
   const live = await liveTurnMessage(runtime, params.signal);
   if (live?.content.source !== "device" || live.id !== message.id || live.agentId !== message.agentId ||
-    live.entityId !== message.entityId || deviceTurnFor(runtime, live) !== turn || Date.now() - turn.startedAt >= SCREEN_TURN_MS ||
+    live.entityId !== message.entityId || deviceTurnFor(runtime, live) !== turn || localTimeLeft(Date.now() - turn.startedAt) === 0 ||
     !matches(live) || !matches(turn.message)) return answer();
   return { ...answer(partial ? `${selected} The screen description is partial.` : selected), usage: result?.usage };
 }
@@ -2118,9 +2116,11 @@ export class AlphaLocalLlmController {
     const compactMessages = localUdsMessagesFor(messages, tools);
     const maxTokens = params.maxTokens === undefined ? DEFAULT_LOCAL_MAX_TOKENS : params.maxTokens;
     const turn = runtime && await liveDeviceTurn(runtime, params.signal);
-    const timeoutMs = turn && readTurnContext(turn.message).screen
-      ? SCREEN_TURN_MS - Math.max(0, Date.now() - turn.startedAt) : undefined;
-    if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error("The screen request expired");
+    // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+    const boundedTurn = (streamed && params.signal !== undefined) || Boolean(turn && readTurnContext(turn.message).screen);
+    const timeoutMs = boundedTurn
+      ? localTimeLeft(turn ? Date.now() - turn.startedAt : 0) : undefined;
+    if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error("The local request expired");
     const request = {
       id: reqId,
       op: streamed ? "generate_stream" : "generate",
