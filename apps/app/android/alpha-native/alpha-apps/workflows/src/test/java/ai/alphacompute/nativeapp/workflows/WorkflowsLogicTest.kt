@@ -709,8 +709,24 @@ class WorkflowsLogicTest {
         val second = first.copy(id = "read-second", name = "Private second")
         val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(first, second)) }
         val waitForHistory = CompletableDeferred<Unit>()
+        var listing = true
         val probe = FakeWorkflowsProbe { request ->
             assertEquals("GET", request.method)
+            if (listing) {
+                val body = when (request.path) {
+                    WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[
+                        {"id":"read-first","name":"Private first","active":true,"versionId":"v1"},
+                        {"id":"read-second","name":"Private second","active":true,"versionId":"v2"}
+                    ]}"""
+                    WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                    WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[]}"""
+                    WorkflowsApiRoutes.APPROVALS_PENDING -> """{"ownerEntityId":"owner","approvals":[]}"""
+                    WorkflowsApiRoutes.workflowExecutions(first.id),
+                    WorkflowsApiRoutes.workflowExecutions(second.id) -> """{"executions":[]}"""
+                    else -> error("Unexpected list request")
+                }
+                return@FakeWorkflowsProbe BrokerResponseFrame(request.callId, 200, body)
+            }
             assertEquals(WorkflowsApiRoutes.workflowExecutions(second.id), request.path)
             waitForHistory.await()
             BrokerResponseFrame(request.callId, 200, """{"executions":[]}""")
@@ -720,7 +736,6 @@ class WorkflowsLogicTest {
         val frames = WorkflowsScreenFrames()
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val position = "Open routine in position 2"
-        val row = MountedRoutineRow(2, second, Any())
         fun draw(labels: Set<String> = setOf(WORKFLOWS_FILTER_LABEL), rows: List<MountedRoutineRow> = emptyList()) =
             frames.capture(store.uiState.value, labels, rows)
         fun target(label: String, frame: WorkflowsScreenFrame?) =
@@ -730,6 +745,12 @@ class WorkflowsLogicTest {
         }
 
         store.updateSearch("Private")
+        assertNull(target(position, draw(rows = listOf(MountedRoutineRow(2, second, Any())))))
+        assertTrue(probe.requests.isEmpty())
+        assertTrue(store.refreshAll())
+        listing = false
+        probe.requests.clear()
+        val row = MountedRoutineRow(2, store.uiState.value.filteredRoutines.single { it.id == second.id }, Any())
         val fromList = draw(rows = listOf(row))
         val stale = requireNotNull(target(position, fromList))
         assertFalse(requireNotNull(actions.offer(assistant, fromList)).toString().contains(second.name))
