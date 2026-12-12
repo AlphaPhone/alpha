@@ -1,22 +1,29 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/plan.md, "Story: Keep my plan up to date"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 import {
-  CloudError, checkoutFromResponse, commandFromResponse, idempotencyKey, isCredentialInvalid, networkError,
-  normalizeSubscriptionCode, paymentFromResponse, redeemResultFromResponse,
-  reviewFromResponse, subscriptionView,
+  CloudError, checkoutFromResponse, idempotencyKey, isCredentialInvalid, networkError,
+  normalizeSubscriptionCode, redeemResultFromResponse, subscriptionView,
 } from "@elizaos/cloud"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
-import { Cloud, Device, Refused, ask, attemptedUsing, billReturned, native, outcomeOf, takeBillingReturn } from "../platform/index.vibe"
+import { Cloud, Device, Refused, ask, attemptedUsing, billReturned, isCloudInvoice, native, outcomeOf, takeBillingReturn } from "../platform/index.vibe"
 import { Attempts, type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, authorityOf, readSignInStatus, type InvoiceEntry } from "./bridge.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
 import { paidOf } from "./billing.vibe"
+import { bindCommand, permitsAction, type PlanAction, readInvoice, readQuote, samePlan, sendPlanAction } from "./change-cloud.vibe"
+import { billingSubscription, sameBuyer } from "./profile.vibe"
 
 schema PortalReply { url: string }
-schema UndoReviewReply { quoteId: string }
+schema UndoReviewReply {
+  kind: "renewal_estimate"
+  quoteId: string
+  subscriptionId: string
+  expectedSubscriptionRevision: number
+  expiresAt: number
+}
 
 const InvoiceEntrySchema = Schema.Struct({
   id: Schema.String,
@@ -55,47 +62,55 @@ effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
   if (!online) {
     return { type: "unanswered", ticket, online: false, signIn, now: untimed }
   }
-  return effect {
-    const snap = try timeout(tryPromise({
-      try: () => cloud.client.snapshot(),
-      catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
-    }), "10 seconds")
-    if (Session.currentSignIn(try session.get()) !== signIn || !Plan.canChecked(try (try Plan.Machine).get(), ticket, signIn)) {
-      return { type: "unanswered", ticket, online, signIn, now: untimed } satisfies Plan.Event
-    }
-    const view = subscriptionView(snap, nowMs)
-    const sponsored = view.complimentaryCompute !== undefined && view.usable
-    try shelf.update((now) => ({ ...now, snapshot: snap, subscription: view }))
-    const usage = snap.allowance === null ? -1 : usagePercentOf(snap.allowance.granted, snap.allowance.available)
-    const tier: Plan.Tier = snap.plan.key === "pro_monthly" ? "Pro" : "Plus"
-    const ending = Boolean(snap.subscription?.cancelAtPeriodEnd)
-    const revision = snap.subscription?.revision ?? 1
-    if (sponsored || view.admission === "Admit" || view.admission === "AdmitWithWarning") {
-      const paid = view.plan.tag === "PlanPaid"
-      const rawUntil = snap.plan.effectiveUntil ?? snap.subscription?.periodEnd ?? null
-      const untilMs = rawUntil !== null && toMillis(rawUntil) > nowMs ? toMillis(rawUntil) : nowMs + 3_600_000
-      const paidToRaw = snap.subscription?.periodEnd ?? snap.plan.effectiveUntil ?? null
-      const paidTo = paidToRaw !== null && toMillis(paidToRaw) > nowMs ? toMillis(paidToRaw) : nowMs + Plan.graceWindow
-      const verified: Plan.Verified = {
-        kind: paid ? "Signed" : sponsored ? "Sponsored" : "Credits",
-        tier,
-        until: untilMs,
-        paidTo: paid ? paidTo : 0,
-        ending,
-        revision,
-        usage,
-      }
-      return { type: "checked", ticket, answer: verified, signIn, now: untimed } satisfies Plan.Event
-    }
-    const noPlan: Plan.Verified = { kind: "NoPlan", tier, until: 0, paidTo: 0, ending: false, revision, usage }
-    return { type: "checked", ticket, answer: noPlan, signIn, now: untimed } satisfies Plan.Event
-  } catch (cause): Plan.Event => {
-    if (cause instanceof CloudError && isCredentialInvalid(cause)) {
-      const refused: Plan.Verified = { kind: "SignInRefused", tier: "Plus", until: 0, paidTo: 0, ending: false, revision: 0, usage: -1 }
-      return { type: "checked", ticket, answer: refused, signIn, now: untimed }
-    }
-    return { type: "unanswered", ticket, online, signIn, now: untimed }
+  // spec/app/account/plan.md, "A restart keeps the plan's record for the same sign-in and checks the plan again"
+  const lost = { type: "unanswered", ticket, online, signIn, now: untimed } as const
+  if (shelf.snapshot().identity === undefined || (try session.get()).store.status === "Loading") {
+    const ready = timeout(Stream.runHead(Stream.filter(session.changes, (state) =>
+      Session.currentSignIn(state) !== signIn || (state.store.status !== "Loading" && shelf.snapshot().identity !== undefined)
+    )), "15 seconds") catch () => Option.none()
+    if (Option.isNone(ready)) return lost
   }
+  const owner = try billingOwner(signIn)
+  const plan = try Plan.Machine
+  if (owner === undefined || !Plan.canChecked(try plan.get(), ticket, signIn)) return lost
+  const client = cloud.clientFor(owner.credentialId) ?? cloud.client
+  const snap = timeout(tryPromise({
+    try: (signal) => client.snapshot({ signal }),
+    catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
+  }), "10 seconds") catch (cause) => ({ refused: cause instanceof CloudError && isCredentialInvalid(cause) })
+  if ((try billingOwner(signIn))?.credentialId !== owner.credentialId || !Plan.canChecked(try plan.get(), ticket, signIn)) return lost
+  if ("refused" in snap) {
+    if (!snap.refused) return lost
+    const refused: Plan.Verified = { kind: "SignInRefused", tier: "Plus", until: 0, paidTo: 0, ending: false, revision: 0, usage: -1 }
+    return { type: "checked", ticket, answer: refused, signIn, now: untimed }
+  }
+  const view = subscriptionView(snap, nowMs)
+  const sponsored = view.complimentaryCompute !== undefined && view.usable
+  try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner)
+    ? { ...now, snapshot: snap, subscription: view } : now)
+  const usage = snap.allowance === null ? -1 : usagePercentOf(snap.allowance.granted, snap.allowance.available)
+  const tier: Plan.Tier = snap.plan.key === "pro_monthly" ? "Pro" : "Plus"
+  const ending = Boolean(snap.subscription?.cancelAtPeriodEnd)
+  const revision = snap.subscription?.revision ?? 1
+  if (sponsored || view.admission === "Admit" || view.admission === "AdmitWithWarning") {
+    const paid = view.plan.tag === "PlanPaid"
+    const rawUntil = snap.plan.effectiveUntil ?? snap.subscription?.periodEnd ?? null
+    const untilMs = rawUntil !== null && toMillis(rawUntil) > nowMs ? toMillis(rawUntil) : nowMs + 3_600_000
+    const paidToRaw = snap.subscription?.periodEnd ?? snap.plan.effectiveUntil ?? null
+    const paidTo = paidToRaw !== null && toMillis(paidToRaw) > nowMs ? toMillis(paidToRaw) : nowMs + Plan.graceWindow
+    const verified: Plan.Verified = {
+      kind: paid ? "Signed" : sponsored ? "Sponsored" : "Credits",
+      tier,
+      until: untilMs,
+      paidTo: paid ? paidTo : 0,
+      ending,
+      revision,
+      usage,
+    }
+    return { type: "checked", ticket, answer: verified, signIn, now: untimed } satisfies Plan.Event
+  }
+  const noPlan: Plan.Verified = { kind: "NoPlan", tier, until: 0, paidTo: 0, ending: false, revision, usage }
+  return { type: "checked", ticket, answer: noPlan, signIn, now: untimed } satisfies Plan.Event
 }
 
 effect function endSignInFromPlan(): void!!Session.Machine {
@@ -248,7 +263,7 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
   let targetUrl = preferredUrl
   if (preferredUrl === undefined) {
     targetUrl = (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
-  } else if ((try billingOwner(signIn)) === undefined || (try (try AccountShelf).invoiceUrl()) !== preferredUrl) {
+  } else if (!isCloudInvoice(preferredUrl) || (try billingOwner(signIn)) === undefined || (try (try AccountShelf).invoiceUrl()) !== preferredUrl) {
     targetUrl = undefined
   }
   if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
@@ -258,7 +273,7 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
 /** A past invoice opens only for the sign-in, list and exact row the owner pressed. */
 export effect function openInvoiceLink(invoice: InvoiceEntry, ticket: number, signIn: number): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
   const url = invoice.hostedInvoiceUrl
-  if (!url || !url.startsWith("https://")) return
+  if (!url || !isCloudInvoice(url)) return
   const shelf = try AccountShelf
   const billing = try Billing.Machine
   const current = effect {
@@ -367,95 +382,92 @@ export const billingMachine = together(
   resumeBillingVisit,
 )
 
-type ChangePorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Billing.Machine
+type ChangePorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Billing.Machine | Change.Machine
 
 effect function askPlanChangeQuote(ticket: number, tier: Plan.Tier, revision: number): Change.Event!!ChangePorts {
   const cloud = try Cloud
   const shelf = try AccountShelf
-  const snap = shelf.snapshot().snapshot
-  const subscriptionId = snap?.subscription?.id
-  if (subscriptionId === undefined) return { type: "quoted", ticket, ok: false, quote: 0, ends: 0 }
-  const kind = tier === "Pro" ? "upgrade" as const : "downgrade" as const
-  const targetPlanKey = tier === "Pro" ? "pro_monthly" as const : "plus_monthly" as const
-  const path = kind === "upgrade" ? "/api/v1/subscriptions/upgrade/review" : "/api/v1/subscriptions/downgrade/review"
-  return effect {
-    const body = try cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), { subscriptionId, expectedSubscriptionRevision: revision, targetPlanKey }))
-    const res = try reviewFromResponse(body)
-    const num = try shelf.nextQuoteNumber()
-    const nowMs = try nowMillis()
-    const ends = toMillis(res.review.expiresAt) || (nowMs + 600_000)
-    try shelf.update((now) => ({ ...now, quote: { number: num, quoteId: res.quoteId, kind, review: res.review } }))
-    return { type: "quoted", ticket, ok: true, quote: num, ends } satisfies Change.Event
-  } catch () => ({ type: "quoted", ticket, ok: false, quote: 0, ends: 0 } satisfies Change.Event)
+  const change = try Change.Machine
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  const refused = { type: "quoted", ticket, ok: false, quote: 0, ends: 0 } as const
+  const owner = try billingOwner(signIn)
+  const subscription = billingSubscription(shelf.snapshot().snapshot)
+  const direction = tier === "Pro" ? "upgrade" : "downgrade"
+  if (!subscription || subscription.revision !== revision || !permitsAction(subscription, direction)
+      || owner === undefined || !Change.canQuoted(try change.get(), ticket, false, 0)) return refused
+  const buyer = { ...owner, expiresAt: owner.keyExpiresAt }
+  const reviewed = readQuote((request) => native() ? cloud.callBillingFor(request, owner.credentialId) : cloud.call(request),
+    buyer, subscription, direction) catch () => undefined
+  if (!reviewed || (try billingOwner(signIn))?.credentialId !== owner.credentialId) return refused
+  const ends = reviewed.answer.review.expiresAt
+  const number = try shelf.nextQuoteNumber()
+  if (ends <= (try nowMillis()) || !Change.canQuoted(try change.get(), ticket, true, number)) return refused
+  const quote = { ...reviewed, number }
+  try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner)
+    && samePlan(subscription, billingSubscription(now.snapshot)) ? { ...now, quote } : now)
+  return shelf.snapshot().quote === quote ? { type: "quoted", ticket, ok: true, quote: number, ends } : refused
 }
 
-effect function mapCommandResult(command: { readonly commandId: string; readonly status: string }): Change.Result!!(Cloud | AccountShelf) {
-  if (command.status === "succeeded") return "Applied"
-  if (command.status === "awaiting_payment") {
-    const cloud = try Cloud
-    const shelf = try AccountShelf
-    const pay = effect {
-      const body = try cloud.call(HttpClientRequest.post(`/api/v1/subscriptions/upgrade/${encodeURIComponent(command.commandId)}/payment`))
-      return try paymentFromResponse(body)
-    } catch () => undefined
-    if (pay !== undefined) try shelf.setInvoiceUrl(pay.url)
-    return "PayNeeded"
-  }
-  if (command.status === "dispatched") return "NotYet"
-  if (command.status === "rejected") return "NotMade"
-  return "NotKnown"
-}
+// spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
+type ReviewedChange = { readonly quote: number } | { readonly kind: "cancel" | "undo"; readonly revision: number }
 
-function changeErrorResult(cause: unknown): Change.Result {
-  if (cause instanceof Refused) {
-    if (cause.status === 401 || cause.status === 403) return "NotAuthorized"
-    if (outcomeOf(cause).known) return "NotMade"
-    return "NotKnown"
+effect function sendSubscriptionCommand(attempt: number, action: ReviewedChange): Change.Event!!ChangePorts {
+  const shelf = try AccountShelf
+  const change = try Change.Machine
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  const declined = { type: "concluded", attempt, result: "NotMade" } as const
+  const uncertain = { type: "concluded", attempt, result: "NotKnown" } as const
+  const owner = try billingOwner(signIn)
+  const subscription = billingSubscription(shelf.snapshot().snapshot)
+  if (!owner || !subscription || !Change.canConcluded(try change.get(), attempt)) return declined
+  const buyer = { ...owner, expiresAt: owner.keyExpiresAt }
+  let work: PlanAction
+  if ("quote" in action) {
+    const quote = shelf.snapshot().quote
+    if (!quote || quote.number !== action.quote || !sameBuyer(quote.buyer, buyer) || !samePlan(quote.subscription, subscription)) return declined
+    work = { tag: "Change", quote }
+  } else {
+    if (action.revision !== subscription.revision) return declined
+    work = { tag: action.kind === "cancel" ? "Cancel" : "Keep", buyer, subscription }
   }
-  if (cause instanceof CloudError) {
-    const tag = cause.failure.tag
-    if (tag === "CloudCredentialInvalid" || tag === "CloudConsentRequired") return "NotAuthorized"
-    if (tag === "CloudRefused" || tag === "CloudInsufficientCredits" || tag === "CloudAllowanceExhausted") return "NotMade"
-  }
-  return "NotKnown"
-}
-
-effect function sendSubscriptionCommand(attempt: number, path: string, payload: Record<string, unknown>): Change.Event!!ChangePorts {
   const cloud = try Cloud
-  return effect {
-    const body = try cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), payload))
-    const command = try commandFromResponse(body)
-    const result = try mapCommandResult(command)
-    return { type: "concluded", attempt, result } satisfies Change.Event
-  } catch (cause) => ({ type: "concluded", attempt, result: changeErrorResult(cause) } satisfies Change.Event)
-}
-
-effect function confirmQuotedChange(attempt: number): Change.Event!!ChangePorts {
-  const quote = (try AccountShelf).snapshot().quote
-  if (quote === undefined) return { type: "concluded", attempt, result: "NotMade" }
+  const send = (request: HttpClientRequest.HttpClientRequest) =>
+    native() ? cloud.callBillingFor(request, owner.credentialId) : cloud.call(request)
   const key = try (try Attempts).key(attempt)
-  const path = quote.kind === "upgrade" ? "/api/v1/subscriptions/upgrade/confirm" : "/api/v1/subscriptions/downgrade/confirm"
-  return try sendSubscriptionCommand(attempt, path, { quoteId: quote.quoteId, idempotencyKey: key })
+  const binding = try bindCommand(work, buyer, key)
+  const current = effect {
+    const liveOwner = try billingOwner(signIn)
+    if (!liveOwner || !sameBuyer(buyer, { ...liveOwner, expiresAt: liveOwner.keyExpiresAt }) ||
+        !Change.canConcluded(try change.get(), attempt)) return false
+    const live = billingSubscription(shelf.snapshot().snapshot)
+    return live !== undefined && samePlan(subscription, live) && permitsAction(live, binding.kind)
+  }
+  if (!(try current)) return declined
+  try shelf.setInvoiceUrl(undefined)
+  let renewal: string | undefined
+  if (work.tag === "Keep") {
+    const review = effect {
+      const reply = try send(HttpClientRequest.get("/api/v1/subscriptions/cancel/undo/review"))
+      return try Schema.decodeUnknownEffect(UndoReviewReply)(reply)
+    } catch () => undefined
+    if (!review?.quoteId || review.subscriptionId !== subscription.id || review.expectedSubscriptionRevision !== subscription.revision
+        || !(try current) || review.expiresAt <= (try nowMillis())) return declined
+    renewal = review.quoteId
+  }
+  if (work.tag === "Change" && (shelf.snapshot().quote !== work.quote || work.quote.answer.review.expiresAt <= (try nowMillis()))) return declined
+  const verdict = try sendPlanAction(send, work, key, binding, renewal)
+  if (!(try current)) return uncertain
+  if (verdict.result === "PayNeeded" && verdict.command) {
+    const url = try readInvoice(send, verdict.command)
+    if (!url || !isCloudInvoice(url) || !(try current)) return uncertain
+    try shelf.setInvoiceUrl(url)
+  }
+  return { type: "concluded", attempt, result: verdict.result }
 }
 
-effect function cancelSubscriptionAtEnd(attempt: number, revision: number): Change.Event!!ChangePorts {
-  const subscriptionId = (try AccountShelf).snapshot().snapshot?.subscription?.id
-  if (subscriptionId === undefined) return { type: "concluded", attempt, result: "NotMade" }
-  const key = try (try Attempts).key(attempt)
-  return try sendSubscriptionCommand(attempt, "/api/v1/subscriptions/cancel", { subscriptionId, expectedSubscriptionRevision: revision, idempotencyKey: key })
-}
-
-effect function keepSubscriptionGoing(attempt: number, revision: number): Change.Event!!ChangePorts {
-  const subscriptionId = (try AccountShelf).snapshot().snapshot?.subscription?.id
-  if (subscriptionId === undefined) return { type: "concluded", attempt, result: "NotMade" }
-  const key = try (try Attempts).key(attempt)
-  const review = ask(Cloud, HttpClientRequest.get("/api/v1/subscriptions/cancel/undo/review"), UndoReviewReply) catch (cause) => cause
-  if (!("quoteId" in review)) return { type: "concluded", attempt, result: changeErrorResult(review) }
-  return try sendSubscriptionCommand(attempt, "/api/v1/subscriptions/cancel/undo", { subscriptionId, expectedSubscriptionRevision: revision, idempotencyKey: key, quoteId: review.quoteId })
-}
-
-effect function payChangeInvoice(): void!!Billing.Machine {
+effect function payChangeInvoice(): void!!(AccountShelf | Change.Machine | Billing.Machine) {
   const billing = try Billing.Machine
+  if ((try (try Change.Machine).get()).notice !== "FinishPayment" || (try (try AccountShelf).invoiceUrl()) === undefined) return
   if (Billing.canPayInvoice(try billing.get(), 0)) {
     try contained(billing.send({ type: "payInvoice", now: untimed }), "billing payInvoice")
   }
@@ -464,9 +476,9 @@ effect function payChangeInvoice(): void!!Billing.Machine {
 function carryChange(fx: Change.Effect): Job<Change.Event, ChangePorts, []> {
   return match (fx) {
     when { tag: "AskQuote", let ticket, let tier, let revision }: answer("ask quote", askPlanChangeQuote(ticket, tier, revision), { type: "quoted", ticket, ok: false, quote: 0, ends: 0 });
-    when { tag: "ConfirmChange", let attempt }: answer("confirm change", confirmQuotedChange(attempt), { type: "concluded", attempt, result: "NotKnown" });
-    when { tag: "CancelAtEnd", let attempt, let revision }: answer("cancel plan", cancelSubscriptionAtEnd(attempt, revision), { type: "concluded", attempt, result: "NotKnown" });
-    when { tag: "KeepGoing", let attempt, let revision }: answer("keep plan", keepSubscriptionGoing(attempt, revision), { type: "concluded", attempt, result: "NotKnown" });
+    when { tag: "ConfirmChange", let attempt, let quote }: answer("confirm change", sendSubscriptionCommand(attempt, { quote }), { type: "concluded", attempt, result: "NotKnown" });
+    when { tag: "CancelAtEnd", let attempt, let revision }: answer("cancel plan", sendSubscriptionCommand(attempt, { kind: "cancel", revision }), { type: "concluded", attempt, result: "NotKnown" });
+    when { tag: "KeepGoing", let attempt, let revision }: answer("keep plan", sendSubscriptionCommand(attempt, { kind: "undo", revision }), { type: "concluded", attempt, result: "NotKnown" });
     when { tag: "PayInvoice" }: run("pay change invoice", payChangeInvoice());
     when { tag: "VerifyOwner" }: run("verify billing owner", effect { try (try AccountShelf).update((now) => ({ ...now, billingAuthorized: false, verifyOwnerRequested: true })) });
     when { tag: "CheckPlan" }: run("change check plan", requestPlanCheck());
@@ -476,10 +488,22 @@ function carryChange(fx: Change.Effect): Job<Change.Event, ChangePorts, []> {
 /** Plan upgrade, downgrade, cancellation, and keep-plan machine. */
 export const changeMachine = reacting(Change, { keep: 1, open: [{ type: "restart" }], carry: carryChange })
 
-type CodesPorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine
+type CodesPorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Codes.Machine
+
+// spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
+effect function codeOwner(signIn: number, kind: "gift" | "referral", attempt: number, code: string) {
+  const owner = try billingOwner(signIn)
+  const state = try (try Codes.Machine).get()
+  if (owner === undefined || owner.credentialId !== state.authority) return undefined
+  const current = kind === "gift"
+    ? Codes.canRedeemed(state, attempt) && state.redeemCode === code
+    : Codes.canReferralApplied(state, attempt) && state.applyCode === code
+  return current ? owner : undefined
+}
 
 effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!CodesPorts {
   const cloud = try Cloud
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
   const attempts = try Attempts
   const nowMs = try (try Time).now()
   const key = try attempts.key(attempt)
@@ -487,8 +511,10 @@ effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!C
   const req = HttpClientRequest.post("/api/v1/subscription/redeem")
     |> HttpClientRequest.setHeader(%, idempotencyKey, key)
     |> HttpClientRequest.bodyJsonUnsafe(%, { code: normalized, idempotencyKey: key })
-  return effect {
-    const body = try cloud.call(req)
+  const owner = try codeOwner(signIn, "gift", attempt, rawCode)
+  if (owner === undefined) return { type: "redeemed", attempt, ok: false, known: true }
+  const answer = effect {
+    const body = try (native() ? cloud.callFor(req, owner.credentialId) : cloud.call(req))
     const result = try redeemResultFromResponse(body, nowMs)
     return { type: "redeemed", attempt, ok: result.kind === "redeemed", known: true } satisfies Codes.Event
   } catch (cause): Codes.Event => {
@@ -500,27 +526,43 @@ effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!C
     }
     return { type: "redeemed", attempt, ok: false, known: false }
   }
-}
-
-effect function readOwnReferral(check: number): Codes.Event!!(Cloud | AccountShelf | Session.Machine) {
-  const session = try Session.Machine
-  const shelf = try AccountShelf
-  if (Session.currentSignIn(try session.get()) <= 0 || !(try shelf.online())) {
-    return { type: "referralRead", ticket: check, ok: false } satisfies Codes.Event
+  if ((try codeOwner(signIn, "gift", attempt, rawCode))?.credentialId !== owner.credentialId) {
+    return { type: "redeemed", attempt, ok: false, known: false }
   }
-  const cloud = try Cloud
-  return effect {
-    const ref = try timeout(tryPromise(() => cloud.client.referral()), "10 seconds")
-    try shelf.update((now) => ({ ...now, referral: ref }))
-    return { type: "referralRead", ticket: check, ok: true } satisfies Codes.Event
-  } catch () => ({ type: "referralRead", ticket: check, ok: false } satisfies Codes.Event)
+  return answer
 }
 
-effect function applyFriendReferral(attempt: number, code: string): Codes.Event!!Cloud {
+// spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+effect function readOwnReferral(check: number): Codes.Event!!CodesPorts {
+  const codes = try Codes.Machine
+  const shelf = try AccountShelf
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  const refused = { type: "referralRead", ticket: check, ok: false } as const
+  if (signIn <= 0 || !(try shelf.online())) return refused
+  const owner = try billingOwner(signIn)
+  const opened = try codes.get()
+  if (owner === undefined || owner.credentialId !== opened.authority || !Codes.canReferralRead(opened, check)) return refused
   const cloud = try Cloud
+  const client = cloud.clientFor(owner.credentialId) ?? cloud.client
   return effect {
+    const ref = try timeout(tryPromise(() => client.referral()), "10 seconds")
+    if ((try billingOwner(signIn))?.credentialId !== owner.credentialId) return refused
+    const live = try codes.get()
+    if (live.authority !== opened.authority || !Codes.canReferralRead(live, check)) return refused
+    try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner) ? { ...now, referral: ref } : now)
+    return { type: "referralRead", ticket: check, ok: true } satisfies Codes.Event
+  } catch () => refused
+}
+
+effect function applyFriendReferral(attempt: number, code: string): Codes.Event!!CodesPorts {
+  const cloud = try Cloud
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  const owner = try codeOwner(signIn, "referral", attempt, code)
+  if (owner === undefined) return { type: "referralApplied", attempt, result: "CodeRefused" }
+  const client = cloud.clientFor(owner.credentialId) ?? cloud.client
+  const answer = effect {
     try timeout(tryPromise({
-      try: () => cloud.client.applyReferral(code.trim()),
+      try: (signal) => client.applyReferral(code.trim(), { signal }),
       catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
     }), "10 seconds")
     return { type: "referralApplied", attempt, result: "CodeTaken" } satisfies Codes.Event
@@ -533,6 +575,10 @@ effect function applyFriendReferral(attempt: number, code: string): Codes.Event!
     }
     return { type: "referralApplied", attempt, result: "CodeUnknown" }
   }
+  if ((try codeOwner(signIn, "referral", attempt, code))?.credentialId !== owner.credentialId) {
+    return { type: "referralApplied", attempt, result: "CodeUnknown" }
+  }
+  return answer
 }
 
 function carryCodes(fx: Codes.Effect): Job<Codes.Event, CodesPorts, []> {

@@ -698,6 +698,108 @@ describe("Account", () => {
     expect((await runtime.runPromise(Billing.Machine.use((m) => m.get()))).notice).toBe("PlanActive");
   });
 
+  // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
+  // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+  it.each(["plan", "refusal", "quote", "payment", "referral"] as const)("drops a delayed %s after native credential replacement before the next resume", async (step) => {
+    const { scene, runtime } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === scene.credentialId);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const shelf = await runtime.runPromise(AccountShelf);
+    const before = shelf.snapshot();
+    const gate = Promise.withResolvers<void>();
+    const target = step === "quote" ? "/api/v1/subscriptions/upgrade/review"
+      : step === "payment" ? /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/
+      : step === "referral" ? "/api/v1/referrals" : "/api/v1/billing/limits";
+    scene.holdAccountReply = { target, wait: gate.promise };
+    try {
+      if (step === "plan" || step === "refusal") {
+        scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
+        if (step === "refusal") scene.snapshotStatus = 401;
+        await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+      } else if (step === "referral") {
+        await runtime.runPromise(Codes.Machine.use((m) => m.send({ type: "readReferral", signIn })));
+      } else {
+        await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+          tierNow: "Plus", revision: before.snapshot!.subscription!.revision, authorized: true, elsewhere: false })));
+        if (step === "payment") {
+          await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+          await runtime.runPromise(shelf.setInvoiceUrl("https://invoice.stripe.com/i/old"));
+          await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+        }
+      }
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "replacement-with-same-account";
+      gate.resolve();
+      if (step === "plan" || step === "refusal") await waitFor(runtime, Plan.Machine, (p) => p.check.status === "Failed");
+      else if (step === "referral") await waitFor(runtime, Codes.Machine, (c) => c.referral.status === "Failed");
+      else await waitFor(runtime, Change.Machine, (c) => c.step === "Idle");
+      const after = shelf.snapshot();
+      expect(after.snapshot).toBe(before.snapshot);
+      expect(after.subscription).toBe(before.subscription);
+      expect(after.referral).toBeUndefined();
+      if (step === "quote") expect(after.quote).toBeUndefined();
+      expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
+      expect(scene.openedExternalUrls).toEqual([]);
+      expect(scene.signOutCalls).toBe(0);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it.each(["valid", "wrong command", "stale revision", "wrong invoice origin"] as const)("checks the reviewed upgrade receipt and invoice (%s)", async (fault) => {
+    const payment = fault === "valid" || fault === "wrong invoice origin";
+    const { scene, runtime } = await bootAccount({
+      signedIn: true, planChangeOutcome: payment ? "awaiting_payment" : "succeeded",
+      ...(fault === "valid" ? {} : { planChangeFault: fault }),
+    });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+      tierNow: "Plus", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Idle" && c.attempt.id > 0);
+    expect(scene.changeRequests).toBe(1);
+    if (fault === "valid") {
+      await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://invoice.stripe.com/i/upgrade"]));
+    } else {
+      const result = await runtime.runPromise(Change.Machine.use((m) => m.get()));
+      expect(result.notice).toBe("OutcomeUnknown");
+      expect(await runtime.runPromise(AccountShelf.use((shelf) => shelf.invoiceUrl()))).toBeUndefined();
+      expect(scene.openedExternalUrls).toEqual([]);
+    }
+  });
+
+  // spec/app/account/change.md, "The quote is shown for review; a plan that changed meanwhile is checked again instead"
+  it.each(["immediate downgrade", "downgrade charge"] as const)("rejects an unexpected %s before allowing confirmation", async (planChangeFault) => {
+    const now = 1_700_000_000_000;
+    const { scene, runtime } = await bootAccount({ now, signedIn: true, planChangeFault,
+      snapshot: makeSnapshot({ nowMs: now, planKey: "pro_monthly", source: "subscription" }) });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Plus", member: true,
+      tierNow: "Pro", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step !== "Quoting");
+    const result = await runtime.runPromise(Change.Machine.use((m) => m.get()));
+    expect(result.notice).toBe("PlanMoved");
+    expect(Change.canConfirmChange(result, now, true)).toBe(false);
+    expect(scene.changeRequests).toBe(0);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it("does not confirm a different quote in place of the one reviewed", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    const shelf = await runtime.runPromise(AccountShelf);
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+      tierNow: "Plus", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+    await runtime.runPromise(shelf.update((s) => ({ ...s, quote: s.quote && { ...s.quote, number: s.quote.number + 1 } })));
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+    await waitFor(runtime, Change.Machine, (c) => c.notice === "NotChanged");
+    expect(scene.snapshot.plan.key).toBe("plus_monthly");
+  });
+
   it("handles checkout, plan upgrade/cancel/keep quotes, gift redemption, and referrals (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
@@ -742,6 +844,55 @@ describe("Account", () => {
 
     await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
+    expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
+  });
+
+  // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+  it("clears unsubmitted codes and amounts when a billing credential is replaced", async () => {
+    const { alpha, scene, runtime } = await bootFreeAccount();
+    await openAccountTab(alpha, "Billing");
+    const fields = ["#account-redeem-code", "#account-referral-code", "#account-funds-amount"];
+    const inputs = () => fields.map((selector) => document.querySelector<HTMLInputElement>(selector));
+    await vi.waitFor(() => expect(inputs().every(Boolean)).toBe(true));
+    const defaults = inputs().map((field) => field?.value);
+    const drafts = ["GIFT-ALPHA", "REF-123", "47"];
+    for (const [index, field] of inputs().entries()) {
+      if (field) await drawn(() => typeInto(field, drafts[index]));
+    }
+    expect(inputs().map((field) => field?.value)).toEqual(drafts);
+    scene.credentialId = "replacement-credential";
+    await drawn(() => runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" }))));
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === scene.credentialId);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+    await vi.waitFor(() => expect(inputs().map((field) => field?.value)).toEqual(defaults));
+    expect(scene.codeCredentials).toEqual([]);
+  });
+
+  // spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
+  it.each(["redeem", "applyReferral"] as const)("binds %s to the credential before and after the request", async (type) => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    const reviewed = scene.credentialId;
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === reviewed);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const send = () => runtime.runPromise(Codes.Machine.use((m) => m.send({ type, signIn, code: "TEST-1234", origin: "ByOwner", elsewhere: false })));
+    scene.credentialId = "changed-before-dispatch";
+    await send();
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === (type === "redeem" ? "NotRedeemed" : "ReferralRefused"));
+    expect(scene.codeCredentials).toEqual([]);
+    scene.credentialId = reviewed;
+    const gate = Promise.withResolvers<void>();
+    const target = type === "redeem" ? "/api/v1/subscription/redeem" : "/api/v1/referrals/apply";
+    scene.holdAccountReply = { target, wait: gate.promise };
+    try {
+      await send();
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "changed-before-reply";
+      gate.resolve();
+      await waitFor(runtime, Codes.Machine, (c) => c.notice === "OutcomeUnknown");
+      expect(scene.codeCredentials).toEqual([reviewed]);
+    } finally {
+      gate.resolve();
+    }
   });
 
   it.each([

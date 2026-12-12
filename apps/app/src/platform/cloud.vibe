@@ -277,10 +277,17 @@ function relaying(relay: Relay, wifi: WiFi.Shape, expectedCredentialId?: Credent
   }
 }
 
+function stripePage(url: string, host: "checkout.stripe.com" | "invoice.stripe.com"): boolean {
+  const target = URL.parse(url)
+  return target !== null && target.origin === "https://" + host && !target.username && !target.password
+    && (host !== "invoice.stripe.com" || (target.pathname.startsWith("/i/") && target.pathname.length > 3))
+}
+
+/** Shared by hosted invoice rows and payment continuations before handing a link to the browser. */
+export const isCloudInvoice = (url: string): boolean => stripePage(url, "invoice.stripe.com")
+
 effect function openStripe(url: string, host: "checkout.stripe.com" | "invoice.stripe.com"): boolean!! {
-  const target = Effect.try(() => new URL(url)) catch () => undefined
-  if (target === undefined || target.origin !== "https://" + host || target.username || target.password
-    || (host === "invoice.stripe.com" && !target.pathname.startsWith("/i/"))) return false
+  if (!stripePage(url, host)) return false
   return effect {
     try tryPromise(() => client().openExternal({ url, environment: CLOUD_ENVIRONMENT }))
     return true
