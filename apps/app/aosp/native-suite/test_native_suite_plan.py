@@ -1566,6 +1566,7 @@ class NativeSuitePlanTest(unittest.TestCase):
         self.assertEqual(sp_bools.get("def_haptic_feedback"), "true")
         self.assertEqual(sp_bools.get("def_screen_brightness_automatic_mode"), "true")
         self.assertEqual(sp_ints.get("def_lock_screen_show_notifications"), "1")
+        self.assertEqual(sp_bools.get("def_lock_screen_allow_private_notifications"), "false")
         self.assertEqual(sp_ints.get("def_screen_off_timeout"), "60000")
 
     def test_provision_oobe_and_privapp_patch_manifests(self):

@@ -3,7 +3,7 @@
     <string name="def_device_name" translatable="false">Alpha Phone</string>
     <string name="def_device_name_simple" translatable="false">Alpha Phone</string>
     <bool name="def_haptic_feedback">true</bool>
-    <bool name="def_lock_screen_allow_private_notifications">true</bool>
+    <bool name="def_lock_screen_allow_private_notifications">false</bool>
     <integer name="def_lock_screen_show_notifications">1</integer>
     <integer name="def_screen_off_timeout">60000</integer>
     <bool name="def_screen_brightness_automatic_mode">true</bool>
