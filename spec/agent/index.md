@@ -196,7 +196,10 @@ and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
 outward review cards. The planner can recognize explicit requests for a
-view, a screen control, Home editing instructions or an Inbox draft.
+view, a screen control, Home editing instructions, an Inbox draft or a
+text for review. On Home, an exact request to text one named contact
+with a quoted body can select only the offered `sms_compose` proposal
+for that name and text. It leaves the owner's review undecided.
 The model interprets other requests. The launch check requires the name
 Alpha and a nonempty system prompt. The prompt itself is in
 `apps/agent/host/character.json`.
@@ -205,8 +208,9 @@ For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
 owner's phone. It copies supplied addresses or their masked references
 into `to` and names without addresses into `toContacts` for lookup on
 the phone. On the Inbox page with Compose available, an explicit new
-draft for one masked address can select only that draft action for the
-same verified address. A quoted email title or body names the Subject or
+draft for one address can select only that draft action for the same
+address. A masked reference stays masked until the host resolves it.
+A quoted email title or body names the Subject or
 Message field only when both are present in the open draft. Sending
 still requires the owner's review in Inbox.
 
