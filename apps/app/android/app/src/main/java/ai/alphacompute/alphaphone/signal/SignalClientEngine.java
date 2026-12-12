@@ -1792,6 +1792,7 @@ public final class SignalClientEngine {
                 if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 requireTrustedRecipients(List.of(recipientServiceId));
                 List<Integer> targetDevices = store.getAllDeviceSessionIds(recipientKey);
+                if (recipientKey.equals(localAddress.getName())) targetDevices.remove(Integer.valueOf(localAddress.getDeviceId()));
                 if (targetDevices.isEmpty()) {
                     targetDevices = fetchAndEstablishSessions(keysService, localAddress, recipientServiceId, DeviceSpecifier.AllDevices.INSTANCE, current);
                 }
@@ -2016,7 +2017,7 @@ public final class SignalClientEngine {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Exception failed) {
-                Log.w(TAG, "Signal sync send to own devices failed", failed);
+                Log.w(TAG, "Signal sync send to own devices failed: " + failed.getClass().getSimpleName());
             }
             return false;
         }

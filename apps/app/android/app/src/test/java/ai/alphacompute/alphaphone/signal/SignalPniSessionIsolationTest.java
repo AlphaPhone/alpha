@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -22,6 +23,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.signal.libsignal.protocol.IdentityKeyPair;
+import org.signal.libsignal.protocol.NoSessionException;
 import org.signal.libsignal.protocol.SessionCipher;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.ecc.ECKeyPair;
@@ -122,6 +124,9 @@ public final class SignalPniSessionIsolationTest {
             .decrypt(new PreKeySignalMessage(toAci.serialize())));
         byte[] aciSessionBefore = store.getRawSession(BOB_ACI + ".1");
         assertNotNull(aciSessionBefore);
+        assertFalse(store.pniProtocolStore().containsSession(bobAddress));
+        assertFalse(store.pniProtocolStore().loadSession(bobAddress).hasSenderChain());
+        assertThrows(NoSessionException.class, () -> store.pniProtocolStore().loadExistingSessions(List.of(bobAddress)));
 
         SignalClientEngine.LibSignalClientEngine.establishSession(bob, bobAddress, ownPniAddress, publishBundle(pniPair, OWN_PNI_REG_ID));
         CiphertextMessage toPni = new SessionCipher(bob, bobAddress, ownPniAddress).encrypt(bytes("hi PNI"));
@@ -133,6 +138,9 @@ public final class SignalPniSessionIsolationTest {
         assertNotNull(store.getRawSession("pni|" + BOB_ACI + ".1"));
         assertEquals(List.of(1), store.getAllDeviceSessionIds(BOB_ACI));
 
+        pniView.deleteSession(bobAddress);
+        assertFalse(pniView.containsSession(bobAddress));
+        assertArrayEquals(aciSessionBefore, store.getRawSession(BOB_ACI + ".1"));
         CiphertextMessage reply = new SessionCipher(store, ownAciAddress, bobAddress).encrypt(bytes("reply from ACI"));
         assertArrayEquals(bytes("reply from ACI"), decryptAtBob(bob, ownAciAddress, reply));
     }
@@ -184,6 +192,10 @@ public final class SignalPniSessionIsolationTest {
         byte[] negotiated = store.getRawSession("pni|" + BOB_ACI + ".1");
         store.pniProtocolStore().deleteSession(bobAddress);
         store.putRawSession(BOB_ACI + ".1", negotiated);
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertArrayEquals(negotiated, store.getRawSession("pni|" + BOB_ACI + ".1"));
+        assertFalse(store.containsSession(bobAddress));
+        assertTrue(store.getAllDeviceSessionIds(BOB_ACI).isEmpty());
         SignalProtocolStore pniView = store.pniProtocolStore();
         assertTrue(pniView.containsSession(bobAddress));
 
@@ -196,13 +208,20 @@ public final class SignalPniSessionIsolationTest {
 
         store.putRawSession("pni|" + BOB_ACI + ".3", negotiated);
         assertEquals(List.of(3), pniView.getSubDeviceSessions(BOB_ACI));
-        assertEquals(List.of(1), store.getAllDeviceSessionIds(BOB_ACI));
-
-        pniView.deleteAllSessions(BOB_ACI);
+        assertTrue(store.getAllDeviceSessionIds(BOB_ACI).isEmpty());
+        byte[] current = store.getRawSession("pni|" + BOB_ACI + ".1");
+        store.putRawSession(BOB_ACI + ".1", negotiated);
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertArrayEquals(current, store.getRawSession("pni|" + BOB_ACI + ".1"));
+        assertFalse(store.containsSession(bobAddress));
+        store.pniProtocolStore().deleteAllSessions(BOB_ACI);
 
         assertNull(store.getRawSession("pni|" + BOB_ACI + ".1"));
         assertNull(store.getRawSession("pni|" + BOB_ACI + ".3"));
-        assertArrayEquals(negotiated, store.getRawSession(BOB_ACI + ".1"));
+        SignalEncryptedStore reopened = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertNull(reopened.getRawSession(BOB_ACI + ".1"));
+        assertFalse(reopened.pniProtocolStore().containsSession(bobAddress));
+        assertThrows(NoSessionException.class, () -> reopened.pniProtocolStore().loadExistingSessions(List.of(bobAddress)));
     }
 
     @Test
