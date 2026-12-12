@@ -699,6 +699,17 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(city.after(current(liveNode("Paris options")))).toBe(false);
   expect(city.after(current(liveNode("London options")))).toBe(true);
   const clockReply = stableReply(step);
+  const day = liveStep("calendar-events", 0);
+  const reading = stableReply(day);
+  const half = overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false");
+  const controls = liveNode("Calendar day\n\nVisible controls include Open month picker, New event, Open event in position 1.");
+  expect(reading.observe(liveAnswer(controls), half)).toBeUndefined();
+  expect(reading.needsSpace).toBe(true);
+  expect(reading.observe(liveAnswer(liveNode("Another question") + controls), half)).toBeUndefined();
+  expect(reading.needsSpace).toBe(false);
+  const whole = liveAnswer(liveNode(day.prompt) + controls);
+  expect(reading.observe(whole, idleSheet)).toBeUndefined();
+  expect(reading.observe(whole, idleSheet)).toBeDefined();
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");
   for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {

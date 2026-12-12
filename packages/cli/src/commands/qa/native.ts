@@ -782,8 +782,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       || match.attrs.includes('class="android.widget.Button"'));
   };
   const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
-  const button = (label: "Send" | "Minimize chat") => {
-    const id = label === "Send" ? "alpha_overlay_send" : "alpha_overlay_minimize";
+  const button = (label: "Send" | "Minimize chat" | "Expand chat") => {
+    const id = { Send: "alpha_overlay_send", "Minimize chat": "alpha_overlay_minimize", "Expand chat": "alpha_overlay_expand" }[label];
     const matches = nodes.filter((node) => node.description === label && node.attrs.includes('class="android.widget.ImageButton"')
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
@@ -875,9 +875,12 @@ const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description 
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
   let previous: string | undefined;
+  let clipped = false;
   return {
     get waiting() { return phase === "waiting"; },
+    get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
+      clipped = false;
       const last = previous;
       previous = undefined;
       if (privateDraft && ui?.exposes(privateDraft)) throw new Error("Core echoed the private draft.");
@@ -894,10 +897,13 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const end = ui.labels.lastIndexOf("Add attachment");
       if (start < 0 || end <= start + 1) return undefined;
       const ownerText = shownPrompt ?? (privateDraft || review ? undefined : prompt);
-      if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) return undefined;
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
       if (!text || !reply.test(text) || !minimize) return undefined;
+      if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
+        clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
+        return undefined;
+      }
       if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       previous = text;
       return last === text ? minimize : undefined;
@@ -976,11 +982,17 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     }
     await tap(adb, send);
     const answer = stableReply(step);
+    let expanded = false;
     const minimize = await waitFor(async () => {
       if (!await inFront(adb, app)) throw new Error(app + " lost the foreground during the turn.");
       const ui = await liveWindow(adb, ALPHA_PACKAGE, step.review);
       const waiting = answer.waiting;
       const button = answer.observe(ui, await state(phone));
+      const expand = !expanded && answer.needsSpace && ui?.button("Expand chat");
+      if (expand && await inFront(adb, app)) {
+        expanded = true;
+        await tap(adb, expand);
+      }
       if (!waiting && answer.waiting && !ctx.json) ctx.io.writeErr(`Waiting for your decision on the emulator for ${app}. The driver will leave the review untouched.\n`);
       return button;
     }, phone.replyMs);
