@@ -167,14 +167,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private record VoiceCompletion(String status, String recognized) {}
 
     /** A new recording can reuse the delivery path and its launch guard, never the previous words. */
-    private record VoiceRoute(VoiceScope scope, Consumer<String> deliver, BooleanSupplier permitted) {
+    private record VoiceRoute(VoiceScope scope, Consumer<String> deliver, BooleanSupplier permitted,
+        AlphaHeadlessViewOpenHandler.ViewOrigin launch) {
         VoiceRoute moveTo(VoiceScope next, Consumer<String> destination) {
-            return new VoiceRoute(next, destination, permitted);
+            return new VoiceRoute(next, destination, permitted, launch);
+        }
+
+        VoiceRoute bindIfServing(AgentChannel channel) {
+            if (launch != null) return this;
+            var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+            return origin.epoch() > 0 ? new VoiceRoute(scope, deliver, permitted, origin) : this;
+        }
+
+        boolean sameLaunch() {
+            return launch == null || launch.current();
         }
 
         boolean current() {
             try {
-                return permitted.getAsBoolean();
+                return sameLaunch() && permitted.getAsBoolean();
             } catch (RuntimeException unavailable) {
                 return false;
             }
@@ -420,6 +431,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicLong spokenTurn = new AtomicLong();
     private final AtomicBoolean voicePaused = new AtomicBoolean(false);
     private volatile VoiceRoute lastVoiceRoute;
+    private volatile Object voiceOwner = new Object();
     private final AtomicBoolean speaking = new AtomicBoolean(false);
     private final AtomicBoolean speakerMuted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -1488,6 +1500,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return true;
     }
 
+    /** A locally started recording can begin offline. A bound one must stay with its original resident. */
+    private VoiceRoute nativeVoiceRoute(VoiceScope scope, Consumer<String> deliver) {
+        Object owner = voiceOwner;
+        return new VoiceRoute(scope, deliver, () -> owner == voiceOwner, null);
+    }
+
     private void toggleVoiceInput(VoiceScope scope, Consumer<String> deliver) {
         if (closed.get()) return;
         VoiceCapture capture = voiceCapture;
@@ -1498,7 +1516,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         retireVoiceCapture();
         VoiceRoute paused = voicePaused.get() ? lastVoiceRoute : null;
-        VoiceRoute next = paused != null ? paused.moveTo(scope, deliver) : new VoiceRoute(scope, deliver, () -> true);
+        VoiceRoute next = paused != null ? paused.moveTo(scope, deliver) : nativeVoiceRoute(scope, deliver);
         startVoiceCapture(new VoiceCapture(next, ""));
     }
 
@@ -1526,7 +1544,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver,
         ResultReceiver finalWords, BooleanSupplier current) {
-        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current);
+        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current, null);
         if (closed.get() || voiceCapture != null || voicePaused.get() || !route.current()) {
             AlphaVoiceContinuation.decline(finalWords);
             return;
@@ -1589,7 +1607,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         listener.onVoicePausedChanged(false);
         if (voiceCapture == null || !voiceCapture.recording) {
             VoiceRoute route = lastVoiceRoute;
-            if (route == null) route = new VoiceRoute(VoiceScope.SHEET, listener::onVoiceTranscript, () -> true);
+            if (route == null) route = nativeVoiceRoute(VoiceScope.SHEET, listener::onVoiceTranscript);
             startVoiceCapture(new VoiceCapture(route, ""));
         }
     }
@@ -1758,6 +1776,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
+    void onResidentReady() {
+        VoiceCapture capture = voiceCapture;
+        if (capture != null && !capture.route.sameLaunch()) retireVoiceCapture();
+        warmResident();
+    }
+
     void warmResident() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || closed.get() || listener.chatHeight() == null || warming.get() != null) return;
         var task = new FutureTask<Void>(() -> {
@@ -1793,6 +1817,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void invalidateResident() {
+        voiceOwner = new Object();
         cancelWarmUp();
         activeTurnGeneration.incrementAndGet();
         activeLeaseTurn.set(null);
@@ -3790,6 +3815,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void startVoiceCapture(VoiceCapture capture) {
+        capture.route = capture.route.bindIfServing(channelSupplier.get());
         if (voicePaused.getAndSet(false)) {
             listener.onVoicePausedChanged(false);
         }
@@ -3822,6 +3848,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     if (!capture.recordingId.isEmpty() && "recording".equals(result.optString("status"))) {
                         confirmedRecorder = capture.recordingId;
                     }
+                    if (!capture.route.current()) retireVoiceCapture();
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
@@ -3919,6 +3946,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return;
         }
         capture.recordingId = recordingId;
+        if (!capture.route.current()) {
+            discardDraft(capture);
+            finishVoiceCapture(capture, "", null);
+            return;
+        }
         capture.transcriptionId = "overlay-asr-" + UUID.randomUUID();
         JSONObject options = new JSONObject(Map.of(
             "requestId", capture.transcriptionId, "recordingId", recordingId, "automatic", false

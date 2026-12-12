@@ -1322,9 +1322,9 @@ public final class AlphaFloatingOverlayController implements
         return currentSheetHeightPx;
     }
 
-    /** Ask the ready resident to prepare only while the floating assistant is available. */
+    /** Retire replaced recordings and warm the new resident while the floating assistant is available. */
     public void onResidentReady() {
-        mainHandler.post(chatClient::warmResident);
+        mainHandler.post(chatClient::onResidentReady);
     }
 
     @Override public AlphaOverlayChatClient.ChatHeight chatHeight() {
