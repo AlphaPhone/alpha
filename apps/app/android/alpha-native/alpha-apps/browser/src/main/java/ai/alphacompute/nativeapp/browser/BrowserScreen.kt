@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -191,6 +192,7 @@ fun BrowserScreen(
     onDeleteHistory: (String) -> Unit,
     onClearAllData: () -> Unit,
     onRetryLibrary: (BrowserUiState) -> Unit,
+    onLibraryDrawn: (BrowserUiState) -> Unit,
     onReplaceBookmarks: (BrowserUiState) -> Unit,
     onLibrarySearchChange: (String) -> Unit,
     onToggleDesktopMode: () -> Unit,
@@ -409,6 +411,7 @@ fun BrowserScreen(
                 status = uiState.libraryStatus,
                 notice = uiState.statusBanner,
                 onRetry = { onRetryLibrary(uiState) },
+                onDrawn = { onLibraryDrawn(uiState) },
                 onReplace = { onReplaceBookmarks(uiState) },
                 bookmarks = uiState.bookmarks,
                 history = uiState.history,
@@ -1554,6 +1557,7 @@ private fun BrowserLibraryOverlay(
     notice: String?,
     onRetry: () -> Unit,
     onReplace: () -> Unit,
+    onDrawn: () -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
     faviconsByHost: Map<String, Bitmap>,
@@ -1581,6 +1585,10 @@ private fun BrowserLibraryOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .drawWithContent {
+                drawContent()
+                if (status == BrowserLibraryStatus.READY) onDrawn()
+            }
             .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding(),

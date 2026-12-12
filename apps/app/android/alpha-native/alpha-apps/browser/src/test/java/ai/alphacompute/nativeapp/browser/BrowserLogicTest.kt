@@ -275,6 +275,7 @@ class BrowserLogicTest {
         assertEquals(100, db.loadHistory().size)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun libraryRetryIsVisibleOnlyForAnOrdinaryFailedReadAndWaitsForTheNewResult() = runTest {
         val reply = CompletableDeferred<BrowserLibraryRead>()
@@ -303,6 +304,14 @@ class BrowserLogicTest {
         assertFalse(offer().targets.any { it.label == "Retry" })
         reply.complete(BrowserLibraryRead(BrowserLibraryStatus.READY,
             history = listOf(HistoryEntry("1", url, "Local history title", 123))))
+        runCurrent()
+        assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
+        assertFalse(press.isCompleted)
+        val ready = requireNotNull(frame()).state
+        frames.libraryDrawn(ready.copy())
+        runCurrent()
+        assertFalse(press.isCompleted)
+        frames.libraryDrawn(ready)
         assertEquals(true, press.await())
         assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
         assertEquals("Local history title", store.uiState.value.history.single().title)
@@ -313,6 +322,48 @@ class BrowserLogicTest {
         val library = offer().targets.single { it.label == "Library" }
         assertEquals(true, actions.perform(caller, frame(), library.id, ScreenInput.Press))
         assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun librarySuccessRequiresTheExactDrawnSectionInTheSameVisit() = runTest {
+        for (change in listOf("never-drawn", "covered", "reapproved", "after-draw", "owner", "section")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+                override fun loadHistory(): List<HistoryEntry> = error("Try again")
+                override suspend fun retryLibrary() = BrowserLibraryRead(BrowserLibraryStatus.READY)
+            }
+            val store = createStore(db, sessions = sessions)
+            store.setActiveSheet(BrowserSheet.BOOKMARKS)
+            val frames = BrowserScreenFrames()
+            val failed = requireNotNull(frames.capture(store.uiState.value))
+            val press = async(start = CoroutineStart.UNDISPATCHED) {
+                store.retryLibraryControl(failed.state, frames)
+            }
+            val ready = requireNotNull(frames.capture(store.uiState.value)).state
+            assertEquals(BrowserLibraryStatus.READY, ready.libraryStatus)
+            assertFalse(press.isCompleted)
+            when (change) {
+                "covered" -> {
+                    val token = Any()
+                    frames.coverChanged(token, true)
+                    frames.coverChanged(token, false)
+                    frames.capture(ready)
+                }
+                "reapproved" -> {
+                    frames.capture(null)
+                    frames.capture(ready)
+                }
+                "after-draw" -> {
+                    frames.libraryDrawn(ready)
+                    frames.capture(null)
+                    frames.capture(ready)
+                }
+                "owner" -> sessions.value = session(2, "b")
+                "section" -> store.setActiveSheet(BrowserSheet.HISTORY)
+            }
+            if (change != "never-drawn") frames.libraryDrawn(ready)
+            assertNull(change, press.await())
+        }
     }
 
     @Test
@@ -375,7 +426,7 @@ class BrowserLogicTest {
         db.upsertBookmark(BookmarkEntry("new", url, "New entry", 2))
         assertFalse(store.replaceDamagedBookmarks(store.uiState.value))
         assertEquals(2, db.loadBookmarks().size)
-        assertTrue(store.retryLibrary(store.uiState.value).not())
+        assertFalse(store.retryLibrary(store.uiState.value))
         assertEquals(BrowserLibraryStatus.DAMAGED, store.uiState.value.libraryStatus)
         assertTrue(store.replaceDamagedBookmarks(store.uiState.value))
         assertTrue(db.loadBookmarks().isEmpty())

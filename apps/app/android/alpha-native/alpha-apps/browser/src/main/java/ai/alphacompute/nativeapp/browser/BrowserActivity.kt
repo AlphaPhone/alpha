@@ -182,6 +182,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onRetryLibrary = { state ->
                         if (topVisit.active) lifecycleScope.launch { store.retryLibrary(state) }
                     },
+                    onLibraryDrawn = screenFrames::libraryDrawn,
                     onReplaceBookmarks = ::confirmBookmarkRepair,
                     onDeleteBookmark = { store.deleteBookmark(it) },
                     onDeleteHistory = store::deleteHistoryEntry,

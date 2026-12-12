@@ -2,28 +2,58 @@ package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 internal const val BROWSER_OMNIBOX_LABEL = "Search or enter URL"
 
 class BrowserScreenFrame internal constructor(
     internal val state: BrowserUiState,
+    internal val frames: BrowserScreenFrames? = null,
 )
 
 internal class BrowserScreenFrames {
     private var current: BrowserScreenFrame? = null
     private val covers = mutableSetOf<Any>()
+    private class LibraryDraw(val state: BrowserUiState) {
+        val drawn = CompletableDeferred<BrowserScreenFrame?>()
+    }
+    private var waiting: LibraryDraw? = null
+
+    suspend fun awaitLibrary(state: BrowserUiState): Boolean? {
+        if (waiting != null || covers.isNotEmpty() || state.libraryStatus != BrowserLibraryStatus.READY ||
+            (state.activeSheet != BrowserSheet.BOOKMARKS && state.activeSheet != BrowserSheet.HISTORY)
+        ) return null
+        val request = LibraryDraw(state)
+        waiting = request
+        return try {
+            val frame = withTimeoutOrNull(750L) { request.drawn.await() } ?: return null
+            yield() // Leave the draw callback before replying to the assistant.
+            true.takeIf { current === frame }
+        } finally {
+            waiting = null
+        }
+    }
+
+    fun libraryDrawn(state: BrowserUiState) {
+        val request = waiting ?: return
+        val rendered = current ?: return
+        if (state === request.state && state === rendered.state) request.drawn.complete(rendered)
+    }
 
     fun coverChanged(token: Any, mounted: Boolean) {
         if (mounted) covers.add(token) else covers.remove(token)
-        current = null
+        capture(null)
     }
 
     fun capture(state: BrowserUiState?): BrowserScreenFrame? {
         if (state == null || covers.isNotEmpty()) {
             current = null
         } else if (current?.state !== state) {
-            current = BrowserScreenFrame(state)
+            current = BrowserScreenFrame(state, this)
         }
+        waiting?.let { if (it.state !== current?.state) it.drawn.complete(null) }
         return current
     }
 }
@@ -57,8 +87,8 @@ internal fun BrowserStore.browserScreenSurface(
                 add(sheet("Back to page", BrowserSheet.NONE))
                 add(sheet("Bookmarks", BrowserSheet.BOOKMARKS))
                 add(sheet("History", BrowserSheet.HISTORY))
-                if (state.libraryStatus == BrowserLibraryStatus.FAILED) {
-                    add(ScreenControl.Button("Retry") { retryLibrary(state) })
+                if (state.libraryStatus == BrowserLibraryStatus.FAILED && frame.frames != null) {
+                    add(ScreenControl.Button("Retry") { retryLibraryControl(state, frame.frames) })
                 }
             })
             else -> null

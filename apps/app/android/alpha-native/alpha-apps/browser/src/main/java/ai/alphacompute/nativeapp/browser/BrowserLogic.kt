@@ -642,6 +642,13 @@ class BrowserStore(
         _uiState.update { it.copy(libraryStatus = BrowserLibraryStatus.FAILED) }
     }
 
+    internal suspend fun retryLibraryControl(expected: BrowserUiState, frames: BrowserScreenFrames): Boolean? {
+        val owner = ownerSession.value
+        if (!retryLibrary(expected)) return false
+        val ready = _uiState.value
+        return frames.awaitLibrary(ready)?.takeIf { ownerSession.value === owner && _uiState.value === ready }
+    }
+
     internal suspend fun retryLibrary(expected: BrowserUiState): Boolean {
         if (_uiState.value !== expected || expected.libraryStatus != BrowserLibraryStatus.FAILED ||
             expected.activeSheet !in setOf(BrowserSheet.BOOKMARKS, BrowserSheet.HISTORY) || expected.clearing
