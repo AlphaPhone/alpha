@@ -574,21 +574,21 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
-        AgentChannel channel,
+        ActiveHandle handle,
         String method,
         String path,
         Map<String, Object> headers
     ) {
         String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
-        if (convId == null || channel == null) {
+        if (convId == null || handle.ended || !handle.current()) {
             return AlphaMapsNavigationRelay.noop();
         }
         MapsNavigationRelayOpener custom = mapsRelayOpener;
         if (custom != null) {
-            AlphaMapsNavigationRelay.Session session = custom.open(channel, convId, headers);
+            AlphaMapsNavigationRelay.Session session = custom.open(handle.channel, convId, headers);
             return session != null ? session : AlphaMapsNavigationRelay.noop();
         }
-        return AlphaMapsNavigationRelay.open(this, policy, channel, convId, headers);
+        return AlphaMapsNavigationRelay.open(this, policy, handle.viewOrigin(), convId, headers);
     }
 
     private boolean cancel(String owner, String id, boolean call) {
@@ -659,7 +659,7 @@ public final class AlphaAgentBrokerService extends Service {
         if (signalWipe != null && stream != null) return FailCode.ROUTE_REFUSED;
         var turn = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
-        if (!handle.attach(openMapsNavigationRelay(handle.channel, method, path, requestHeaders))) return FailCode.BROKEN;
+        if (!handle.attach(openMapsNavigationRelay(handle, method, path, requestHeaders))) return FailCode.BROKEN;
         AgentChannel.Listener listener = unary != null
             ? requestListener(handle, unary, turn.clientId(), signalWipe)
             : streamListener(handle, stream, turn.clientId());

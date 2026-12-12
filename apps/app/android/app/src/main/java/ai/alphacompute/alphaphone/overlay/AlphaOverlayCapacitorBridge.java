@@ -734,7 +734,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         PreparedAgentAsk prepared = prepareAgentAsk(options);
         AgentChannel channel = AgentService.channel();
         var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, prepared);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
             refused = dispatchPreparedAsk(origin, prepared, resolvedId, false, new AgentChannel.Listener() {
@@ -777,7 +777,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         PreparedAgentAsk prepared = prepareAgentAsk(options);
         AgentChannel channel = AgentService.channel();
         var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, prepared);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
             refused = dispatchPreparedAsk(origin, prepared, id, true, new AgentChannel.Listener() {
@@ -864,7 +864,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         }
     }
 
-    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(AgentChannel channel, PreparedAgentAsk prepared) {
+    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(AlphaHeadlessViewOpenHandler.ViewOrigin origin, PreparedAgentAsk prepared) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || prepared == null || prepared.viewClientId() == null) {
             return AlphaMapsNavigationRelay.noop();
         }
@@ -872,7 +872,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         if (convId == null || convId.isBlank()) {
             return AlphaMapsNavigationRelay.noop();
         }
-        return AlphaMapsNavigationRelay.open(appContext, suitePolicy, channel, convId, prepared.headers());
+        return AlphaMapsNavigationRelay.open(appContext, suitePolicy, origin, convId, prepared.headers());
     }
 
     private void handleAgentSubscribe(String callId, JSONObject options) {

@@ -502,16 +502,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
-        AgentChannel channel,
+        AlphaHeadlessViewOpenHandler.ViewOrigin origin,
         String convId,
         Map<String, Object> headers
     ) {
         MapsNavigationRelayOpener custom = mapsNavigationRelayOpener;
         if (custom != null) {
-            AlphaMapsNavigationRelay.Session session = custom.open(channel, convId, headers);
+            AlphaMapsNavigationRelay.Session session = custom.open(origin.channel(), convId, headers);
             return session != null ? session : AlphaMapsNavigationRelay.noop();
         }
-        return AlphaMapsNavigationRelay.open(appContext, null, channel, convId, headers);
+        return AlphaMapsNavigationRelay.open(appContext, null, origin, convId, headers);
     }
 
     AlphaHeadlessReviewCoordinator reviewCoordinator() {
@@ -2950,7 +2950,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         CompletableFuture<StreamTurnResult> done = new CompletableFuture<>();
         CompletableFuture<AgentChannel.Call> opened = new CompletableFuture<>();
         activeCall.set(opened);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, convId, safeHeaders);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, convId, safeHeaders);
         AgentChannel.Call call;
         try {
             var stream = new AgentChannel.Listener() {
