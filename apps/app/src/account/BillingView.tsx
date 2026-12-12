@@ -273,6 +273,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
   // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+  const stopWaiting = { type: "stopWaiting", now: untimed } as const;
   const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
@@ -391,7 +392,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={billState.notice === "PlanActive" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void billing.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {billState.notice === "ConfirmUnknown" && !billState.unsettled && billState.checkout.session !== ""
+          {billState.notice === "ConfirmUnknown" && !billState.unsettled
             ? "Payment status unconfirmed" : billingNotices[billState.notice]}
         </Banner>
       ) : null}
@@ -414,10 +415,12 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
-      {billState.visit.open ? (
+      {billState.visit.open && !billing.can(stopWaiting) ? (
+        <p role="status" className="text-sm">Opening Stripe…</p>
+      ) : billState.visit.open ? (
         <Banner
           variant="info"
-          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
+          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(stopWaiting); }}>Check status</Button>}
         >
           Waiting for Stripe…
         </Banner>

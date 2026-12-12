@@ -1871,6 +1871,9 @@ export const account: AreaFlows = {
         says.startHeld = start.held;
         await page.getByRole("button", { name: "Continue to Stripe" }).click();
         await page.getByText("Opening Stripe").waitFor();
+        if (await page.getByRole("button", { name: /^(Stop waiting|Check payment status)$/ }).count()) {
+          throw new Error("Checkout controls appeared before Stripe supplied a session");
+        }
         await shotSheet(capture, "Stripe's page being opened for Pro");
         start.open();
         await page.getByText("Waiting for Stripe").waitFor();
@@ -1894,7 +1897,7 @@ export const account: AreaFlows = {
         await page.getByRole("button", { name: "Check payment status" }).click();
         await page.getByText("Checkout expired").waitFor();
         await shotSheet(capture, "checked again: the checkout expired");
-        await page.getByRole("button", { name: "Stop waiting" }).click();
+        await page.getByRole("button", { name: "Stop waiting" }).waitFor({ state: "detached" });
         await reopenSheet(page);
         await page.waitForTimeout(2500);
         await viewPlans(page);
