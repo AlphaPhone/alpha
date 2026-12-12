@@ -207,6 +207,7 @@ internal fun SignalScreen(
     onCloseSafetyNumber: () -> Unit = {},
     onOpenSettings: (Boolean) -> Unit = {},
     onUnlinkCompanionDevice: (Int) -> Unit = {},
+    onUpdatePolicy: (SignalAgentPolicy) -> Unit = {},
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onUnlinkConfirmChange: (Boolean) -> Unit,
@@ -336,6 +337,7 @@ internal fun SignalScreen(
         SignalSettingsDialog(
             uiState = uiState,
             onUnlinkCompanionDevice = onUnlinkCompanionDevice,
+            onUpdatePolicy = onUpdatePolicy,
             onUnlinkThisDevice = {
                 onOpenSettings(false)
                 onUnlinkConfirmChange(true)
@@ -1225,7 +1227,7 @@ private fun SignalChatsListScreen(
                 }
                 if (status != null && !status.websocketConnected) {
                     Text(
-                        text = "Reconnecting...",
+                        text = "Reconnecting…",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
@@ -1371,7 +1373,7 @@ private fun SignalChatsListScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                     }
-                                    Text(if (uiState.syncingFromPhone) "Syncing..." else "Sync from phone")
+                                    Text(if (uiState.syncingFromPhone) "Syncing…" else SIGNAL_SYNC_LABEL)
                                 }
                             },
                         )
@@ -2201,9 +2203,11 @@ private fun SignalSafetyNumberDialog(
 private fun SignalSettingsDialog(
     uiState: SignalUiState,
     onUnlinkCompanionDevice: (Int) -> Unit,
+    onUpdatePolicy: (SignalAgentPolicy) -> Unit,
     onUnlinkThisDevice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val policy = uiState.agentPolicy
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2215,11 +2219,27 @@ private fun SignalSettingsDialog(
             ) {
                 uiState.status?.number?.takeIf { it.isNotBlank() }?.let { phone ->
                     Text(phone, style = MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider()
+                }
+                Text("Ask Alpha", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        if (policy.mode == "AutoReplyAllowlist") "Auto-reply" else "Ask before sending",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Switch(
+                        checked = policy.mode == "AutoReplyAllowlist",
+                        onCheckedChange = { auto ->
+                            onUpdatePolicy(policy.copy(mode = if (auto) "AutoReplyAllowlist" else "ProposalOnly"))
+                        },
+                    )
                 }
                 if (uiState.linkedDevices.isNotEmpty()) {
-                    if (!uiState.status?.number.isNullOrBlank()) {
-                        HorizontalDivider()
-                    }
+                    HorizontalDivider()
                     Text("Linked devices", style = MaterialTheme.typography.titleSmall)
                     for (dev in uiState.linkedDevices) {
                         Row(
@@ -2240,9 +2260,7 @@ private fun SignalSettingsDialog(
                         }
                     }
                 }
-                if (!uiState.status?.number.isNullOrBlank() || uiState.linkedDevices.isNotEmpty()) {
-                    HorizontalDivider()
-                }
+                HorizontalDivider()
                 TextButton(onClick = onUnlinkThisDevice, modifier = Modifier.fillMaxWidth()) {
                     Text("Unlink this device", color = MaterialTheme.colorScheme.error)
                 }

@@ -230,6 +230,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onCloseSafetyNumber = store::closeSafetyNumber,
                     onOpenSettings = { open -> lifecycleScope.launch { store.setSettingsOpen(open) } },
                     onUnlinkCompanionDevice = { deviceId -> lifecycleScope.launch { store.unlinkCompanionDevice(deviceId) } },
+                    onUpdatePolicy = { policy -> lifecycleScope.launch { store.updatePolicy(policy) } },
                     onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
                     onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
                     onUnlinkConfirmChange = store::setUnlinkConfirmOpen,

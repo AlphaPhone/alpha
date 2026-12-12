@@ -640,6 +640,7 @@ class SignalStore(
                 }
                 is SignalApiResult.Error -> {
                     refreshStatusAndData()
+                    _uiState.update { it.copy(errorBanner = res.message) }
                     false
                 }
                 is SignalApiResult.Unreachable -> {
