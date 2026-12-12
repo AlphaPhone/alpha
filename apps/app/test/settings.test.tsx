@@ -118,6 +118,15 @@ async function settingsOver(running: Awaited<ReturnType<typeof open>>, world: Sc
   return { ...running, world, machines };
 }
 
+async function viewPlans() {
+  const plans = await vi.waitFor(() => {
+    const control = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
+    if (!control) throw new Error("No Plans control");
+    return control;
+  });
+  await drawn(() => plans.click());
+}
+
 describe("Settings", () => {
   it('Opens browser Notifications from App permissions and returns to Privacy (spec/app/settings/index.md, "The owner can open Notifications from App permissions")', async () => {
     const { alpha, machines } = await settingsOpen({ ...scene(), phone: false });
@@ -473,7 +482,8 @@ describe("Settings", () => {
   });
 
   it('only opens Manage billing with the current subscription and verified owner (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
-    const world = { ...scene(), phone: true, checkout: { starts: [], confirmations: [], opened: [], returned: null, paid: true } };
+    const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: true };
+    const world = { ...scene(), phone: true, checkout };
     world.voice.startupSignIn = {
       reauthenticate: (options) => {
         if (!("email" in options) || options.email !== account.email) return Promise.reject(new Error("Wrong owner"));
@@ -487,11 +497,7 @@ describe("Settings", () => {
     };
     await settingsOpen(world);
     await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    await viewPlans();
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
     await press("Manage billing");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
@@ -509,6 +515,19 @@ describe("Settings", () => {
     expect(world.checkout.starts).toEqual([]);
     await press("Stop waiting");
     await vi.waitFor(() => expect(button("Cancel plan")).toBeDefined());
+
+    // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+    await press("Manage billing");
+    await vi.waitFor(() => expect(checkout.opened).toHaveLength(2));
+    await seen(false);
+    checkout.returned = "cs_test_other";
+    checkout.change = { revision: 3, ending: true, commands: [] };
+    await seen(true);
+    await vi.waitFor(() => expect(checkout.returned).toBeNull());
+    await viewPlans();
+    await vi.waitFor(() => expect(button("Keep plan")).toBeDefined());
+    expect(button("Stop waiting")).toBeUndefined();
+    expect(checkout).toMatchObject({ returned: null, starts: [], confirmations: [] });
   });
 
   it('Checks the same cancellation after a lost reply and keeps the plan only once (spec/app/account/change.md, "Story: Change or cancel my plan"; "Story: Keep plan changes to their sign-in")', async () => {
@@ -532,11 +551,7 @@ describe("Settings", () => {
     };
     await settingsOpen(world);
     await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    await viewPlans();
     const available = (name: string) => vi.waitFor(() => expect(button(name)).toBeDefined(), { timeout: 10_000 });
     await available("Cancel plan");
     await press("Cancel plan");

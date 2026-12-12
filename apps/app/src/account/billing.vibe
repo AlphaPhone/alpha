@@ -300,23 +300,22 @@ const returns = started(effect {
       }
       return
     }
-    if (state.goal !== "Subscribe") {
-      if (source === "foreground" && returned === null && Billing.canReturned(try billing.get(), state.visit.number, 0, "", untimed)) {
-        try contained(billing.send({ type: "returned", visit: state.visit.number, signIn: 0, session: "", now: untimed }), "checking the plan after billing")
+    if (state.goal === "Subscribe") {
+      const owner = try custodyOf(cloud, state.visit.number, try purchases.get())
+      if (owner !== "Matches") {
+        if (owner === "Changed") try contained(billing.send({ type: "checkoutOwnerLost", visit: state.visit.number, signIn: state.checkout.signIn }), "retiring checkout owner")
+        return
       }
-      return
+      if (returned !== null) {
+        if (returned !== state.checkout.session) return
+        try contained(billing.send({ type: "returned", visit: state.visit.number, signIn: state.checkout.signIn, session: returned, now: untimed }), "taking checkout return")
+        return
+      }
     }
-    const owner = try custodyOf(cloud, state.visit.number, try purchases.get())
-    if (owner !== "Matches") {
-      if (owner === "Changed") try contained(billing.send({ type: "checkoutOwnerLost", visit: state.visit.number, signIn: state.checkout.signIn }), "retiring checkout owner")
-      return
-    }
-    if (returned !== null && returned === state.checkout.session) {
-      try contained(billing.send({ type: "returned", visit: state.visit.number, signIn: state.checkout.signIn, session: returned, now: untimed }), "taking checkout return")
-    } else if (source === "foreground" && returned === null) {
+    if (source === "foreground") {
       const current = try billing.get()
       if (current.visit.number !== state.visit.number || !Billing.canResumed(current, untimed)) return
-      try contained(billing.send({ type: "resumed", now: untimed }), "checking resumed checkout")
+      try contained(billing.send({ type: "resumed", now: untimed }), "checking the plan after billing")
     }
   })
 }, "receiving checkout returns")
