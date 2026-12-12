@@ -1,5 +1,6 @@
 package ai.alphacompute.localllm;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -685,14 +686,14 @@ public final class AlphaLocalLlmTest {
         assertEquals(3L, engine.opens);
         assertEquals(List.of(1L, 2L), closed);
 
-        String saved = Files.readString(root.resolve("state.json"));
+        byte[] saved = Files.readAllBytes(root.resolve("state.json"));
         engine.beforeOpen = () -> { throw new IllegalStateException("native unavailable"); };
         var failed = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
             () -> host.activateModel(manager.prepareActivation(entry)));
         assertEquals("LOAD_FAILED", failed.code);
         assertEquals(other.id(), manager.activeModelId());
         assertEquals("ready", manager.activeStatus());
-        assertEquals(saved, Files.readString(root.resolve("state.json")));
+        assertArrayEquals(saved, Files.readAllBytes(root.resolve("state.json")));
         assertFalse(host.isLoaded(entry.id()));
         assertEquals(List.of(1L, 2L, 3L), closed);
 
@@ -706,7 +707,7 @@ public final class AlphaLocalLlmTest {
         }
         assertFalse(host.isLoaded(entry.id()));
         assertEquals(List.of(1L, 2L, 3L, 4L), closed);
-        assertEquals(saved, Files.readString(root.resolve("state.json")));
+        assertArrayEquals(saved, Files.readAllBytes(root.resolve("state.json")));
     }
 
     @Test public void inferenceHostReusesPersistentStreamAcrossTurnsAndClosesOnUnloadOrSwitch() throws Exception {
