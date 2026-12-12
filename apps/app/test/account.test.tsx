@@ -717,6 +717,20 @@ describe("Account", () => {
   });
 
   // spec/app/account/billing.md, "Story: Pay in the browser"
+  it('offers sign-in on a fresh-session refusal without reopening Stripe (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
+    const { alpha, scene, runtime } = await bootFreeAccount({ portalStatus: 428 });
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.notice === "BrowserUnopened");
+    await vi.waitFor(() => expect(button("Sign in again")).toBeDefined());
+    expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again.");
+    await press("Sign in again");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+    expect(scene.billingRequests).toHaveLength(1);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
   it("shows the Stripe portal only with evidence of a billing customer", async () => {
     const { alpha, runtime, scene } = await bootFreeAccount({ invoices: [] });
     await openAccountTab(alpha, "Billing");

@@ -1082,6 +1082,11 @@ function nativeFilesReady(F) {
     !F.trashSelecting && !F.trashItemCardId && !F.renameDialog && !F.newFolderDialog && !F.destPicker && !F.conflictDialog;
 }
 
+function canBrowseStorage(F) {
+  return nativeFilesReady(F) && F.toolsOpen && F.location.kind === "Folder" && F.location.path.length > 1 &&
+    !F.preview && !F.detailsId && !F.selecting && !F.filterOpen && !F.activeFilter.text.trim() && !F.activeFilter.kind;
+}
+
 function clearFilesFilter(F) {
   F.activeFilter = { text: "", kind: "" };
   F.filterDraft = { text: "", kind: "" };
@@ -1638,7 +1643,7 @@ function renderFiles(S, ctx) {
           ` : ""}
         ${isBrowse || tools ? `<button type="button" class="mw-menu-item" data-act="fl-filter-open" data-proto-id="fl-tool-filter"${tools ? ' data-native-control="Filter files"' : ""}>${icon("filter", "ico-sm")} Filter files</button>` : ""}
         <button type="button" class="mw-menu-item" data-act="fl-refresh" data-proto-id="fl-tool-refresh">${icon("refresh", "ico-sm")} Refresh</button>
-        ${!isHome ? `<button type="button" class="mw-menu-item" data-act="fl-go-home" data-proto-id="fl-tool-browse">${icon("hardDrive", "ico-sm")} Browse storage</button>` : ""}
+        ${(P.nativeSuite ? canBrowseStorage(F) : !isHome) ? `<button type="button" class="mw-menu-item" data-act="fl-go-home" data-proto-id="fl-tool-browse"${tools ? ` data-native-control="Browse storage" data-native-visit="${F.toolsVisit}"` : ""}>${icon("hardDrive", "ico-sm")} Browse storage</button>` : ""}
         ${isBrowse ? `<div class="mw-menu-sep"></div><div class="mw-menu-label">Sort (folders first)</div>
           ${(tools ? sortDefs.filter(([by, desc]) => desc === (by === F.sortBy && !F.sortDesc)) : sortDefs).map(([by, desc, lbl], si) => `<button type="button" class="mw-menu-item${F.sortBy === by && F.sortDesc === desc ? " active" : ""}" data-act="fl-set-sort" data-by="${by}" data-desc="${desc ? "1" : "0"}" data-proto-id="fl-sort-${si}"${tools ? ` data-native-control="${by.slice(2)}"` : ""}>${F.sortBy === by && F.sortDesc === desc ? icon("check", "ico-xs") : `<span style="width:0.875rem"></span>`} ${lbl}</button>`).join("")}` : ""}
       </div>
@@ -2434,8 +2439,11 @@ P.registerDomain("camera-photos-files", {
         S.files.filterOpen = false;
       }
     },
-    "fl-go-home": (S) => {
-      if (P.nativeSuite) clearFilesFilter(S.files);
+    "fl-go-home": (S, el) => {
+      if (P.nativeSuite) {
+        if (!canBrowseStorage(S.files) || el.dataset.nativeVisit !== String(S.files.toolsVisit)) return;
+        clearFilesFilter(S.files);
+      }
       S.files.location = { kind: "Home" };
       S.files.toolsOpen = false;
     },

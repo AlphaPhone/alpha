@@ -141,7 +141,7 @@ class AccountBillingControllerTest {
     }
 
     private val availablePlans = """{"plans":[{"key":"pro_monthly","name":"Alpha Pro","amountCents":6000,"currency":"usd","interval":"month","allowance":{"amountUsd":"80"},"includedPlanUsage":true},{"key":"plus_monthly","name":"Alpha Plus","amountCents":2000,"currency":"usd","interval":"month","allowance":{"amountUsd":"20"}}]}"""
-    private val freePlan = """{"data":{"account":{"status":"active"},"plan":{"key":"free","source":"free"},"subscription":null}}"""
+    private val freePlan = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"free","source":"free"},"subscription":null}}"""
 
     private fun freeAccountBridge() = populatedAccountBridge().apply {
         val base = cloudHandler
@@ -1739,6 +1739,42 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/billing.md, "Only an owner Cloud says has no plan subscribes, from the plans shown, on Stripe's page, one visit at a time"
+    @Test
+    fun checkoutRequiresTheReviewedUnfundedAccountAgainAtDispatch() = runTest {
+        val bridge = freeAccountBridge()
+        val cloud = bridge.cloudHandler
+        var current = freePlan
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(status = 200, body = current)
+            else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        for (changed in listOf(
+            freePlan.replace("usdMicros\":0", "usdMicros\":1"),
+            freePlan.replace("usdMicros\":0", "usdMicros\":0.5"),
+            freePlan.replace("balance", "unknown"),
+            freePlan.replace("source", "unknown"),
+            freePlan.replace("subscription\":null", "subscription\":{}"),
+            freePlan.replace("key\":\"free", "key\":\"pro_monthly"),
+        )) {
+            current = freePlan
+            controller.refresh()
+            advanceUntilIdle()
+            val reviewed = controller.state.value
+            val offer = reviewed.offers.first()
+            assertTrue(reviewed.canChoosePlan(offer))
+            current = changed
+            controller.chooseBillingPlan(offer.key, reviewed)
+            advanceUntilIdle()
+            assertFalse(controller.state.value.canChoosePlan(offer))
+            assertNull(controller.state.value.checkoutPendingUntil)
+        }
+        assertTrue(bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
+        assertTrue(bridge.openedUrls.isEmpty())
+        controller.close()
+    }
+
     // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
     fun settingsAndWelcomeShareAnUnknownCheckoutEvenAfterRestart() = runTest {
@@ -2404,7 +2440,7 @@ class AccountBillingControllerTest {
             controller.chooseBillingPlan("pro_monthly")
             advanceUntilIdle()
             assertTrue(bridge.openedUrls.isEmpty())
-            assertEquals(before + 1, planReads)
+            assertEquals(before + 2, planReads) // Check before dispatch and reconcile after the answer.
             assertEquals("free", controller.state.value.plan?.planKey)
             assertFalse(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
             if (answer != completed && answer != hosted.replace("2000", "1000")) {
@@ -2430,7 +2466,7 @@ class AccountBillingControllerTest {
             startFailure = failure
             controller.chooseBillingPlan("pro_monthly")
             advanceUntilIdle()
-            assertEquals(before + 1, planReads)
+            assertEquals(before + 2, planReads) // Check before dispatch and reconcile after the answer.
             startFailure = null
             if (failure.errorCode == "sign-in-required") {
                 userUnavailable = true

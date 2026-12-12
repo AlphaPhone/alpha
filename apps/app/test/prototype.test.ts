@@ -25,7 +25,10 @@ async function preview(file: string) {
 
 it.each(["launcher", "native"])('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
   const { phone, page, action } = await preview("account");
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  else await page.reload();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
   await phone.getByRole("tab", { name: "Billing" }).click();
   const plan = phone.locator('[data-proto-id="billing-standing-card"]');
   const current = await plan.textContent();
@@ -39,13 +42,22 @@ it.each(["launcher", "native"])('Keeps the current plan on returning from the %s
   await manage.click();
   expect(await code.inputValue()).toBe("");
   await code.fill("123456");
+  await phone.getByRole("button", { name: "Verify", exact: true }).click();
+  expect(await action("resumed").count()).toBe(0);
   await action("manageBilling").click();
   expect(await manage.count()).toBe(0);
   expect(await phone.getByRole("button", { name: "Apply", exact: true }).isDisabled()).toBe(true);
   await action("resumed").click();
   await manage.waitFor();
+  await manage.click();
+  expect(await action("resumed").count()).toBe(1);
+  await page.clock.fastForward(1_801_000);
+  expect(await action("resumed").count()).toBe(0);
   expect(await plan.textContent()).toBe(current);
   expect(await action("checkPayment").count()).toBe(0);
+  await page.clock.fastForward(1_801_000);
+  await manage.click();
+  expect(await code.inputValue()).toBe("");
 });
 
 it.each(["launcher", "native"])('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
@@ -64,7 +76,10 @@ it.each(["launcher", "native"])('Keeps one %s subscription reserved until Cloud 
     for (const name of ["reviewPlan", "choosePlan", "resumed", "checkPayment"]) expect(await action(name).count()).toBe(0);
     expect(await phone.getByRole("button", { name: "Redeem code" }).isDisabled()).toBe(true);
   };
+  expect(await selected.textContent()).toContain("$30/mo");
+  expect(await phone.getByRole("button", { name: /^Subscribe to Pro/ }).textContent()).toContain("$100/mo");
   await selected.click();
+  expect(await phone.locator('[data-proto-id="billing-purchase-review"]').textContent()).toContain("$30.00");
   await tab("Overview").click();
   await tab("Billing").click();
   expect(await action("choosePlan").count()).toBe(0);
@@ -111,6 +126,29 @@ it.each(["launcher", "native"])('Keeps one %s subscription reserved until Cloud 
   expect(await pending.count()).toBe(0);
   expect(await plan.count()).toBe(0);
   expect(await action("reviewPlan").count()).toBe(0);
+});
+
+it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
+  const { phone, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
+  const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
+  const options = phone.getByRole("button", { name: "Files options" });
+  const browse = phone.getByRole("button", { name: "Browse storage" });
+  await storage.click();
+  await options.click();
+  expect(await browse.count()).toBe(0);
+  await phone.getByRole("button", { name: "Grid view" }).click();
+  await phone.locator('[data-native-control="Open folder in position 1"]').click();
+  await options.click();
+  await browse.waitFor();
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await prompt.fill("Press Browse storage");
+  await prompt.press("Enter");
+  await storage.waitFor();
+  await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+  expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
 });
 
 it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
