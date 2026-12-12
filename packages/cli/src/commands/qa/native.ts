@@ -982,7 +982,9 @@ const returnToToday: LiveStep = {
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
-  && has("All clear") && !has("New list") && field?.text === "";
+  && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
+const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
+  && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
@@ -1191,12 +1193,18 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-reminders-list", app: "Reminders",
-    criterion: "Ask Alpha names and opens the visible default list, then reads the list controls without adding a reminder",
+    criterion: "Ask Alpha opens the default list, reads the current sort and priority, shows completed reminders and restores the filter",
     initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
     steps: [
       { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
+      { prompt: "What controls are visible right now", after: reminderFilters(false),
+        reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Show completed)(?!.*(?:Hide|Clear) completed)/u },
+      { prompt: "Press Show completed", reply: /^Done\.$/, after: emptyReminderList },
+      { prompt: "Tap Sort and filter", reply: /^Done\.$/, after: reminderFilters(true) },
+      { prompt: "Press Hide completed", reply: /^Done\.$/, after: emptyReminderList },
     ],
   },
   {

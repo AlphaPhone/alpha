@@ -381,7 +381,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
-| `live-reminders-list` | Empty overview with the default Reminders row visible | Ask Alpha opens Reminders and identifies Sort and filter and the empty quick entry field |
+| `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
