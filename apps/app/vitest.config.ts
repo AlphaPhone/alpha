@@ -11,6 +11,7 @@ import { appVitestConfig } from "./test/eliza/vitest-base.ts";
  */
 export default appVitestConfig(import.meta.dirname, {
   test: {
+    setupFiles: ["./test/fakes/system-startup.ts"],
     globalSetup: ["./test/eliza/setup.ts"],
     browser: {
       connectTimeout: 180_000,

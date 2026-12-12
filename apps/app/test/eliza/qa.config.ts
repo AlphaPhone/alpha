@@ -12,6 +12,7 @@ export default appVitestConfig(root, {
   tests: ["test/eliza/qa.run.tsx"],
   generated: false,
   test: {
+    setupFiles: ["./test/fakes/system-startup.ts"],
     testTimeout: 3_600_000,
     hookTimeout: 600_000,
   },
