@@ -306,7 +306,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onChatsMenuChange = store::setChatsMenuOpen,
                 onNewChatUsernameChange = store::updateNewChatUsername,
                 onResolveNewChat = {
-                    accountScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
+                    val ownerVisit = foregroundVisit
+                    accountScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        store.resolveNewChat(uiState) { currentVisit() && screenForeground && ownerVisit === foregroundVisit }
+                    }
                 },
                 onApproveProposal = { accountScope.launch { store.approvePendingProposal(displayedProposal) } },
                 onDeclineProposal = { accountScope.launch { store.declinePendingProposal(displayedProposal) } },

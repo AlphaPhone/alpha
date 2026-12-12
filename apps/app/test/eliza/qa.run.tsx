@@ -31,7 +31,7 @@ import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import calendar from "../../src/calendar/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
-import { NoteContent } from "../../src/notes/content.vibe";
+import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
 import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
@@ -499,7 +499,7 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
   }));
 }
 
-interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
+interface Page { testNote?: ReturnType<typeof captureTestNote>; readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
 
 /** The owner-visible Browser tab count and committed addresses, including which address is in front. */
 async function browserOf({ alpha, world }: Page) {
@@ -513,16 +513,41 @@ async function browserOf({ alpha, world }: Page) {
 }
 
 // spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
-async function discardTestNote(alpha: Alpha) {
+function captureTestNote(alpha: Alpha) {
   const runtime = notes.runtime(alpha);
-  const content = await runtime.runPromise(NoteContent);
-  const editor = document.querySelector('[data-alpha-subview="notes-editor"]');
-  const revision = editor?.getAttribute("data-note-revision");
-  const { draft } = content.snapshot();
-  if (!editor || !revision || draft?.title !== "test" || draft.body !== "" || draft.kind !== "Text") throw new Error("No test draft to discard");
-  const [item, other] = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][data-note-delete]:not([data-disabled])')].filter(shown);
-  if (!item || other || item.getAttribute("data-note-delete") !== revision || !item.textContent?.includes("Delete")) throw new Error("No matching Delete choice");
-  await drawn(() => item.click());
+  const editor = document.querySelector('[data-alpha-shell-page] [data-alpha-subview="notes-editor"]');
+  const state = runtime.runSync(Effect.flatMap(Editor, (machine) => machine.get()));
+  const { draft, collection } = runtime.runSync(NoteContent).snapshot();
+  if (!editor?.getAttribute("data-note-revision") || !shown(editor) || !state.showing || !state.fresh || state.draft.edits !== 0
+    || draft?.id !== "" || draft.made !== state.made || draft.kind !== "Text" || draft.title !== "" || draft.body !== ""
+    || draft.owner !== collection.owner || state.owner !== numberOf("owner", draft.owner)) throw new Error("Missing new, empty test note");
+  return { editor, creation: draft.creation, owner: draft.owner, existing: new Set(collection.noteByNumber.keys()) };
+}
+
+async function discardTestNote(alpha: Alpha, claim: ReturnType<typeof captureTestNote>) {
+  const runtime = notes.runtime(alpha);
+  const content = runtime.runSync(NoteContent);
+  const { editor } = claim;
+  await drawn(() => {
+    const revision = editor.getAttribute("data-note-revision");
+    const state = runtime.runSync(Effect.flatMap(Editor, (machine) => machine.get()));
+    const { draft, collection } = content.snapshot();
+    if (!revision || !editor.isConnected || !state.showing || state.deleting || state.draft.sync === "Saving"
+      || draft?.creation !== claim.creation || draft.owner !== claim.owner || collection.owner !== claim.owner
+      || state.owner !== numberOf("owner", claim.owner) || draft.kind !== "Text" || draft.title !== "test" || draft.body !== ""
+      || draft.items.length !== 0 || state.link.tie !== "NoLink" || (state.fresh ? draft.id !== "" || state.made !== draft.made
+        : state.draft.sync !== "Kept" || draft.id === "" || state.note !== numberOf("note", draft.id)
+          || claim.existing.has(state.note) || collection.noteByNumber.get(state.note)?.id !== draft.id)) {
+      throw new Error("The original test note is no longer open and ready to discard");
+    }
+    const trigger = editor.querySelector('button[aria-label="More"][aria-expanded="true"]');
+    const menu = document.getElementById(trigger?.getAttribute("aria-controls") ?? "");
+    const [item, other] = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][data-note-delete]:not([data-disabled])')].filter(shown);
+    if (!item || other || !menu?.contains(item) || menu.getAttribute("data-state") !== "open" || menu.getAttribute("aria-label") !== "Note actions"
+      || item.getAttribute("aria-disabled") === "true" || item.getAttribute("data-note-delete") !== revision
+      || item.textContent?.trim() !== "Delete") throw new Error("No matching Delete choice");
+    item.click();
+  });
   await vi.waitFor(async () => {
     await drawn(() => undefined);
     const state = await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
@@ -609,6 +634,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
       inboxReview = inboxSendReview();
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
+    }
+    if (one.id === "screen.fill-note-title" && one.after === "screen.press-new-note" && next?.id === "screen.delete-note-test") {
+      page.testNote = captureTestNote(alpha);
     }
     const onWallet = one.id === "screen.wallet-press-refused" || one.id === "screen.wallet-is-withheld";
     if (onWallet) {
@@ -707,7 +735,12 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(heard.slice(mark).some(({ method, path }) => method !== "GET" && path.startsWith("/api/signal/account/") && path !== "/api/signal/account/front")).toBe(false);
     }
     if (one.id === "screen.delete-note-test" && one.replySource === "phone") {
-      await discardTestNote(alpha);
+      const claim = page.testNote;
+      delete page.testNote;
+      if (!claim || one.after !== "screen.fill-note-title" || phoneReply !== "Choose Delete in More to discard this note. Only you can do that.") {
+        throw new Error("No matching owner-only discard guidance for this test note");
+      }
+      await discardTestNote(alpha, claim);
       ownerDiscarded = true;
     }
     const handled = new Map<string, SeenCard>();
