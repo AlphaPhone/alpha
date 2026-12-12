@@ -34,6 +34,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.EditText;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,6 +55,7 @@ import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -1551,6 +1553,59 @@ public final class AlphaOgOverlayDockTest {
     }
 
     @Test
+    public void unchangedSheetLayoutIsSkippedAndFailedChangesAreRetried() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            drainPlacementSettle();
+            controller.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            drainPlacementSettle();
+            assertTrue(controller.isSheetWindowAttached());
+            View sheet = controller.debugSheetWindowRoot();
+            WindowManager manager = ReflectionHelpers.getField(controller, "activeWindowManager");
+            List<Integer> widths = new ArrayList<>();
+            WindowManager observed = (WindowManager) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { WindowManager.class }, (proxy, method, args) -> {
+                    if (method.getName().equals("updateViewLayout") && args[0] == sheet) {
+                        widths.add(((WindowManager.LayoutParams) args[1]).width);
+                        if (widths.size() == 1) throw new IllegalStateException("transient failure");
+                    }
+                    return method.invoke(manager, args);
+                });
+            ReflectionHelpers.setField(controller, "activeWindowManager", observed);
+            try {
+                controller.applyVisibilityState();
+                controller.applyVisibilityState();
+                assertTrue(widths.isEmpty());
+                ReflectionHelpers.setField(controller, "externalScreenReveal", new Object());
+                controller.applyVisibilityState();
+                controller.applyVisibilityState();
+                controller.applyVisibilityState();
+                assertEquals(List.of(1, 1), widths);
+                ReflectionHelpers.setField(controller, "externalScreenReveal", null);
+                controller.applyVisibilityState();
+                controller.applyVisibilityState();
+                assertEquals(List.of(1, 1, ViewGroup.LayoutParams.MATCH_PARENT), widths);
+            } finally {
+                ReflectionHelpers.setField(controller, "externalScreenReveal", null);
+                ReflectionHelpers.setField(controller, "activeWindowManager", manager);
+            }
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     public void dismissingImeInHalfSheetRePinsFooterInsideVisibleViewportBounds() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -1604,6 +1659,9 @@ public final class AlphaOgOverlayDockTest {
                 .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, navInsetPx))
                 .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 0))
                 .build();
+            controller.debugDockView().dispatchApplyWindowInsets(imeClosedInsets);
+            assertEquals(imeInsetPx, (int) ReflectionHelpers.getField(controller, "imeBottomInsetPx"));
+            assertEquals(imeViewportH, controller.currentSheetHeightPx());
             sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);
             sheetRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
@@ -1624,6 +1682,13 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(footer.getBottom() + sheetCard.getTranslationY() + footer.getTranslationY() <= fullViewportH + 0.5f);
             assertTrue(footer.getPaddingBottom() >= navInsetPx);
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
+
+            controller.collapseToPill();
+            drainPlacementSettle();
+            assertFalse(controller.isSheetWindowAttached());
+            controller.debugDockView().dispatchApplyWindowInsets(imeClosedInsets);
+            sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
+            assertEquals(0, (int) ReflectionHelpers.getField(controller, "imeBottomInsetPx"));
         } finally {
             Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.collapseToPill();

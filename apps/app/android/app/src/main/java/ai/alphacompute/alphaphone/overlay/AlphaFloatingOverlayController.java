@@ -582,6 +582,7 @@ public final class AlphaFloatingOverlayController implements
     private WindowManager.LayoutParams layoutParams;
     private FrameLayout sheetWindowRoot;
     private WindowManager.LayoutParams sheetLayoutParams;
+    private boolean retrySheetLayout;
     private volatile boolean sheetWindowAttached;
     private long windowHandoverGeneration;
     private View pendingWindowHandoverTarget;
@@ -3483,7 +3484,7 @@ public final class AlphaFloatingOverlayController implements
             rootView = built;
             layoutParams = params;
             sheetWindowRoot = sheetHost;
-            sheetLayoutParams = createSheetLayoutParams(windowType, false);
+            sheetLayoutParams = null;
             sheetWindowAttached = false;
             mode = initialMode;
             registerThemeObserver();
@@ -3498,6 +3499,31 @@ public final class AlphaFloatingOverlayController implements
             Log.w(TAG, "Failed to attach floating overlay (windowType=" + windowType + "): " + failed.getMessage());
             clearPendingExpand();
         }
+    }
+
+    private WindowInsetsCompat applyOverlayInsets(View view, WindowInsetsCompat insets) {
+        if (view != (mode == Mode.SHEET ? activeSheetHostView() : rootView)) return insets;
+        int measuredNav = Math.max(measureNavBottomInset(activeWindowManager),
+            insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom);
+        int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager),
+            insets.getInsets(WindowInsetsCompat.Type.statusBars()).top);
+        int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+        boolean barsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
+        boolean imeChanged = ime != imeBottomInsetPx;
+        navBottomInsetPx = measuredNav;
+        statusTopInsetPx = measuredStatus;
+        imeBottomInsetPx = ime;
+        notifyBackCollapseSettledIfReady();
+        if (!barsChanged && !imeChanged) return insets;
+        if (sheetCard != null && !sheetDragging && !sheetDismissing) {
+            syncSettledSheetGeometry(computeSheetBounds());
+        }
+        if (barsChanged && mode != Mode.SHEET) {
+            cancelDockYAnimator();
+            updateWindowParamsForCurrentMode();
+        }
+        if (!envHideAnimating) applyVisibilityState();
+        return insets;
     }
 
     private FrameLayout createSheetHostContainer(Context hostContext) {
@@ -3516,34 +3542,11 @@ public final class AlphaFloatingOverlayController implements
         host.setBackgroundColor(Color.TRANSPARENT);
         host.setClipChildren(false);
         host.setClipToPadding(false);
-        ViewCompat.setOnApplyWindowInsetsListener(host, (view, insets) -> {
-            var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
-            var status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
-            var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
-            int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
-            boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
-            boolean imeChanged = ime.bottom != imeBottomInsetPx;
-            navBottomInsetPx = measuredNav;
-            statusTopInsetPx = measuredStatus;
-            imeBottomInsetPx = ime.bottom;
-            notifyBackCollapseSettledIfReady();
-            if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                syncSettledSheetGeometry(computeSheetBounds());
-            }
-            if (insetsChanged && mode != Mode.SHEET) {
-                cancelDockYAnimator();
-                updateWindowParamsForCurrentMode();
-            }
-            if ((insetsChanged || imeChanged) && !envHideAnimating) {
-                applyVisibilityState();
-            }
-            return insets;
-        });
+        ViewCompat.setOnApplyWindowInsetsListener(host, this::applyOverlayInsets);
         host.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
-            if (newH > 0 && newH != oldH && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
+            if (v == sheetWindowRoot && newH > 0 && newH != oldH && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
         });
@@ -3615,6 +3618,8 @@ public final class AlphaFloatingOverlayController implements
         layoutParams = null;
         sheetWindowRoot = null;
         sheetLayoutParams = null;
+        retrySheetLayout = false;
+        imeBottomInsetPx = 0;
         sheetWindowAttached = false;
         java.util.concurrent.CountDownLatch pendingLatch = pendingBackCollapseLatch;
         pendingBackCollapseLatch = null;
@@ -3728,35 +3733,12 @@ public final class AlphaFloatingOverlayController implements
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
-            var status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
-            var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
-            int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
-            boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
-            boolean imeChanged = ime.bottom != imeBottomInsetPx;
-            navBottomInsetPx = measuredNav;
-            statusTopInsetPx = measuredStatus;
-            imeBottomInsetPx = ime.bottom;
-            notifyBackCollapseSettledIfReady();
-            if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                syncSettledSheetGeometry(computeSheetBounds());
-            }
-            if (insetsChanged && mode != Mode.SHEET) {
-                cancelDockYAnimator();
-                updateWindowParamsForCurrentMode();
-            }
-            if ((insetsChanged || imeChanged) && !envHideAnimating) {
-                applyVisibilityState();
-            }
-            return insets;
-        });
+        ViewCompat.setOnApplyWindowInsetsListener(root, this::applyOverlayInsets);
 
         root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
-            if (newH > 0 && newH != oldH && sheetWindowRoot == null && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
+            if (v == rootView && newH > 0 && newH != oldH && sheetWindowRoot == null && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
         });
@@ -4442,7 +4424,7 @@ public final class AlphaFloatingOverlayController implements
         card.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
-            if (newH > 0 && newH != oldH && mode == Mode.SHEET && !sheetDragging && !sheetDismissing) {
+            if (v == sheetCard && newH > 0 && newH != oldH && mode == Mode.SHEET && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
         });
@@ -9188,32 +9170,36 @@ public final class AlphaFloatingOverlayController implements
         };
     }
 
-    private WindowManager.LayoutParams createSheetLayoutParams(int windowType, boolean showKeyboard) {
-        int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    private boolean configureSheetWindow(boolean showKeyboard, boolean revealingExternal, boolean hidden) {
+        int size = revealingExternal ? 1 : ViewGroup.LayoutParams.MATCH_PARENT;
+        int gravity = revealingExternal ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL : Gravity.FILL;
+        int flags = revealingExternal ? 0 : WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
-        if (screenFocusYield != null) {
-            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (screenFocusYield != null || hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        int softInputMode = revealingExternal ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                    : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+        if (sheetLayoutParams == null) {
+            sheetLayoutParams = new WindowManager.LayoutParams(size, size, activeWindowType, flags, PixelFormat.TRANSLUCENT);
+            if (Build.VERSION.SDK_INT >= 30) sheetLayoutParams.setFitInsetsTypes(0);
+            sheetLayoutParams.setTitle("AskAlphaOverlaySheet");
+        } else if (!retrySheetLayout && sheetLayoutParams.width == size && sheetLayoutParams.height == size
+            && sheetLayoutParams.gravity == gravity && sheetLayoutParams.x == 0 && sheetLayoutParams.y == 0
+            && sheetLayoutParams.flags == flags && sheetLayoutParams.softInputMode == softInputMode
+            && sheetLayoutParams.windowAnimations == 0) {
+            return false;
         }
-        int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
-                : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            windowType,
-            flags,
-            PixelFormat.TRANSLUCENT
-        );
-        params.gravity = Gravity.FILL;
-        params.x = 0;
-        params.y = 0;
-        params.softInputMode = softInputMode;
-        params.windowAnimations = 0;
-        if (Build.VERSION.SDK_INT >= 30) {
-            params.setFitInsetsTypes(0);
-        }
-        params.setTitle("AskAlphaOverlaySheet");
-        return params;
+        sheetLayoutParams.width = size;
+        sheetLayoutParams.height = size;
+        sheetLayoutParams.gravity = gravity;
+        sheetLayoutParams.x = 0;
+        sheetLayoutParams.y = 0;
+        sheetLayoutParams.flags = flags;
+        sheetLayoutParams.softInputMode = softInputMode;
+        sheetLayoutParams.windowAnimations = 0;
+        return true;
     }
 
     private void cancelPendingWindowHandover() {
@@ -9310,6 +9296,9 @@ public final class AlphaFloatingOverlayController implements
             }
         }
         sheetWindowAttached = false;
+        if (rootView != null && mode != Mode.SHEET && rootView.isAttachedToWindow()) {
+            ViewCompat.requestApplyInsets(rootView);
+        }
         notifyBackCollapseSettledIfReady();
     }
 
@@ -9396,44 +9385,7 @@ public final class AlphaFloatingOverlayController implements
                 if (sheetDetachPending) {
                     cancelPendingWindowHandover();
                 }
-                if (sheetLayoutParams == null) {
-                    sheetLayoutParams = createSheetLayoutParams(activeWindowType, showKeyboard);
-                }
-                if (revealingExternal) {
-                    sheetLayoutParams.width = 1;
-                    sheetLayoutParams.height = 1;
-                    sheetLayoutParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                    sheetLayoutParams.x = 0;
-                    sheetLayoutParams.y = 0;
-                    sheetLayoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-                    sheetLayoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
-                    sheetLayoutParams.windowAnimations = 0;
-                } else {
-                    int sheetFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
-                    if (screenFocusYield != null) {
-                        sheetFlags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                    }
-                    if (hiddenPassThrough) {
-                        sheetFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                    }
-                    int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-                        | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
-                            : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
-                    sheetLayoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                    sheetLayoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                    sheetLayoutParams.gravity = Gravity.FILL;
-                    sheetLayoutParams.x = 0;
-                    sheetLayoutParams.y = 0;
-                    sheetLayoutParams.flags = sheetFlags;
-                    sheetLayoutParams.softInputMode = softInputMode;
-                    sheetLayoutParams.windowAnimations = 0;
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        sheetLayoutParams.setFitInsetsTypes(0);
-                    }
-                }
+                boolean changed = configureSheetWindow(showKeyboard, revealingExternal, hiddenPassThrough);
                 sheetWindowRoot.setVisibility(hiddenPassThrough ? View.INVISIBLE : View.VISIBLE);
                 try {
                     if (!sheetWindowAttached) {
@@ -9450,7 +9402,7 @@ public final class AlphaFloatingOverlayController implements
                             scheduleAfterFirstDraw(sheetWindowRoot, gen, this::hideDockWindowBehindSheet);
                         }
                     } else {
-                        activeWindowManager.updateViewLayout(sheetWindowRoot, sheetLayoutParams);
+                        if (changed) activeWindowManager.updateViewLayout(sheetWindowRoot, sheetLayoutParams);
                         if (rootView.getVisibility() == View.VISIBLE && !dockHideBehindSheetPending) {
                             if (hiddenPassThrough) {
                                 hideDockWindowBehindSheet();
@@ -9464,7 +9416,9 @@ public final class AlphaFloatingOverlayController implements
                             }
                         }
                     }
+                    retrySheetLayout = false;
                 } catch (RuntimeException failed) {
+                    retrySheetLayout = true;
                     Log.w(TAG, "Failed to update sheet overlay window: " + failed.getMessage());
                 }
                 return;
@@ -9527,6 +9481,7 @@ public final class AlphaFloatingOverlayController implements
                         try {
                             activeWindowManager.updateViewLayout(sheetWindowRoot, sheetLayoutParams);
                         } catch (RuntimeException ignored) {
+                            retrySheetLayout = true;
                         }
                     }
                     cancelPendingWindowHandover();
