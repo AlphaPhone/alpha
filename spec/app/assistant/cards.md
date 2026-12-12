@@ -64,6 +64,9 @@ screen. A card bound to the message that asked for it ends the same way
 once the owner types a newer message, on the same screen too: it says it
 was withdrawn because a newer message was sent. It is never dropped in
 silence, neither when the next message is sent nor when its reply comes.
+Typing “Press Approve” or “Approve it” while a phone action awaits a
+decision cannot press the review button. Ask Alpha reminds the owner
+to choose on the card, without claiming that the action ran.
 A card that waits for its view to be built ("Open Files to review") or
 whose decision is under way keeps to its own rule and is not shown as
 withdrawn while its message is still the newest; an open-page card that

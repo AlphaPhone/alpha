@@ -1083,6 +1083,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   files: readonly { readonly id: string }[],
   captured: Parameters<typeof screenReadCommand>[1],
   review: ReturnType<typeof screenReviewCommand>,
+  pending: PendingReviewSnapshot,
 ) {
   const plainCommand = plainWords !== undefined && Conversation.canFinishCommand(current, ticket)
   const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
@@ -1093,7 +1094,10 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = plainCommand && attachedPage === undefined && !attachesOpenFile
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
+  const ownerReview = plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
+    && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
+    : ownerReview ? { kind: "ownerReview" } as const
     : plainScreen && review !== undefined ? { kind: "review", ...review } as const
     : screenRead === undefined ? undefined : { kind: "screen", read: screenRead } as const
   return { readableOpenFile, attachesOpenFile, command }
@@ -1175,7 +1179,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
     const { readableOpenFile, attachesOpenFile, command } = phoneCommandForTurn(
-      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured, localReview,
+      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured, localReview, pendingBeforeTurn,
     )
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
@@ -1203,6 +1207,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       } else {
         const state = try conversation.get()
         const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
+          : command.kind === "ownerReview" ? "Only you can tap Approve on the review card. I didn’t approve it."
           : command.kind === "review" ? openedReview ? command.success : command.failure
           : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
