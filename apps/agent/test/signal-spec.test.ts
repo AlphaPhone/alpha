@@ -30,7 +30,7 @@ import {
 import { accountSettings, entrySource } from "../src/main.vibe";
 
 describe("agent Signal spec contract", () => {
-  it(`wires hosted @elizaos/plugin-signal actions, providers, evaluator, routes, body limits, query rules, and host policies (spec/agent/index.md, "Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin"; spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"; spec/agent/index.md, "The page names the query values each gated route can receive")`, async () => {
+  it(`wires hosted @elizaos/plugin-signal actions, providers, evaluator, routes, body limits, query rules, and host policies (spec/agent/index.md, "Signal's resident account contract reserves its actions and account routes for Alpha's Signal plugin"; spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"; spec/agent/index.md, "The page names the query values each gated route can receive")`, async () => {
     const held = accountSettings("https://api.alphaphone.dev");
     const hosted = [{ name: "@elizaos/plugin-signal", module: "signalAccountModule" }];
     const entry = entrySource([], hosted, { name: "alpha-apps", module: "alphaAppsModuleWith" }, held);
@@ -39,8 +39,9 @@ describe("agent Signal spec contract", () => {
     expect(entry).toContain("SIGNAL_SERVICE_URL");
     expect(entry).toContain("ALPHA_SIGNAL_BRIDGE_URL");
     expect(entry).toContain("ALPHA_SIGNAL_BRIDGE_TOKEN");
-    expect(entry).toContain("withAlphaSignalAndroidBridge");
-    expect(entry).toContain("signalAccountModuleWith");
+    expect(entry).toContain("SIGNAL_STORE_KEY");
+    expect(held["@elizaos/plugin-signal"]?.filter((s) => s.setting === "SIGNAL_SERVICE_URL")).toHaveLength(1);
+    expect(entry).not.toContain("withAlphaSignalAndroidBridge");
 
     expect(corePlugins).toContain("@elizaos/plugin-signal");
     expect(hostedPlugins).toContain("@elizaos/plugin-signal");
@@ -60,6 +61,7 @@ describe("agent Signal spec contract", () => {
       "SIGNAL_GET_SAFETY_NUMBER",
       "SIGNAL_SEND_MESSAGE",
       "SIGNAL_REPLY_MESSAGE",
+      "SIGNAL_FORWARD_MESSAGE",
       "SIGNAL_REACT_MESSAGE",
       "SIGNAL_EDIT_MESSAGE",
       "SIGNAL_DELETE_MESSAGE",
@@ -105,7 +107,7 @@ describe("agent Signal spec contract", () => {
     for (const actionName of signalActions) {
       expect(pluginActionNames).toContain(actionName);
     }
-    expect(pluginActionNames).toHaveLength(16);
+    expect(pluginActionNames).toHaveLength(17);
     expect((plugin.providers ?? []).map((p) => p.name)).toContain(signalAccountProviderName);
     expect((plugin.providers ?? []).map((p) => p.name)).toContain(signalThreadContextProviderName);
     expect((plugin.evaluators ?? []).map((e) => e.name)).toContain(signalInboundTriageEvaluatorName);
@@ -148,28 +150,43 @@ describe("agent Signal spec contract", () => {
       { method: "GET" as const, target: "/api/signal/account/status" },
       { method: "POST" as const, target: "/api/signal/account/register/start" },
       { method: "POST" as const, target: "/api/signal/account/register/captcha" },
+      { method: "POST" as const, target: "/api/signal/account/register/resend" },
       { method: "POST" as const, target: "/api/signal/account/register/verify" },
       { method: "POST" as const, target: "/api/signal/account/register/profile-pin" },
+      { method: "POST" as const, target: "/api/signal/account/onboarding/cancel" },
       { method: "POST" as const, target: "/api/signal/account/sign-in/qr" },
       { method: "POST" as const, target: "/api/signal/account/link/start" },
       { method: "POST" as const, target: "/api/signal/account/link/confirm" },
       { method: "POST" as const, target: "/api/signal/account/migrate/start" },
       { method: "POST" as const, target: "/api/signal/account/migrate/verify" },
       { method: "POST" as const, target: "/api/signal/account/sign-out" },
+      { method: "PATCH" as const, target: "/api/signal/account/profile" },
+      { method: "GET" as const, target: "/api/signal/account/privacy" },
+      { method: "PATCH" as const, target: "/api/signal/account/privacy" },
+      { method: "POST" as const, target: "/api/signal/account/pin" },
       { method: "GET" as const, target: "/api/signal/account/devices" },
       { method: "POST" as const, target: "/api/signal/account/devices/link-companion" },
+      { method: "POST" as const, target: "/api/signal/account/devices/link-companion/confirm" },
+      { method: "POST" as const, target: "/api/signal/account/devices/link-companion/dismiss" },
       { method: "POST" as const, target: "/api/signal/account/devices/unlink" },
+      { method: "POST" as const, target: "/api/signal/account/devices/unlink/confirm" },
+      { method: "POST" as const, target: "/api/signal/account/devices/unlink/dismiss" },
       { method: "GET" as const, target: "/api/signal/account/chats?filter=all&query=Alex&cursor=c1&limit=50" },
       { method: "POST" as const, target: "/api/signal/account/chats/new" },
       { method: "POST" as const, target: "/api/signal/account/chats/x/pin" },
       { method: "POST" as const, target: "/api/signal/account/chats/x/mute" },
       { method: "POST" as const, target: "/api/signal/account/chats/x/archive" },
+      { method: "POST" as const, target: "/api/signal/account/chats/x/block" },
+      { method: "POST" as const, target: "/api/signal/account/chats/x/clear" },
+      { method: "DELETE" as const, target: "/api/signal/account/chats/x" },
+      { method: "POST" as const, target: "/api/signal/account/chats/x/pin-message" },
       { method: "POST" as const, target: "/api/signal/account/chats/x/request" },
       { method: "POST" as const, target: "/api/signal/account/chats/x/disappearing" },
       { method: "GET" as const, target: "/api/signal/account/history?chat=aci%3Aalice&cursor=120&limit=50" },
       { method: "GET" as const, target: "/api/signal/account/search?query=dinner&chat=aci%3Aalice&cursor=120&limit=25" },
       { method: "POST" as const, target: "/api/signal/account/send" },
       { method: "POST" as const, target: "/api/signal/account/reply" },
+      { method: "POST" as const, target: "/api/signal/account/forward" },
       { method: "POST" as const, target: "/api/signal/account/react" },
       { method: "POST" as const, target: "/api/signal/account/edit" },
       { method: "POST" as const, target: "/api/signal/account/delete" },
@@ -178,10 +195,12 @@ describe("agent Signal spec contract", () => {
       { method: "POST" as const, target: "/api/signal/account/attachments" },
       { method: "GET" as const, target: "/api/signal/account/attachments/att1" },
       { method: "POST" as const, target: "/api/signal/account/groups" },
+      { method: "POST" as const, target: "/api/signal/account/groups/join" },
       { method: "PATCH" as const, target: "/api/signal/account/groups/g1" },
       { method: "POST" as const, target: "/api/signal/account/groups/g1/members" },
       { method: "DELETE" as const, target: "/api/signal/account/groups/g1/members/u1" },
       { method: "POST" as const, target: "/api/signal/account/groups/g1/leave" },
+      { method: "POST" as const, target: "/api/signal/account/groups/g1/invite-link" },
       { method: "GET" as const, target: "/api/signal/account/safety-number/c1" },
       { method: "POST" as const, target: "/api/signal/account/safety-number/c1/verify" },
       { method: "GET" as const, target: "/api/signal/account/policy" },
@@ -190,6 +209,7 @@ describe("agent Signal spec contract", () => {
       { method: "GET" as const, target: "/api/signal/account/proposals" },
       { method: "POST" as const, target: "/api/signal/account/proposals/approve" },
       { method: "POST" as const, target: "/api/signal/account/proposals/decline" },
+      { method: "POST" as const, target: "/api/signal/account/proposals/undo" },
     ];
     for (const check of admittedTargets) {
       expect(gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined }).tag, check.target).toBe("Admitted");

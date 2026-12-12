@@ -11,8 +11,8 @@
         "apps/agent/test/fakes/alpha-signal-bridge.ts"
       ],
       "status": "unverified",
-      "contractHash": "73051ca9a86e3fe31e5ce639f211d00eb06642fbccbf2e3a67cb743ec3ada8a9",
-      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for withAlphaSignalAndroidBridge journeys. Unverified: the real bridge runs only inside the Android launcher, so parity is checked by its JVM tests rather than a live capture."
+      "contractHash": "866670a3b3123a4b027e54f2e88f56249c75faf2d425ba08be5fcd2797996fee",
+      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, GET /events, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for upstream createAndroidLoopbackSignalApi journeys. Unverified: the real bridge runs only inside the Android launcher, so parity is checked by its JVM tests rather than a live capture."
     },
     {
       "service": "anthropic",
@@ -238,8 +238,8 @@
         "packages/eliza-harness/src/providers/signal-provider.ts"
       ],
       "status": "unverified",
-      "contractHash": "77c3594733efe97c55bdcfaee013a6bce5236aeaa57ea192ca7564e683fefac0",
-      "notes": "Stateful loopback Signal Service HTTP + RFC 6455 WebSocket emulator built on vibestack/emulate (/v1/verification/session with CAPTCHA & flood-wait, /v1/registration, /v2/keys, /v1/websocket/provisioning/, /v1/provisioning/:uuid, /v1/devices, /v1/svr2/restore with 10-try PIN lockout, /v1/transfer/* SAS relay, /v1/backup/verify, /v1/websocket/, /v1/messages/:destination with 409 safety-number gate, /v2/groups, /v1/attachments, FaultArmory & /__control/*). Unverified against live Signal Server pending live capture."
+      "contractHash": "f9fa64dc765529952316348215abe522cb248bc10286c3002c449521957a2e58",
+      "notes": "Stateful loopback Signal Service HTTP + RFC 6455 WebSocket emulator built on vibestack/emulate (/v1/verification/session with CAPTCHA & flood-wait, /v1/registration, /v2/keys, /v1/profile, /v2/pin, /v1/privacy, /v1/blocklist, /v1/websocket/provisioning/, /v1/provisioning/:uuid, /v1/devices, /v1/svr2/restore with 10-try PIN lockout, /v1/transfer/* SAS relay, /v1/backup/verify, /v1/websocket/, /v1/messages/:destination with 409 safety-number gate & 4 MiB attachments, /v1/safety-number/:peerAci, /v2/groups with invite-link & join, /v1/attachments binary+JSON, FaultArmory & /__control/*). signalcaptchas.org is in ignoreHosts because it is a manual user-opened browser CAPTCHA handoff URL, never programmatically fetched or solved. Unverified against live Signal Server pending live capture."
     },
     {
       "service": "slack",
@@ -288,6 +288,7 @@
     "openstreetmap.org",
     "secure.bankofamerica.com",
     "secure.chase.com",
+    "signalcaptchas.org",
     "vibestack.fun"
   ],
   "ignoreDirs": [
