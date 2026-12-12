@@ -770,7 +770,7 @@ Files' Trash trash, Assistant ask alpha, Ask Alpha chats previous chats,
 chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
-The launch names 45 views, within the 48 eliza's launch allows.
+The launch names 46 views, within Eliza’s limit of 48.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a

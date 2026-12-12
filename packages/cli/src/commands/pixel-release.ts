@@ -559,6 +559,10 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
     ...(signedCopy === undefined ? {} : { output: signedCopy }) });
 }
 
+function isUpdaterVersionCode(code: unknown): code is number {
+  return typeof code === "number" && Number.isSafeInteger(code) && code > 37 && code <= 2147483647;
+}
+
 /** Checks the privileged updater in the exact target files before an image is built or signed. */
 export async function verifyImageUpdater({ archive, work, profile, expectedIncremental, output, aapt = "aapt" }: {
   readonly archive: string; readonly work: string; readonly profile: ImageUpdaterProfile;
@@ -567,9 +571,12 @@ export async function verifyImageUpdater({ archive, work, profile, expectedIncre
   const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
   const dates = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.date.utc="));
   const date = dates.length === 1 ? /^ro\.build\.date\.utc=([1-9][0-9]*)$/.exec(dates[0] ?? "")?.[1] : undefined;
-  const { systemUpdaterVersionCode } = await import("@elizaos/os");
-  const expectedVersionCode = date === undefined ? undefined : systemUpdaterVersionCode(Number(date));
-  if (expectedVersionCode === undefined) throw new Error("The Pixel build date cannot identify a strictly ordered Android updater version");
+  const os = await import("@elizaos/os");
+  if (!("systemUpdaterVersionCode" in os) || typeof os.systemUpdaterVersionCode !== "function") {
+    throw new Error("The pinned @elizaos/os cannot verify a system updater version against its Pixel build date");
+  }
+  const expectedVersionCode: unknown = date === undefined ? undefined : os.systemUpdaterVersionCode(Number(date));
+  if (!isUpdaterVersionCode(expectedVersionCode)) throw new Error("The Pixel build date cannot identify a strictly ordered Android updater version");
   if (expectedIncremental !== undefined) {
     const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));
     if (incrementals.length !== 1 || incrementals[0] !== `ro.build.version.incremental=${expectedIncremental}`) {
@@ -598,7 +605,7 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
   const badging = capture("aapt", ["dump", "badging", apk], work);
   const version = /^package: name='ai\.eliza\.systemupdater' versionCode='([1-9][0-9]*)'/m.exec(badging);
   const versionCode = Number(version?.[1]);
-  if (!Number.isSafeInteger(versionCode) || versionCode <= 37 || versionCode > 2147483647) {
+  if (!isUpdaterVersionCode(versionCode)) {
     throw new Error("Expected a system updater newer than the shipped Android 17 package");
   }
   const signerSha256 = readSingleApkSignerSha256(apk, "apksigner");

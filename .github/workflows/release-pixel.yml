@@ -14,7 +14,7 @@ on:
         required: false
         type: choice
         default: none
-        options: [none, original-v1508-v1532, field]
+        options: [none, original-v1508-v1532]
       publish_run:
         description: Main launcher publication for a new image (unused for the original historical pair)
         required: false
@@ -324,14 +324,19 @@ jobs:
       attempt: ${{ steps.attempt.outputs.number }}
 
   retained-pair:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.legacy_ota == 'original-v1508-v1532' || inputs.legacy_ota == 'field')
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota != '' && inputs.legacy_ota != 'none'
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Admit reviewed signed archives on the private incremental lane
         env:
+          LEGACY_OTA: ${{ inputs.legacy_ota }}
           RETAINED_INPUTS: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
         run: |
+          if [[ "$LEGACY_OTA" != original-v1508-v1532 ]]; then
+            echo "The pinned signer supports only the original-v1508-v1532 private incremental." >&2
+            exit 1
+          fi
           if [[ "$RETAINED_INPUTS" != true ]]; then
             echo "A private incremental requires purpose=release and its reviewed original OS inputs." >&2
             exit 1

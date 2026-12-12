@@ -168,9 +168,125 @@ class NotesAgentSyncTest {
         assertEquals("New", restored.uiState.value.notes.single().body)
         assertEquals(listOf("saved-1"), restored.pendingDirtyNoteIds())
         reply = saved
-        assertTrue(restored.pushUpsert("saved-1"))
+        val sent = probe.requests.count { it.method == "POST" }
+        assertFalse(restored.pushUpsert("saved-1"))
+        assertEquals(sent, probe.requests.count { it.method == "POST" })
+        current = stateOf(6, original)
+        reply = committed(stateOf(7, changed), changed)
+        assertTrue(restored.syncWithAgent())
         assertTrue(restored.pendingDirtyNoteIds().isEmpty())
         assertTrue(probe.requests.none { it.bodyJson.orEmpty().contains("create-note") })
+    }
+
+    private fun updateParams(frame: BrokerRequestFrame): Map<String, NJsonValue> {
+        val request = NotesJsonParser.parse(frame.bodyJson) as NJsonValue.Obj
+        assertEquals(NJsonValue.Str("update-note"), request.entries["capability"])
+        return (request.entries["params"] as NJsonValue.Obj).entries
+    }
+
+    @Test
+    fun pinAfterRestartRebasesOnTheCurrentVoiceRecordingWithoutWritingItsProjectedTranscript() = runTest {
+        var revision = 3
+        var mutations = 0
+        fun format(pinned: Boolean): String {
+            val audio = """{"id":"clip-$revision","transcript":"Read $revision","duration":1200}"""
+            val parts = """"lines":[{"t":"Read $revision","at":0}],"summary":["Brief"],"actions":[{"t":"Next","done":false}]"""
+            return """{"kind":"voice","data":{"audio":$audio,$parts,"pinned":$pinned,"origin":{"tags":[null,"a\"b\nc",1.25]}}}"""
+        }
+        fun row(pinned: Boolean) = noteRow("voice-1", "Title $revision", "", ""","format":${format(pinned)}""")
+        val probe = FakeNotesBrokerProbe { frame ->
+            if (frame.method == "GET") {
+                BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${stateOf(revision, row(false))}}""")
+            } else {
+                val params = updateParams(frame)
+                assertEquals(setOf("id", "format", "expectedRevision"), params.keys)
+                assertEquals(NJsonValue.Num(revision.toString()), params["expectedRevision"])
+                assertEquals(NotesJsonParser.parse(format(true)), params["format"])
+                if (++mutations == 1) {
+                    revision = 7
+                    BrokerResponseFrame(frame.callId, 409, "{}")
+                } else {
+                    val saved = row(true)
+                    BrokerResponseFrame(frame.callId, 200, committed(stateOf(revision + 1, saved), saved))
+                }
+            }
+        }
+        val disk = InMemoryNotesPersistence()
+        val first = buildStore(probe, disk)
+        assertTrue(first.syncWithAgent())
+        assertEquals("Read 3", first.uiState.value.notes.single().body)
+        first.togglePin("voice-1")
+        val restored = buildStore(probe, disk)
+        assertTrue(restored.pushUpsert("voice-1"))
+        assertEquals(2, mutations)
+        val saved = restored.uiState.value.notes.single()
+        assertTrue(saved.isPinned)
+        assertEquals("Title 7", saved.title)
+        assertEquals("Read 7", saved.body)
+        assertTrue(restored.pendingDirtyNoteIds().isEmpty())
+    }
+
+    @Test
+    fun movingAWebClipRejectsAFlattenedReceiptAndKeepsTheLinkAndPageOrigin() = runTest {
+        val clip = """"url":"https://example.org","clips":["quote"],"origin":{"page":"Guide"}"""
+        fun format(folder: String) = """{"kind":"link","data":{$clip,$folder}}"""
+        val original = format(""""folderId":"old","folderName":"Saved"""")
+        val row = noteRow("link-1", "Bookmark", "", ""","format":$original""")
+        var target = ""
+        var flatten = true
+        val probe = FakeNotesBrokerProbe { frame ->
+            if (frame.method == "GET") {
+                BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${stateOf(3, row)}}""")
+            } else {
+                val params = updateParams(frame)
+                assertFalse("content" in params)
+                val expected = format(""""folderId":"$target"""")
+                assertEquals(NotesJsonParser.parse(expected), params["format"])
+                val received = if (flatten) """{"kind":"text","data":{"folderId":"$target"}}""" else expected
+                val saved = row.replace(original, received)
+                BrokerResponseFrame(frame.callId, 200, committed(stateOf(4, saved), saved))
+            }
+        }
+        val store = buildStore(probe)
+        assertTrue(store.syncWithAgent())
+        target = requireNotNull(store.createFolder("Trips")).id
+        assertTrue(store.moveNoteToFolder("link-1", target))
+        assertFalse(store.pushUpsert("link-1"))
+        assertEquals(listOf("link-1"), store.pendingDirtyNoteIds())
+        flatten = false
+        assertTrue(store.pushUpsert("link-1"))
+        val saved = store.uiState.value.notes.single()
+        assertEquals(target, saved.folderId)
+        assertEquals("https://example.org\n\nquote", saved.body)
+    }
+
+    @Test
+    fun checklistAndTitleEditsPreserveItemExtensionsAndUseOnlyAuthoredText() {
+        val items = """{"kind":"list","data":{"items":[{"id":"a","t":"Buy","done":false,"position":4}],"source":"import"}}"""
+        val link = """{"kind":"link","data":{"url":"https://example.org","clips":["excerpt"]}}"""
+        val listRow = noteRow("list-1", "List", "", ""","format":$items""")
+        val linkRow = noteRow("link-1", "Guide", "", ""","format":$link""")
+        val state = stateOf(1, "$listRow,$linkRow")
+        val snapshot = requireNotNull(NotesJsonCodec.parseStateResponse("""{"success":true,"data":$state}"""))
+        fun params(note: NoteEntry, field: NoteField): Map<String, NJsonValue> {
+            val update = requireNotNull(NotesJsonCodec.encodeUpdateNoteBody(note, snapshot, setOf(field)))
+            val request = NotesJsonParser.parse(update.body) as NJsonValue.Obj
+            return (request.entries["params"] as NJsonValue.Obj).entries
+        }
+        val checked = NotesOrganizer.toggleChecklistItem(snapshot.notes.first(), "a", 100)
+        val checklist = params(checked, NoteField.ITEMS)
+        assertFalse("content" in checklist)
+        assertEquals(NotesJsonParser.parse(items.replace("false", "true")), checklist["format"])
+        val clip = snapshot.notes.last()
+        val renamed = params(clip.copy(title = "New"), NoteField.TITLE)
+        assertEquals(NJsonValue.Str("New"), renamed["content"])
+        assertEquals(NotesJsonParser.parse(link), renamed["format"])
+        val tinted = params(clip.copy(tint = NoteTint.MIST), NoteField.TINT)
+        assertFalse("content" in tinted)
+        assertEquals(NJsonValue.Str("slate"), tinted["color"])
+        assertEquals(NotesJsonParser.parse(link.replace(""""url"""", """"tint":"MIST","url"""")), tinted["format"])
+        val converted = clip.copy(checklist = checked.checklist)
+        assertNull(NotesJsonCodec.encodeUpdateNoteBody(converted, snapshot, setOf(NoteField.ITEMS)))
     }
 
     @Test
