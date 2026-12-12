@@ -17,6 +17,7 @@ export function AssistantSearchSheet({ open, onOpenChange, search, onReturnFocus
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         title="Search chats"
+        data-screen-withheld=""
         closeLabel="Close search"
         data-alpha-own-gesture=""
         onCloseAutoFocus={onReturnFocus && ((event) => { event.preventDefault(); onReturnFocus(); })}
