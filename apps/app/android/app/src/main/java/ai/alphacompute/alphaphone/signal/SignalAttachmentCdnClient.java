@@ -5,9 +5,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Iterator;
@@ -138,6 +138,8 @@ public interface SignalAttachmentCdnClient {
             return new UploadResult(form.cdnNumber(), form.cdnKey(), form.cdnId(), System.currentTimeMillis());
         }
 
+        private static final int MAX_ALLOWLISTED_REDIRECTS = 3;
+
         @Override
         public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) throws IOException {
             if (maxBytes <= 0 || maxBytes > SignalAttachmentCrypto.MAX_CIPHERTEXT_BYTES) {
@@ -146,22 +148,41 @@ public interface SignalAttachmentCdnClient {
             String urlString = buildDownloadUrl(cdnNumber, cdnKey, cdnId);
             validateAllowedCdnUrl(urlString);
 
-            HttpURLConnection conn = openConnection(urlString, "GET");
-            try {
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    throw new IOException("Signal CDN download failed with HTTP " + status);
+            for (int hop = 0; hop <= MAX_ALLOWLISTED_REDIRECTS; hop++) {
+                HttpURLConnection conn = openConnection(urlString, "GET");
+                try {
+                    int status = conn.getResponseCode();
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        if (hop == MAX_ALLOWLISTED_REDIRECTS) {
+                            throw new IOException("Signal CDN download exceeded maximum redirects");
+                        }
+                        String location = conn.getHeaderField("Location");
+                        if (location == null || location.isBlank()) {
+                            throw new IOException("Signal CDN redirect missing Location header");
+                        }
+                        try {
+                            urlString = URI.create(urlString).resolve(location.trim()).toString();
+                        } catch (IllegalArgumentException invalid) {
+                            throw new IOException("Malformed Signal CDN redirect Location", invalid);
+                        }
+                        validateAllowedCdnUrl(urlString);
+                        continue;
+                    }
+                    if (status < 200 || status >= 300) {
+                        throw new IOException("Signal CDN download failed with HTTP " + status);
+                    }
+                    long declaredLen = conn.getContentLengthLong();
+                    if (declaredLen > maxBytes) {
+                        throw new IOException("Signal CDN attachment exceeds size cap (" + declaredLen + " bytes)");
+                    }
+                    try (InputStream in = conn.getInputStream()) {
+                        return readBounded(in, maxBytes);
+                    }
+                } finally {
+                    conn.disconnect();
                 }
-                long declaredLen = conn.getContentLengthLong();
-                if (declaredLen > maxBytes) {
-                    throw new IOException("Signal CDN attachment exceeds size cap (" + declaredLen + " bytes)");
-                }
-                try (InputStream in = conn.getInputStream()) {
-                    return readBounded(in, maxBytes);
-                }
-            } finally {
-                conn.disconnect();
             }
+            throw new IOException("Signal CDN download failed");
         }
 
         static String buildDownloadUrl(int cdnNumber, String cdnKey, long cdnId) throws IOException {
@@ -177,7 +198,7 @@ public interface SignalAttachmentCdnClient {
                 if (trimmed.contains("..") || trimmed.contains("/") || trimmed.contains("\\") || hasControlChars(trimmed)) {
                     throw new IOException("Invalid Signal CDN attachment key");
                 }
-                objectSegment = URLEncoder.encode(trimmed, StandardCharsets.UTF_8);
+                objectSegment = encodePathSegment(trimmed);
             } else if (cdnId > 0L) {
                 objectSegment = String.valueOf(cdnId);
             } else {
@@ -294,12 +315,41 @@ public interface SignalAttachmentCdnClient {
 
         private HttpURLConnection openConnection(String rawUrl, String method) throws IOException {
             HttpURLConnection conn = opener.open(new URL(rawUrl));
-            conn.setRequestMethod(method);
+            try {
+                conn.setRequestMethod(method);
+            } catch (ProtocolException unsupportedMethod) {
+                if ("PATCH".equalsIgnoreCase(method)) {
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                } else {
+                    throw unsupportedMethod;
+                }
+            }
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             return conn;
+        }
+
+        /** RFC 3986 path-segment percent encoding (never encodes space as '+'). */
+        static String encodePathSegment(String raw) {
+            byte[] utf8 = raw.getBytes(StandardCharsets.UTF_8);
+            StringBuilder out = new StringBuilder(utf8.length + 8);
+            for (byte b : utf8) {
+                int code = b & 0xff;
+                boolean unreserved = (code >= 'A' && code <= 'Z')
+                    || (code >= 'a' && code <= 'z')
+                    || (code >= '0' && code <= '9')
+                    || code == '-' || code == '.' || code == '_' || code == '~';
+                if (unreserved) {
+                    out.append((char) code);
+                } else {
+                    out.append('%');
+                    out.append(String.format(Locale.ROOT, "%02X", code));
+                }
+            }
+            return out.toString();
         }
 
         static byte[] readBounded(InputStream in, int maxBytes) throws IOException {

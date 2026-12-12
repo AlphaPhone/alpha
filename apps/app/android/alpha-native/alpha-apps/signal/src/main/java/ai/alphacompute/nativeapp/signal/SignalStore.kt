@@ -19,17 +19,31 @@ data class SignalUiState(
     val notOffered: Boolean = false,
     val unreachable: Boolean = false,
     val loadingStatus: Boolean = false,
+    val onboardingChoice: SignalOnboardingChoice = SignalOnboardingChoice.HUB,
     val deviceNameInput: String = SignalApiClient.DEFAULT_DEVICE_NAME,
+    val registerPhoneInput: String = "",
+    val registerCaptchaInput: String = "",
+    val registerCodeInput: String = "",
+    val registerDisplayNameInput: String = "",
+    val registerPinInput: String = "",
+    val registerRegLock: Boolean = false,
+    val migrateMethod: String = "Svr2PinRecovery",
+    val migratePhoneInput: String = "",
+    val migratePinInput: String = "",
+    val migratePassphraseInput: String = "",
+    val migrateBackupPayloadInput: String = "",
     val linkingBusy: Boolean = false,
     val activeLink: SignalLinkStart? = null,
     val linkDismissed: Boolean = false,
     val filter: SignalChatFilter = SignalChatFilter.ALL,
     val searchQuery: String = "",
     val chats: List<SignalChat> = emptyList(),
+    val chatsById: Map<String, SignalChat> = emptyMap(),
+    val requestCount: Int = 0,
     val loadingChats: Boolean = false,
     val searchResults: List<SignalSearchResult> = emptyList(),
     val activeChatId: String? = null,
-    val openedFromChat: SignalChat? = null,
+    val activeChatSnapshot: SignalChat? = null,
     val messages: List<SignalMessage> = emptyList(),
     val loadingMessages: Boolean = false,
     val inChatSearchOpen: Boolean = false,
@@ -48,6 +62,11 @@ data class SignalUiState(
     val draftingReply: Boolean = false,
     val pendingProposal: SignalSendProposal? = null,
     val proposalBusy: Boolean = false,
+    val safetyNumberSheet: SignalSafetyNumber? = null,
+    val safetyBusy: Boolean = false,
+    val settingsOpen: Boolean = false,
+    val linkedDevices: List<SignalLinkedDevice> = emptyList(),
+    val agentPolicy: SignalAgentPolicy = SignalAgentPolicy(),
     val unlinkConfirmOpen: Boolean = false,
     val statusMessage: String? = null,
     val errorBanner: String? = null,
@@ -76,7 +95,8 @@ data class SignalUiState(
     val activeChat: SignalChat?
         get() = activeChatId?.let { id ->
             chats.firstOrNull { it.id == id }
-                ?: openedFromChat?.takeIf { it.id == id }
+                ?: chatsById[id]
+                ?: activeChatSnapshot?.takeIf { it.id == id }
         }
 
     val canSendMessage: Boolean
@@ -85,6 +105,11 @@ data class SignalUiState(
             else -> (composerText.isNotBlank() || pendingAttachments.isNotEmpty()) && !sendingMessage
         }
 }
+
+data class PendingSignalExport(
+    val attachment: SignalAttachment,
+    val bytes: ByteArray,
+)
 
 private fun SignalStatus.holdsLinkSession(): Boolean =
     !isLinked && (isLinking || !provisioningUri.isNullOrBlank() || authStage == "LinkSecondaryNaming")
@@ -105,6 +130,19 @@ class SignalStore(
     private val _uiState = MutableStateFlow(SignalUiState())
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var pendingExport: PendingSignalExport? = null
+
+    fun stagePendingExport(attachment: SignalAttachment, bytes: ByteArray) {
+        pendingExport = PendingSignalExport(attachment, bytes)
+    }
+
+    fun consumePendingExport(): PendingSignalExport? {
+        val current = pendingExport
+        pendingExport = null
+        return current
+    }
+
     suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingStatus = true) }
@@ -118,6 +156,7 @@ class SignalStore(
                         status.authStage == "LinkSecondaryNaming" ||
                         (!status.isLinking && status.provisioningUri.isNullOrBlank())
                     val nextLink = if (shouldClearLink) null else current.activeLink
+                    val nextChoice = inferOnboardingChoice(status, current.onboardingChoice)
                     val nextError = when {
                         status.error != null -> status.error
                         isBackgroundPoll && status.isLinked && !current.unreachable -> current.errorBanner
@@ -126,6 +165,7 @@ class SignalStore(
                     current.copy(
                         status = status,
                         activeLink = nextLink,
+                        onboardingChoice = nextChoice,
                         linkDismissed = stillDismissed,
                         notOffered = false,
                         unreachable = false,
@@ -145,8 +185,9 @@ class SignalStore(
                     _uiState.update {
                         it.copy(
                             chats = emptyList(),
+                            chatsById = emptyMap(),
                             activeChatId = null,
-                            openedFromChat = null,
+                            activeChatSnapshot = null,
                             messages = emptyList(),
                             replyingToMessage = null,
                             editingMessage = null,
@@ -164,7 +205,9 @@ class SignalStore(
                         unreachable = false,
                         loadingStatus = false,
                         chats = emptyList(),
+                        chatsById = emptyMap(),
                         activeChatId = null,
+                        activeChatSnapshot = null,
                         messages = emptyList(),
                         replyingToMessage = null,
                         editingMessage = null,
@@ -192,8 +235,165 @@ class SignalStore(
         }
     }
 
+    // ---- Onboarding inputs & actions ----
+
+    fun selectOnboardingChoice(choice: SignalOnboardingChoice) {
+        _uiState.update { it.copy(onboardingChoice = choice, errorBanner = null, statusMessage = null) }
+    }
+
     fun updateDeviceName(name: String) {
         _uiState.update { it.copy(deviceNameInput = name.take(48)) }
+    }
+
+    fun updateRegisterPhone(phone: String) {
+        _uiState.update { it.copy(registerPhoneInput = phone.take(24), errorBanner = null) }
+    }
+
+    fun updateRegisterCaptcha(token: String) {
+        _uiState.update { it.copy(registerCaptchaInput = token.take(2048), errorBanner = null) }
+    }
+
+    fun updateRegisterCode(code: String) {
+        _uiState.update { it.copy(registerCodeInput = code.filter(Char::isDigit).take(6), errorBanner = null) }
+    }
+
+    fun updateRegisterDisplayName(name: String) {
+        _uiState.update { it.copy(registerDisplayNameInput = name.take(64), errorBanner = null) }
+    }
+
+    fun updateRegisterPin(pin: String) {
+        _uiState.update { it.copy(registerPinInput = pin.take(32), errorBanner = null) }
+    }
+
+    fun updateRegisterRegLock(enabled: Boolean) {
+        _uiState.update { it.copy(registerRegLock = enabled) }
+    }
+
+    fun updateMigrateMethod(method: String) {
+        _uiState.update { it.copy(migrateMethod = method, errorBanner = null) }
+    }
+
+    fun updateMigratePhone(phone: String) {
+        _uiState.update { it.copy(migratePhoneInput = phone.take(24), errorBanner = null) }
+    }
+
+    fun updateMigratePin(pin: String) {
+        _uiState.update { it.copy(migratePinInput = pin.take(32), errorBanner = null) }
+    }
+
+    fun updateMigratePassphrase(passphrase: String) {
+        _uiState.update { it.copy(migratePassphraseInput = passphrase.take(128), errorBanner = null) }
+    }
+
+    fun updateMigrateBackupPayload(payload: String) {
+        _uiState.update { it.copy(migrateBackupPayloadInput = payload, errorBanner = null) }
+    }
+
+    suspend fun startRegistration(transport: String = "Sms"): Boolean {
+        val phone = _uiState.value.registerPhoneInput.trim()
+        if (phone.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Enter your phone number with country code.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.registerStart(phone, transport) }
+    }
+
+    suspend fun submitRegistrationCaptcha(): Boolean {
+        val token = _uiState.value.registerCaptchaInput.trim()
+        if (token.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Paste the verification token to continue.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.registerCaptcha(token) }
+    }
+
+    suspend fun verifyRegistrationCode(): Boolean {
+        val code = _uiState.value.registerCodeInput.trim()
+        if (code.length < 6) {
+            _uiState.update { it.copy(errorBanner = "Enter the 6-digit verification code.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.registerVerify(code) }
+    }
+
+    suspend fun saveRegistrationProfilePin(): Boolean {
+        val state = _uiState.value
+        val name = state.registerDisplayNameInput.trim()
+        val pin = state.registerPinInput.trim()
+        if (name.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Enter your display name.") }
+            return false
+        }
+        if (pin.length < 4) {
+            _uiState.update { it.copy(errorBanner = "Create a PIN of at least 4 characters.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.registerProfilePin(name, pin, state.registerRegLock) }
+    }
+
+    suspend fun startMigration(method: String = _uiState.value.migrateMethod): Boolean {
+        val phone = _uiState.value.migratePhoneInput.trim().takeIf { it.isNotEmpty() }
+        _uiState.update { it.copy(migrateMethod = method) }
+        return runOnboardingStatusOp { api.migrateStart(method, phone) }
+    }
+
+    suspend fun verifyMigrationPin(): Boolean {
+        val pin = _uiState.value.migratePinInput.trim()
+        if (pin.length < 4) {
+            _uiState.update { it.copy(errorBanner = "Enter your Signal PIN.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.migrateVerifyPin(pin) }
+    }
+
+    suspend fun confirmTransferSas(matched: Boolean): Boolean =
+        runOnboardingStatusOp { api.migrateConfirmSas(matched) }
+
+    suspend fun importEncryptedBackup(): Boolean {
+        val state = _uiState.value
+        val passphrase = state.migratePassphraseInput.trim()
+        val payload = state.migrateBackupPayloadInput.trim()
+        if (passphrase.isEmpty() || payload.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Enter your backup passphrase and backup data.") }
+            return false
+        }
+        return runOnboardingStatusOp { api.migrateImportBackup(passphrase, payload) }
+    }
+
+    private suspend fun runOnboardingStatusOp(op: suspend () -> SignalApiResult<SignalStatus>): Boolean {
+        if (_uiState.value.linkingBusy) return false
+        _uiState.update { it.copy(linkingBusy = true, errorBanner = null, statusMessage = null) }
+        return when (val res = op()) {
+            is SignalApiResult.Ok -> {
+                val next = res.value
+                _uiState.update { current ->
+                    current.copy(
+                        status = next,
+                        onboardingChoice = inferOnboardingChoice(next, current.onboardingChoice),
+                        linkingBusy = false,
+                        unreachable = false,
+                        errorBanner = next.error,
+                    )
+                }
+                if (next.isLinked) {
+                    refreshChats()
+                    refreshProposal()
+                }
+                next.error == null
+            }
+            is SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(linkingBusy = false, notOffered = true) }
+                false
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(linkingBusy = false, errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(linkingBusy = false, unreachable = true, errorBanner = res.message) }
+                false
+            }
+        }
     }
 
     suspend fun startDeviceLinking(): Boolean {
@@ -202,7 +402,15 @@ class SignalStore(
             _uiState.update { it.copy(errorBanner = "Signal is not set up on this phone.") }
             return false
         }
-        _uiState.update { it.copy(linkingBusy = true, linkDismissed = false, errorBanner = null, statusMessage = null) }
+        _uiState.update {
+            it.copy(
+                onboardingChoice = SignalOnboardingChoice.LINK,
+                linkingBusy = true,
+                linkDismissed = false,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
         val deviceName = _uiState.value.deviceNameInput.trim().ifEmpty { SignalApiClient.DEFAULT_DEVICE_NAME }
         return when (val res = api.startQrLink(deviceName)) {
             is SignalApiResult.Ok -> {
@@ -243,6 +451,11 @@ class SignalStore(
                 false
             }
         }
+    }
+
+    suspend fun confirmDeviceLink(): Boolean {
+        val deviceName = _uiState.value.deviceNameInput.trim().ifEmpty { SignalApiClient.DEFAULT_DEVICE_NAME }
+        return runOnboardingStatusOp { api.confirmLink(deviceName) }
     }
 
     suspend fun pollLinkStatus(): Boolean {
@@ -305,23 +518,26 @@ class SignalStore(
         _uiState.update { it.copy(unlinkConfirmOpen = open) }
     }
 
-    suspend fun unlinkDevice(wipe: Boolean = true): Boolean {
-        _uiState.update { it.copy(unlinkConfirmOpen = false, linkingBusy = true) }
-        return when (val res = api.signOut(wipe)) {
+    suspend fun unlinkDevice(): Boolean {
+        _uiState.update { it.copy(unlinkConfirmOpen = false, settingsOpen = false, linkingBusy = true) }
+        return when (val res = api.signOut()) {
             is SignalApiResult.Ok -> {
+                pendingExport = null
                 _uiState.update {
                     it.copy(
-                        status = SignalStatus(
+                        status = res.value ?: SignalStatus(
                             state = SignalConnectionState.DISCONNECTED,
                             connected = false,
                             linking = false,
                         ),
+                        onboardingChoice = SignalOnboardingChoice.HUB,
                         activeLink = null,
                         linkingBusy = false,
                         chats = emptyList(),
+                        chatsById = emptyMap(),
                         searchResults = emptyList(),
                         activeChatId = null,
-                        openedFromChat = null,
+                        activeChatSnapshot = null,
                         messages = emptyList(),
                         composerText = "",
                         replyingToMessage = null,
@@ -332,7 +548,9 @@ class SignalStore(
                         loadingAttachmentIds = emptySet(),
                         attachmentErrors = emptyMap(),
                         pendingProposal = null,
-                        statusMessage = if (res.value) "Signal device unlinked and local keys wiped." else "Signal device unlinked.",
+                        safetyNumberSheet = null,
+                        linkedDevices = emptyList(),
+                        statusMessage = "Device unlinked.",
                         errorBanner = null,
                     )
                 }
@@ -352,6 +570,8 @@ class SignalStore(
             }
         }
     }
+
+    // ---- Chats & Search ----
 
     suspend fun setFilter(filter: SignalChatFilter) {
         _uiState.update { it.copy(filter = filter) }
@@ -399,12 +619,20 @@ class SignalStore(
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
-        when (val res = api.listChats(query = state.searchQuery, unreadOnly = state.filter.unreadOnly)) {
+        when (val res = api.listChats(query = state.searchQuery, filter = state.filter)) {
             is SignalApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
                 _uiState.update { current ->
+                    val mergedById = LinkedHashMap(current.chatsById)
+                    for (chat in sorted) {
+                        mergedById[chat.id] = chat
+                    }
+                    val refreshedSnapshot = current.activeChatId?.let { mergedById[it] } ?: current.activeChatSnapshot
                     current.copy(
                         chats = sorted,
+                        chatsById = mergedById,
+                        activeChatSnapshot = refreshedSnapshot,
+                        requestCount = res.value.requestCount,
                         loadingChats = false,
                         unreachable = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
@@ -417,9 +645,132 @@ class SignalStore(
         }
     }
 
-    suspend fun openChat(chatId: String, prefillDraft: String? = null) {
+    suspend fun createNewChat(recipient: String, title: String? = null): Boolean {
+        val cleanRecipient = recipient.trim()
+        if (cleanRecipient.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Enter a phone number or username.") }
+            return false
+        }
+        return when (val res = api.createChat(cleanRecipient, title)) {
+            is SignalApiResult.Ok -> {
+                val created = res.value
+                _uiState.update { current ->
+                    current.copy(
+                        chatsById = current.chatsById + (created.id to created),
+                        chats = sortChats((current.chats.filterNot { it.id == created.id }) + created),
+                        errorBanner = null,
+                    )
+                }
+                openChat(created.id, fallbackTitle = created.title)
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
+        }
+    }
+
+    suspend fun createGroup(title: String, members: List<String>): Boolean {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Enter a group name.") }
+            return false
+        }
+        return when (val res = api.createGroup(cleanTitle, members)) {
+            is SignalApiResult.Ok -> {
+                val created = res.value
+                _uiState.update { current ->
+                    current.copy(
+                        chatsById = current.chatsById + (created.id to created),
+                        chats = sortChats((current.chats.filterNot { it.id == created.id }) + created),
+                        errorBanner = null,
+                    )
+                }
+                openChat(created.id, fallbackTitle = created.title)
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
+        }
+    }
+
+    suspend fun togglePinChat(chat: SignalChat): Boolean =
+        runChatMutation { api.pinChat(chat.id, !chat.pinned) }
+
+    suspend fun toggleMuteChat(chat: SignalChat): Boolean =
+        runChatMutation { api.muteChat(chat.id, !chat.muted) }
+
+    suspend fun toggleArchiveChat(chat: SignalChat): Boolean =
+        runChatMutation { api.archiveChat(chat.id, !chat.archived) }
+
+    suspend fun respondToRequest(chatId: String, decision: String): Boolean {
+        val ok = runChatMutation { api.respondRequest(chatId, decision) }
+        if (ok && (decision == "delete" || decision == "block") && _uiState.value.activeChatId == chatId) {
+            closeChat()
+        }
+        return ok
+    }
+
+    suspend fun setDisappearingTimer(chatId: String, seconds: Int): Boolean =
+        runChatMutation { api.setDisappearing(chatId, seconds) }
+
+    suspend fun leaveGroup(groupId: String): Boolean {
+        val ok = runChatMutation { api.leaveGroup(groupId) }
+        if (ok && _uiState.value.activeChatId == groupId) {
+            closeChat()
+        }
+        return ok
+    }
+
+    private suspend fun runChatMutation(op: suspend () -> SignalApiResult<Unit>): Boolean =
+        when (val res = op()) {
+            is SignalApiResult.Ok -> {
+                refreshChats()
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
+        }
+
+    // ---- Conversation ----
+
+    suspend fun openChat(
+        chatId: String,
+        prefillDraft: String? = null,
+        fallbackTitle: String? = null,
+    ) {
         val state = _uiState.value
         val existing = state.chats.firstOrNull { it.id == chatId }
+            ?: state.chatsById[chatId]
             ?: state.searchResults.firstOrNull { it.chatId == chatId }?.let { hit ->
                 SignalChat(
                     id = hit.chatId,
@@ -427,16 +778,17 @@ class SignalStore(
                     title = hit.chatTitle,
                 )
             }
-            ?: state.openedFromChat?.takeIf { it.id == chatId }
+            ?: state.activeChatSnapshot?.takeIf { it.id == chatId }
             ?: SignalChat(
                 id = chatId,
-                type = if (chatId.startsWith("grp:") || chatId.startsWith("group:")) "group" else "direct",
-                title = chatId,
+                type = if (chatId.startsWith("group:") || chatId.startsWith("grp:")) "group" else "direct",
+                title = fallbackTitle?.takeIf { it.isNotBlank() } ?: chatId,
             )
         _uiState.update {
             it.copy(
                 activeChatId = chatId,
-                openedFromChat = existing,
+                activeChatSnapshot = existing,
+                chatsById = it.chatsById + (chatId to existing),
                 messages = emptyList(),
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
@@ -461,7 +813,7 @@ class SignalStore(
         _uiState.update {
             it.copy(
                 activeChatId = null,
-                openedFromChat = null,
+                activeChatSnapshot = null,
                 messages = emptyList(),
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
@@ -474,6 +826,7 @@ class SignalStore(
                 attachmentPayloads = emptyMap(),
                 loadingAttachmentIds = emptySet(),
                 attachmentErrors = emptyMap(),
+                safetyNumberSheet = null,
                 statusMessage = null,
             )
         }
@@ -501,7 +854,7 @@ class SignalStore(
     }
 
     fun startEdit(message: SignalMessage) {
-        if (!message.isOutbound || message.deletedForEveryone) return
+        if (!message.isOutbound || message.isDeleted) return
         _uiState.update {
             it.copy(
                 editingMessage = message,
@@ -532,7 +885,6 @@ class SignalStore(
     fun dismissDeleteMessage() {
         _uiState.update { it.copy(pendingDeleteMessage = null) }
     }
-
     fun addPendingAttachment(attachment: PendingSignalAttachment): Boolean {
         if (_uiState.value.replyingToMessage != null) {
             _uiState.update { it.copy(errorBanner = "Attachments cannot be sent with a Signal reply.") }
@@ -608,20 +960,28 @@ class SignalStore(
             }
             is SignalApiResult.Error -> {
                 _uiState.update { state ->
-                    state.copy(
-                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
-                        attachmentErrors = state.attachmentErrors + (safeId to res.message),
-                    )
+                    if (state.activeChatId != chatId) {
+                        state.copy(loadingAttachmentIds = state.loadingAttachmentIds - safeId)
+                    } else {
+                        state.copy(
+                            loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                            attachmentErrors = state.attachmentErrors + (safeId to res.message),
+                        )
+                    }
                 }
                 false
             }
             is SignalApiResult.Unreachable -> {
                 _uiState.update { state ->
-                    state.copy(
-                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
-                        attachmentErrors = state.attachmentErrors + (safeId to res.message),
-                        unreachable = true,
-                    )
+                    if (state.activeChatId != chatId) {
+                        state.copy(loadingAttachmentIds = state.loadingAttachmentIds - safeId, unreachable = true)
+                    } else {
+                        state.copy(
+                            loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                            attachmentErrors = state.attachmentErrors + (safeId to res.message),
+                            unreachable = true,
+                        )
+                    }
                 }
                 false
             }
@@ -673,6 +1033,11 @@ class SignalStore(
                                 row
                             }
                         }
+                        val updatedChatEntry = current.chatsById[chatId]?.copy(
+                            lastMessage = sent.previewLabel,
+                            lastMessageAt = sent.timestamp,
+                            unreadCount = 0,
+                        )
                         val nextPayloads = if (attachments.size == sent.attachments.size) {
                             sent.attachments.indices.fold(current.attachmentPayloads) { cached, i ->
                                 val remoteAtt = sent.attachments[i]
@@ -684,8 +1049,11 @@ class SignalStore(
                         current.copy(
                             messages = merged,
                             chats = sortChats(updatedChats),
+                            chatsById = if (updatedChatEntry != null) current.chatsById + (chatId to updatedChatEntry) else current.chatsById,
+                            activeChatSnapshot = updatedChatEntry ?: current.activeChatSnapshot,
                             composerText = "",
                             replyingToMessage = null,
+                            editingMessage = null,
                             pendingAttachments = emptyList(),
                             attachmentPayloads = nextPayloads,
                             sendingMessage = false,
@@ -732,7 +1100,7 @@ class SignalStore(
                         current.copy(
                             messages = current.messages.map { msg ->
                                 if (msg.id == target.id) {
-                                    serverMsg ?: msg.copy(text = newText, edited = true)
+                                    serverMsg ?: msg.copy(text = newText, edited = true, editCount = msg.editCount + 1)
                                 } else {
                                     msg
                                 }
@@ -875,7 +1243,7 @@ class SignalStore(
         val chat = state.activeChat ?: return false
         if (state.draftingReply) return false
         if (isSensitiveThread(chat.id, state.messages)) {
-            _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
+            _uiState.update { it.copy(statusMessage = "Unavailable for verification codes.") }
             return false
         }
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
@@ -886,7 +1254,6 @@ class SignalStore(
                         current.copy(
                             composerText = res.draft,
                             draftingReply = false,
-                            statusMessage = "AI draft ready. Review before sending.",
                         )
                     } else {
                         current.copy(draftingReply = false)
@@ -895,7 +1262,7 @@ class SignalStore(
                 true
             }
             ReplyDraftResult.Empty -> {
-                _uiState.update { it.copy(draftingReply = false, statusMessage = "No reply suggestion available.") }
+                _uiState.update { it.copy(draftingReply = false, statusMessage = "No suggestion available.") }
                 false
             }
             is ReplyDraftResult.Failed -> {
@@ -904,6 +1271,121 @@ class SignalStore(
             }
         }
     }
+
+    // ---- Safety Number, Settings, Devices & Policy ----
+
+    suspend fun openSafetyNumber(chatId: String): Boolean {
+        _uiState.update { it.copy(safetyBusy = true, errorBanner = null) }
+        return when (val res = api.getSafetyNumber(chatId)) {
+            is SignalApiResult.Ok -> {
+                _uiState.update { it.copy(safetyNumberSheet = res.value, safetyBusy = false) }
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(safetyBusy = false, errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(safetyBusy = false, unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(safetyBusy = false, notOffered = true) }
+                false
+            }
+        }
+    }
+
+    suspend fun verifySafetyNumber(chatId: String): Boolean {
+        _uiState.update { it.copy(safetyBusy = true, errorBanner = null) }
+        return when (val res = api.verifySafetyNumber(chatId)) {
+            is SignalApiResult.Ok -> {
+                _uiState.update { it.copy(safetyNumberSheet = res.value, safetyBusy = false) }
+                refreshChats()
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(safetyBusy = false, errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(safetyBusy = false, unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(safetyBusy = false, notOffered = true) }
+                false
+            }
+        }
+    }
+
+    fun closeSafetyNumber() {
+        _uiState.update { it.copy(safetyNumberSheet = null) }
+    }
+
+    suspend fun setSettingsOpen(open: Boolean) {
+        _uiState.update { it.copy(settingsOpen = open) }
+        if (open && _uiState.value.isLinked) {
+            loadDevices()
+            loadPolicy()
+        }
+    }
+
+    suspend fun loadDevices() {
+        when (val res = api.listDevices()) {
+            is SignalApiResult.Ok -> _uiState.update { it.copy(linkedDevices = res.value) }
+            else -> {}
+        }
+    }
+
+    suspend fun unlinkCompanionDevice(deviceId: Int): Boolean =
+        when (val res = api.unlinkDevice(deviceId)) {
+            is SignalApiResult.Ok -> {
+                loadDevices()
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
+        }
+
+    suspend fun loadPolicy() {
+        when (val res = api.getPolicy()) {
+            is SignalApiResult.Ok -> _uiState.update { it.copy(agentPolicy = res.value) }
+            else -> {}
+        }
+    }
+
+    suspend fun updatePolicy(policy: SignalAgentPolicy): Boolean =
+        when (val res = api.updatePolicy(policy)) {
+            is SignalApiResult.Ok -> {
+                _uiState.update { it.copy(agentPolicy = res.value, errorBanner = null) }
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
+        }
+
+    // ---- In-chat search & Proposals ----
 
     fun setInChatSearchOpen(open: Boolean) {
         _uiState.update {
@@ -1000,14 +1482,18 @@ class SignalStore(
     suspend fun handleDeepLink(parsed: ParsedSignalIntent) {
         if (!_uiState.value.isLinked) return
         val needle = parsed.chatQuery?.lowercase(Locale.ROOT) ?: return
-        val matched = _uiState.value.chats.firstOrNull { chat ->
+        val needleDigits = needle.filter(Char::isDigit)
+        val candidates = _uiState.value.chatsById.values.ifEmpty { _uiState.value.chats }
+        val matched = candidates.firstOrNull { chat ->
+            val phoneMatch = needleDigits.length >= 7 &&
+                chat.number?.filter(Char::isDigit)?.endsWith(needleDigits.takeLast(7)) == true
             chat.id.equals(needle, ignoreCase = true) ||
                 chat.aci?.equals(needle, ignoreCase = true) == true ||
-                chat.number?.filter(Char::isDigit)?.endsWith(needle.filter(Char::isDigit).takeLast(7)) == true ||
+                phoneMatch ||
                 chat.title.lowercase(Locale.ROOT).contains(needle)
         }
         if (matched != null) {
-            openChat(matched.id, prefillDraft = parsed.draftText)
+            openChat(matched.id, prefillDraft = parsed.draftText, fallbackTitle = matched.title)
         }
     }
 
@@ -1031,7 +1517,7 @@ class SignalStore(
                     }
                     return
                 }
-                val messages = res.value
+                val messages = res.value.messages
                 _uiState.update { current ->
                     current.copy(
                         messages = messages,
@@ -1040,17 +1526,20 @@ class SignalStore(
                     )
                 }
                 if (markAsRead) {
-                    val newestNumericId = messages.mapNotNull { it.numericId }.maxOrNull()
-                    if (newestNumericId != null) {
-                        when (val readRes = api.markRead(chatId, newestNumericId)) {
+                    val newestReadTarget = messages.mapNotNull { it.numericId }.maxOrNull()
+                        ?: messages.maxOfOrNull { it.timestamp }?.takeIf { it > 0L }
+                    if (newestReadTarget != null) {
+                        when (val readRes = api.markRead(chatId, newestReadTarget)) {
                             is SignalApiResult.Ok -> {
                                 val nextUnread = readRes.value
                                 _uiState.update { state ->
+                                    val updatedChat = state.chatsById[chatId]?.copy(unreadCount = nextUnread)
                                     state.copy(
                                         chats = state.chats.map { row ->
                                             if (row.id == chatId) row.copy(unreadCount = nextUnread) else row
                                         },
-                                        openedFromChat = state.openedFromChat?.let { row ->
+                                        chatsById = if (updatedChat != null) state.chatsById + (chatId to updatedChat) else state.chatsById,
+                                        activeChatSnapshot = state.activeChatSnapshot?.let { row ->
                                             if (row.id == chatId) row.copy(unreadCount = nextUnread) else row
                                         },
                                     )
@@ -1073,6 +1562,24 @@ class SignalStore(
         const val MAX_CACHED_ATTACHMENT_BYTES = 16L * 1024 * 1024
         const val AUTO_LOAD_IMAGE_MAX_BYTES = 1024 * 1024
 
+        private fun inferOnboardingChoice(
+            status: SignalStatus,
+            current: SignalOnboardingChoice,
+        ): SignalOnboardingChoice = when (status.parsedStage) {
+            SignalAuthStage.REGISTER_PHONE,
+            SignalAuthStage.REGISTER_CAPTCHA,
+            SignalAuthStage.REGISTER_VERIFY,
+            SignalAuthStage.REGISTER_PROFILE_PIN -> SignalOnboardingChoice.REGISTER
+            SignalAuthStage.LINK_SECONDARY_QR,
+            SignalAuthStage.LINK_SECONDARY_NAMING -> SignalOnboardingChoice.LINK
+            SignalAuthStage.MIGRATE_CHOOSE,
+            SignalAuthStage.MIGRATE_SVR_PIN,
+            SignalAuthStage.MIGRATE_DEVICE_TRANSFER,
+            SignalAuthStage.MIGRATE_BACKUP_IMPORT -> SignalOnboardingChoice.MIGRATE
+            SignalAuthStage.AUTHENTICATED -> SignalOnboardingChoice.HUB
+            else -> if (!status.provisioningUri.isNullOrBlank()) SignalOnboardingChoice.LINK else current
+        }
+
         fun withCachedPayload(
             payloads: Map<String, SignalAttachmentPayload>,
             attachmentId: String,
@@ -1093,7 +1600,8 @@ class SignalStore(
 
         fun sortChats(chats: List<SignalChat>): List<SignalChat> =
             chats.sortedWith(
-                compareByDescending<SignalChat> { it.lastMessageAt ?: 0L }
+                compareByDescending<SignalChat> { it.pinned }
+                    .thenByDescending { it.lastMessageAt ?: 0L }
                     .thenByDescending { it.unreadCount > 0 }
                     .thenBy { it.title.lowercase(Locale.ROOT) },
             )
@@ -1119,9 +1627,18 @@ object SignalContextBuilder {
         if (!state.isLinked) {
             return ForegroundContextSnapshot(
                 view = "signal",
-                route = "/signal/link",
-                screen = "link",
-                summary = if (state.isLinkingFlow) "Signal QR device linking (sensitive)" else "Signal device setup",
+                route = "/signal/setup",
+                screen = "setup",
+                summary = if (state.isLinkingFlow) "Signal device linking" else "Signal setup",
+                sensitive = true,
+            )
+        }
+        if (state.safetyNumberSheet != null) {
+            return ForegroundContextSnapshot(
+                view = "signal",
+                route = "/signal/safety-number",
+                screen = "safety-number",
+                summary = "Signal safety number",
                 sensitive = true,
             )
         }
@@ -1133,11 +1650,10 @@ object SignalContextBuilder {
                 route = if (sensitive) "/signal/chat/redacted" else "/signal/chat/${active.id}",
                 screen = "conversation",
                 focusedEntityId = if (sensitive) null else active.id,
-                summary = if (sensitive) "Signal verification thread (redacted)" else active.title,
+                summary = if (sensitive) "Verification thread (redacted)" else active.title,
                 sensitive = sensitive,
                 metadata = mapOf(
                     "type" to active.type,
-                    "e2ee" to "true",
                     "messageCount" to state.messages.size.toString(),
                     "redacted" to sensitive.toString(),
                 ),
@@ -1148,12 +1664,11 @@ object SignalContextBuilder {
             view = "signal",
             route = "/signal",
             screen = "chats",
-            summary = "${state.chats.size} encrypted chats, $unread unread",
+            summary = "${state.chats.size} chats, $unread unread",
             sensitive = false,
             metadata = mapOf(
                 "chatCount" to state.chats.size.toString(),
                 "unreadCount" to unread.toString(),
-                "e2ee" to "true",
             ),
         )
     }

@@ -1164,7 +1164,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 132px;
+  padding-bottom: 84px;
   scrollbar-width: none;
 }
 .sig-chat-list::-webkit-scrollbar { display: none; }
@@ -1218,7 +1218,7 @@
 .sig-fab {
   position: absolute;
   right: 16px;
-  bottom: 78px;
+  bottom: 18px;
   width: 54px;
   height: 54px;
   border-radius: var(--radius-tile);
@@ -1231,29 +1231,6 @@
   z-index: var(--z-20);
 }
 .sig-fab:hover { opacity: 0.94; }
-.sig-chats-dock {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
-  z-index: var(--z-20);
-}
-.sig-chats-dock-btn {
-  width: 100%;
-  min-height: 52px;
-  padding: 6px 14px 6px 8px;
-  border-radius: var(--radius-dock);
-  background: var(--secondary);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-dock-compact);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-align: left;
-  font-size: 14px;
-  color: var(--muted-foreground);
-}
-.sig-chats-dock-btn:hover { background: var(--accent); }
 
 .sig-proposal-card {
   margin: 8px 14px 4px;
@@ -1364,6 +1341,7 @@
   text-align: left;
   border-radius: 18px;
   word-break: break-word;
+  cursor: pointer;
   transition: opacity var(--duration-fast);
 }
 .sig-bubble:active { opacity: 0.86; }
@@ -1420,12 +1398,21 @@
 
 .sig-reactions {
   display: flex;
-  gap: 4px;
-  margin-top: -4px;
-  padding: 0 6px;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: -10px;
+  padding: 0 4px;
   z-index: 2;
 }
 .sig-reaction-pill {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sig-reaction-chip {
   min-height: 26px;
   padding: 0 8px;
   border-radius: 999px;
@@ -1437,6 +1424,167 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+.sig-unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 4px 6px;
+  font-size: 11.5px;
+  font-weight: var(--weight-semibold);
+  color: var(--primary);
+}
+.sig-unread-divider::before,
+.sig-unread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: color-mix(in oklch, var(--primary) 30%, var(--border));
+}
+.sig-unread-divider-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--primary) 12%, var(--secondary));
+  color: var(--primary);
+  white-space: nowrap;
+}
+.sig-forwarded-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  opacity: 0.78;
+  margin-bottom: 4px;
+}
+.sig-img-thumb {
+  display: block;
+  width: 100%;
+  min-width: 188px;
+  max-width: 240px;
+  border-radius: var(--radius-option);
+  overflow: hidden;
+  margin-bottom: 6px;
+  border: 1px solid color-mix(in oklch, currentColor 16%, transparent);
+}
+.sig-img-thumb svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sig-img-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  background: color-mix(in oklch, currentColor 10%, transparent);
+}
+.sig-audio-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 204px;
+  margin-bottom: 4px;
+}
+.sig-audio-play {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 999px;
+  background: color-mix(in oklch, currentColor 16%, transparent);
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.sig-audio-bars {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 26px;
+}
+.sig-audio-bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 999px;
+  background: color-mix(in oklch, currentColor 32%, transparent);
+  transition: background var(--duration-fast);
+}
+.sig-audio-bar.played {
+  background: currentColor;
+}
+.sig-audio-time {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.sig-voice-rec-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--radius-dock);
+  background: color-mix(in oklch, var(--record) 10%, var(--secondary));
+  border: 1.5px solid color-mix(in oklch, var(--record) 45%, transparent);
+}
+.sig-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--record);
+  animation: blink 1s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.sig-inchat-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  flex-shrink: 0;
+}
+.sig-search-mark {
+  background: color-mix(in oklch, var(--warn) 36%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.sig-search-mark.active {
+  background: var(--warn);
+  color: var(--background);
+}
+.sig-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.sig-invite-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-option);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--foreground);
+  word-break: break-all;
+}
+.sig-msg-wrap.search-focus .sig-bubble {
+  outline: 2px solid var(--warn);
+  outline-offset: 2px;
+}
+.sig-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
 }
 .sig-typing-bubble {
   align-self: flex-start;
@@ -1733,20 +1881,32 @@
 .sig-badge-pill.warn { background: color-mix(in oklch, var(--warn) 18%, var(--secondary)); color: var(--warn); }
 .sig-badge-pill.ok { background: color-mix(in oklch, var(--ok) 18%, var(--secondary)); color: var(--ok); }
 .sig-switch {
-  width: 46px;
-  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  width: 52px;
+  height: 44px;
+  min-width: 52px;
+  min-height: 44px;
+  padding: 8px 3px;
   border-radius: 999px;
-  background: var(--accent);
+  background: transparent;
   position: relative;
   flex-shrink: 0;
+}
+.sig-switch::before {
+  content: "";
+  position: absolute;
+  inset: 8px 3px;
+  border-radius: 999px;
+  background: var(--accent);
   transition: background var(--duration-fast);
 }
-.sig-switch[aria-checked="true"] { background: var(--alpha); }
+.sig-switch[aria-checked="true"]::before { background: var(--alpha); }
 .sig-switch::after {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: 11px;
+  left: 6px;
   width: 22px;
   height: 22px;
   border-radius: 999px;

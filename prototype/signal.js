@@ -14,6 +14,10 @@ const TIMER_OPTIONS = [
   [2419200, "4 weeks"],
 ];
 
+const QUICK_EMOJIS = ["❤️", "👍", "😂", "😮", "🔥", "✅"];
+const MORE_EMOJIS = ["🎉", "🙏", "💯", "👀", "🚀", "🤔", "👏", "😢", "⚡", "🫡", "🫶", "🥳"];
+const AUDIO_WAVE_HEIGHTS = [32, 62, 46, 84, 96, 54, 74, 40, 88, 66, 92, 48, 70, 56, 82, 42, 64, 38];
+
 const DEFAULT_SIGNAL_CONTACTS = [
   { id: "ct1", name: "Daniel Park", initials: "DP", phones: ["+1 (415) 555-0194"] },
   { id: "ct2", name: "Elena Rostova", initials: "ER", phones: ["+1 (415) 555-0148"] },
@@ -27,23 +31,24 @@ function createInitialSignalState() {
     accountMode: "primary", // primary | linked
     profile: {
       name: "Alex Rivera",
+      about: "Hardware & systems",
       initials: "AR",
       phone: "+1 (415) 555-0199",
       username: "alex.42",
       deviceId: 1,
-      aci: "7f4e9b21-4c8d-41a0-a319-10c2e8a4d501",
     },
+    profileDraft: null, // { name, about, username }
+    pinDraft: { pin: "", error: null },
     reg: {
       step: 1, // 1 phone, 2 captcha, 3 code, 4 profile+pin
-      phone: "+14155550199",
+      phone: "+1 415 555 0199",
       transport: "sms", // sms | voice
-      requireCaptcha: true,
+      requireCaptcha: false,
       captchaToken: "",
       code: "",
       resendSec: 42,
       displayName: "Alex Rivera",
       pin: "",
-      pinConfirm: "",
       regLock: true,
       error: null,
     },
@@ -57,14 +62,14 @@ function createInitialSignalState() {
     },
     migrate: {
       tab: "pin", // pin | transfer | backup
-      phone: "+14155550199",
+      phone: "+1 415 555 0199",
       pin: "",
       pinTriesLeft: 10,
       pinError: null,
       pinLocked: false,
-      transferStep: "qr", // qr | sas
-      sasCode: "482 917",
-      transferUri: "sgnl://transfer?session=tr-9941&sas_hash=482917a1",
+      transferStep: "qr", // qr | code
+      verifyCode: "482 917",
+      transferUri: "sgnl://transfer?session=tr-9941&code=482917",
       transferError: null,
       backupFile: "signal-2026-12-01.backup",
       backupSize: "48.2 MB",
@@ -78,21 +83,36 @@ function createInitialSignalState() {
     activeChatId: null,
     inChatSearchOpen: false,
     inChatSearchQuery: "",
+    inChatMatchIdx: 0,
     composerMode: "chat", // chat | alpha
     composerText: "",
+    voiceRecording: null, // { sec }
+    playingAudioId: null,
+    playingAudioSec: 0,
+    imagePreview: null, // { name, size, caption }
     replyToMsgId: null,
     editingMsgId: null,
     stagedDraft: null, // { chatId, text, proposalId }
     actionMsgId: null,
+    emojiMoreOpen: false,
+    forwardMsgId: null,
+    forwardQuery: "",
+    infoMsgId: null,
     deleteConfirm: null, // { chatId, msgId, forEveryone }
-    sheet: null, // new-chat | new-group | chat-info | safety-number | linked-devices | settings | attach | disappearing
+    clearChatConfirm: false,
+    deleteChatConfirm: false,
+    groupDescEditing: false,
+    groupDescDraft: "",
+    addMemberOpen: false,
+    addMemberQuery: "",
+    sheet: null, // new-chat | new-group | chat-info | safety-number | linked-devices | settings | attach | disappearing | default-timer | forward | msg-info | profile-edit | pin-lock
     alphaPanelOpen: false,
     alphaDraft: "",
     alphaMessages: [
       {
         id: "sa-1",
         role: "assistant",
-        text: "Signal is connected as Primary Device. You have 3 unread messages and 1 message request. I staged a reply to Maya Chen for your approval.",
+        text: "You have 3 unread messages and 1 message request. I drafted a reply to Maya Chen for your review.",
         proposalId: "sp-1",
       },
     ],
@@ -124,6 +144,7 @@ function createInitialSignalState() {
     newChatQuery: "",
     newGroupDraft: {
       name: "",
+      description: "",
       members: ["Maya Chen", "Elena Rostova"],
       timer: 86400,
     },
@@ -133,6 +154,7 @@ function createInitialSignalState() {
       sealedSender: true,
       defaultTimer: 0,
       pinEnabled: true,
+      pinReminders: true,
       regLock: true,
       agentPolicy: "proposal-only", // proposal-only | auto-allowlist
       autoChats: ["sig-note", "sig-maya"],
@@ -153,11 +175,23 @@ function createInitialSignalState() {
         safetyNumber: "19482 77310 55291 04827 33918 66204 81739 40512 92841 63057 21948 77503",
         disappearingSec: 0,
         unread: 0,
+        unreadBanner: 0,
         typing: false,
         lastTime: "8:05 AM",
         messages: [
-          { id: "sn-1", from: "me", senderName: "You", text: "Flight UA 524 confirmation: H8K2LM · Gate F14", time: "Yesterday", status: "read", reactions: ["✈️"] },
-          { id: "sn-2", from: "me", senderName: "You", text: "Bring 65W charger + thermal probe to Studio B", time: "8:05 AM", status: "read", attachment: { name: "studio-b-checklist.pdf", size: "420 KB" } },
+          {
+            id: "sn-1", from: "me", senderName: "You",
+            text: "Flight UA 524 confirmation: H8K2LM · Gate F14",
+            time: "Yesterday", sentAt: "Dec 10, 6:18 PM", deliveredAt: "Dec 10, 6:18 PM", readAt: "Dec 10, 6:18 PM",
+            status: "read", reactions: ["✈️"],
+          },
+          {
+            id: "sn-2", from: "me", senderName: "You",
+            text: "Bring 65W charger + thermal probe to Studio B",
+            time: "8:05 AM", sentAt: "Today, 8:05 AM", deliveredAt: "Today, 8:05 AM", readAt: "Today, 8:05 AM",
+            status: "read",
+            attachment: { type: "file", name: "studio-b-checklist.pdf", size: "420 KB" },
+          },
         ],
       },
       {
@@ -174,13 +208,44 @@ function createInitialSignalState() {
         safetyNumber: "48291 03948 11827 65042 99184 20375 61829 44012 73915 88204 51639 02741",
         disappearingSec: 86400,
         unread: 2,
+        unreadBanner: 2,
         typing: true,
         lastTime: "9:46 AM",
         messages: [
-          { id: "sm-1", from: "them", senderName: "Maya Chen", text: "Morning! Pilot units cleared thermal soak overnight.", time: "9:38 AM", status: "read" },
-          { id: "sm-2", from: "me", senderName: "You", text: "Awesome — did unit #14 hold under 39°C?", time: "9:40 AM", status: "read", edited: true },
-          { id: "sm-3", from: "them", senderName: "Maya Chen", text: "Peaked at 37.8°C. Attached the bench sheet.", time: "9:44 AM", status: "read", quote: { sender: "You", text: "Awesome — did unit #14 hold under 39°C?" }, attachment: { name: "thermal-bench-v4.pdf", size: "2.4 MB" }, reactions: ["🔥", "👍"] },
-          { id: "sm-4", from: "them", senderName: "Maya Chen", text: "Can we lock Thursday 2:00 PM in Studio B for the hardware demo?", time: "9:46 AM", status: "read" },
+          {
+            id: "sm-1", from: "them", senderName: "Maya Chen",
+            text: "Morning! Pilot units cleared thermal soak overnight.",
+            time: "9:38 AM", sentAt: "Today, 9:38 AM", deliveredAt: "Today, 9:38 AM", readAt: "Today, 9:39 AM",
+            status: "read",
+          },
+          {
+            id: "sm-2", from: "me", senderName: "You",
+            text: "Awesome — did unit #14 hold under 39°C?",
+            time: "9:40 AM", sentAt: "Today, 9:40 AM", deliveredAt: "Today, 9:40 AM", readAt: "Today, 9:41 AM",
+            status: "read", edited: true,
+          },
+          {
+            id: "sm-3", from: "them", senderName: "Maya Chen",
+            text: "Peaked at 37.8°C. Here's the thermal shot from the bench.",
+            time: "9:44 AM", sentAt: "Today, 9:44 AM", deliveredAt: "Today, 9:44 AM", readAt: "Today, 9:44 AM",
+            status: "read",
+            quote: { sender: "You", text: "Awesome — did unit #14 hold under 39°C?" },
+            attachment: { type: "image", name: "studio-b-unit14.jpg", size: "1.8 MB", caption: "Unit #14 · 37.8°C peak" },
+            reactions: ["🔥", "👍"],
+          },
+          {
+            id: "sm-4", from: "them", senderName: "Maya Chen",
+            text: "",
+            time: "9:45 AM", sentAt: "Today, 9:45 AM", deliveredAt: "Today, 9:45 AM", readAt: "Today, 9:46 AM",
+            status: "read",
+            attachment: { type: "audio", name: "Voice note", durationSec: 14 },
+          },
+          {
+            id: "sm-5", from: "them", senderName: "Maya Chen",
+            text: "Can we lock Thursday 2:00 PM in Studio B for the hardware demo?",
+            time: "9:46 AM", sentAt: "Today, 9:46 AM", deliveredAt: "Today, 9:46 AM", readAt: "Today, 9:46 AM",
+            status: "read",
+          },
         ],
       },
       {
@@ -188,12 +253,16 @@ function createInitialSignalState() {
         kind: "group",
         title: "Alpha Hardware Pilot",
         initials: "AH",
+        description: "PVT hardware testing, thermal soak, and carrier sign-off.",
+        inviteLinkEnabled: true,
+        inviteLink: "https://signal.group/#CjQKIH9s2pL8xV4mN7qR1wT5yB0cE3fG",
+        adminOnly: false,
         members: [
-          { name: "Alex Rivera (You)", role: "Admin" },
-          { name: "Maya Chen", role: "Admin" },
-          { name: "Elena Rostova", role: "Member" },
-          { name: "Marcus Vance", role: "Member" },
-          { name: "Daniel Park", role: "Member" },
+          { name: "Alex Rivera", role: "Admin", isSelf: true },
+          { name: "Maya Chen", role: "Admin", isSelf: false },
+          { name: "Elena Rostova", role: "Member", isSelf: false },
+          { name: "Marcus Vance", role: "Member", isSelf: false },
+          { name: "Daniel Park", role: "Member", isSelf: false },
         ],
         isAdmin: true,
         pinned: true,
@@ -204,12 +273,28 @@ function createInitialSignalState() {
         safetyNumber: "81726 39405 11298 47563 20914 88372 56109 34827 90123 45678 19283 74650",
         disappearingSec: 604800,
         unread: 1,
+        unreadBanner: 1,
         typing: false,
         lastTime: "9:22 AM",
         messages: [
-          { id: "sg-1", from: "them", senderName: "Marcus Vance", text: "Build 412 OTA signature verified on Pixel + Alpha PVT.", time: "9:10 AM", status: "read", reactions: ["✅"] },
-          { id: "sg-2", from: "me", senderName: "You", text: "Shipping carrier bundle checklist right after Design Review.", time: "9:15 AM", status: "delivered" },
-          { id: "sg-3", from: "them", senderName: "Elena Rostova", text: "FYI I switched to my new Alpha test handset — safety number reset.", time: "9:22 AM", status: "read" },
+          {
+            id: "sg-1", from: "them", senderName: "Marcus Vance",
+            text: "Build 412 OTA signature verified on PVT handset.",
+            time: "9:10 AM", sentAt: "Today, 9:10 AM", deliveredAt: "Today, 9:10 AM", readAt: "Today, 9:12 AM",
+            status: "read", reactions: ["✅"],
+          },
+          {
+            id: "sg-2", from: "me", senderName: "You",
+            text: "Shipping carrier bundle checklist right after Design Review.",
+            time: "9:15 AM", sentAt: "Today, 9:15 AM", deliveredAt: "Today, 9:15 AM",
+            status: "delivered",
+          },
+          {
+            id: "sg-3", from: "them", senderName: "Elena Rostova",
+            text: "FYI I switched to my new test handset — safety number reset.",
+            time: "9:22 AM", sentAt: "Today, 9:22 AM", deliveredAt: "Today, 9:22 AM",
+            status: "read",
+          },
         ],
       },
       {
@@ -226,11 +311,22 @@ function createInitialSignalState() {
         safetyNumber: "92041 58372 64910 38275 19402 77581 30492 61847 25903 84176 50291 63847",
         disappearingSec: 0,
         unread: 0,
+        unreadBanner: 0,
         typing: false,
         lastTime: "8:54 AM",
         messages: [
-          { id: "se-1", from: "them", senderName: "Elena Rostova", text: "Just moved Signal over to PVT handset #09.", time: "8:52 AM", status: "read" },
-          { id: "se-2", from: "them", senderName: "Elena Rostova", text: "Let me know once you verify my new safety number.", time: "8:54 AM", status: "read" },
+          {
+            id: "se-1", from: "them", senderName: "Elena Rostova",
+            text: "Just moved Signal over to PVT handset #09.",
+            time: "8:52 AM", sentAt: "Today, 8:52 AM", deliveredAt: "Today, 8:52 AM", readAt: "Today, 8:53 AM",
+            status: "read",
+          },
+          {
+            id: "se-2", from: "them", senderName: "Elena Rostova",
+            text: "Let me know once you verify my new safety number.",
+            time: "8:54 AM", sentAt: "Today, 8:54 AM", deliveredAt: "Today, 8:54 AM", readAt: "Today, 8:54 AM",
+            status: "read",
+          },
         ],
       },
       {
@@ -247,11 +343,29 @@ function createInitialSignalState() {
         safetyNumber: "30581 94726 18293 40596 71829 30485 61928 47362 50194 82736 19485 62037",
         disappearingSec: 0,
         unread: 0,
+        unreadBanner: 0,
         typing: false,
         lastTime: "Yesterday",
         messages: [
-          { id: "sd-1", from: "them", senderName: "Daniel Park", text: "Denton display optical metrics look clean at 150% scale.", time: "Yesterday", status: "read" },
-          { id: "sd-2", from: "me", senderName: "You", text: "Perfect, pulling them into the Signal build today.", time: "Yesterday", status: "sent" },
+          {
+            id: "sd-0", from: "them", senderName: "Daniel Park",
+            text: "",
+            deleted: true,
+            time: "Yesterday", sentAt: "Dec 10, 4:02 PM", deliveredAt: "Dec 10, 4:02 PM", readAt: "Dec 10, 4:05 PM",
+            status: "read",
+          },
+          {
+            id: "sd-1", from: "them", senderName: "Daniel Park",
+            text: "Denton display optical metrics look clean at 150% scale.",
+            time: "Yesterday", sentAt: "Dec 10, 4:10 PM", deliveredAt: "Dec 10, 4:10 PM", readAt: "Dec 10, 4:12 PM",
+            status: "read",
+          },
+          {
+            id: "sd-2", from: "me", senderName: "You",
+            text: "Perfect, pulling them into the build today.",
+            time: "Yesterday", sentAt: "Dec 10, 4:14 PM",
+            status: "sent",
+          },
         ],
       },
       {
@@ -268,10 +382,16 @@ function createInitialSignalState() {
         safetyNumber: "61920 48371 92048 57162 83940 12847 59301 64829 73018 49265 18394 72051",
         disappearingSec: 0,
         unread: 1,
+        unreadBanner: 1,
         typing: false,
         lastTime: "9:12 AM",
         messages: [
-          { id: "sr-1", from: "them", senderName: "Samira Patel", text: "Hi Alex — Elena shared your Signal for the Shenzhen CNC pilot quote. Mind if I send the revised tolerances?", time: "9:12 AM", status: "delivered" },
+          {
+            id: "sr-1", from: "them", senderName: "Samira Patel",
+            text: "Hi Alex — Elena shared your Signal for the Shenzhen CNC pilot quote. Mind if I send the revised tolerances?",
+            time: "9:12 AM", sentAt: "Today, 9:12 AM", deliveredAt: "Today, 9:12 AM",
+            status: "delivered",
+          },
         ],
       },
       {
@@ -279,10 +399,14 @@ function createInitialSignalState() {
         kind: "group",
         title: "Carrier Certification",
         initials: "CC",
+        description: "PTCRB and carrier lab certification tracker.",
+        inviteLinkEnabled: false,
+        inviteLink: "https://signal.group/#CjQKIL4t8nR2mQ9xW1vP6bK3yD7hA0sF",
+        adminOnly: true,
         members: [
-          { name: "Alex Rivera (You)", role: "Admin" },
-          { name: "Marcus Vance", role: "Member" },
-          { name: "Priya Nair", role: "Member" },
+          { name: "Alex Rivera", role: "Admin", isSelf: true },
+          { name: "Marcus Vance", role: "Member", isSelf: false },
+          { name: "Priya Nair", role: "Member", isSelf: false },
         ],
         isAdmin: true,
         pinned: false,
@@ -293,10 +417,16 @@ function createInitialSignalState() {
         safetyNumber: "55102 84937 26104 93857 12049 68372 41905 82736 19402 58371 64920 38174",
         disappearingSec: 0,
         unread: 0,
+        unreadBanner: 0,
         typing: false,
         lastTime: "Nov 28",
         messages: [
-          { id: "sa-arch-1", from: "them", senderName: "Priya Nair", text: "PTCRB lab sign-off completed and archived.", time: "Nov 28", status: "read" },
+          {
+            id: "sa-arch-1", from: "them", senderName: "Priya Nair",
+            text: "PTCRB lab sign-off completed and archived.",
+            time: "Nov 28", sentAt: "Nov 28, 3:40 PM", deliveredAt: "Nov 28, 3:40 PM", readAt: "Nov 28, 3:44 PM",
+            status: "read",
+          },
         ],
       },
     ],
@@ -312,11 +442,25 @@ function fmtTimerShort(sec) {
   return `${Math.round(sec / 604800)}w`;
 }
 
+function fmtTimerLabel(sec) {
+  return (TIMER_OPTIONS.find(([s]) => s === Number(sec)) || [0, "Off"])[1];
+}
+
 function fmtCountdown(sec) {
   const s = Math.max(0, Number(sec) || 0);
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function initialsOf(name) {
+  return String(name || "?")
+    .trim()
+    .split(/\s+/)
+    .map((w) => w[0] || "")
+    .join("")
+    .slice(0, 2)
+    .toUpperCase() || "?";
 }
 
 function getActiveChat(sig) {
@@ -327,6 +471,7 @@ function isSignalSensitive(sig) {
   return (
     sig.stage !== "authenticated" ||
     sig.sheet === "safety-number" ||
+    sig.sheet === "pin-lock" ||
     sig.companionLink.reviewOpen
   );
 }
@@ -343,6 +488,17 @@ function syncSignalBadge(S) {
   }
 }
 
+function messageSnippet(msg) {
+  if (!msg) return "No messages yet";
+  if (msg.deleted) return msg.from === "me" ? "You deleted this message." : "This message was deleted.";
+  if (msg.attachment) {
+    if (msg.attachment.type === "audio") return `Voice message (${fmtCountdown(msg.attachment.durationSec || 12)})`;
+    if (msg.attachment.type === "image") return msg.text ? `Photo · ${msg.text}` : `Photo · ${msg.attachment.name}`;
+    return msg.text || msg.attachment.name;
+  }
+  return msg.text || "";
+}
+
 function renderTick(status) {
   if (status === "sent") {
     return `<span class="sig-tick" aria-label="Sent">${icon("check", "sig-tick")}</span>`;
@@ -356,19 +512,46 @@ function renderTick(status) {
   return "";
 }
 
+function renderPhotoPreviewSvg(caption) {
+  return `<svg role="img" aria-label="${esc(caption || "Photo attachment")}" viewBox="0 0 240 132" width="240" height="132" style="background:var(--secondary)">
+    <defs>
+      <linearGradient id="sig-img-grad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="var(--alpha)" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="var(--primary)" stop-opacity="0.08"/>
+      </linearGradient>
+    </defs>
+    <rect width="240" height="132" fill="url(#sig-img-grad)"/>
+    <rect x="26" y="24" width="118" height="84" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+    <rect x="38" y="36" width="94" height="44" rx="6" fill="var(--alpha)" fill-opacity="0.22"/>
+    <path d="M44 74 L68 52 L92 66 L112 46 L128 74 Z" fill="var(--primary)" fill-opacity="0.55"/>
+    <circle cx="182" cy="48" r="22" fill="var(--warn)" fill-opacity="0.32" stroke="var(--warn)" stroke-width="1.5"/>
+    <rect x="160" y="80" width="52" height="8" rx="4" fill="var(--muted-foreground)" fill-opacity="0.35"/>
+    <rect x="160" y="94" width="36" height="8" rx="4" fill="var(--muted-foreground)" fill-opacity="0.22"/>
+  </svg>`;
+}
+
+function highlightSearch(text, query, isFocusedMatch) {
+  const safe = esc(text);
+  const q = String(query || "").trim();
+  if (!q) return safe;
+  const escapedQuery = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(${escapedQuery})`, "gi");
+  return safe.replace(re, `<mark class="sig-search-mark${isFocusedMatch ? " active" : ""}">$1</mark>`);
+}
+
 function renderProposalCard(proposal, opts = {}) {
   const compact = Boolean(opts.compact);
   const settled = proposal.status !== "pending";
   const actionLabel =
     proposal.kind === "timer"
-      ? "Apply timer"
+      ? "Apply"
       : proposal.kind === "link-device"
-        ? "Open review"
-        : compact ? "Approve" : "Approve & Send";
+        ? "Review"
+        : "Send";
   return `<div class="sig-proposal-card" data-proto-id="${esc(opts.protoId || `signal-proposal-${proposal.id}`)}" style="${compact ? "margin:8px 0 0" : ""}">
     <div class="sig-proposal-eyebrow">
-      <span style="display:inline-flex;align-items:center;gap:5px">${icon("sparkles", "ico-sm")} Alpha proposal · ${esc(proposal.title)}</span>
-      ${settled ? `<span class="sig-badge-pill ${proposal.status === "approved" ? "ok" : ""}">${esc(proposal.status === "approved" ? "Approved" : "Declined")}</span>` : `<span class="sig-badge-pill">Pending</span>`}
+      <span style="display:inline-flex;align-items:center;gap:5px">${icon("sparkles", "ico-sm")} Alpha · ${esc(proposal.title)}</span>
+      ${settled ? `<span class="sig-badge-pill ${proposal.status === "approved" ? "ok" : ""}">${esc(proposal.status === "approved" ? "Approved" : "Declined")}</span>` : ""}
     </div>
     <div class="sig-proposal-body">${esc(proposal.text)}</div>
     ${settled
@@ -386,19 +569,11 @@ function renderOnboarding() {
   return `<div class="sig-shell" data-proto-id="signal-onboarding" data-alpha-sensitive="true">
     <header class="sig-header sig-header-bare">
       <button type="button" class="icon-btn" data-act="back" aria-label="Back to Home" data-proto-id="signal-onboarding-back">${icon("chevronLeft")}</button>
-      <span style="flex:1"></span>
-      <button type="button" class="btn btn-sm btn-ghost" data-act="sig-jump-demo" data-proto-id="signal-onboarding-demo-jump">Demo chats</button>
     </header>
     <div class="sig-onboard-wrap">
-      <div style="display:flex;flex-direction:column;gap:14px;padding-top:18px">
+      <div style="display:flex;flex-direction:column;gap:14px;padding-top:28px">
         <span class="sig-mark-hero" aria-hidden="true">${icon("signal", "ico-lg")}</span>
         <h1 class="display-font" style="margin:0;font-size:2.35rem;line-height:1.06">Signal</h1>
-        <p style="margin:0;font-size:15px;line-height:1.5;color:var(--muted-foreground)">Private end-to-end encrypted messaging with Alpha on-device assistance.</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:4px">
-          <span class="sig-badge-pill">${icon("lock", "ico-sm")} PQXDH</span>
-          <span class="sig-badge-pill">${icon("shieldCheck", "ico-sm")} Safety numbers</span>
-          <span class="sig-badge-pill">${icon("sparkles", "ico-sm")} Ask Alpha</span>
-        </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px">
         <button type="button" class="btn btn-primary btn-full" data-act="sig-start-register" data-proto-id="signal-onboarding-create">${icon("smartphone", "ico-sm")} Create new account</button>
@@ -412,45 +587,29 @@ function renderOnboarding() {
 // ── 2. Create New Account Wizard ─────────────────────────────────────────────
 function renderRegister(S) {
   const reg = S.signal.reg;
-  const totalSteps = 4;
+  const totalSteps = reg.requireCaptcha ? 4 : 3;
+  const displayStep = !reg.requireCaptcha && reg.step >= 3 ? reg.step - 1 : reg.step;
   let stepBody = "";
 
   if (reg.step === 1) {
     stepBody = `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-register-step-phone">
       <h2 class="display-font" style="margin:0;font-size:1.75rem">Phone number</h2>
-      <input class="field mono" type="tel" placeholder="+14155550199" value="${esc(reg.phone)}" data-input="sig-reg-phone" data-proto-id="signal-reg-phone-input" aria-label="Phone number E.164" />
+      <input class="field mono" type="tel" placeholder="+1 415 555 0199" value="${esc(reg.phone)}" data-input="sig-reg-phone" data-proto-id="signal-reg-phone-input" aria-label="Phone number" />
       <div class="tabs-list" role="tablist" aria-label="Verification method" data-proto-id="signal-reg-transport">
         <button type="button" class="tab-trigger ${reg.transport === "sms" ? "active" : ""}" data-act="sig-reg-transport" data-val="sms">SMS code</button>
         <button type="button" class="tab-trigger ${reg.transport === "voice" ? "active" : ""}" data-act="sig-reg-transport" data-val="voice">Voice call</button>
-      </div>
-      <div class="list-group">
-        <div class="list-row">
-          <span class="list-row-body"><span class="list-row-title">CAPTCHA challenge step</span><span class="list-row-sub">Preview manual signalcaptcha:// handoff</span></span>
-          <button type="button" class="sig-switch" role="switch" aria-checked="${reg.requireCaptcha}" aria-label="Simulate CAPTCHA challenge" data-act="sig-reg-toggle-captcha" data-proto-id="signal-reg-captcha-toggle"></button>
-        </div>
       </div>
       ${reg.error ? `<div class="sig-banner destructive">${esc(reg.error)}</div>` : ""}
       <button type="button" class="btn btn-primary btn-full" data-act="sig-reg-next-1" data-proto-id="signal-reg-phone-submit">Continue</button>
     </div>`;
   } else if (reg.step === 2) {
     stepBody = `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-register-step-captcha">
-      <h2 class="display-font" style="margin:0;font-size:1.75rem">Verify humanity</h2>
-      <div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <div style="display:flex;align-items:center;gap:10px">
-          <span class="list-row-icon">${icon("shield", "ico-sm")}</span>
-          <div style="min-width:0">
-            <div style="font-size:14px;font-weight:600">Signal CAPTCHA handoff</div>
-            <div style="font-size:12.5px;color:var(--muted-foreground)">Complete in browser, then paste returned token.</div>
-          </div>
-        </div>
-        <button type="button" class="btn btn-secondary btn-full" data-act="sig-reg-open-captcha" data-proto-id="signal-reg-open-captcha">${icon("external", "ico-sm")} Open Signal CAPTCHA</button>
-      </div>
-      <input class="field mono" placeholder="signalcaptcha://signal-hcaptcha..." value="${esc(reg.captchaToken)}" data-input="sig-reg-captcha" data-proto-id="signal-reg-captcha-input" aria-label="Signal CAPTCHA token" />
-      <div style="display:flex;gap:8px">
-        <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-reg-fill-captcha" data-proto-id="signal-reg-fill-captcha">Paste sample</button>
-        <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-reg-next-2" data-proto-id="signal-reg-captcha-submit">Continue</button>
-      </div>
+      <h2 class="display-font" style="margin:0;font-size:1.75rem">Complete CAPTCHA</h2>
+      <p style="margin:0;font-size:14px;line-height:1.45;color:var(--muted-foreground)">Complete the CAPTCHA in your browser, then paste the link below.</p>
+      <button type="button" class="btn btn-secondary btn-full" data-act="sig-reg-open-captcha" data-proto-id="signal-reg-open-captcha">${icon("external", "ico-sm")} Open CAPTCHA</button>
+      <input class="field mono" placeholder="Paste CAPTCHA link" value="${esc(reg.captchaToken)}" data-input="sig-reg-captcha" data-proto-id="signal-reg-captcha-input" aria-label="CAPTCHA link" />
       ${reg.error ? `<div class="sig-banner destructive">${esc(reg.error)}</div>` : ""}
+      <button type="button" class="btn btn-primary btn-full" data-act="sig-reg-next-2" data-proto-id="signal-reg-captcha-submit">Continue</button>
     </div>`;
   } else if (reg.step === 3) {
     stepBody = `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-register-step-verify">
@@ -458,17 +617,14 @@ function renderRegister(S) {
       <div style="font-size:14px;color:var(--muted-foreground)">Sent via ${reg.transport === "voice" ? "voice call" : "SMS"} to <span class="mono">${esc(reg.phone)}</span></div>
       <input class="field sig-otp-input" maxlength="6" inputmode="numeric" placeholder="000000" value="${esc(reg.code)}" data-input="sig-reg-code" data-proto-id="signal-reg-code-input" aria-label="6-digit verification code" />
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-        <button type="button" class="btn btn-sm btn-ghost" ${reg.resendSec > 0 ? "disabled" : ""} data-act="sig-reg-resend" data-proto-id="signal-reg-resend">${reg.resendSec > 0 ? `Resend in ${reg.resendSec}s` : "Resend code"}</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-act="sig-reg-call-fallback" data-proto-id="signal-reg-voice-fallback">${icon("phone", "ico-sm")} Call me instead</button>
+        <button type="button" class="btn btn-ghost" ${reg.resendSec > 0 ? "disabled" : ""} data-act="sig-reg-resend" data-proto-id="signal-reg-resend">${reg.resendSec > 0 ? `Resend in ${reg.resendSec}s` : "Resend code"}</button>
+        <button type="button" class="btn btn-secondary" data-act="sig-reg-call-fallback" data-proto-id="signal-reg-voice-fallback">${icon("phone", "ico-sm")} Call me instead</button>
       </div>
       ${reg.error ? `<div class="sig-banner destructive">${esc(reg.error)}</div>` : ""}
-      <div style="display:flex;gap:8px">
-        <button type="button" class="btn btn-secondary" data-act="sig-reg-fill-code" data-proto-id="signal-reg-fill-code">Fill 482910</button>
-        <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-reg-next-3" data-proto-id="signal-reg-verify-submit">Verify code</button>
-      </div>
+      <button type="button" class="btn btn-primary btn-full" data-act="sig-reg-next-3" data-proto-id="signal-reg-verify-submit">Verify code</button>
     </div>`;
   } else {
-    const initials = (reg.displayName || "AR").trim().split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "AR";
+    const initials = initialsOf(reg.displayName || "AR");
     stepBody = `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-register-step-profile">
       <h2 class="display-font" style="margin:0;font-size:1.75rem">Profile &amp; PIN</h2>
       <div style="display:flex;align-items:center;gap:14px">
@@ -477,10 +633,10 @@ function renderRegister(S) {
           <input class="field" placeholder="Display name" value="${esc(reg.displayName)}" data-input="sig-reg-name" data-proto-id="signal-reg-name-input" aria-label="Display name" />
         </div>
       </div>
-      <input class="field mono" type="password" inputmode="numeric" placeholder="Signal PIN (4+ digits)" value="${esc(reg.pin)}" data-input="sig-reg-pin" data-proto-id="signal-reg-pin-input" aria-label="Signal PIN" />
+      <input class="field mono" type="password" placeholder="Signal PIN (at least 4 characters)" value="${esc(reg.pin)}" data-input="sig-reg-pin" data-proto-id="signal-reg-pin-input" aria-label="Signal PIN" />
       <div class="list-group">
         <div class="list-row">
-          <span class="list-row-body"><span class="list-row-title">Registration Lock</span><span class="list-row-sub">Require PIN to re-register this number</span></span>
+          <span class="list-row-body"><span class="list-row-title">Registration Lock</span><span class="list-row-sub">Require PIN to register this number again</span></span>
           <button type="button" class="sig-switch" role="switch" aria-checked="${reg.regLock}" aria-label="Registration Lock" data-act="sig-reg-toggle-lock" data-proto-id="signal-reg-lock-toggle"></button>
         </div>
       </div>
@@ -492,11 +648,10 @@ function renderRegister(S) {
   return `<div class="sig-shell" data-proto-id="signal-register" data-alpha-sensitive="true">
     <header class="sig-header sig-header-bare">
       <button type="button" class="icon-btn" data-act="sig-reg-back" aria-label="Back" data-proto-id="signal-reg-back">${icon("chevronLeft")}</button>
-      <span style="flex:1;font-size:13px;font-weight:600;color:var(--muted-foreground)">Step ${reg.step} of ${totalSteps}</span>
-      <span class="sig-badge-pill">${icon("lock", "ico-sm")} Primary</span>
+      <span style="flex:1;font-size:13px;font-weight:600;color:var(--muted-foreground)">Step ${displayStep} of ${totalSteps}</span>
     </header>
     <div class="sig-step-dots" aria-hidden="true">
-      ${[1, 2, 3, 4].map((n) => `<span class="sig-step-dot ${n <= reg.step ? "done" : ""}"></span>`).join("")}
+      ${Array.from({ length: totalSteps }, (_, i) => `<span class="sig-step-dot ${i + 1 <= displayStep ? "done" : ""}"></span>`).join("")}
     </div>
     <div class="screen-scroll no-dock-pad" style="padding:12px 20px 28px">
       ${stepBody}
@@ -513,25 +668,22 @@ function renderLinkSecondary(S) {
     <header class="sig-header sig-header-bare">
       <button type="button" class="icon-btn" data-act="sig-go-onboarding" aria-label="Back" data-proto-id="signal-link-back">${icon("chevronLeft")}</button>
       <h1 class="sig-header-title" style="font-size:1.5rem">Link device</h1>
-      <span class="sig-badge-pill">${icon("smartphone", "ico-sm")} Linked</span>
     </header>
     <div class="screen-scroll no-dock-pad" style="padding:10px 20px 28px;display:flex;flex-direction:column;gap:14px">
       ${ls.substep === "qr"
         ? `<div class="sig-qr-frame" data-proto-id="signal-link-qr-card">
             <div style="display:flex;align-items:center;justify-content:space-between;width:100%">
-              <span style="font-size:13px;font-weight:600">Scan from primary phone</span>
+              <span style="font-size:13px;font-weight:600">Scan from your primary phone</span>
               <span class="sig-badge-pill ${expired ? "warn" : "ok"} tabular" data-proto-id="signal-link-expiry">${expired ? "Expired" : fmtCountdown(ls.expiresSec)}</span>
             </div>
             <div style="opacity:${expired ? "0.28" : "1"};padding:6px">${signalQrSvg(ls.uri, 192)}</div>
-            <div class="sig-uri-box" data-proto-id="signal-link-uri">${esc(ls.uri)}</div>
             <div style="display:flex;gap:8px;width:100%">
               <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-link-refresh" data-proto-id="signal-link-refresh">${icon("refresh", "ico-sm")} Refresh QR</button>
-              <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-link-copy" data-proto-id="signal-link-copy">${icon("copy", "ico-sm")} Copy URI</button>
+              <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-link-copy" data-proto-id="signal-link-copy">${icon("copy", "ico-sm")} Copy link</button>
             </div>
-          </div>
-          <button type="button" class="btn btn-primary btn-full" ${expired ? "disabled" : ""} data-act="sig-link-simulate-scan" data-proto-id="signal-link-simulate-scan">${icon("qrCode", "ico-sm")} Simulate primary scan</button>`
+          </div>`
         : `<div class="card" style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-link-naming">
-            <span class="sig-badge-pill ok" style="align-self:flex-start">${icon("check", "ico-sm")} Provisioning envelope decrypted</span>
+            <span class="sig-badge-pill ok" style="align-self:flex-start">${icon("check", "ico-sm")} Device linked</span>
             <h2 class="display-font" style="margin:0;font-size:1.6rem">Name this device</h2>
             <input class="field" value="${esc(ls.deviceName)}" placeholder="Device name" data-input="sig-link-device-name" data-proto-id="signal-link-name-input" aria-label="Device name" />
             <button type="button" class="btn btn-primary btn-full" data-act="sig-link-finish" data-proto-id="signal-link-finish">Finish linking</button>
@@ -548,38 +700,32 @@ function renderMigrate(S) {
   if (m.tab === "pin") {
     body = `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-migrate-pin">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <strong style="font-size:15px">Signal PIN (SVR2)</strong>
+        <strong style="font-size:15px">Signal PIN</strong>
         <span class="sig-badge-pill ${m.pinTriesLeft <= 3 ? "warn" : ""}" data-proto-id="signal-migrate-pin-tries">${m.pinTriesLeft} attempts left</span>
       </div>
-      <input class="field mono" value="${esc(m.phone)}" placeholder="+14155550199" data-input="sig-mig-phone" data-proto-id="signal-migrate-phone-input" aria-label="Phone number" />
-      <input class="field mono" type="password" inputmode="numeric" placeholder="Enter Signal PIN (demo: 1234)" value="${esc(m.pin)}" ${m.pinLocked ? "disabled" : ""} data-input="sig-mig-pin" data-proto-id="signal-migrate-pin-input" aria-label="Signal PIN" />
+      <input class="field mono" type="tel" value="${esc(m.phone)}" placeholder="+1 415 555 0199" data-input="sig-mig-phone" data-proto-id="signal-migrate-phone-input" aria-label="Phone number" />
+      <input class="field mono" type="password" placeholder="Enter Signal PIN" value="${esc(m.pin)}" ${m.pinLocked ? "disabled" : ""} data-input="sig-mig-pin" data-proto-id="signal-migrate-pin-input" aria-label="Signal PIN" />
       ${m.pinError ? `<div class="sig-banner ${m.pinLocked ? "destructive" : "warn"}" data-proto-id="signal-migrate-pin-error">${esc(m.pinError)}</div>` : ""}
-      <div style="display:flex;gap:8px">
-        <button type="button" class="btn btn-secondary" ${m.pinLocked ? "disabled" : ""} data-act="sig-mig-pin-wrong" data-proto-id="signal-migrate-pin-wrong">Test wrong PIN</button>
-        <button type="button" class="btn btn-primary" style="flex:1" ${m.pinLocked ? "disabled" : ""} data-act="sig-mig-pin-submit" data-proto-id="signal-migrate-pin-submit">Restore account</button>
-      </div>
-      <button type="button" class="btn btn-ghost btn-full" data-act="sig-mig-pin-demo" data-proto-id="signal-migrate-pin-demo">Demo restore (PIN 1234)</button>
+      <button type="button" class="btn btn-primary btn-full" ${m.pinLocked ? "disabled" : ""} data-act="sig-mig-pin-submit" data-proto-id="signal-migrate-pin-submit">Restore account</button>
     </div>`;
   } else if (m.tab === "transfer") {
     body = m.transferStep === "qr"
       ? `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-migrate-transfer">
           <div class="sig-qr-frame">
-            <span style="font-size:13px;font-weight:600">Scan from previous phone</span>
-            ${signalQrSvg(m.transferUri, 180)}
-            <div class="sig-uri-box">${esc(m.transferUri)}</div>
+            <span style="font-size:13px;font-weight:600">Scan from your previous phone</span>
+            ${signalQrSvg(m.transferUri, 188)}
           </div>
           ${m.transferError ? `<div class="sig-banner warn">${esc(m.transferError)}</div>` : ""}
-          <button type="button" class="btn btn-primary btn-full" data-act="sig-mig-transfer-connect" data-proto-id="signal-migrate-transfer-connect">${icon("transfer", "ico-sm")} Simulate peer connected</button>
         </div>`
-      : `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-migrate-transfer-sas">
+      : `<div style="display:flex;flex-direction:column;gap:14px" data-proto-id="signal-migrate-transfer-code">
           <div class="sig-sas-card">
-            <span class="sig-badge-pill">${icon("shieldCheck", "ico-sm")} Verify 6-digit SAS code</span>
-            <div class="sig-sas-digits" data-proto-id="signal-migrate-sas-code">${esc(m.sasCode)}</div>
-            <span style="font-size:13px;color:var(--muted-foreground)">Confirm both devices display this exact code.</span>
+            <span class="sig-badge-pill">${icon("shieldCheck", "ico-sm")} Verify code</span>
+            <div class="sig-sas-digits" data-proto-id="signal-migrate-verify-code">${esc(m.verifyCode)}</div>
+            <span style="font-size:13px;color:var(--muted-foreground)">Confirm both devices display this code.</span>
           </div>
           <div style="display:flex;gap:8px">
-            <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-mig-sas-cancel" data-proto-id="signal-migrate-sas-cancel">Cancel</button>
-            <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-mig-sas-match" data-proto-id="signal-migrate-sas-match">Codes match</button>
+            <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-mig-code-cancel" data-proto-id="signal-migrate-code-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-mig-code-match" data-proto-id="signal-migrate-code-match">Codes match</button>
           </div>
         </div>`;
   } else {
@@ -587,16 +733,13 @@ function renderMigrate(S) {
       <div class="list-group">
         <div class="list-row">
           <span class="list-row-icon">${icon("fileText", "ico-sm")}</span>
-          <span class="list-row-body"><span class="list-row-title">${esc(m.backupFile)}</span><span class="list-row-sub">${esc(m.backupSize)} · AEAD encrypted</span></span>
+          <span class="list-row-body"><span class="list-row-title">${esc(m.backupFile)}</span><span class="list-row-sub">${esc(m.backupSize)}</span></span>
           <span class="sig-badge-pill ok">Ready</span>
         </div>
       </div>
       <textarea class="field mono" rows="3" placeholder="30-digit backup passphrase (6 groups of 5)" data-input="sig-mig-backup-pass" data-proto-id="signal-migrate-backup-input" aria-label="30-digit backup passphrase">${esc(m.backupPassphrase)}</textarea>
       ${m.backupError ? `<div class="sig-banner destructive">${esc(m.backupError)}</div>` : ""}
-      <div style="display:flex;gap:8px">
-        <button type="button" class="btn btn-secondary" data-act="sig-mig-backup-fill" data-proto-id="signal-migrate-backup-fill">Fill 30 digits</button>
-        <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-mig-backup-import" data-proto-id="signal-migrate-backup-import">${icon("upload", "ico-sm")} Import backup</button>
-      </div>
+      <button type="button" class="btn btn-primary btn-full" data-act="sig-mig-backup-import" data-proto-id="signal-migrate-backup-import">${icon("upload", "ico-sm")} Import backup</button>
     </div>`;
   }
 
@@ -634,7 +777,7 @@ function renderChatsList(S) {
     if (!q) return true;
     return (
       c.title.toLowerCase().includes(q) ||
-      c.messages.some((m) => m.text.toLowerCase().includes(q))
+      c.messages.some((m) => messageSnippet(m).toLowerCase().includes(q))
     );
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
@@ -648,11 +791,11 @@ function renderChatsList(S) {
   ];
 
   const rowsHtml = filtered.length === 0
-    ? `<div class="empty-state" data-proto-id="signal-chats-empty">${icon("signal", "ico-xl")}<strong style="color:var(--foreground)">No conversations</strong><span>${q ? "Try another name or keyword." : "Nothing in this view."}</span></div>`
+    ? `<div class="empty-state" data-proto-id="signal-chats-empty">${icon("signal", "ico-xl")}<strong style="color:var(--foreground)">No conversations</strong></div>`
     : filtered.map((c) => {
         const last = c.messages[c.messages.length - 1];
-        const previewPrefix = last && last.from === "me" ? "" : c.kind === "group" && last ? `${last.senderName.split(" ")[0]}: ` : "";
-        const snippetText = c.typing ? "Typing…" : last ? (last.deleted ? "Message deleted" : `${previewPrefix}${last.text}`) : "No messages yet";
+        const previewPrefix = last && last.from === "me" ? "" : c.kind === "group" && last && !last.deleted ? `${last.senderName.split(" ")[0]}: ` : "";
+        const snippetText = c.typing ? "Typing…" : last ? `${previewPrefix}${messageSnippet(last)}` : "No messages yet";
         return `<button type="button" class="sig-chat-row ${c.unread > 0 ? "unread" : ""}" data-act="sig-open-chat" data-id="${esc(c.id)}" data-proto-id="signal-chat-row-${esc(c.id)}">
           <span class="sig-avatar sig-avatar-md ${c.kind === "note" ? "note" : c.kind === "group" ? "group" : ""}">
             ${c.kind === "note" ? icon("pencil", "ico-sm") : esc(c.initials)}
@@ -669,11 +812,11 @@ function renderChatsList(S) {
             </span>
             <span class="sig-chat-row-bottom">
               <span class="sig-chat-row-snippet">
-                ${last && last.from === "me" && !c.typing ? renderTick(last.status) : ""}
+                ${last && last.from === "me" && !c.typing && !last.deleted ? renderTick(last.status) : ""}
                 <span style="overflow:hidden;text-overflow:ellipsis">${esc(snippetText)}</span>
               </span>
               <span class="sig-chat-row-meta">
-                ${c.disappearingSec ? `<span style="display:inline-flex;align-items:center;gap:2px;font-size:11px" aria-label="Disappearing ${fmtTimerShort(c.disappearingSec)}">${icon("timer", "ico-sm")}</span>` : ""}
+                ${c.disappearingSec ? `<span style="display:inline-flex;align-items:center" aria-label="Disappearing ${fmtTimerShort(c.disappearingSec)}">${icon("timer", "ico-sm")}</span>` : ""}
                 ${c.pinned && !c.archived ? `<span aria-label="Pinned">${icon("pin", "ico-sm")}</span>` : ""}
                 ${c.unread > 0 ? `<span class="sig-count-pill" aria-label="${c.unread} unread">${c.unread}</span>` : ""}
               </span>
@@ -698,11 +841,10 @@ function renderChatsList(S) {
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="linked-devices" data-proto-id="signal-menu-linked-devices">${icon("laptop", "ico-sm")} Linked devices</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-mark-all-read" data-proto-id="signal-menu-mark-read">${icon("checkCheck", "ico-sm")} Mark all read</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="settings" data-proto-id="signal-menu-settings">${icon("settings", "ico-sm")} Settings</button>
-        <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-go-onboarding" data-proto-id="signal-menu-onboarding">${icon("transfer", "ico-sm")} Onboarding hub</button>
       </div>` : ""}
     </header>
 
-    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal chats & messages" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
+    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search chats and messages" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
 
     <div class="sig-filter-bar" role="tablist" aria-label="Filter Signal chats" data-proto-id="signal-filter-tabs">
       ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}">
@@ -710,28 +852,26 @@ function renderChatsList(S) {
       </button>`).join("")}
     </div>
 
-    ${S.scenario === "offline" ? `<div style="padding:4px 14px"><div class="sig-banner warn"><span>Offline · queued messages send when connected</span></div></div>` : ""}
+    ${S.scenario === "offline" ? `<div style="padding:4px 14px"><div class="sig-banner warn"><span>Offline · Showing saved messages</span></div></div>` : ""}
     ${pendingProposal ? renderProposalCard(pendingProposal, { protoId: "signal-chats-proposal" }) : ""}
 
     <div class="sig-chat-list" data-proto-id="signal-chat-list">${rowsHtml}</div>
 
     <button type="button" class="sig-fab" data-act="sig-open-sheet" data-sheet="new-chat" aria-label="New chat" data-proto-id="signal-compose-fab">${icon("squarePen")}</button>
-
-    <div class="sig-chats-dock" data-proto-id="signal-chats-dock">
-      <button type="button" class="sig-chats-dock-btn" data-act="sig-alpha-open" data-proto-id="signal-chats-dock-trigger">
-        <span class="sig-alpha-badge" style="width:36px;height:36px">${alphaMark()}</span>
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Ask Alpha · Summarize, draft, or manage Signal</span>
-        ${icon("sparkles", "ico-sm")}
-      </button>
-    </div>
   </div>`;
 }
 
 // ── 6. Signal Conversation Thread ────────────────────────────────────────────
 function renderThread(S, chat) {
   const sig = S.signal;
-  const q = sig.inChatSearchQuery.trim().toLowerCase();
-  const visibleMsgs = q ? chat.messages.filter((m) => m.text.toLowerCase().includes(q)) : chat.messages;
+  const q = sig.inChatSearchQuery.trim();
+  const qLower = q.toLowerCase();
+  const matchIds = qLower
+    ? chat.messages.filter((m) => !m.deleted && (m.text || "").toLowerCase().includes(qLower)).map((m) => m.id)
+    : [];
+  const activeMatchIdx = matchIds.length ? ((sig.inChatMatchIdx % matchIds.length) + matchIds.length) % matchIds.length : 0;
+  const activeMatchId = matchIds[activeMatchIdx] || null;
+
   const pendingProp = sig.proposals.find((p) => p.status === "pending" && p.chatId === chat.id);
   const composerLockedReason =
     chat.requestState === "pending"
@@ -748,29 +888,73 @@ function renderThread(S, chat) {
 
   const subParts = [];
   if (chat.kind === "group") subParts.push(`${chat.members.length} members`);
-  else if (chat.kind === "note") subParts.push("Private notes");
+  else if (chat.kind === "note") subParts.push("Message yourself");
   else if (chat.typing) subParts.push("Typing…");
-  if (chat.disappearingSec) subParts.push(`${fmtTimerShort(chat.disappearingSec)}`);
+  if (chat.disappearingSec) subParts.push(fmtTimerShort(chat.disappearingSec));
+  const subtitleText = subParts.join(" · ");
 
-  const msgsHtml = visibleMsgs.map((m, idx) => {
-    const prev = visibleMsgs[idx - 1];
-    const next = visibleMsgs[idx + 1];
-    const samePrev = prev && prev.from === m.from && prev.senderName === m.senderName;
-    const sameNext = next && next.from === m.from && next.senderName === m.senderName;
+  const unreadBanner = chat.unreadBanner > 0 ? Math.min(chat.unreadBanner, chat.messages.length) : 0;
+  const firstUnreadIdx = unreadBanner > 0 ? chat.messages.length - unreadBanner : -1;
+
+  const msgsHtml = chat.messages.map((m, idx) => {
+    const prev = chat.messages[idx - 1];
+    const next = chat.messages[idx + 1];
+    const samePrev = prev && prev.from === m.from && prev.senderName === m.senderName && idx !== firstUnreadIdx;
+    const sameNext = next && next.from === m.from && next.senderName === m.senderName && idx + 1 !== firstUnreadIdx;
     const posClass = !sameNext ? "tail" : samePrev ? "mid" : "";
-    return `<div class="sig-msg-wrap ${m.from} ${!samePrev ? "group-start" : ""}" data-proto-id="signal-msg-${esc(m.id)}">
+    const isFocusedMatch = activeMatchId === m.id;
+
+    const deletedCopy = m.from === "me" ? "You deleted this message." : "This message was deleted.";
+    const att = !m.deleted ? m.attachment : null;
+
+    let attachHtml = "";
+    if (att && att.type === "image") {
+      attachHtml = `<button type="button" class="sig-img-thumb" data-act="sig-img-preview" data-id="${esc(m.id)}" aria-label="View photo ${esc(att.name)}" data-proto-id="signal-img-${esc(m.id)}">
+        ${renderPhotoPreviewSvg(att.caption || att.name)}
+        <span class="sig-img-caption"><span class="truncate">${esc(att.caption || att.name)}</span><span>${esc(att.size || "")}</span></span>
+      </button>`;
+    } else if (att && att.type === "audio") {
+      const dur = att.durationSec || 12;
+      const isPlaying = sig.playingAudioId === m.id;
+      const elapsed = isPlaying ? Math.min(dur, sig.playingAudioSec) : 0;
+      const playedBars = isPlaying ? Math.max(1, Math.round((elapsed / dur) * AUDIO_WAVE_HEIGHTS.length)) : 0;
+      attachHtml = `<div class="sig-audio-player" data-proto-id="signal-audio-${esc(m.id)}">
+        <button type="button" class="sig-audio-play" data-act="sig-audio-toggle" data-id="${esc(m.id)}" aria-label="${isPlaying ? "Pause voice note" : "Play voice note"}" data-proto-id="signal-audio-play-${esc(m.id)}">
+          ${icon(isPlaying ? "pause" : "play", "ico-sm")}
+        </button>
+        <div class="sig-audio-bars" aria-hidden="true">
+          ${AUDIO_WAVE_HEIGHTS.map((h, i) => `<span class="sig-audio-bar${i < playedBars ? " played" : ""}" style="height:${Math.round((h / 100) * 24)}px"></span>`).join("")}
+        </div>
+        <span class="sig-audio-time">${fmtCountdown(isPlaying ? elapsed : dur)}</span>
+      </div>`;
+    } else if (att) {
+      attachHtml = `<div class="sig-attach-card">${icon("fileText", "ico-sm")}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${esc(att.name)}</strong>${att.size ? ` · ${esc(att.size)}` : ""}</span></div>`;
+    }
+
+    const bodyHtml = m.deleted
+      ? `<div>${esc(deletedCopy)}</div>`
+      : m.text
+        ? `<div>${highlightSearch(m.text, q, isFocusedMatch)}</div>`
+        : "";
+
+    const unreadDividerHtml = idx === firstUnreadIdx
+      ? `<div class="sig-unread-divider" data-proto-id="signal-unread-divider"><span class="sig-unread-divider-pill">${unreadBanner} unread message${unreadBanner > 1 ? "s" : ""}</span></div>`
+      : "";
+
+    return `${unreadDividerHtml}<div class="sig-msg-wrap ${m.from} ${!samePrev ? "group-start" : ""}${isFocusedMatch ? " search-focus" : ""}" data-proto-id="signal-msg-${esc(m.id)}">
       ${chat.kind === "group" && m.from === "them" && !samePrev ? `<span class="sig-msg-sender">${esc(m.senderName)}</span>` : ""}
-      <button type="button" class="sig-bubble ${m.from} ${posClass} ${m.deleted ? "deleted" : ""}" data-act="sig-msg-actions" data-id="${esc(m.id)}" aria-label="Message options">
+      <div class="sig-bubble ${m.from} ${posClass} ${m.deleted ? "deleted" : ""}" role="button" tabindex="0" data-act="sig-msg-actions" data-id="${esc(m.id)}" aria-label="Message options">
+        ${m.forwarded && !m.deleted ? `<div class="sig-forwarded-eyebrow">${icon("forward", "ico-xs")} Forwarded</div>` : ""}
         ${m.quote && !m.deleted ? `<div class="sig-quote"><div class="sig-quote-sender">${esc(m.quote.sender)}</div><div class="sig-quote-text">${esc(m.quote.text)}</div></div>` : ""}
-        ${m.attachment && !m.deleted ? `<div class="sig-attach-card">${icon("fileText", "ico-sm")}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${esc(m.attachment.name)}</strong> · ${esc(m.attachment.size)}</span></div>` : ""}
-        <div>${esc(m.deleted ? "You deleted this message." : m.text)}</div>
+        ${attachHtml}
+        ${bodyHtml}
         <span class="sig-bubble-meta">
           ${m.edited && !m.deleted ? `<span>Edited</span>` : ""}
           <span>${esc(m.time)}</span>
           ${m.from === "me" && !m.deleted ? renderTick(m.status) : ""}
         </span>
-      </button>
-      ${m.reactions && m.reactions.length && !m.deleted ? `<div class="sig-reactions">${m.reactions.map((em) => `<button type="button" class="sig-reaction-pill" data-act="sig-toggle-react" data-id="${esc(m.id)}" data-emoji="${esc(em)}" aria-label="Toggle ${esc(em)}">${esc(em)}</button>`).join("")}</div>` : ""}
+      </div>
+      ${m.reactions && m.reactions.length && !m.deleted ? `<div class="sig-reactions">${m.reactions.map((em) => `<button type="button" class="sig-reaction-pill" data-act="sig-toggle-react" data-id="${esc(m.id)}" data-emoji="${esc(em)}" aria-label="Toggle ${esc(em)}"><span class="sig-reaction-chip">${esc(em)}</span></button>`).join("")}</div>` : ""}
     </div>`;
   }).join("");
 
@@ -780,28 +964,35 @@ function renderThread(S, chat) {
       <button type="button" class="sig-thread-head-info" data-act="sig-open-sheet" data-sheet="chat-info" data-proto-id="signal-thread-info-trigger">
         <span class="sig-avatar ${chat.kind === "note" ? "note" : chat.kind === "group" ? "group" : ""}">${chat.kind === "note" ? icon("pencil", "ico-sm") : esc(chat.initials)}</span>
         <span style="min-width:0;display:flex;flex-direction:column">
-          <span class="sig-thread-title">${esc(chat.title)}</span>
-          <span class="sig-thread-sub">
-            ${chat.safetyState === "verified" ? `<span class="sig-glyph-ok">${icon("shieldCheck", "ico-sm")}</span>` : ""}
-            ${chat.safetyState === "changed" ? `<span class="sig-glyph-warn">${icon("shieldAlert", "ico-sm")}</span>` : ""}
-            ${chat.disappearingSec ? icon("timer", "ico-sm") : ""}
-            <span>${esc(subParts.join(" · ") || "Encrypted")}</span>
+          <span class="sig-thread-title" style="display:inline-flex;align-items:center;gap:5px">
+            <span class="truncate">${esc(chat.title)}</span>
+            ${chat.safetyState === "verified" ? `<span class="sig-glyph-ok" aria-label="Verified">${icon("shieldCheck", "ico-sm")}</span>` : ""}
+            ${chat.safetyState === "changed" ? `<span class="sig-glyph-warn" aria-label="Safety number changed">${icon("shieldAlert", "ico-sm")}</span>` : ""}
           </span>
+          ${subtitleText || chat.disappearingSec ? `<span class="sig-thread-sub">
+            ${chat.disappearingSec ? icon("timer", "ico-sm") : ""}
+            <span>${esc(subtitleText)}</span>
+          </span>` : ""}
         </span>
       </button>
       <button type="button" class="icon-btn" data-act="sig-thread-search-toggle" aria-label="Search in chat" data-proto-id="signal-thread-search-btn">${icon("search", "ico-sm")}</button>
       <button type="button" class="sig-alpha-trigger" data-act="sig-alpha-open" aria-label="Ask Alpha about this chat" data-proto-id="signal-thread-alpha-btn">
         <span class="sig-alpha-badge">${alphaMark()}</span>
       </button>
-      <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="chat-info" aria-label="Chat info" data-proto-id="signal-thread-info-btn">${icon("info", "ico-sm")}</button>
     </header>
 
-    ${sig.inChatSearchOpen ? `<div class="search-wrap" style="margin:8px 12px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search in ${esc(chat.title)}" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>` : ""}
+    ${sig.inChatSearchOpen ? `<div class="sig-inchat-search" data-proto-id="signal-inchat-search-bar">
+      <div class="search-wrap" style="flex:1;margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search in ${esc(chat.title)}" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>
+      ${q ? `<span class="tabular" style="font-size:12px;color:var(--muted-foreground);padding:0 4px" data-proto-id="signal-inchat-match-count">${matchIds.length ? `${activeMatchIdx + 1}/${matchIds.length}` : "0"}</span>` : ""}
+      <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-prev" aria-label="Previous match" data-proto-id="signal-inchat-prev">${icon("chevronUp", "ico-sm")}</button>
+      <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-next" aria-label="Next match" data-proto-id="signal-inchat-next">${icon("chevronDown", "ico-sm")}</button>
+      <button type="button" class="icon-btn" data-act="sig-thread-search-toggle" aria-label="Close search">${icon("x", "ico-sm")}</button>
+    </div>` : ""}
 
     ${chat.requestState === "pending" ? `<div class="sig-context-banner" data-proto-id="signal-request-banner">
       <div class="sig-context-banner-row">
         <span>${icon("shield", "ico-sm")}</span>
-        <div><strong>Message request</strong> · ${esc(chat.phone || chat.title)} wants to message you. Read receipts stay off until accepted.</div>
+        <div><strong>${esc(chat.title)}</strong> wants to message you.</div>
       </div>
       <div style="display:flex;gap:8px">
         <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-req-accept" data-proto-id="signal-req-accept">Accept</button>
@@ -813,7 +1004,7 @@ function renderThread(S, chat) {
     ${chat.safetyState === "changed" ? `<div class="sig-context-banner warn" data-proto-id="signal-safety-changed-banner">
       <div class="sig-context-banner-row">
         <span class="sig-glyph-warn">${icon("shieldAlert")}</span>
-        <div><strong>Safety number changed</strong> with ${esc(chat.title)}. Sending is paused until you verify.</div>
+        <div><strong>Safety number changed</strong> with ${esc(chat.title)}. Verify before sending.</div>
       </div>
       <div style="display:flex;gap:8px">
         <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-open-sheet" data-sheet="safety-number" data-proto-id="signal-safety-verify-cta">Verify safety number</button>
@@ -824,7 +1015,7 @@ function renderThread(S, chat) {
 
     <div class="sig-thread-scroll" data-proto-id="signal-thread-timeline">
       <div class="sig-date-divider">Today</div>
-      ${msgsHtml}
+      ${msgsHtml || `<div class="empty-state" style="padding-top:32px"><strong style="color:var(--foreground)">No messages yet</strong></div>`}
       ${chat.typing && chat.requestState === "accepted" ? `<div class="sig-typing-bubble" aria-label="${esc(chat.title)} is typing" data-proto-id="signal-typing-indicator"><span></span><span></span><span></span></div>` : ""}
     </div>
 
@@ -832,38 +1023,46 @@ function renderThread(S, chat) {
       ${composerLockedReason === "request"
         ? `<div class="sig-composer-locked" data-proto-id="signal-composer-locked-request"><span>Accept this message request to reply.</span></div>`
         : composerLockedReason === "blocked"
-          ? `<div class="sig-composer-locked" data-proto-id="signal-composer-locked-blocked"><span>Contact blocked</span><button type="button" class="btn btn-sm btn-secondary" data-act="sig-unblock-chat">Unblock</button></div>`
+          ? `<div class="sig-composer-locked" data-proto-id="signal-composer-locked-blocked"><span>Contact blocked</span><button type="button" class="btn btn-secondary" data-act="sig-unblock-chat">Unblock</button></div>`
           : composerLockedReason === "safety"
-            ? `<div class="sig-composer-locked" data-proto-id="signal-composer-locked-safety"><span>Verify changed safety number to send.</span><button type="button" class="btn btn-sm btn-primary" data-act="sig-open-sheet" data-sheet="safety-number">Verify</button></div>`
+            ? `<div class="sig-composer-locked" data-proto-id="signal-composer-locked-safety"><span>Verify safety number to send.</span><button type="button" class="btn btn-primary" data-act="sig-open-sheet" data-sheet="safety-number">Verify</button></div>`
             : `${staged ? `<div class="sig-staged-bar" data-proto-id="signal-staged-draft">
-                <div class="sig-proposal-eyebrow"><span>${icon("sparkles", "ico-sm")} Staged Alpha draft</span></div>
+                <div class="sig-proposal-eyebrow"><span>${icon("sparkles", "ico-sm")} Alpha draft</span></div>
                 <div style="font-size:13.5px;line-height:1.4">${esc(staged.text)}</div>
                 <div style="display:flex;gap:6px">
-                  <button type="button" class="btn btn-sm btn-primary" style="min-height:44px;flex:1" data-act="sig-staged-send" data-proto-id="signal-staged-send">Send</button>
-                  <button type="button" class="btn btn-sm btn-secondary" style="min-height:44px" data-act="sig-staged-load" data-proto-id="signal-staged-edit">Edit</button>
-                  <button type="button" class="btn btn-sm btn-ghost" style="min-height:44px" data-act="sig-staged-dismiss" data-proto-id="signal-staged-dismiss">Dismiss</button>
+                  <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-staged-send" data-proto-id="signal-staged-send">Send</button>
+                  <button type="button" class="btn btn-secondary" data-act="sig-staged-load" data-proto-id="signal-staged-edit">Edit</button>
+                  <button type="button" class="btn btn-ghost" data-act="sig-staged-dismiss" data-proto-id="signal-staged-dismiss">Dismiss</button>
                 </div>
               </div>` : ""}
               ${replyTarget ? `<div class="sig-composer-strip" data-proto-id="signal-reply-strip">
-                <div style="min-width:0;overflow:hidden"><div style="font-weight:600;color:var(--primary)">Replying to ${esc(replyTarget.senderName)}</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)">${esc(replyTarget.text)}</div></div>
+                <div style="min-width:0;overflow:hidden"><div style="font-weight:600;color:var(--primary)">Replying to ${esc(replyTarget.senderName)}</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)">${esc(messageSnippet(replyTarget))}</div></div>
                 <button type="button" class="icon-btn" data-act="sig-clear-compose-ctx" aria-label="Cancel reply">${icon("x", "ico-sm")}</button>
               </div>` : ""}
               ${editTarget ? `<div class="sig-composer-strip" data-proto-id="signal-edit-strip">
                 <div style="min-width:0;overflow:hidden"><div style="font-weight:600;color:var(--primary)">Editing message</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)">${esc(editTarget.text)}</div></div>
                 <button type="button" class="icon-btn" data-act="sig-clear-compose-ctx" aria-label="Cancel edit">${icon("x", "ico-sm")}</button>
               </div>` : ""}
-              <div class="sig-composer-bar ${sig.composerMode === "alpha" ? "alpha-mode" : ""}">
-                <button type="button" class="sig-mode-toggle ${sig.composerMode === "alpha" ? "alpha" : ""}" data-act="sig-composer-swap" aria-label="Switch composer between Signal and Ask Alpha" data-proto-id="signal-composer-mode">
-                  ${sig.composerMode === "alpha"
-                    ? `<span style="width:18px;height:18px;display:inline-flex">${alphaMark()}</span><span>Alpha</span>`
-                    : `${icon("messages", "ico-sm")}<span>Chat</span>`}
-                </button>
-                ${sig.composerMode === "chat" ? `<button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="attach" aria-label="Attach media" data-proto-id="signal-composer-attach">${icon("plus")}</button>` : ""}
-                <input class="sig-composer-input" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : "Signal message"}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input" />
-                ${sig.composerText.trim()
-                  ? `<button type="button" class="icon-btn primary" data-act="sig-composer-send" aria-label="${sig.composerMode === "alpha" ? "Ask Alpha" : "Send"}" data-proto-id="signal-composer-send">${icon("arrowUp")}</button>`
-                  : `<button type="button" class="icon-btn" data-act="toast-msg" data-text="Voice note recording (prototype)" aria-label="Voice message" data-proto-id="signal-composer-mic">${icon("mic")}</button>`}
-              </div>`}
+              ${sig.voiceRecording
+                ? `<div class="sig-voice-rec-bar" data-proto-id="signal-voice-recorder">
+                    <span class="sig-rec-dot" aria-hidden="true"></span>
+                    <span class="tabular" style="font-weight:600;font-size:14px;min-width:40px" data-proto-id="signal-voice-rec-timer">${fmtCountdown(sig.voiceRecording.sec)}</span>
+                    <span style="flex:1;font-size:13px;color:var(--muted-foreground)">Recording voice note</span>
+                    <button type="button" class="icon-btn" data-act="sig-voice-cancel" aria-label="Cancel voice note" data-proto-id="signal-voice-cancel">${icon("trash", "ico-sm")}</button>
+                    <button type="button" class="icon-btn primary" data-act="sig-voice-send" aria-label="Send voice note" data-proto-id="signal-voice-send">${icon("arrowUp")}</button>
+                  </div>`
+                : `<div class="sig-composer-bar ${sig.composerMode === "alpha" ? "alpha-mode" : ""}">
+                    <button type="button" class="sig-mode-toggle ${sig.composerMode === "alpha" ? "alpha" : ""}" data-act="sig-composer-swap" aria-label="Switch composer between Signal and Ask Alpha" data-proto-id="signal-composer-mode">
+                      ${sig.composerMode === "alpha"
+                        ? `<span style="width:18px;height:18px;display:inline-flex">${alphaMark()}</span><span>Alpha</span>`
+                        : `${icon("messages", "ico-sm")}<span>Chat</span>`}
+                    </button>
+                    ${sig.composerMode === "chat" ? `<button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="attach" aria-label="Attach media" data-proto-id="signal-composer-attach">${icon("plus")}</button>` : ""}
+                    <input class="sig-composer-input" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : "Signal message"}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input" />
+                    ${sig.composerText.trim()
+                      ? `<button type="button" class="icon-btn primary" data-act="sig-composer-send" aria-label="${sig.composerMode === "alpha" ? "Ask Alpha" : "Send"}" data-proto-id="signal-composer-send">${icon("arrowUp")}</button>`
+                      : `<button type="button" class="icon-btn" data-act="sig-voice-start" aria-label="Record voice message" data-proto-id="signal-composer-mic">${icon("mic")}</button>`}
+                  </div>`}`}
     </div>
   </div>`;
 }
@@ -874,18 +1073,44 @@ function renderSignalSheets(S) {
   const chat = getActiveChat(sig);
   const parts = [];
 
+  // Image preview lightbox
+  if (sig.imagePreview) {
+    parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-img-preview" data-proto-id="signal-img-lightbox-scrim">
+      <div class="modal-sheet" data-stop="1" data-proto-id="signal-img-lightbox">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <strong class="truncate" style="font-size:15px">${esc(sig.imagePreview.name)}</strong>
+          <button type="button" class="icon-btn" data-act="sig-close-img-preview" aria-label="Close photo">${icon("x")}</button>
+        </div>
+        <div style="border-radius:var(--radius-option);overflow:hidden;border:1px solid var(--border)">
+          ${renderPhotoPreviewSvg(sig.imagePreview.caption || sig.imagePreview.name)}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--muted-foreground)">
+          <span>${esc(sig.imagePreview.caption || "")}</span>
+          <span>${esc(sig.imagePreview.size || "")}</span>
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Message actions sheet (with custom + emoji picker, Forward, Message info, Delete for me / everyone)
   if (sig.actionMsgId && chat) {
     const msg = chat.messages.find((m) => m.id === sig.actionMsgId);
     if (msg) {
       parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-msg-actions" data-proto-id="signal-msg-actions-scrim">
         <div class="modal-sheet" data-stop="1" data-proto-id="signal-msg-actions">
-          <div class="sig-emoji-bar" data-proto-id="signal-emoji-picker">
-            ${["❤️", "👍", "😂", "😮", "🔥", "✅"].map((em) => `<button type="button" class="sig-emoji-btn" data-act="sig-react-msg" data-id="${esc(msg.id)}" data-emoji="${em}">${em}</button>`).join("")}
-          </div>
+          ${!msg.deleted ? `<div class="sig-emoji-bar" data-proto-id="signal-emoji-picker">
+            ${QUICK_EMOJIS.map((em) => `<button type="button" class="sig-emoji-btn" data-act="sig-react-msg" data-id="${esc(msg.id)}" data-emoji="${em}">${em}</button>`).join("")}
+            <button type="button" class="sig-emoji-btn" data-act="sig-emoji-more-toggle" aria-label="More reactions" aria-expanded="${sig.emojiMoreOpen}" data-proto-id="signal-emoji-more">${icon(sig.emojiMoreOpen ? "x" : "plus", "ico-sm")}</button>
+          </div>` : ""}
+          ${!msg.deleted && sig.emojiMoreOpen ? `<div class="sig-emoji-grid" data-proto-id="signal-emoji-grid">
+            ${MORE_EMOJIS.map((em) => `<button type="button" class="sig-emoji-btn" data-act="sig-react-msg" data-id="${esc(msg.id)}" data-emoji="${em}">${em}</button>`).join("")}
+          </div>` : ""}
           <div class="list-group">
-            <button type="button" class="list-row pressable" data-act="sig-reply-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-reply"><span class="list-row-icon">${icon("reply", "ico-sm")}</span><span class="list-row-title">Reply</span></button>
-            <button type="button" class="list-row pressable" data-act="sig-copy-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-copy"><span class="list-row-icon">${icon("copy", "ico-sm")}</span><span class="list-row-title">Copy text</span></button>
-            ${msg.from === "me" && !msg.deleted ? `<button type="button" class="list-row pressable" data-act="sig-edit-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-edit"><span class="list-row-icon">${icon("pencil", "ico-sm")}</span><span class="list-row-title">Edit message</span></button>` : ""}
+            ${!msg.deleted ? `<button type="button" class="list-row pressable" data-act="sig-reply-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-reply"><span class="list-row-icon">${icon("reply", "ico-sm")}</span><span class="list-row-title">Reply</span></button>` : ""}
+            ${!msg.deleted ? `<button type="button" class="list-row pressable" data-act="sig-open-forward" data-id="${esc(msg.id)}" data-proto-id="signal-action-forward"><span class="list-row-icon">${icon("forward", "ico-sm")}</span><span class="list-row-title">Forward</span></button>` : ""}
+            ${!msg.deleted && msg.text ? `<button type="button" class="list-row pressable" data-act="sig-copy-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-copy"><span class="list-row-icon">${icon("copy", "ico-sm")}</span><span class="list-row-title">Copy text</span></button>` : ""}
+            <button type="button" class="list-row pressable" data-act="sig-open-msg-info" data-id="${esc(msg.id)}" data-proto-id="signal-action-info"><span class="list-row-icon">${icon("info", "ico-sm")}</span><span class="list-row-title">Message info</span></button>
+            ${msg.from === "me" && !msg.deleted && msg.text ? `<button type="button" class="list-row pressable" data-act="sig-edit-msg" data-id="${esc(msg.id)}" data-proto-id="signal-action-edit"><span class="list-row-icon">${icon("pencil", "ico-sm")}</span><span class="list-row-title">Edit message</span></button>` : ""}
             <button type="button" class="list-row pressable" data-act="sig-del-me" data-id="${esc(msg.id)}" data-proto-id="signal-action-del-me"><span class="list-row-icon">${icon("trash", "ico-sm")}</span><span class="list-row-title">Delete for me</span></button>
             ${msg.from === "me" && !msg.deleted ? `<button type="button" class="list-row pressable" data-act="sig-ask-del-all" data-id="${esc(msg.id)}" data-proto-id="signal-action-del-all"><span class="list-row-icon" style="color:var(--destructive)">${icon("trash", "ico-sm")}</span><span class="list-row-title" style="color:var(--destructive)">Delete for everyone</span></button>` : ""}
           </div>
@@ -894,19 +1119,103 @@ function renderSignalSheets(S) {
     }
   }
 
+  // Forward message picker sheet
+  if (sig.sheet === "forward" && chat && sig.forwardMsgId) {
+    const fq = sig.forwardQuery.trim().toLowerCase();
+    const targets = sig.chats
+      .filter((c) => c.requestState === "accepted" && !c.archived)
+      .filter((c) => !fq || c.title.toLowerCase().includes(fq));
+    parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
+      <div class="modal-sheet" data-stop="1" data-proto-id="signal-forward-sheet">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="display-font" style="margin:0;font-size:1.5rem">Forward to</h2>
+          <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
+        </div>
+        <div class="search-wrap" style="margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search chats" value="${esc(sig.forwardQuery)}" data-input="sig-forward-query" data-proto-id="signal-forward-search" /></div>
+        <div class="list-group">
+          ${targets.map((c) => `<button type="button" class="list-row pressable" data-act="sig-forward-send" data-target="${esc(c.id)}" data-proto-id="signal-forward-target-${esc(c.id)}">
+            <span class="sig-avatar ${c.kind === "note" ? "note" : c.kind === "group" ? "group" : ""}">${c.kind === "note" ? icon("pencil", "ico-sm") : esc(c.initials)}</span>
+            <span class="list-row-body"><span class="list-row-title">${esc(c.title)}</span></span>
+            <span class="list-row-end">${icon("forward", "ico-sm")}</span>
+          </button>`).join("")}
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Message info / details sheet
+  if (sig.sheet === "msg-info" && chat && sig.infoMsgId) {
+    const msg = chat.messages.find((m) => m.id === sig.infoMsgId);
+    if (msg) {
+      const statusText = msg.from === "me"
+        ? (msg.status === "read" ? "Read" : msg.status === "delivered" ? "Delivered" : "Sent")
+        : "Received";
+      parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
+        <div class="modal-sheet" data-stop="1" data-proto-id="signal-msg-info-sheet">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <h2 class="display-font" style="margin:0;font-size:1.5rem">Message info</h2>
+            <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
+          </div>
+          <div class="card" style="font-size:14px;line-height:1.45">${esc(messageSnippet(msg))}</div>
+          <div class="list-group">
+            <div class="list-row"><span class="list-row-body"><span class="list-row-title">From</span><span class="list-row-sub">${esc(msg.from === "me" ? "You" : msg.senderName)}</span></span></div>
+            <div class="list-row"><span class="list-row-body"><span class="list-row-title">Sent</span><span class="list-row-sub">${esc(msg.sentAt || msg.time)}</span></span></div>
+            ${msg.deliveredAt || msg.status === "delivered" || msg.status === "read"
+              ? `<div class="list-row"><span class="list-row-body"><span class="list-row-title">Delivered</span><span class="list-row-sub">${esc(msg.deliveredAt || msg.time)}</span></span></div>`
+              : ""}
+            ${msg.readAt || msg.status === "read"
+              ? `<div class="list-row"><span class="list-row-body"><span class="list-row-title">Read</span><span class="list-row-sub">${esc(msg.readAt || msg.time)}</span></span></div>`
+              : ""}
+            <div class="list-row"><span class="list-row-body"><span class="list-row-title">Status</span><span class="list-row-sub">${esc(statusText)}${msg.edited ? " · Edited" : ""}</span></span></div>
+          </div>
+        </div>
+      </div>`);
+    }
+  }
+
+  // Delete for everyone confirm dialog
   if (sig.deleteConfirm) {
     parts.push(`<div class="dialog-scrim" data-proto-id="signal-delete-confirm-dialog">
       <div class="dialog-box">
         <strong style="font-size:17px">Delete for everyone?</strong>
         <span style="font-size:14px;color:var(--muted-foreground)">Removes this message for all participants in this chat.</span>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button type="button" class="btn btn-sm btn-secondary" style="min-height:44px" data-act="sig-cancel-del-all">Cancel</button>
-          <button type="button" class="btn btn-sm btn-destructive" style="min-height:44px" data-act="sig-confirm-del-all" data-proto-id="signal-confirm-del-all">Delete</button>
+          <button type="button" class="btn btn-secondary" data-act="sig-cancel-del-all">Cancel</button>
+          <button type="button" class="btn btn-destructive" data-act="sig-confirm-del-all" data-proto-id="signal-confirm-del-all">Delete</button>
         </div>
       </div>
     </div>`);
   }
 
+  // Clear chat confirm dialog
+  if (sig.clearChatConfirm && chat) {
+    parts.push(`<div class="dialog-scrim" data-proto-id="signal-clear-chat-dialog">
+      <div class="dialog-box">
+        <strong style="font-size:17px">Clear chat history?</strong>
+        <span style="font-size:14px;color:var(--muted-foreground)">Deletes all messages in ${esc(chat.title)} on this device.</span>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn btn-secondary" data-act="sig-cancel-clear-chat">Cancel</button>
+          <button type="button" class="btn btn-destructive" data-act="sig-confirm-clear-chat" data-proto-id="signal-confirm-clear-chat">Clear</button>
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Delete chat confirm dialog
+  if (sig.deleteChatConfirm && chat) {
+    parts.push(`<div class="dialog-scrim" data-proto-id="signal-delete-chat-dialog">
+      <div class="dialog-box">
+        <strong style="font-size:17px">Delete conversation?</strong>
+        <span style="font-size:14px;color:var(--muted-foreground)">Removes ${esc(chat.title)} and its messages from this device.</span>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn btn-secondary" data-act="sig-cancel-delete-chat">Cancel</button>
+          <button type="button" class="btn btn-destructive" data-act="sig-confirm-delete-chat" data-proto-id="signal-confirm-delete-chat">Delete</button>
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Attach media sheet
   if (sig.sheet === "attach" && chat) {
     parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
       <div class="modal-sheet" data-stop="1" data-proto-id="signal-attach-sheet">
@@ -915,20 +1224,22 @@ function renderSignalSheets(S) {
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
         <div class="list-group">
-          <button type="button" class="list-row pressable" data-act="sig-send-attach" data-name="alpha-pvt-photo.jpg" data-size="3.1 MB"><span class="list-row-icon">${icon("photos", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Photo · alpha-pvt-photo.jpg</span><span class="list-row-sub">3.1 MB · End-to-end encrypted</span></span></button>
-          <button type="button" class="list-row pressable" data-act="sig-send-attach" data-name="thermal-bench-v4.pdf" data-size="2.4 MB"><span class="list-row-icon">${icon("fileText", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">File · thermal-bench-v4.pdf</span><span class="list-row-sub">2.4 MB · From Files</span></span></button>
+          <button type="button" class="list-row pressable" data-act="sig-send-attach" data-kind="image" data-name="alpha-pvt-photo.jpg" data-size="3.1 MB" data-proto-id="signal-attach-photo"><span class="list-row-icon">${icon("photos", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Photo</span><span class="list-row-sub">alpha-pvt-photo.jpg · 3.1 MB</span></span></button>
+          <button type="button" class="list-row pressable" data-act="sig-send-attach" data-kind="file" data-name="thermal-bench-v4.pdf" data-size="2.4 MB" data-proto-id="signal-attach-file"><span class="list-row-icon">${icon("fileText", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">File</span><span class="list-row-sub">thermal-bench-v4.pdf · 2.4 MB</span></span></button>
+          <button type="button" class="list-row pressable" data-act="sig-voice-start-from-sheet" data-proto-id="signal-attach-voice"><span class="list-row-icon">${icon("mic", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Voice note</span><span class="list-row-sub">Record audio message</span></span></button>
         </div>
       </div>
     </div>`);
   }
 
+  // New chat sheet
   if (sig.sheet === "new-chat") {
     const q = sig.newChatQuery.trim().toLowerCase();
     const rawContacts = (S.comms && Array.isArray(S.comms.contacts) && S.comms.contacts.length)
       ? S.comms.contacts.map((c) => ({
           id: c.id,
           name: c.name,
-          initials: c.initials || String(c.name || "?").split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase(),
+          initials: c.initials || initialsOf(c.name),
           phones: c.phones || (c.phone ? [c.phone] : []),
         }))
       : DEFAULT_SIGNAL_CONTACTS;
@@ -939,21 +1250,26 @@ function renderSignalSheets(S) {
           <h2 class="display-font" style="margin:0;font-size:1.5rem">New message</h2>
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
-        <div class="search-wrap" style="margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Name, phone, or @username" value="${esc(sig.newChatQuery)}" data-input="sig-newchat-query" data-proto-id="signal-new-chat-search" /></div>
+        <div class="search-wrap" style="margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Name, phone, or username" value="${esc(sig.newChatQuery)}" data-input="sig-newchat-query" data-proto-id="signal-new-chat-search" /></div>
         <div class="list-group">
           <button type="button" class="list-row pressable" data-act="sig-open-sheet" data-sheet="new-group" data-proto-id="signal-new-chat-group-btn"><span class="list-row-icon">${icon("users", "ico-sm")}</span><span class="list-row-title">New group</span><span class="list-row-end">${icon("chevronRight", "ico-sm")}</span></button>
-          <button type="button" class="list-row pressable" data-act="sig-open-chat" data-id="sig-note" data-proto-id="signal-new-chat-note"><span class="list-row-icon" style="background:var(--alpha);color:var(--alpha-foreground)">${icon("pencil", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Note to Self</span><span class="list-row-sub">Encrypted scratchpad</span></span></button>
+          <button type="button" class="list-row pressable" data-act="sig-open-chat" data-id="sig-note" data-proto-id="signal-new-chat-note"><span class="list-row-icon" style="background:var(--alpha);color:var(--alpha-foreground)">${icon("pencil", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Note to Self</span><span class="list-row-sub">Message yourself</span></span></button>
         </div>
         <div class="list-group">
           ${contacts.map((c) => `<button type="button" class="list-row pressable" data-act="sig-start-contact-chat" data-name="${esc(c.name)}" data-phone="${esc(c.phones[0] || "")}" data-initials="${esc(c.initials)}">
             <span class="sig-avatar">${esc(c.initials)}</span>
             <span class="list-row-body"><span class="list-row-title">${esc(c.name)}</span><span class="list-row-sub">${esc(c.phones[0] || "")}</span></span>
           </button>`).join("")}
+          ${q && contacts.length === 0 ? `<button type="button" class="list-row pressable" data-act="sig-start-contact-chat" data-name="${esc(sig.newChatQuery.trim())}" data-phone="${esc(sig.newChatQuery.trim())}" data-initials="${esc(initialsOf(sig.newChatQuery.trim()))}">
+            <span class="list-row-icon">${icon("userPlus", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Message ${esc(sig.newChatQuery.trim())}</span></span>
+          </button>` : ""}
         </div>
       </div>
     </div>`);
   }
 
+  // New group sheet
   if (sig.sheet === "new-group") {
     const g = sig.newGroupDraft;
     const candidates = ["Maya Chen", "Elena Rostova", "Marcus Vance", "Daniel Park"];
@@ -964,6 +1280,7 @@ function renderSignalSheets(S) {
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
         <input class="field" placeholder="Group name" value="${esc(g.name)}" data-input="sig-newgroup-name" data-proto-id="signal-new-group-name" />
+        <input class="field" placeholder="Description (optional)" value="${esc(g.description)}" data-input="sig-newgroup-desc" data-proto-id="signal-new-group-desc" />
         <div class="list-group">
           ${candidates.map((name) => {
             const picked = g.members.includes(name);
@@ -981,8 +1298,9 @@ function renderSignalSheets(S) {
     </div>`);
   }
 
+  // Chat info / Group info sheet
   if (sig.sheet === "chat-info" && chat) {
-    const timerLabel = (TIMER_OPTIONS.find(([s]) => s === chat.disappearingSec) || [0, "Off"])[1];
+    const timerLabel = fmtTimerLabel(chat.disappearingSec);
     parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
       <div class="modal-sheet" data-stop="1" data-proto-id="signal-chat-info">
         <div style="display:flex;align-items:center;justify-content:space-between">
@@ -993,11 +1311,43 @@ function renderSignalSheets(S) {
           <span class="sig-avatar sig-avatar-lg ${chat.kind === "note" ? "note" : chat.kind === "group" ? "group" : ""}">${chat.kind === "note" ? icon("pencil") : esc(chat.initials)}</span>
           <strong style="font-size:18px">${esc(chat.title)}</strong>
           ${chat.phone ? `<span class="mono" style="font-size:13px;color:var(--muted-foreground)">${esc(chat.phone)}</span>` : ""}
-          <span class="sig-badge-pill ${chat.safetyState === "verified" ? "ok" : chat.safetyState === "changed" ? "warn" : ""}">
-            ${icon(chat.safetyState === "changed" ? "shieldAlert" : "shieldCheck", "ico-sm")}
-            ${chat.safetyState === "verified" ? "Safety number verified" : chat.safetyState === "changed" ? "Safety number changed" : "Unverified"}
-          </span>
+          ${chat.kind === "group" && chat.description && !sig.groupDescEditing ? `<span style="font-size:13.5px;color:var(--muted-foreground);max-width:290px">${esc(chat.description)}</span>` : ""}
+          ${chat.safetyState === "verified" ? `<span class="sig-badge-pill ok">${icon("shieldCheck", "ico-sm")} Safety number verified</span>` : ""}
+          ${chat.safetyState === "changed" ? `<span class="sig-badge-pill warn">${icon("shieldAlert", "ico-sm")} Safety number changed</span>` : ""}
         </div>
+
+        ${chat.kind === "group" ? `<div class="card" style="display:flex;flex-direction:column;gap:10px" data-proto-id="signal-group-details">
+          ${sig.groupDescEditing
+            ? `<div style="display:flex;flex-direction:column;gap:8px">
+                <input class="field" placeholder="Add group description" value="${esc(sig.groupDescDraft)}" data-input="sig-group-desc" data-proto-id="signal-group-desc-input" aria-label="Group description" />
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-group-desc-cancel">Cancel</button>
+                  <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-group-desc-save" data-proto-id="signal-group-desc-save">Save</button>
+                </div>
+              </div>`
+            : `<button type="button" class="list-row pressable" style="padding:0" data-act="sig-group-desc-edit" data-proto-id="signal-group-desc-edit">
+                <span class="list-row-icon">${icon("pencil", "ico-sm")}</span>
+                <span class="list-row-body"><span class="list-row-title">Group description</span><span class="list-row-sub">${esc(chat.description || "Add description")}</span></span>
+              </button>`}
+          <div class="list-row" style="padding:0">
+            <span class="list-row-icon">${icon("link", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Group invite link</span><span class="list-row-sub">${chat.inviteLinkEnabled ? "On" : "Off"}</span></span>
+            <button type="button" class="sig-switch" role="switch" aria-checked="${Boolean(chat.inviteLinkEnabled)}" aria-label="Group invite link" data-act="sig-group-toggle-link" data-proto-id="signal-group-link-toggle"></button>
+          </div>
+          ${chat.inviteLinkEnabled ? `<div style="display:flex;flex-direction:column;gap:8px" data-proto-id="signal-group-invite-link">
+            <div class="sig-invite-box">${esc(chat.inviteLink || "https://signal.group/#CjQKIH9s2pL8xV4mN7qR1")}</div>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-group-copy-link" data-proto-id="signal-group-copy-link">${icon("copy", "ico-sm")} Copy link</button>
+              <button type="button" class="btn btn-ghost" style="flex:1" data-act="sig-group-reset-link" data-proto-id="signal-group-reset-link">${icon("refresh", "ico-sm")} Reset link</button>
+            </div>
+          </div>` : ""}
+          ${chat.isAdmin ? `<div class="list-row" style="padding:0">
+            <span class="list-row-icon">${icon("lock", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Only admins can edit group</span></span>
+            <button type="button" class="sig-switch" role="switch" aria-checked="${Boolean(chat.adminOnly)}" aria-label="Only admins can edit group" data-act="sig-group-toggle-admin-only" data-proto-id="signal-group-admin-only"></button>
+          </div>` : ""}
+        </div>` : ""}
+
         <div class="list-group">
           <div class="list-row">
             <span class="list-row-icon">${icon("bellOff", "ico-sm")}</span>
@@ -1016,29 +1366,44 @@ function renderSignalSheets(S) {
           </button>
           <button type="button" class="list-row pressable" data-act="sig-open-sheet" data-sheet="safety-number" data-proto-id="signal-info-safety-row">
             <span class="list-row-icon">${icon("shieldCheck", "ico-sm")}</span>
-            <span class="list-row-body"><span class="list-row-title">View safety number</span><span class="list-row-sub">60-digit fingerprint &amp; QR</span></span>
+            <span class="list-row-body"><span class="list-row-title">View safety number</span></span>
             <span class="list-row-end">${icon("chevronRight", "ico-sm")}</span>
           </button>
           <button type="button" class="list-row pressable" data-act="sig-chat-archive" data-proto-id="signal-info-archive-row">
             <span class="list-row-icon">${icon("archive", "ico-sm")}</span>
             <span class="list-row-body"><span class="list-row-title">${chat.archived ? "Unarchive chat" : "Archive chat"}</span></span>
           </button>
+          <button type="button" class="list-row pressable" data-act="sig-ask-clear-chat" data-proto-id="signal-info-clear-row">
+            <span class="list-row-icon">${icon("trash", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Clear chat</span></span>
+          </button>
+          ${chat.kind !== "note" ? `<button type="button" class="list-row pressable" data-act="sig-ask-delete-chat" data-proto-id="signal-info-delete-row">
+            <span class="list-row-icon" style="color:var(--destructive)">${icon("trash", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title" style="color:var(--destructive)">Delete chat</span></span>
+          </button>` : ""}
         </div>
+
         ${chat.kind === "group" && chat.members ? `<div class="list-group" data-proto-id="signal-group-members">
-          ${chat.members.map((mem) => `<div class="list-row">
-            <span class="list-row-body"><span class="list-row-title">${esc(mem.name)}</span><span class="list-row-sub">${esc(mem.role)}</span></span>
+          ${chat.members.map((mem, idx) => `<div class="list-row">
+            <span class="list-row-body"><span class="list-row-title">${esc(mem.name)}${mem.isSelf ? " (You)" : ""}</span><span class="list-row-sub">${esc(mem.role)}</span></span>
+            ${chat.isAdmin && !mem.isSelf ? `<div style="display:flex;gap:4px">
+              <button type="button" class="btn btn-ghost" style="padding:0 10px;font-size:12.5px" data-act="sig-group-toggle-role" data-idx="${idx}" data-proto-id="signal-member-role-${idx}">${mem.role === "Admin" ? "Demote" : "Make admin"}</button>
+              <button type="button" class="btn btn-ghost" style="padding:0 10px;font-size:12.5px;color:var(--destructive)" data-act="sig-group-remove-member" data-idx="${idx}" data-proto-id="signal-member-remove-${idx}">Remove</button>
+            </div>` : ""}
           </div>`).join("")}
         </div>` : ""}
+
         ${chat.kind === "direct" ? `<button type="button" class="btn btn-outline btn-full" style="color:var(--destructive);border-color:var(--destructive)" data-act="sig-block-toggle" data-proto-id="signal-info-block-btn">${icon("ban", "ico-sm")} ${chat.requestState === "blocked" ? "Unblock contact" : "Block contact"}</button>` : ""}
       </div>
     </div>`);
   }
 
+  // Disappearing timer sheet (per chat)
   if (sig.sheet === "disappearing" && chat) {
     parts.push(`<div class="modal-scrim above-dock" data-act="sig-open-sheet" data-sheet="chat-info">
       <div class="modal-sheet" data-stop="1" data-proto-id="signal-disappearing-sheet">
         <div style="display:flex;align-items:center;justify-content:space-between">
-          <h2 class="display-font" style="margin:0;font-size:1.5rem">Disappearing timer</h2>
+          <h2 class="display-font" style="margin:0;font-size:1.5rem">Disappearing messages</h2>
           <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="chat-info" aria-label="Back">${icon("x")}</button>
         </div>
         <div class="list-group">
@@ -1051,6 +1416,25 @@ function renderSignalSheets(S) {
     </div>`);
   }
 
+  // Default disappearing timer sheet (settings)
+  if (sig.sheet === "default-timer") {
+    parts.push(`<div class="modal-scrim above-dock" data-act="sig-open-sheet" data-sheet="settings">
+      <div class="modal-sheet" data-stop="1" data-proto-id="signal-default-timer-sheet">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="display-font" style="margin:0;font-size:1.5rem">Default timer for new chats</h2>
+          <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="settings" aria-label="Back">${icon("x")}</button>
+        </div>
+        <div class="list-group">
+          ${TIMER_OPTIONS.map(([sec, label]) => `<button type="button" class="list-row pressable" data-act="sig-set-default-timer" data-sec="${sec}" data-proto-id="signal-default-timer-opt-${sec}">
+            <span class="list-row-title">${esc(label)}</span>
+            <span class="list-row-end">${sig.settings.defaultTimer === sec ? `<span style="color:var(--primary)">${icon("check", "ico-sm")}</span>` : ""}</span>
+          </button>`).join("")}
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Safety number sheet
   if (sig.sheet === "safety-number" && chat) {
     const groups = chat.safetyNumber.split(" ");
     const verified = chat.safetyState === "verified";
@@ -1060,14 +1444,12 @@ function renderSignalSheets(S) {
           <h2 class="display-font" style="margin:0;font-size:1.5rem">Safety number</h2>
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between">
-          <span style="font-size:14px;font-weight:600">${esc(chat.title)}</span>
-          <span class="sig-badge-pill ${verified ? "ok" : chat.safetyState === "changed" ? "warn" : ""}" data-proto-id="signal-safety-status">${verified ? "Verified" : chat.safetyState === "changed" ? "Changed" : "Unverified"}</span>
-        </div>
+        <div style="font-size:14px;font-weight:600">${esc(chat.title)}</div>
+        ${chat.safetyState === "changed" ? `<div class="sig-banner warn"><span>Safety number changed. Compare numbers before marking verified.</span></div>` : ""}
         <div class="sig-qr-frame" style="padding:12px">
           ${signalQrSvg(chat.safetyNumber, 148)}
         </div>
-        <div class="sig-safety-grid" aria-label="60-digit safety number" data-proto-id="signal-safety-digits">
+        <div class="sig-safety-grid" aria-label="Safety number" data-proto-id="signal-safety-digits">
           ${groups.map((g) => `<span>${esc(g)}</span>`).join("")}
         </div>
         <button type="button" class="btn ${verified ? "btn-secondary" : "btn-primary"} btn-full" data-act="sig-toggle-verify" data-proto-id="signal-safety-verify-btn">
@@ -1077,6 +1459,7 @@ function renderSignalSheets(S) {
     </div>`);
   }
 
+  // Linked devices sheet
   if (sig.sheet === "linked-devices") {
     const isPrimary = sig.accountMode === "primary";
     const cl = sig.companionLink;
@@ -1086,21 +1469,17 @@ function renderSignalSheets(S) {
           <h2 class="display-font" style="margin:0;font-size:1.5rem">Linked devices</h2>
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <span class="sig-badge-pill ${isPrimary ? "primary" : ""}" data-proto-id="signal-device-mode-badge">${isPrimary ? "Primary device" : "Linked device"}</span>
-          <span style="font-size:13px;color:var(--muted-foreground)">${sig.devices.length} active</span>
-        </div>
         <div class="list-group" data-proto-id="signal-devices-list">
           ${sig.devices.map((d) => `<div class="list-row">
             <span class="list-row-icon">${icon(d.kind === "primary" ? "smartphone" : "laptop", "ico-sm")}</span>
-            <span class="list-row-body"><span class="list-row-title">${esc(d.name)}</span><span class="list-row-sub">${esc(d.lastSeen)} · ${d.kind === "primary" ? "Primary" : `Device #${d.id}`}</span></span>
-            ${d.kind === "linked" && isPrimary ? `<button type="button" class="btn btn-sm btn-ghost" style="min-height:44px;color:var(--destructive)" data-act="sig-ask-unlink" data-id="${d.id}" data-proto-id="signal-unlink-btn-${d.id}">Unlink</button>` : ""}
+            <span class="list-row-body"><span class="list-row-title">${esc(d.name)}</span><span class="list-row-sub">${esc(d.lastSeen)}</span></span>
+            ${d.kind === "linked" && isPrimary ? `<button type="button" class="btn btn-ghost" style="color:var(--destructive)" data-act="sig-ask-unlink" data-id="${d.id}" data-proto-id="signal-unlink-btn-${d.id}">Unlink</button>` : ""}
           </div>`).join("")}
         </div>
         ${isPrimary
           ? cl.reviewOpen
             ? `<div class="card" style="display:flex;flex-direction:column;gap:10px;border-color:var(--alpha)" data-proto-id="signal-companion-review" data-alpha-sensitive="true">
-                <strong style="font-size:14px">Review companion key fingerprint</strong>
+                <strong style="font-size:14px">Verify device</strong>
                 <div class="sig-uri-box">${esc(cl.fingerprint)}</div>
                 <div style="display:flex;gap:8px">
                   <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-companion-cancel">Cancel</button>
@@ -1108,19 +1487,17 @@ function renderSignalSheets(S) {
                 </div>
               </div>`
             : `<div class="card" style="display:flex;flex-direction:column;gap:10px" data-proto-id="signal-link-companion-box">
-                <strong style="font-size:14px">Link new companion device</strong>
-                <input class="field mono" placeholder="sgnl://linkdevice?uuid=...&pub_key=..." value="${esc(cl.uri)}" data-input="sig-companion-uri" data-proto-id="signal-companion-uri-input" />
+                <strong style="font-size:14px">Link new device</strong>
+                <input class="field mono" placeholder="Paste link code" value="${esc(cl.uri)}" data-input="sig-companion-uri" data-proto-id="signal-companion-uri-input" aria-label="Device link code" />
                 ${cl.error ? `<div class="sig-banner destructive">${esc(cl.error)}</div>` : ""}
-                <div style="display:flex;gap:8px">
-                  <button type="button" class="btn btn-secondary" data-act="sig-companion-sample" data-proto-id="signal-companion-sample">Sample URI</button>
-                  <button type="button" class="btn btn-primary" style="flex:1" data-act="sig-companion-stage" data-proto-id="signal-companion-stage">Link device</button>
-                </div>
+                <button type="button" class="btn btn-primary btn-full" data-act="sig-companion-stage" data-proto-id="signal-companion-stage">Link device</button>
               </div>`
           : `<div class="sig-banner info" data-proto-id="signal-linked-restriction"><span>Linking new devices requires your primary Signal phone.</span></div>`}
       </div>
     </div>`);
   }
 
+  // Unlink confirm dialog
   if (sig.unlinkConfirmId != null) {
     const dev = sig.devices.find((d) => d.id === sig.unlinkConfirmId);
     parts.push(`<div class="dialog-scrim" data-proto-id="signal-unlink-dialog">
@@ -1128,77 +1505,144 @@ function renderSignalSheets(S) {
         <strong style="font-size:17px">Unlink ${esc(dev ? dev.name : "device")}?</strong>
         <span style="font-size:14px;color:var(--muted-foreground)">This device will no longer send or receive Signal messages.</span>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button type="button" class="btn btn-sm btn-secondary" style="min-height:44px" data-act="sig-cancel-unlink">Cancel</button>
-          <button type="button" class="btn btn-sm btn-destructive" style="min-height:44px" data-act="sig-confirm-unlink" data-proto-id="signal-confirm-unlink">Unlink</button>
+          <button type="button" class="btn btn-secondary" data-act="sig-cancel-unlink">Cancel</button>
+          <button type="button" class="btn btn-destructive" data-act="sig-confirm-unlink" data-proto-id="signal-confirm-unlink">Unlink</button>
         </div>
       </div>
     </div>`);
   }
 
+  // Profile & @username editor sheet
+  if (sig.sheet === "profile-edit") {
+    const pd = sig.profileDraft || sig.profile;
+    parts.push(`<div class="modal-scrim above-dock" data-act="sig-open-sheet" data-sheet="settings">
+      <div class="modal-sheet" data-stop="1" data-proto-id="signal-profile-edit">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="display-font" style="margin:0;font-size:1.5rem">Profile</h2>
+          <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="settings" aria-label="Back">${icon("x")}</button>
+        </div>
+        <div style="display:flex;justify-content:center;padding:4px 0">
+          <span class="sig-avatar sig-avatar-lg note">${esc(initialsOf(pd.name || sig.profile.name))}</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <label style="font-size:12.5px;color:var(--muted-foreground)">Display name
+            <input class="field" style="margin-top:4px" placeholder="Display name" value="${esc(pd.name)}" data-input="sig-profile-name" data-proto-id="signal-profile-name-input" />
+          </label>
+          <label style="font-size:12.5px;color:var(--muted-foreground)">About
+            <input class="field" style="margin-top:4px" placeholder="About" value="${esc(pd.about || "")}" data-input="sig-profile-about" data-proto-id="signal-profile-about-input" />
+          </label>
+          <label style="font-size:12.5px;color:var(--muted-foreground)">Username
+            <input class="field mono" style="margin-top:4px" placeholder="username.01" value="${esc(pd.username || "")}" data-input="sig-profile-username" data-proto-id="signal-profile-username-input" />
+          </label>
+        </div>
+        <button type="button" class="btn btn-primary btn-full" data-act="sig-profile-save" data-proto-id="signal-profile-save">Save profile</button>
+      </div>
+    </div>`);
+  }
+
+  // PIN & Registration Lock sheet
+  if (sig.sheet === "pin-lock") {
+    const st = sig.settings;
+    parts.push(`<div class="modal-scrim above-dock" data-act="sig-open-sheet" data-sheet="settings">
+      <div class="modal-sheet" data-stop="1" data-proto-id="signal-pin-lock-sheet" data-alpha-sensitive="true">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="display-font" style="margin:0;font-size:1.5rem">Signal PIN</h2>
+          <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="settings" aria-label="Back">${icon("x")}</button>
+        </div>
+        <div class="list-group">
+          <div class="list-row">
+            <span class="list-row-body"><span class="list-row-title">Registration Lock</span><span class="list-row-sub">Require PIN to register this number again</span></span>
+            <button type="button" class="sig-switch" role="switch" aria-checked="${st.regLock}" aria-label="Registration Lock" data-act="sig-setting-toggle" data-key="regLock" data-proto-id="signal-pin-reglock-toggle"></button>
+          </div>
+          <div class="list-row">
+            <span class="list-row-body"><span class="list-row-title">PIN reminders</span><span class="list-row-sub">Occasional prompts to confirm your PIN</span></span>
+            <button type="button" class="sig-switch" role="switch" aria-checked="${st.pinReminders}" aria-label="PIN reminders" data-act="sig-setting-toggle" data-key="pinReminders" data-proto-id="signal-pin-reminders-toggle"></button>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;gap:10px">
+          <strong style="font-size:14px">Change Signal PIN</strong>
+          <input class="field mono" type="password" placeholder="New PIN (at least 4 characters)" value="${esc(sig.pinDraft.pin)}" data-input="sig-change-pin" data-proto-id="signal-change-pin-input" aria-label="New Signal PIN" />
+          ${sig.pinDraft.error ? `<div class="sig-banner destructive">${esc(sig.pinDraft.error)}</div>` : ""}
+          <button type="button" class="btn btn-primary btn-full" data-act="sig-save-pin" data-proto-id="signal-save-pin-btn">Save PIN</button>
+        </div>
+      </div>
+    </div>`);
+  }
+
+  // Settings sheet
   if (sig.sheet === "settings") {
     const st = sig.settings;
+    const acceptedChats = sig.chats.filter((c) => c.requestState === "accepted" && !c.archived);
     parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
       <div class="modal-sheet" data-stop="1" data-proto-id="signal-settings">
         <div style="display:flex;align-items:center;justify-content:space-between">
           <h2 class="display-font" style="margin:0;font-size:1.5rem">Signal settings</h2>
           <button type="button" class="icon-btn" data-act="sig-close-sheet" aria-label="Close">${icon("x")}</button>
         </div>
-        <div class="card" style="display:flex;align-items:center;gap:12px">
+        <button type="button" class="card" style="display:flex;align-items:center;gap:12px;text-align:left;width:100%" data-act="sig-open-profile-edit" data-proto-id="signal-settings-profile-card">
           <span class="sig-avatar sig-avatar-md note">${esc(sig.profile.initials)}</span>
           <div style="flex:1;min-width:0">
             <div style="font-weight:600;font-size:15px">${esc(sig.profile.name)}</div>
-            <div class="mono" style="font-size:12.5px;color:var(--muted-foreground)">${esc(sig.profile.phone)} · @${esc(sig.profile.username)}</div>
+            <div class="mono truncate" style="font-size:12.5px;color:var(--muted-foreground)">${esc(sig.profile.phone)}${sig.profile.username ? ` · @${esc(sig.profile.username)}` : ""}</div>
+            ${sig.profile.about ? `<div class="truncate" style="font-size:12.5px;color:var(--muted-foreground);margin-top:1px">${esc(sig.profile.about)}</div>` : ""}
           </div>
-          <span class="sig-badge-pill">${sig.accountMode === "primary" ? "Primary" : "Linked"}</span>
-        </div>
+          <span style="color:var(--muted-foreground)">${icon("chevronRight", "ico-sm")}</span>
+        </button>
 
         <div class="card" style="display:flex;flex-direction:column;gap:10px" data-proto-id="signal-settings-agent">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <strong style="font-size:14px;display:inline-flex;align-items:center;gap:6px">${icon("sliders", "ico-sm")} Alpha Agent Controls</strong>
-            <span class="sig-badge-pill primary">${st.agentPolicy === "proposal-only" ? "Proposal-Only" : "Auto-Allowlist"}</span>
-          </div>
+          <strong style="font-size:14px;display:inline-flex;align-items:center;gap:6px">${icon("sliders", "ico-sm")} Ask Alpha</strong>
           <div class="tabs-list" data-proto-id="signal-agent-policy-tabs">
-            <button type="button" class="tab-trigger ${st.agentPolicy === "proposal-only" ? "active" : ""}" data-act="sig-set-policy" data-policy="proposal-only" data-proto-id="signal-policy-proposal">Proposal-Only</button>
-            <button type="button" class="tab-trigger ${st.agentPolicy === "auto-allowlist" ? "active" : ""}" data-act="sig-set-policy" data-policy="auto-allowlist" data-proto-id="signal-policy-allowlist">Auto-Reply Allowlist</button>
+            <button type="button" class="tab-trigger ${st.agentPolicy === "proposal-only" ? "active" : ""}" data-act="sig-set-policy" data-policy="proposal-only" data-proto-id="signal-policy-proposal">Ask before sending</button>
+            <button type="button" class="tab-trigger ${st.agentPolicy === "auto-allowlist" ? "active" : ""}" data-act="sig-set-policy" data-policy="auto-allowlist" data-proto-id="signal-policy-allowlist">Auto-reply</button>
           </div>
           ${st.agentPolicy === "auto-allowlist" ? `<div class="list-group" data-proto-id="signal-allowlist-chats">
-            ${sig.chats.filter((c) => c.requestState === "accepted" && !c.archived).slice(0, 4).map((c) => {
+            ${acceptedChats.map((c) => {
               const allowed = st.autoChats.includes(c.id);
               return `<div class="list-row">
-                <span class="list-row-body"><span class="list-row-title">${esc(c.title)}</span><span class="list-row-sub">${allowed ? "Same-chat auto-reply allowed" : "Requires owner approval"}</span></span>
+                <span class="list-row-body"><span class="list-row-title">${esc(c.title)}</span><span class="list-row-sub">${allowed ? "Auto-reply" : "Ask first"}</span></span>
                 <button type="button" class="sig-switch" role="switch" aria-checked="${allowed}" aria-label="Allow auto-reply in ${esc(c.title)}" data-act="sig-toggle-autochat" data-id="${esc(c.id)}"></button>
               </div>`;
             }).join("")}
-          </div>` : ""}
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
             <span style="font-size:13px;color:var(--muted-foreground)">Undo window</span>
-            <div style="display:flex;gap:4px">
-              ${[5, 10, 30].map((sec) => `<button type="button" class="sig-filter-tab ${st.undoWindowSec === sec ? "active" : ""}" style="min-height:36px;padding:0 11px" data-act="sig-set-undo" data-sec="${sec}">${sec}s</button>`).join("")}
+            <div style="display:flex;gap:6px">
+              ${[5, 10, 30].map((sec) => `<button type="button" class="sig-filter-tab ${st.undoWindowSec === sec ? "active" : ""}" style="min-width:44px;min-height:44px;padding:0 12px" data-act="sig-set-undo" data-sec="${sec}">${sec}s</button>`).join("")}
             </div>
-          </div>
+          </div>` : ""}
         </div>
 
         <div class="list-group">
-          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Signal PIN &amp; Registration Lock</span><span class="list-row-sub">Protected via SVR2</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.regLock}" aria-label="Registration Lock" data-act="sig-setting-toggle" data-key="regLock"></button></div>
-          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Read receipts</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.readReceipts}" aria-label="Read receipts" data-act="sig-setting-toggle" data-key="readReceipts"></button></div>
-          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Typing indicators</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.typingIndicators}" aria-label="Typing indicators" data-act="sig-setting-toggle" data-key="typingIndicators"></button></div>
-          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Sealed sender</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.sealedSender}" aria-label="Sealed sender" data-act="sig-setting-toggle" data-key="sealedSender"></button></div>
+          <button type="button" class="list-row pressable" data-act="sig-open-sheet" data-sheet="pin-lock" data-proto-id="signal-settings-pin-row">
+            <span class="list-row-icon">${icon("key", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Signal PIN &amp; Registration Lock</span><span class="list-row-sub">${st.regLock ? "Registration Lock on" : "PIN enabled"}</span></span>
+            <span class="list-row-end">${icon("chevronRight", "ico-sm")}</span>
+          </button>
+          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Read receipts</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.readReceipts}" aria-label="Read receipts" data-act="sig-setting-toggle" data-key="readReceipts" data-proto-id="signal-setting-read-receipts"></button></div>
+          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Typing indicators</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.typingIndicators}" aria-label="Typing indicators" data-act="sig-setting-toggle" data-key="typingIndicators" data-proto-id="signal-setting-typing"></button></div>
+          <div class="list-row"><span class="list-row-body"><span class="list-row-title">Sealed sender</span></span><button type="button" class="sig-switch" role="switch" aria-checked="${st.sealedSender}" aria-label="Sealed sender" data-act="sig-setting-toggle" data-key="sealedSender" data-proto-id="signal-setting-sealed"></button></div>
+          <button type="button" class="list-row pressable" data-act="sig-open-sheet" data-sheet="default-timer" data-proto-id="signal-settings-default-timer">
+            <span class="list-row-icon">${icon("timer", "ico-sm")}</span>
+            <span class="list-row-body"><span class="list-row-title">Default disappearing timer</span><span class="list-row-sub">${esc(fmtTimerLabel(st.defaultTimer))}</span></span>
+            <span class="list-row-end">${icon("chevronRight", "ico-sm")}</span>
+          </button>
           <button type="button" class="list-row pressable" data-act="sig-open-sheet" data-sheet="linked-devices"><span class="list-row-icon">${icon("laptop", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Linked devices</span><span class="list-row-sub">${sig.devices.length} devices</span></span><span class="list-row-end">${icon("chevronRight", "ico-sm")}</span></button>
-          <button type="button" class="list-row pressable" data-act="sig-start-migrate"><span class="list-row-icon">${icon("transfer", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Export or transfer account</span></span><span class="list-row-end">${icon("chevronRight", "ico-sm")}</span></button>
+          <button type="button" class="list-row pressable" data-act="sig-start-migrate"><span class="list-row-icon">${icon("transfer", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">Transfer or restore account</span></span><span class="list-row-end">${icon("chevronRight", "ico-sm")}</span></button>
         </div>
-        <button type="button" class="btn btn-destructive btn-full" data-act="sig-ask-signout" data-proto-id="signal-settings-signout">${icon("logOut", "ico-sm")} Sign out &amp; wipe</button>
+        <button type="button" class="btn btn-destructive btn-full" data-act="sig-ask-signout" data-proto-id="signal-settings-signout">${icon("logOut", "ico-sm")} ${sig.accountMode === "linked" ? "Unlink device" : "Sign out"}</button>
       </div>
     </div>`);
   }
 
+  // Sign out confirm dialog
   if (sig.signOutConfirm) {
     parts.push(`<div class="dialog-scrim" data-proto-id="signal-signout-dialog">
       <div class="dialog-box">
-        <strong style="font-size:17px">Sign out of Signal?</strong>
-        <span style="font-size:14px;color:var(--muted-foreground)">Wipes local Signal keys and session state on this device.</span>
+        <strong style="font-size:17px">${sig.accountMode === "linked" ? "Unlink this device?" : "Sign out of Signal?"}</strong>
+        <span style="font-size:14px;color:var(--muted-foreground)">Clears Signal messages and keys from this device.</span>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button type="button" class="btn btn-sm btn-secondary" style="min-height:44px" data-act="sig-cancel-signout">Cancel</button>
-          <button type="button" class="btn btn-sm btn-destructive" style="min-height:44px" data-act="sig-confirm-signout" data-proto-id="signal-confirm-signout">Sign out</button>
+          <button type="button" class="btn btn-secondary" data-act="sig-cancel-signout">Cancel</button>
+          <button type="button" class="btn btn-destructive" data-act="sig-confirm-signout" data-proto-id="signal-confirm-signout">${sig.accountMode === "linked" ? "Unlink" : "Sign out"}</button>
         </div>
       </div>
     </div>`);
@@ -1214,7 +1658,7 @@ function renderSignalAlphaPanel(S) {
   const chat = getActiveChat(sig);
   const sensitive = isSignalSensitive(sig);
   const contextLabel = sensitive
-    ? "Private · Withheld"
+    ? "Private"
     : chat
       ? `Signal · ${chat.title}`
       : "Signal · Chats";
@@ -1224,8 +1668,10 @@ function renderSignalAlphaPanel(S) {
     ["Draft reply", chat ? `Draft reply to ${chat.title}` : "Draft reply to Maya Chen"],
     ["Search messages", "Search Signal for Studio B"],
     ["Set 24h timer", chat ? `Set 24h disappearing timer in ${chat.title}` : "Set 24h timer for Alpha Hardware Pilot"],
-    ["Link device", "Link a companion device"],
   ];
+  if (sig.accountMode === "primary") {
+    quickChips.push(["Link device", "Link a device"]);
+  }
 
   return `<button type="button" class="sig-alpha-scrim" data-act="sig-alpha-close" aria-label="Close Ask Alpha" data-proto-id="signal-alpha-scrim"></button>
   <section class="sig-alpha-drawer" role="dialog" aria-label="Ask Alpha in Signal" data-proto-id="signal-alpha-panel">
@@ -1257,7 +1703,7 @@ function renderSignalAlphaPanel(S) {
 
     <div class="sig-assistant-foot">
       <div class="sig-sheet-composer" data-proto-id="signal-alpha-composer">
-        <input class="sig-composer-input" placeholder="Ask Alpha to read, draft, or manage Signal" value="${esc(sig.alphaDraft)}" data-input="sig-alpha-draft" data-enter="sig-alpha-send" data-proto-id="signal-alpha-input" />
+        <input class="sig-composer-input" placeholder="Ask Alpha…" value="${esc(sig.alphaDraft)}" data-input="sig-alpha-draft" data-enter="sig-alpha-send" data-proto-id="signal-alpha-input" />
         <button type="button" class="icon-btn primary" data-act="sig-alpha-send" aria-label="Send to Alpha" data-proto-id="signal-alpha-send">${icon("arrowUp")}</button>
       </div>
     </div>
@@ -1284,7 +1730,7 @@ function renderSignalView(S) {
   </div>`;
 }
 
-// ── Home Card, Assistant Slot & Toolbar Extra Slot ───────────────────────────
+// ── Home Card, Assistant Slot & Outer Prototype Toolbar Slot ─────────────────
 function renderHomeSignalCard(S) {
   syncSignalBadge(S);
   const sig = S.signal;
@@ -1296,7 +1742,7 @@ function renderHomeSignalCard(S) {
   if (!top.length) return "";
   const lines = top.map((c) => {
     const last = c.messages[c.messages.length - 1];
-    return { title: c.title, detail: last ? last.text : "" };
+    return { title: c.title, detail: messageSnippet(last) };
   });
   const foot = S.scenario === "offline" ? "Not up to date" : "";
   return ui.homeCard({
@@ -1323,31 +1769,63 @@ function renderSignalToolbarSlot(S) {
   const sigFlowOptions = [
     ["chats", "Signal: Chats"],
     ["thread-maya", "Signal: Thread (Maya)"],
+    ["thread-group", "Signal: Group"],
+    ["thread-daniel", "Signal: Deleted Msg"],
     ["thread-safety", "Signal: Safety Changed"],
     ["thread-request", "Signal: Request"],
     ["onboarding", "Signal: Onboarding"],
     ["register", "Signal: Register"],
+    ["register-captcha", "Signal: Register (CAPTCHA)"],
     ["link-secondary", "Signal: Link QR"],
-    ["migrate", "Signal: Migrate"],
+    ["link-naming", "Signal: Link Naming"],
+    ["migrate-pin", "Signal: Migrate (PIN)"],
+    ["migrate-transfer", "Signal: Migrate (Transfer)"],
+    ["migrate-backup", "Signal: Migrate (Backup)"],
     ["devices", "Signal: Linked Devices"],
     ["settings", "Signal: Settings"],
     ["alpha", "Signal: Ask Alpha"],
   ];
   const current = sig.alphaPanelOpen ? "alpha"
     : sig.sheet === "linked-devices" ? "devices"
-    : sig.sheet === "settings" ? "settings"
+    : sig.sheet === "settings" || sig.sheet === "profile-edit" || sig.sheet === "pin-lock" || sig.sheet === "default-timer" ? "settings"
     : sig.stage === "onboarding" ? "onboarding"
-    : sig.stage === "register" ? "register"
-    : sig.stage === "link-secondary" ? "link-secondary"
-    : sig.stage === "migrate" ? "migrate"
+    : sig.stage === "register" ? (sig.reg.step === 2 ? "register-captcha" : "register")
+    : sig.stage === "link-secondary" ? (sig.linkSecondary.substep === "naming" ? "link-naming" : "link-secondary")
+    : sig.stage === "migrate" ? `migrate-${sig.migrate.tab}`
+    : sig.activeChatId === "sig-group-hw" ? "thread-group"
+    : sig.activeChatId === "sig-daniel" ? "thread-daniel"
     : sig.activeChatId === "sig-elena" ? "thread-safety"
     : sig.activeChatId === "sig-req-sam" ? "thread-request"
     : sig.activeChatId ? "thread-maya"
     : "chats";
+
+  // Contextual prototype scenario helper buttons live strictly in the outer toolbar, NEVER inside phone UI
+  const helpers = [];
+  if (sig.stage === "onboarding") {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-proto-open-chats" data-proto-id="proto-sig-open-chats">Open chats</button>`);
+  } else if (sig.stage === "register" && sig.reg.step === 1) {
+    helpers.push(`<button type="button" class="proto-pill${sig.reg.requireCaptcha ? " active" : ""}" data-act="sig-reg-toggle-captcha" data-proto-id="proto-sig-captcha-toggle">CAPTCHA: ${sig.reg.requireCaptcha ? "On" : "Off"}</button>`);
+  } else if (sig.stage === "register" && sig.reg.step === 2) {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-reg-fill-captcha" data-proto-id="proto-sig-fill-captcha">Fill CAPTCHA</button>`);
+  } else if (sig.stage === "register" && sig.reg.step === 3) {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-reg-fill-code" data-proto-id="proto-sig-fill-code">Fill 482910</button>`);
+  } else if (sig.stage === "link-secondary" && sig.linkSecondary.substep === "qr") {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-link-simulate-scan" data-proto-id="proto-sig-sim-scan">Simulate scan</button>`);
+  } else if (sig.stage === "migrate" && sig.migrate.tab === "pin") {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-mig-pin-wrong" data-proto-id="proto-sig-wrong-pin">Wrong PIN</button>`);
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-mig-pin-demo" data-proto-id="proto-sig-restore-pin">Restore PIN</button>`);
+  } else if (sig.stage === "migrate" && sig.migrate.tab === "transfer" && sig.migrate.transferStep === "qr") {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-mig-transfer-connect" data-proto-id="proto-sig-sim-peer">Simulate peer</button>`);
+  } else if (sig.stage === "migrate" && sig.migrate.tab === "backup") {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-mig-backup-fill" data-proto-id="proto-sig-fill-backup">Fill 30 digits</button>`);
+  } else if (sig.sheet === "linked-devices" && sig.accountMode === "primary" && !sig.companionLink.reviewOpen) {
+    helpers.push(`<button type="button" class="proto-pill" data-act="sig-companion-sample" data-proto-id="proto-sig-sample-link">Fill sample link</button>`);
+  }
+
   return `<label class="sr-only" for="proto-signal-flow">Signal screen</label>
     <select id="proto-signal-flow" class="proto-select" data-change="jump-signal-flow" data-proto-id="signal-flow-select" aria-label="Signal screen">
       ${sigFlowOptions.map(([k, label]) => `<option value="${k}"${current === k ? " selected" : ""}>${esc(label)}</option>`).join("")}
-    </select>`;
+    </select>${helpers.join("")}`;
 }
 
 // ── Signal Agentic Prompt Helper ─────────────────────────────────────────────
@@ -1365,12 +1843,12 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     const unread = sig.chats.filter((c) => c.unread > 0 && c.requestState === "accepted");
     const reqs = sig.chats.filter((c) => c.requestState === "pending").length;
     const summary = unread.length
-      ? unread.map((c) => `${c.title} (${c.unread}): ${c.messages[c.messages.length - 1]?.text || ""}`).join(" · ")
-      : "No unread accepted chats.";
+      ? unread.map((c) => `${c.title} (${c.unread}): ${messageSnippet(c.messages[c.messages.length - 1])}`).join(" · ")
+      : "No unread chats.";
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
-      text: `Read-only summary — ${summary}${reqs ? ` Plus ${reqs} pending message request.` : ""}`,
+      text: `${summary}${reqs ? ` Plus ${reqs} message request.` : ""}`,
     });
     return;
   }
@@ -1380,13 +1858,15 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     const hits = [];
     for (const c of sig.chats) {
       for (const m of c.messages) {
-        if (m.text.toLowerCase().includes(term.toLowerCase())) hits.push(`${c.title}: “${m.text}”`);
+        if (!m.deleted && m.text && m.text.toLowerCase().includes(term.toLowerCase())) {
+          hits.push(`${c.title}: “${m.text}”`);
+        }
       }
     }
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
-      text: hits.length ? `Found ${hits.length} match(es) for “${term}”: ${hits.slice(0, 2).join(" · ")}` : `No Signal messages matched “${term}”.`,
+      text: hits.length ? `Found ${hits.length} match(es) for “${term}”: ${hits.slice(0, 2).join(" · ")}` : `No messages matched “${term}”.`,
     });
     return;
   }
@@ -1402,13 +1882,13 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
       chatId: target.id,
       chatTitle: target.title,
       title: `Set 24h timer in ${target.title}`,
-      text: `Update disappearing messages timer to 24 hours for ${target.title}.`,
+      text: `Set disappearing messages to 24 hours for ${target.title}.`,
       status: "pending",
     });
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
-      text: `Staged a disappearing timer update for ${target.title}. Confirm below to apply.`,
+      text: `Ready to set a 24-hour timer for ${target.title}.`,
       proposalId: pid,
     });
     return;
@@ -1422,14 +1902,14 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
       kind: "link-device",
       chatId: null,
       chatTitle: "Linked Devices",
-      title: "Link companion device",
-      text: "Device linking always requires owner review of the companion key fingerprint.",
+      title: "Link device",
+      text: "Open Linked Devices to verify and approve a new device.",
       status: "pending",
     });
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
-      text: "Companion device linking is owner-gated. Open Linked Devices to review and approve a pairing URI.",
+      text: "Open Linked Devices to verify and approve a new device.",
       proposalId: pid,
     });
     return;
@@ -1440,17 +1920,20 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     : sig.chats.find((c) => c.id === "sig-maya") || sig.chats[0];
 
   const draftText = lower.includes("draft") || lower.includes("reply")
-    ? `Sounds good — let's meet in Studio B at 2:00 PM Thursday. Bringing the thermal logs.`
+    ? "Sounds good — let's meet in Studio B at 2:00 PM Thursday. Bringing the thermal logs."
     : prompt.replace(/^(send|tell|message|reply)\s+/i, "");
 
   if (sig.settings.agentPolicy === "auto-allowlist" && sig.settings.autoChats.includes(target.id) && target.safetyState !== "changed") {
-    const newMsg = { id: `sm-${Date.now()}`, from: "me", senderName: "You", text: draftText, time: "Just now", status: "sent" };
+    const newMsg = {
+      id: `sm-${Date.now()}`, from: "me", senderName: "You", text: draftText,
+      time: "Just now", sentAt: "Just now", status: "sent",
+    };
     target.messages.push(newMsg);
     target.lastTime = "Just now";
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
-      text: `Sent to ${target.title} via Auto-Reply Allowlist: “${draftText}”`,
+      text: `Sent to ${target.title}: “${draftText}”`,
     });
     ctx.showToast(`Sent to ${target.title}`, "Undo", () => {
       target.messages = target.messages.filter((x) => x.id !== newMsg.id);
@@ -1472,7 +1955,7 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
   sig.alphaMessages.push({
     id: `saa-${Date.now() + 1}`,
     role: "assistant",
-    text: `I drafted a Signal message for ${target.title}. Review and approve to send.`,
+    text: `Drafted a reply to ${target.title}.`,
     proposalId: pid,
   });
 }
@@ -1499,7 +1982,7 @@ P.registerDomain("signal", {
       S.signal.alphaPanelOpen = false;
       syncSignalBadge(S);
     },
-    "sig-jump-demo": (S) => {
+    "sig-proto-open-chats": (S) => {
       S.signal.stage = "authenticated";
       S.signal.activeChatId = null;
       syncSignalBadge(S);
@@ -1532,22 +2015,22 @@ P.registerDomain("signal", {
     "sig-reg-next-1": (S) => {
       const reg = S.signal.reg;
       if (!/^\+[1-9]\d{7,14}$/.test(reg.phone.replace(/[\s()-]/g, ""))) {
-        reg.error = "Enter a valid E.164 phone number (e.g. +14155550199).";
+        reg.error = "Enter a phone number with country code (e.g. +1 415 555 0199).";
       } else {
         reg.error = null;
         reg.step = reg.requireCaptcha ? 2 : 3;
         reg.resendSec = 42;
       }
     },
-    "sig-reg-open-captcha": (_S, _el, ctx) => { ctx.showToast("Opened Signal CAPTCHA in browser"); return false; },
+    "sig-reg-open-captcha": (_S, _el, ctx) => { ctx.showToast("Opened CAPTCHA in browser"); return false; },
     "sig-reg-fill-captcha": (S) => {
-      S.signal.reg.captchaToken = "signalcaptcha://signal-hcaptcha.5fad97ac.demo-token-9f31";
+      S.signal.reg.captchaToken = "signalcaptcha://signal-hcaptcha.5fad97ac.verified-9f31";
       S.signal.reg.error = null;
     },
     "sig-reg-next-2": (S) => {
       const reg = S.signal.reg;
       if (!reg.captchaToken.trim().startsWith("signalcaptcha://")) {
-        reg.error = "Paste a token starting with signalcaptcha://";
+        reg.error = "Complete the CAPTCHA in your browser and paste the link.";
       } else {
         reg.error = null;
         reg.step = 3;
@@ -1573,15 +2056,19 @@ P.registerDomain("signal", {
     "sig-reg-finish": (S, _el, ctx) => {
       const sig = S.signal;
       if (!sig.reg.displayName.trim()) { sig.reg.error = "Enter a display name."; return; }
+      if (sig.reg.pin.trim() && sig.reg.pin.trim().length < 4) {
+        sig.reg.error = "PIN must be at least 4 characters.";
+        return;
+      }
       sig.profile.name = sig.reg.displayName.trim();
-      sig.profile.initials = sig.profile.name.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "AR";
+      sig.profile.initials = initialsOf(sig.profile.name);
       sig.profile.phone = sig.reg.phone.trim();
       sig.settings.regLock = sig.reg.regLock;
       sig.accountMode = "primary";
       sig.stage = "authenticated";
       sig.activeChatId = null;
       syncSignalBadge(S);
-      ctx.showToast("Signal Primary account ready");
+      ctx.showToast("Signal account ready");
     },
 
     // Secondary linking
@@ -1593,7 +2080,7 @@ P.registerDomain("signal", {
       ls.expiresSec = 300;
       ctx.showToast("QR code refreshed");
     },
-    "sig-link-copy": (_S, _el, ctx) => { ctx.showToast("Copied sgnl://linkdevice URI"); return false; },
+    "sig-link-copy": (_S, _el, ctx) => { ctx.showToast("Link copied"); return false; },
     "sig-link-simulate-scan": (S) => { S.signal.linkSecondary.substep = "naming"; },
     "sig-link-finish": (S, _el, ctx) => {
       S.signal.accountMode = "linked";
@@ -1611,25 +2098,25 @@ P.registerDomain("signal", {
         m.pinTriesLeft -= 1;
         if (m.pinTriesLeft === 0) {
           m.pinLocked = true;
-          m.pinError = "PIN recovery locked (0 attempts left). Wait 7 days or use transfer/backup.";
+          m.pinError = "Too many attempts. Wait 7 days or use transfer or backup.";
         } else {
-          m.pinError = `Incorrect Signal PIN. ${m.pinTriesLeft} attempts remaining.`;
+          m.pinError = `Incorrect Signal PIN. ${m.pinTriesLeft} attempts left.`;
         }
       }
     },
     "sig-mig-pin-submit": (S, _el, ctx) => {
       const m = S.signal.migrate;
-      if (m.pin.trim() === "1234" || m.pin.trim().length >= 4) {
+      if (m.pin.trim().length >= 4) {
         m.pinError = null;
         S.signal.stage = "authenticated";
         S.signal.accountMode = "primary";
         S.signal.activeChatId = null;
         syncSignalBadge(S);
-        ctx.showToast("Restored profile, contacts & groups via SVR2");
+        ctx.showToast("Account restored");
       } else {
         m.pinTriesLeft = Math.max(0, m.pinTriesLeft - 1);
         m.pinLocked = m.pinTriesLeft === 0;
-        m.pinError = m.pinLocked ? "PIN recovery locked." : "PIN mismatch — enter 1234 for demo restore.";
+        m.pinError = m.pinLocked ? "Too many attempts." : "Enter your Signal PIN (at least 4 characters).";
       }
     },
     "sig-mig-pin-demo": (S, _el, ctx) => {
@@ -1642,20 +2129,20 @@ P.registerDomain("signal", {
       S.signal.accountMode = "primary";
       S.signal.activeChatId = null;
       syncSignalBadge(S);
-      ctx.showToast("Account restored from Signal PIN");
+      ctx.showToast("Account restored");
     },
-    "sig-mig-transfer-connect": (S) => { S.signal.migrate.transferStep = "sas"; S.signal.migrate.transferError = null; },
-    "sig-mig-sas-cancel": (S) => {
+    "sig-mig-transfer-connect": (S) => { S.signal.migrate.transferStep = "code"; S.signal.migrate.transferError = null; },
+    "sig-mig-code-cancel": (S) => {
       S.signal.migrate.transferStep = "qr";
-      S.signal.migrate.transferError = "Transfer cancelled — local store untouched.";
+      S.signal.migrate.transferError = "Codes didn't match. Transfer cancelled.";
     },
-    "sig-mig-sas-match": (S, _el, ctx) => {
+    "sig-mig-code-match": (S, _el, ctx) => {
       S.signal.migrate.transferStep = "qr";
       S.signal.stage = "authenticated";
       S.signal.accountMode = "primary";
       S.signal.activeChatId = null;
       syncSignalBadge(S);
-      ctx.showToast("Direct device transfer complete");
+      ctx.showToast("Device transfer complete");
     },
     "sig-mig-backup-fill": (S) => {
       S.signal.migrate.backupPassphrase = "48291 03847 65120 99482 17364 50819";
@@ -1671,7 +2158,7 @@ P.registerDomain("signal", {
         S.signal.accountMode = "primary";
         S.signal.activeChatId = null;
         syncSignalBadge(S);
-        ctx.showToast("Encrypted backup verified & restored");
+        ctx.showToast("Backup restored");
       }
     },
 
@@ -1684,33 +2171,108 @@ P.registerDomain("signal", {
     },
     "sig-toggle-overflow": (S) => { S.signal.overflowOpen = !S.signal.overflowOpen; },
     "sig-mark-all-read": (S, _el, ctx) => {
-      S.signal.chats.forEach((c) => { if (c.requestState === "accepted") c.unread = 0; });
+      S.signal.chats.forEach((c) => { if (c.requestState === "accepted") { c.unread = 0; c.unreadBanner = 0; } });
       S.signal.overflowOpen = false;
       syncSignalBadge(S);
-      ctx.showToast("All Signal chats marked read");
+      ctx.showToast("All chats marked read");
     },
     "sig-open-chat": (S, el) => {
       const targetChat = S.signal.chats.find((c) => c.id === el.dataset.id);
       if (!targetChat) return;
       S.signal.activeChatId = targetChat.id;
-      if (targetChat.requestState === "accepted") targetChat.unread = 0;
+      if (targetChat.requestState === "accepted") {
+        if (targetChat.unread > 0) targetChat.unreadBanner = targetChat.unread;
+        targetChat.unread = 0;
+      }
       S.signal.overflowOpen = false;
       S.signal.sheet = null;
       S.signal.inChatSearchOpen = false;
       S.signal.inChatSearchQuery = "";
+      S.signal.inChatMatchIdx = 0;
       S.signal.replyToMsgId = null;
       S.signal.editingMsgId = null;
+      S.signal.voiceRecording = null;
+      S.signal.playingAudioId = null;
+      S.signal.playingAudioSec = 0;
+      S.signal.groupDescEditing = false;
       syncSignalBadge(S);
     },
     "sig-close-chat": (S) => {
+      const active = getActiveChat(S.signal);
+      if (active) active.unreadBanner = 0;
       S.signal.activeChatId = null;
       S.signal.inChatSearchOpen = false;
+      S.signal.inChatSearchQuery = "";
+      S.signal.inChatMatchIdx = 0;
       S.signal.replyToMsgId = null;
       S.signal.editingMsgId = null;
+      S.signal.voiceRecording = null;
+      S.signal.playingAudioId = null;
+      S.signal.playingAudioSec = 0;
+      S.signal.groupDescEditing = false;
     },
     "sig-thread-search-toggle": (S) => {
       S.signal.inChatSearchOpen = !S.signal.inChatSearchOpen;
-      if (!S.signal.inChatSearchOpen) S.signal.inChatSearchQuery = "";
+      if (!S.signal.inChatSearchOpen) {
+        S.signal.inChatSearchQuery = "";
+        S.signal.inChatMatchIdx = 0;
+      }
+    },
+    "sig-inchat-prev": (S) => { S.signal.inChatMatchIdx -= 1; },
+    "sig-inchat-next": (S) => { S.signal.inChatMatchIdx += 1; },
+
+    // Inline media & voice note playback/recording
+    "sig-img-preview": (S, el) => {
+      const chat = getActiveChat(S.signal);
+      const msg = chat && chat.messages.find((m) => m.id === el.dataset.id);
+      if (msg && msg.attachment) {
+        S.signal.imagePreview = {
+          name: msg.attachment.name,
+          size: msg.attachment.size || "",
+          caption: msg.attachment.caption || msg.text || "",
+        };
+      }
+    },
+    "sig-close-img-preview": (S) => { S.signal.imagePreview = null; },
+    "sig-audio-toggle": (S, el) => {
+      const id = el.dataset.id;
+      if (S.signal.playingAudioId === id) {
+        S.signal.playingAudioId = null;
+      } else {
+        S.signal.playingAudioId = id;
+        S.signal.playingAudioSec = 0;
+      }
+    },
+    "sig-voice-start": (S) => {
+      S.signal.composerMode = "chat";
+      S.signal.voiceRecording = { sec: 0 };
+    },
+    "sig-voice-start-from-sheet": (S) => {
+      S.signal.sheet = null;
+      S.signal.composerMode = "chat";
+      S.signal.voiceRecording = { sec: 0 };
+    },
+    "sig-voice-cancel": (S) => { S.signal.voiceRecording = null; },
+    "sig-voice-send": (S, _el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      const rec = S.signal.voiceRecording;
+      if (!chat || !rec) return;
+      const dur = Math.max(1, rec.sec);
+      chat.messages.push({
+        id: `sm-${Date.now()}`,
+        from: "me",
+        senderName: "You",
+        text: "",
+        time: "Just now",
+        sentAt: "Just now",
+        deliveredAt: "Just now",
+        status: "delivered",
+        attachment: { type: "audio", name: "Voice note", durationSec: dur },
+      });
+      chat.lastTime = "Just now";
+      chat.unreadBanner = 0;
+      S.signal.voiceRecording = null;
+      ctx.showToast(`Sent voice note (${fmtCountdown(dur)})`);
     },
 
     // Requests & Safety
@@ -1719,6 +2281,7 @@ P.registerDomain("signal", {
       if (!chat) return;
       chat.requestState = "accepted";
       chat.unread = 0;
+      chat.unreadBanner = 0;
       syncSignalBadge(S);
       ctx.showToast(`Accepted ${chat.title}`);
     },
@@ -1789,10 +2352,13 @@ P.registerDomain("signal", {
           senderName: "You",
           text,
           time: "Just now",
+          sentAt: "Just now",
+          deliveredAt: "Just now",
           status: "delivered",
-          quote: replyMsg ? { sender: replyMsg.senderName, text: replyMsg.text } : undefined,
+          quote: replyMsg ? { sender: replyMsg.senderName, text: messageSnippet(replyMsg) } : undefined,
         });
         chat.lastTime = "Just now";
+        chat.unreadBanner = 0;
         sig.replyToMsgId = null;
         sig.composerText = "";
       }
@@ -1800,21 +2366,39 @@ P.registerDomain("signal", {
     "sig-send-attach": (S, el, ctx) => {
       const chat = getActiveChat(S.signal);
       if (!chat) return;
+      const kind = el.dataset.kind || "file";
       chat.messages.push({
         id: `sm-${Date.now()}`,
         from: "me",
         senderName: "You",
-        text: el.dataset.name,
+        text: kind === "image" ? "" : el.dataset.name,
         time: "Just now",
+        sentAt: "Just now",
+        deliveredAt: "Just now",
         status: "delivered",
-        attachment: { name: el.dataset.name, size: el.dataset.size || "1.2 MB" },
+        attachment: {
+          type: kind,
+          name: el.dataset.name,
+          size: el.dataset.size || "1.2 MB",
+          caption: kind === "image" ? el.dataset.name : undefined,
+        },
       });
       chat.lastTime = "Just now";
+      chat.unreadBanner = 0;
       S.signal.sheet = null;
       ctx.showToast(`Sent ${el.dataset.name}`);
     },
-    "sig-msg-actions": (S, el) => { S.signal.actionMsgId = el.dataset.id; },
-    "sig-close-msg-actions": (S) => { S.signal.actionMsgId = null; },
+    "sig-msg-actions": (S, el) => {
+      S.signal.actionMsgId = el.dataset.id;
+      S.signal.emojiMoreOpen = false;
+    },
+    "sig-close-msg-actions": (S) => {
+      S.signal.actionMsgId = null;
+      S.signal.emojiMoreOpen = false;
+    },
+    "sig-emoji-more-toggle": (S) => {
+      S.signal.emojiMoreOpen = !S.signal.emojiMoreOpen;
+    },
     "sig-react-msg": (S, el) => {
       const chat = getActiveChat(S.signal);
       const msg = chat && chat.messages.find((m) => m.id === el.dataset.id);
@@ -1824,6 +2408,7 @@ P.registerDomain("signal", {
         msg.reactions = msg.reactions.includes(em) ? msg.reactions.filter((x) => x !== em) : [...msg.reactions, em];
       }
       S.signal.actionMsgId = null;
+      S.signal.emojiMoreOpen = false;
     },
     "sig-toggle-react": (S, el) => {
       const chat = getActiveChat(S.signal);
@@ -1839,6 +2424,41 @@ P.registerDomain("signal", {
       S.signal.editingMsgId = null;
       S.signal.composerMode = "chat";
       S.signal.actionMsgId = null;
+    },
+    "sig-open-forward": (S, el) => {
+      S.signal.forwardMsgId = el.dataset.id;
+      S.signal.forwardQuery = "";
+      S.signal.actionMsgId = null;
+      S.signal.sheet = "forward";
+    },
+    "sig-forward-send": (S, el, ctx) => {
+      const fromChat = getActiveChat(S.signal);
+      const msg = fromChat && fromChat.messages.find((m) => m.id === S.signal.forwardMsgId);
+      const destChat = S.signal.chats.find((c) => c.id === el.dataset.target);
+      if (msg && destChat) {
+        destChat.messages.push({
+          id: `sm-${Date.now()}`,
+          from: "me",
+          senderName: "You",
+          text: msg.text,
+          attachment: msg.attachment ? { ...msg.attachment } : undefined,
+          forwarded: true,
+          time: "Just now",
+          sentAt: "Just now",
+          deliveredAt: "Just now",
+          status: "delivered",
+        });
+        destChat.lastTime = "Just now";
+        S.signal.sheet = null;
+        S.signal.forwardMsgId = null;
+        S.signal.activeChatId = destChat.id;
+        ctx.showToast(`Forwarded to ${destChat.title}`);
+      }
+    },
+    "sig-open-msg-info": (S, el) => {
+      S.signal.infoMsgId = el.dataset.id;
+      S.signal.actionMsgId = null;
+      S.signal.sheet = "msg-info";
     },
     "sig-copy-msg": (S, _el, ctx) => { S.signal.actionMsgId = null; ctx.showToast("Message copied"); },
     "sig-edit-msg": (S, el) => {
@@ -1869,10 +2489,94 @@ P.registerDomain("signal", {
       if (dc) {
         const tc = S.signal.chats.find((c) => c.id === dc.chatId);
         const msg = tc && tc.messages.find((m) => m.id === dc.msgId);
-        if (msg) msg.deleted = true;
+        if (msg) {
+          msg.deleted = true;
+          msg.reactions = [];
+          msg.attachment = undefined;
+        }
         S.signal.deleteConfirm = null;
         ctx.showToast("Deleted for everyone");
       }
+    },
+
+    // Clear / Delete chat
+    "sig-ask-clear-chat": (S) => { S.signal.clearChatConfirm = true; },
+    "sig-cancel-clear-chat": (S) => { S.signal.clearChatConfirm = false; },
+    "sig-confirm-clear-chat": (S, _el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      if (chat) {
+        chat.messages = [];
+        chat.unread = 0;
+        chat.unreadBanner = 0;
+      }
+      S.signal.clearChatConfirm = false;
+      S.signal.sheet = null;
+      syncSignalBadge(S);
+      ctx.showToast("Chat cleared");
+    },
+    "sig-ask-delete-chat": (S) => { S.signal.deleteChatConfirm = true; },
+    "sig-cancel-delete-chat": (S) => { S.signal.deleteChatConfirm = false; },
+    "sig-confirm-delete-chat": (S, _el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      if (chat) {
+        S.signal.chats = S.signal.chats.filter((c) => c.id !== chat.id);
+        S.signal.activeChatId = null;
+      }
+      S.signal.deleteChatConfirm = false;
+      S.signal.sheet = null;
+      syncSignalBadge(S);
+      ctx.showToast("Conversation deleted");
+    },
+
+    // Group description, invite link & member management
+    "sig-group-desc-edit": (S) => {
+      const chat = getActiveChat(S.signal);
+      if (!chat) return;
+      S.signal.groupDescDraft = chat.description || "";
+      S.signal.groupDescEditing = true;
+    },
+    "sig-group-desc-cancel": (S) => { S.signal.groupDescEditing = false; },
+    "sig-group-desc-save": (S, _el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      if (!chat) return;
+      chat.description = S.signal.groupDescDraft.trim();
+      S.signal.groupDescEditing = false;
+      ctx.showToast("Group description updated");
+    },
+    "sig-group-toggle-link": (S) => {
+      const chat = getActiveChat(S.signal);
+      if (!chat) return;
+      chat.inviteLinkEnabled = !chat.inviteLinkEnabled;
+      if (chat.inviteLinkEnabled && !chat.inviteLink) {
+        chat.inviteLink = `https://signal.group/#CjQK${Math.random().toString(36).slice(2, 14).toUpperCase()}`;
+      }
+    },
+    "sig-group-copy-link": (_S, _el, ctx) => { ctx.showToast("Group link copied"); return false; },
+    "sig-group-reset-link": (S, _el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      if (!chat) return;
+      chat.inviteLink = `https://signal.group/#CjQK${Date.now().toString(36).toUpperCase()}X7M2`;
+      ctx.showToast("Group link reset");
+    },
+    "sig-group-toggle-admin-only": (S) => {
+      const chat = getActiveChat(S.signal);
+      if (chat) chat.adminOnly = !chat.adminOnly;
+    },
+    "sig-group-toggle-role": (S, el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      const idx = Number(el.dataset.idx);
+      const mem = chat && chat.members && chat.members[idx];
+      if (!mem || mem.isSelf) return;
+      mem.role = mem.role === "Admin" ? "Member" : "Admin";
+      ctx.showToast(`${mem.name} is now ${mem.role}`);
+    },
+    "sig-group-remove-member": (S, el, ctx) => {
+      const chat = getActiveChat(S.signal);
+      const idx = Number(el.dataset.idx);
+      const mem = chat && chat.members && chat.members[idx];
+      if (!mem || mem.isSelf) return;
+      chat.members = chat.members.filter((_, i) => i !== idx);
+      ctx.showToast(`Removed ${mem.name}`);
     },
 
     // Proposals & Staged Drafts
@@ -1884,7 +2588,10 @@ P.registerDomain("signal", {
       if (prop.kind === "send") {
         const tc = sig.chats.find((c) => c.id === prop.chatId);
         if (tc) {
-          const newMsg = { id: `sm-${Date.now()}`, from: "me", senderName: "You", text: prop.text, time: "Just now", status: "delivered" };
+          const newMsg = {
+            id: `sm-${Date.now()}`, from: "me", senderName: "You", text: prop.text,
+            time: "Just now", sentAt: "Just now", deliveredAt: "Just now", status: "delivered",
+          };
           tc.messages.push(newMsg);
           tc.lastTime = "Just now";
           ctx.showToast(`Sent to ${tc.title}`, "Undo", () => {
@@ -1913,7 +2620,7 @@ P.registerDomain("signal", {
     "sig-proposal-decline": (S, el, ctx) => {
       const prop = S.signal.proposals.find((p) => p.id === el.dataset.id);
       if (prop) prop.status = "declined";
-      ctx.showToast("Proposal declined");
+      ctx.showToast("Draft declined");
     },
     "sig-staged-send": (S, _el, ctx) => {
       const chat = getActiveChat(S.signal);
@@ -1921,7 +2628,10 @@ P.registerDomain("signal", {
       if (!sd || !chat) return;
       const prop = S.signal.proposals.find((p) => p.id === sd.proposalId);
       if (prop) prop.status = "approved";
-      chat.messages.push({ id: `sm-${Date.now()}`, from: "me", senderName: "You", text: sd.text, time: "Just now", status: "delivered" });
+      chat.messages.push({
+        id: `sm-${Date.now()}`, from: "me", senderName: "You", text: sd.text,
+        time: "Just now", sentAt: "Just now", deliveredAt: "Just now", status: "delivered",
+      });
       chat.lastTime = "Just now";
       S.signal.stagedDraft = null;
       ctx.showToast(`Sent to ${chat.title}`);
@@ -1935,8 +2645,52 @@ P.registerDomain("signal", {
     "sig-staged-dismiss": (S) => { S.signal.stagedDraft = null; },
 
     // Sheets
-    "sig-open-sheet": (S, el) => { S.signal.sheet = el.dataset.sheet; S.signal.overflowOpen = false; },
-    "sig-close-sheet": (S) => { S.signal.sheet = null; },
+    "sig-open-sheet": (S, el) => {
+      S.signal.sheet = el.dataset.sheet;
+      S.signal.overflowOpen = false;
+      S.signal.groupDescEditing = false;
+      S.signal.pinDraft.error = null;
+    },
+    "sig-close-sheet": (S) => {
+      S.signal.sheet = null;
+      S.signal.groupDescEditing = false;
+    },
+    "sig-open-profile-edit": (S) => {
+      S.signal.profileDraft = {
+        name: S.signal.profile.name,
+        about: S.signal.profile.about || "",
+        username: S.signal.profile.username || "",
+      };
+      S.signal.sheet = "profile-edit";
+    },
+    "sig-profile-save": (S, _el, ctx) => {
+      const pd = S.signal.profileDraft;
+      if (!pd) return;
+      const nextName = pd.name.trim() || S.signal.profile.name;
+      S.signal.profile.name = nextName;
+      S.signal.profile.initials = initialsOf(nextName);
+      S.signal.profile.about = pd.about.trim();
+      S.signal.profile.username = pd.username.trim().replace(/^@/, "");
+      S.signal.profileDraft = null;
+      S.signal.sheet = "settings";
+      ctx.showToast("Profile updated");
+    },
+    "sig-save-pin": (S, _el, ctx) => {
+      const pin = S.signal.pinDraft.pin.trim();
+      if (pin.length < 4) {
+        S.signal.pinDraft.error = "PIN must be at least 4 characters.";
+        return;
+      }
+      S.signal.pinDraft = { pin: "", error: null };
+      S.signal.settings.pinEnabled = true;
+      S.signal.sheet = "settings";
+      ctx.showToast("Signal PIN updated");
+    },
+    "sig-set-default-timer": (S, el, ctx) => {
+      S.signal.settings.defaultTimer = Number(el.dataset.sec) || 0;
+      S.signal.sheet = "settings";
+      ctx.showToast(`Default timer: ${fmtTimerLabel(S.signal.settings.defaultTimer)}`);
+    },
     "sig-start-contact-chat": (S, el) => {
       const sig = S.signal;
       const name = el.dataset.name;
@@ -1949,7 +2703,7 @@ P.registerDomain("signal", {
           id: cid,
           kind: "direct",
           title: name,
-          initials: el.dataset.initials || "NC",
+          initials: el.dataset.initials || initialsOf(name),
           phone: el.dataset.phone || "",
           pinned: false,
           muted: false,
@@ -1959,12 +2713,14 @@ P.registerDomain("signal", {
           safetyNumber: "10293 84756 56473 82910 29384 75610 48576 92013 64758 19203 84756 10293",
           disappearingSec: sig.settings.defaultTimer,
           unread: 0,
+          unreadBanner: 0,
           typing: false,
           lastTime: "Now",
           messages: [],
         });
         sig.activeChatId = cid;
       }
+      sig.newChatQuery = "";
       sig.sheet = null;
     },
     "sig-newgroup-toggle": (S, el) => {
@@ -1975,14 +2731,22 @@ P.registerDomain("signal", {
     "sig-newgroup-timer": (S, el) => { S.signal.newGroupDraft.timer = Number(el.dataset.sec) || 0; },
     "sig-create-group": (S, _el, ctx) => {
       const sig = S.signal;
-      const name = sig.newGroupDraft.name.trim() || "New Signal Group";
+      const name = sig.newGroupDraft.name.trim() || "New Group";
+      const desc = sig.newGroupDraft.description.trim();
       const cid = `sig-grp-${Date.now()}`;
       sig.chats.unshift({
         id: cid,
         kind: "group",
         title: name,
-        initials: name.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "SG",
-        members: [{ name: `${sig.profile.name} (You)`, role: "Admin" }, ...sig.newGroupDraft.members.map((m) => ({ name: m, role: "Member" }))],
+        initials: initialsOf(name),
+        description: desc,
+        inviteLinkEnabled: false,
+        inviteLink: `https://signal.group/#CjQK${Date.now().toString(36).toUpperCase()}`,
+        adminOnly: false,
+        members: [
+          { name: sig.profile.name, role: "Admin", isSelf: true },
+          ...sig.newGroupDraft.members.map((m) => ({ name: m, role: "Member", isSelf: false })),
+        ],
         isAdmin: true,
         pinned: false,
         muted: false,
@@ -1992,11 +2756,16 @@ P.registerDomain("signal", {
         safetyNumber: "71829 30495 61728 39405 18273 64590 29384 75612 90817 26354 48596 10293",
         disappearingSec: sig.newGroupDraft.timer,
         unread: 0,
+        unreadBanner: 0,
         typing: false,
         lastTime: "Just now",
-        messages: [{ id: `sm-${Date.now()}`, from: "me", senderName: "You", text: `Created group “${name}”.`, time: "Just now", status: "delivered" }],
+        messages: [{
+          id: `sm-${Date.now()}`, from: "me", senderName: "You",
+          text: `Created group “${name}”.`, time: "Just now", sentAt: "Just now", deliveredAt: "Just now", status: "delivered",
+        }],
       });
       sig.newGroupDraft.name = "";
+      sig.newGroupDraft.description = "";
       sig.activeChatId = cid;
       sig.sheet = null;
       ctx.showToast(`Created group “${name}”`);
@@ -2037,19 +2806,19 @@ P.registerDomain("signal", {
       const cl = S.signal.companionLink;
       const uri = cl.uri.trim();
       if (!uri.startsWith("sgnl://linkdevice?") || !uri.includes("uuid=") || !uri.includes("pub_key=")) {
-        cl.error = "Invalid URI — must be sgnl://linkdevice?uuid=...&pub_key=...";
+        cl.error = "Enter a valid device link.";
       } else {
         cl.error = null;
-        cl.fingerprint = "X25519 · 8F2A:91D4:C3E2:A701:BMk4:P9rW";
+        cl.fingerprint = "8F2A 91D4 C3E2 A701 · BMK4 P9RW";
         cl.reviewOpen = true;
       }
     },
     "sig-companion-cancel": (S) => { S.signal.companionLink.reviewOpen = false; },
     "sig-companion-confirm": (S, _el, ctx) => {
       const nextId = Math.max(1, ...S.signal.devices.map((d) => d.id)) + 1;
-      S.signal.devices.push({ id: nextId, name: `Linux Desktop #${nextId}`, kind: "linked", lastSeen: "Just now", created: "Today" });
+      S.signal.devices.push({ id: nextId, name: `Desktop #${nextId}`, kind: "linked", lastSeen: "Just now", created: "Today" });
       S.signal.companionLink = { uri: "", fingerprint: null, reviewOpen: false, error: null };
-      ctx.showToast("Companion device linked");
+      ctx.showToast("Device linked");
     },
     "sig-ask-unlink": (S, el) => { S.signal.unlinkConfirmId = Number(el.dataset.id); },
     "sig-cancel-unlink": (S) => { S.signal.unlinkConfirmId = null; },
@@ -2080,7 +2849,7 @@ P.registerDomain("signal", {
       S.signal.alphaPanelOpen = false;
       S.signal.stage = "onboarding";
       syncSignalBadge(S);
-      ctx.showToast("Signal session wiped");
+      ctx.showToast("Signed out of Signal");
     },
 
     // Integrated Ask Alpha Panel
@@ -2101,12 +2870,28 @@ P.registerDomain("signal", {
     "sig-mig-pin": (S, el) => { S.signal.migrate.pin = el.value; return false; },
     "sig-mig-backup-pass": (S, el) => { S.signal.migrate.backupPassphrase = el.value; return false; },
     "sig-search": (S, el) => { S.signal.searchQuery = el.value; return true; },
-    "sig-inchat-search": (S, el) => { S.signal.inChatSearchQuery = el.value; return true; },
+    "sig-inchat-search": (S, el) => { S.signal.inChatSearchQuery = el.value; S.signal.inChatMatchIdx = 0; return true; },
     "sig-composer": (S, el) => { S.signal.composerText = el.value; return true; },
     "sig-newchat-query": (S, el) => { S.signal.newChatQuery = el.value; return true; },
     "sig-newgroup-name": (S, el) => { S.signal.newGroupDraft.name = el.value; return false; },
+    "sig-newgroup-desc": (S, el) => { S.signal.newGroupDraft.description = el.value; return false; },
+    "sig-group-desc": (S, el) => { S.signal.groupDescDraft = el.value; return false; },
+    "sig-forward-query": (S, el) => { S.signal.forwardQuery = el.value; return true; },
     "sig-companion-uri": (S, el) => { S.signal.companionLink.uri = el.value; return false; },
     "sig-alpha-draft": (S, el) => { S.signal.alphaDraft = el.value; return false; },
+    "sig-profile-name": (S, el) => {
+      if (S.signal.profileDraft) S.signal.profileDraft.name = el.value;
+      return true;
+    },
+    "sig-profile-about": (S, el) => {
+      if (S.signal.profileDraft) S.signal.profileDraft.about = el.value;
+      return false;
+    },
+    "sig-profile-username": (S, el) => {
+      if (S.signal.profileDraft) S.signal.profileDraft.username = el.value;
+      return false;
+    },
+    "sig-change-pin": (S, el) => { S.signal.pinDraft.pin = el.value; return false; },
   },
 
   changes: {
@@ -2117,13 +2902,41 @@ P.registerDomain("signal", {
       S.signal.alphaPanelOpen = false;
       S.signal.overflowOpen = false;
       S.signal.actionMsgId = null;
-      if (f === "onboarding" || f === "register" || f === "link-secondary" || f === "migrate") {
-        S.signal.stage = f;
+      S.signal.imagePreview = null;
+      S.signal.voiceRecording = null;
+      if (f === "onboarding") {
+        S.signal.stage = "onboarding";
+        S.signal.activeChatId = null;
+      } else if (f === "register") {
+        S.signal.stage = "register";
+        S.signal.reg.requireCaptcha = false;
+        S.signal.reg.step = 1;
+        S.signal.reg.error = null;
+        S.signal.activeChatId = null;
+      } else if (f === "register-captcha") {
+        S.signal.stage = "register";
+        S.signal.reg.requireCaptcha = true;
+        S.signal.reg.step = 2;
+        S.signal.reg.error = null;
+        S.signal.activeChatId = null;
+      } else if (f === "link-secondary") {
+        S.signal.stage = "link-secondary";
+        S.signal.linkSecondary.substep = "qr";
+        S.signal.activeChatId = null;
+      } else if (f === "link-naming") {
+        S.signal.stage = "link-secondary";
+        S.signal.linkSecondary.substep = "naming";
+        S.signal.activeChatId = null;
+      } else if (f.startsWith("migrate-")) {
+        S.signal.stage = "migrate";
+        S.signal.migrate.tab = f.replace("migrate-", "");
         S.signal.activeChatId = null;
       } else {
         S.signal.stage = "authenticated";
         if (f === "chats") { S.signal.activeChatId = null; S.signal.filter = "all"; }
         else if (f === "thread-maya") S.signal.activeChatId = "sig-maya";
+        else if (f === "thread-group") S.signal.activeChatId = "sig-group-hw";
+        else if (f === "thread-daniel") S.signal.activeChatId = "sig-daniel";
         else if (f === "thread-safety") S.signal.activeChatId = "sig-elena";
         else if (f === "thread-request") S.signal.activeChatId = "sig-req-sam";
         else if (f === "devices") { S.signal.activeChatId = null; S.signal.sheet = "linked-devices"; }
@@ -2141,6 +2954,8 @@ P.registerDomain("signal", {
       sig.overflowOpen = false;
       sig.alphaPanelOpen = false;
       sig.actionMsgId = null;
+      sig.imagePreview = null;
+      sig.voiceRecording = null;
       if (name === "signed-out") {
         sig.stage = "onboarding";
         sig.activeChatId = null;
@@ -2166,9 +2981,14 @@ P.registerDomain("signal", {
     const sig = S.signal;
     if (sig.signOutConfirm) { sig.signOutConfirm = false; return true; }
     if (sig.unlinkConfirmId != null) { sig.unlinkConfirmId = null; return true; }
+    if (sig.clearChatConfirm) { sig.clearChatConfirm = false; return true; }
+    if (sig.deleteChatConfirm) { sig.deleteChatConfirm = false; return true; }
     if (sig.deleteConfirm) { sig.deleteConfirm = null; return true; }
-    if (sig.actionMsgId) { sig.actionMsgId = null; return true; }
+    if (sig.imagePreview) { sig.imagePreview = null; return true; }
+    if (sig.actionMsgId) { sig.actionMsgId = null; sig.emojiMoreOpen = false; return true; }
     if (sig.alphaPanelOpen) { sig.alphaPanelOpen = false; return true; }
+    if (sig.sheet === "disappearing") { sig.sheet = "chat-info"; return true; }
+    if (sig.sheet === "default-timer" || sig.sheet === "profile-edit" || sig.sheet === "pin-lock") { sig.sheet = "settings"; return true; }
     if (sig.sheet) { sig.sheet = null; return true; }
     if (sig.overflowOpen) { sig.overflowOpen = false; return true; }
     if (sig.stage === "authenticated" && sig.activeChatId) { sig.activeChatId = null; return true; }
@@ -2186,6 +3006,21 @@ P.registerDomain("signal", {
     }
     if (sig.stage === "register" && sig.reg.step === 3 && sig.reg.resendSec > 0) {
       sig.reg.resendSec -= 1;
+      dirty = true;
+    }
+    if (sig.voiceRecording) {
+      sig.voiceRecording.sec += 1;
+      dirty = true;
+    }
+    if (sig.playingAudioId) {
+      const chat = getActiveChat(sig);
+      const msg = chat && chat.messages.find((m) => m.id === sig.playingAudioId);
+      const dur = msg && msg.attachment ? (msg.attachment.durationSec || 12) : 12;
+      sig.playingAudioSec += 1;
+      if (sig.playingAudioSec > dur) {
+        sig.playingAudioId = null;
+        sig.playingAudioSec = 0;
+      }
       dirty = true;
     }
     return dirty;
@@ -2206,7 +3041,7 @@ P.registerDomain("signal", {
         text: body,
         status: "pending",
       });
-      return "Prepared an encrypted Signal message to Maya Chen for your approval below.";
+      return "Drafted a Signal message to Maya Chen for your approval below.";
     }
     return undefined;
   },
