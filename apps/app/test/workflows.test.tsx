@@ -880,6 +880,14 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
       m.send({ type: "changeUnanswered" }),
     ])));
     await unlockChange(DigestSchedules);
+
+    // spec/app/digests/schedules.md, "Story: Keep schedules to their owner and through a restart"
+    const owner = (await area.runPromise(DigestSchedules.use((machine) => machine.get()))).owner;
+    await switchWorkflowsOwner(world, alpha, area, "digest-owner-two");
+    await until(alpha, area, DigestSchedules, (s) => s.owner > owner && !s.open);
+    expect(await area.runPromise(DigestSchedules.use((machine) => machine.get()))).toMatchObject({
+      count: 0, editing: false, source: 0, standing: "NoSchedule", runNow: { live: false },
+    });
   });
 
   // spec/app/workflows/clock.md, "A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn"; spec/app/shell/layers.md, "A screen says when it has a step of its own to take Back, and when it has none left; its page stays usable"
@@ -1296,7 +1304,14 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Approvals, (state) => state.approval === "Waiting" && state.sheet);
     expect(document.querySelector('[aria-label="Workflow approval"]')?.textContent).toContain("Review the statement preview");
 
+    // spec/app/workflows/runs.md, "Story: Keep runs to their owner and through a restart"
+    const prior = await area.runPromise(Runs.use((machine) => machine.get()));
+    expect(prior.workflow).toBeGreaterThan(0);
     await switchWorkflowsOwner(world, alpha, area, "workflows-owner-two");
+    await until(alpha, area, Runs, (s) => s.owner > prior.owner && s.workflow === 0);
+    expect(await area.runPromise(Runs.use((machine) => machine.get()))).toMatchObject({
+      latest: { id: 0, status: "NoRun" }, request: { live: false },
+    });
     expect(document.querySelector('[aria-label="Workflow approval"]')).toBeNull();
     expect(document.querySelector('[aria-label="Run history"]')).toBeNull();
     expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);
