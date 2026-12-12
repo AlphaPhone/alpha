@@ -2288,9 +2288,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
-        expect(await ask(cityQuestion, { ...picker, sensitive: true })).toMatchObject({
-          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("unavailable") }],
-        });
+        const sensitive = await ask(cityQuestion, { ...picker, sensitive: true });
+        expect(sensitive).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(sensitive).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
         for (const mismatch of [{ signed: false }, { asReply: true }, { otherRoom: true }, { shownPrefix: "List the visible fields" }]) {
           expect(await ask(cityQuestion, { ...picker, ...mismatch })).toMatchObject({ toolChoice: "auto" });
         }

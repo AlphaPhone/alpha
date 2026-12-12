@@ -613,6 +613,26 @@ pure def nextDueDate(d: Recurrence::CivilDate, dow: int, repeat: Recurrence::Rep
   Recurrence::nextOccurrence(d, dow, repeat)
 ```
 
+### Deleting a Calendar event from chat requires the first private owner reply to the exact question
+
+Alpha asks about one occurrence, in the current account and conversation.
+The first owner reply to that question can approve it for thirty minutes,
+under the same event, source and version. Calendar's rule in
+`spec/app/calendar/sharing.md`, "Story: Delete only after I said yes",
+accepts only a yes or the whole title. A planner's account of the answer
+cannot authorize a deletion. Unavailable history, another reply, a change
+of account or event, a restart, and a declined question leave the event
+alone. Connected calendars keep their own approval and write checks.
+
+```quint
+import sharing as CalendarSharing from "../app/calendar/sharing"
+
+pure val calendarConfirmationLimit = 1800000
+
+pure def calendarDeleteAllowed(elapsed: int, first: bool, reply: CalendarSharing::Reply, same: bool): bool =
+  elapsed >= 0 and elapsed < calendarConfirmationLimit and CalendarSharing::deleteConfirmed(first, reply, same)
+```
+
 ### The agent merges the phone's Clock by the kit's merge rules
 
 When the phone sends its Clock, an incoming alarm or timer replaces the

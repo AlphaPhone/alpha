@@ -248,6 +248,7 @@ export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 export { notesTranscriptionRoutes } from "./notes-transcription.ts";
 
 /** @public Configures the bundled Inbox read for Alpha's phone. */
+export { withCalendarReviews } from "./calendar-review.vibe";
 export { withDriveReviews } from "./drive-review.vibe";
 
 /** @public main.vibe imports it by name in the generated host entry. */
