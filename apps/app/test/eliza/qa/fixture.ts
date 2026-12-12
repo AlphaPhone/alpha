@@ -116,8 +116,15 @@ export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "
 /** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
 const walletShown = /^Wallet showing a balance and an address$/i;
 
+/** Clauses the running phone checks before the owner's prompt. */
+export const checkedFixtures = {
+  drive: "No Google account connected",
+  signal: "Signal signed out",
+  tiles: "Home with its default tiles: every admitted app but Wallet and Contacts",
+};
+
 /** The clauses of a case's `fixture`, as `;` parts it. */
-const clausesOf = (fixture: string) => fixture.split(";").map((one) => one.trim()).filter((one) => one !== "");
+export const clausesOf = (fixture: string) => fixture.split(";").map((one) => one.trim()).filter((one) => one !== "");
 
 /**
  * The launcher channel a case's `update` names, as the fake phone's updater reads it: `newer-release`, release 121
@@ -315,7 +322,7 @@ export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Recor
       if (past !== (timed[1]?.toLowerCase() === "after")) skip = `its fixture needs "${clause}", and the clock here reads ${now.toTimeString().slice(0, 5)}`;
       continue;
     }
-    if (!seeded && !follows && !walletShown.test(clause) && !met.some((known) => known.test(clause))) unmet.push(clause);
+    if (!seeded && !follows && !walletShown.test(clause) && !Object.values(checkedFixtures).includes(clause) && !met.some((known) => known.test(clause))) unmet.push(clause);
   }
   return { unmet, ...(skip === undefined ? {} : { skip }) };
 }
