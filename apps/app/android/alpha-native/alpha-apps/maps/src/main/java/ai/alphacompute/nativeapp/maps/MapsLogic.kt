@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONException
+import org.json.JSONObject
 
 enum class MapsSheet {
     NONE,
@@ -900,28 +902,47 @@ object MapsAgentOpenHandler {
             verified.reply(false, null, "AlreadyNavigating")
             return false
         }
-        val latRaw = target.queryOrPayload("lat", "latitude")
-        val lngRaw = target.queryOrPayload("lng", "lon", "longitude")
-        val lat = latRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
-        val lng = lngRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
         val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")
         val mode = TravelMode.fromWire(target.queryOrPayload("mode", "travelMode"))
 
-        fun retired(): Boolean {
+        fun refuse(): Boolean {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
+
+        val point = if (segment in setOf(null, "search", "directions", "navigate", "place")) {
+            val payload = try {
+                target.payloadJson?.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+            } catch (_: JSONException) {
+                return refuse()
+            }
+            fun coordinates(vararg keys: String) = keys.flatMap { key ->
+                listOfNotNull(target.queryParams[key], payload?.opt(key)?.toString())
+            }.map { it.toDoubleOrNull() }.distinct()
+
+            val latitudes = coordinates("lat", "latitude")
+            val longitudes = coordinates("lng", "lon", "longitude")
+            if (latitudes.isEmpty() && longitudes.isEmpty()) null else {
+                val lat = latitudes.singleOrNull() ?: return refuse()
+                val lng = longitudes.singleOrNull() ?: return refuse()
+                val supplied = GeoPoint(lat, lng)
+                if (!supplied.valid()) return refuse()
+                if (segment == "search") supplied else {
+                    GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+                }
+            }
+        } else null
 
         suspend fun directions(place: MapPlace): Boolean {
             store.selectPlace(place)
             val request = store.requestId
             val origin = store.currentLocation() ?: awaitLocation()?.takeIf { store.uiState.value.locationPermissionGranted }
-            if (request != store.requestId) return retired()
+            if (request != store.requestId) return refuse()
             val route = if (origin == null) null else store.directions(mode, origin, request)
-            if (store.requestId != request) return retired()
+            if (store.requestId != request) return refuse()
             val navState = when {
                 origin == null -> {
                     store.awaitingLocation(mode)
@@ -961,18 +982,12 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val center = when {
-                    lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> GeoPoint(lat, lng)
-                    latRaw != null || lngRaw != null -> return retired()
-                    else -> null
-                }
-                val found = search(searchQuery, center) ?: return retired()
+                val found = search(searchQuery, point) ?: return refuse()
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }
             "directions", "navigate" -> {
-                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                    val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+                if (point != null) {
                     val targetPlace = MapPlace(
                         id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
                         name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Destination",
@@ -986,7 +1001,7 @@ object MapsAgentOpenHandler {
                     ?: name?.takeIf { it.isNotBlank() }
                     ?: address?.takeIf { it.isNotBlank() }
                 if (!navQuery.isNullOrBlank()) {
-                    val found = search(navQuery) ?: return retired()
+                    val found = search(navQuery) ?: return refuse()
                     found.firstOrNull()?.let { return directions(it) }
                 }
                 verified.reply(false, null, "NotFound")
@@ -1000,7 +1015,7 @@ object MapsAgentOpenHandler {
                 }
                 val request = store.retireRequest()
                 val origin = awaitLocation()
-                if (request != store.requestId) return retired()
+                if (request != store.requestId) return refuse()
                 if (origin == null || store.guidanceLocation() != origin) {
                     verified.reply(
                         false,
@@ -1031,9 +1046,8 @@ object MapsAgentOpenHandler {
                 return true
             }
             "place", null -> {
-                if (store.uiState.value.isNavigating && (lat != null || lng != null || query != null)) return retired()
-                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                    val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+                if (store.uiState.value.isNavigating && (point != null || query != null)) return refuse()
+                if (point != null) {
                     val targetPlace = MapPlace(
                         id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
                         name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Selected Place",
@@ -1048,7 +1062,7 @@ object MapsAgentOpenHandler {
                 val placeQuery = query?.takeIf { it.isNotBlank() }
                     ?: if (segment == "place") name?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } else null
                 if (!placeQuery.isNullOrBlank()) {
-                    val found = search(placeQuery) ?: return retired()
+                    val found = search(placeQuery) ?: return refuse()
                     if (segment == "place") {
                         found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
                     }
