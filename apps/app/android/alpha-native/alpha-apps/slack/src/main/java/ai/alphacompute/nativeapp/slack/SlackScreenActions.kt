@@ -119,9 +119,9 @@ internal fun SlackUiState.canOfferScreen(): Boolean {
     if (messageActionTarget != null || editingMessage != null || pendingDeleteMessage != null ||
         mutatingMessageTs != null || uploadingFile || pendingUpload != null || sendingMessage || draftingReply
     ) return false
-    val channel = activeConversation ?: return activeChannelId == null && openDrafts.isEmpty()
-    return historyLoaded && !loadingMessages && !SlackStore.isSensitiveThread(channel.id, messages) &&
-        (activeThreadTs == null || (repliesLoaded && !SlackStore.isSensitiveThread(channel.id, threadReplies)))
+    if (hasSensitiveConversation()) return false
+    if (activeConversation == null) return activeChannelId == null && openDrafts.isEmpty()
+    return historyLoaded && !loadingMessages && (activeThreadTs == null || repliesLoaded)
 }
 
 internal fun SlackStore.slackScreenSurface(

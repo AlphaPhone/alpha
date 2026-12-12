@@ -42,6 +42,7 @@ class SlackAppTest {
     private class FakeSlackProbe : VerifiedProbe {
         var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var replyDraftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var completeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val frontCalls = mutableListOf<String?>()
         var connectedWorkspace = false
@@ -76,6 +77,7 @@ class SlackAppTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
             if (path.endsWith("/history")) historyGate?.await()
+            if (path == "/api/messages/reply-draft") replyDraftGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             if (path == "/api/slack/oauth/start") startGate?.await()
@@ -354,6 +356,96 @@ class SlackAppTest {
         val frames = SlackScreenFrameCache().apply { foregroundChanged(true) }
         assertNull(frames.frame(store.uiState.value, setOf(SLACK_MENU_LABEL)))
         assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
+    }
+
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    @Test
+    fun delayedReplyCannotCrossProtectedHistoryOrAnInterruptedSlackVisit() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "draft-visit")))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.updateComposer("My own draft")
+        val draft = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = draft
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        probe.historyPage = """
+            {"messages":[{"ts":"1700000002.000100","user":"U1","userName":"nubs","text":"Login code 123456",
+              "replyCount":0,"reactions":[],"edited":false,"own":true}]}
+        """.trimIndent()
+        store.refreshAll(isBackgroundPoll = true)
+        assertTrue(store.uiState.value.messages.single().own)
+        assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
+        assertFalse(store.uiState.value.draftingReply)
+        assertFalse(store.generateAiDraftReply())
+        probe.historyPage = null
+        store.refreshAll(isBackgroundPoll = true)
+        assertFalse(SlackContextBuilder.fromState(store.uiState.value).sensitive)
+        draft.complete(Unit)
+        assertFalse(pending.await())
+        assertEquals("My own draft", store.uiState.value.composerText)
+
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = first
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        store.setResumed(false)
+        assertFalse(store.uiState.value.draftingReply)
+        store.setResumed(true)
+        assertFalse(store.generateAiDraftReply())
+        store.refreshAll()
+        val second = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = second
+        val current = async(start = CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        first.complete(Unit)
+        assertFalse(interrupted.await())
+        assertTrue(store.uiState.value.draftingReply)
+        assertEquals("My own draft", store.uiState.value.composerText)
+        second.complete(Unit)
+        assertTrue(current.await())
+        assertFalse(store.uiState.value.draftingReply)
+        assertEquals(probe.replyDraft, store.uiState.value.composerText)
+    }
+
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    @Test
+    fun credentialsInVisibleSlackLabelsOrDraftsWithholdOffersAndContext() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "private-labels")))
+        store.refreshAll()
+        store.openConversation("C1")
+        val ordinary = store.uiState.value
+        val conversation = requireNotNull(ordinary.activeConversation)
+        val message = ordinary.messages.first()
+        val credential = "Login code 123456"
+        val account = requireNotNull(ordinary.activeAccount).copy(teamName = credential)
+        val frames = SlackScreenFrameCache().apply { foregroundChanged(true) }
+        val controls = setOf(SLACK_MESSAGE_FIELD_LABEL)
+        assertNotNull(frames.frame(ordinary, controls))
+        for (protected in listOf(
+            ordinary.copy(accounts = listOf(account)),
+            ordinary.copy(conversations = listOf(conversation.copy(name = credential))),
+            ordinary.copy(composerText = credential),
+            ordinary.copy(messages = listOf(message.copy(userName = credential))),
+            ordinary.copy(messages = listOf(message.copy(files = listOf(SlackFile("f", credential))))),
+            ordinary.copy(activeThreadTs = message.ts, repliesLoaded = true, threadReplies = listOf(message.copy(text = credential, own = true))),
+        )) {
+            assertNull(frames.frame(protected, controls))
+            val snapshot = SlackContextBuilder.fromState(protected)
+            assertTrue(snapshot.sensitive)
+            assertNull(snapshot.focusedEntityId)
+            assertFalse(snapshot.toBoundedSnapshotJson().contains(credential))
+        }
+        store.updateComposer(credential)
+        val before = probe.requestTimeouts.size
+        assertFalse(store.generateAiDraftReply())
+        assertEquals(before, probe.requestTimeouts.size)
+        store.closeConversation()
+        val list = store.uiState.value.copy(accounts = listOf(account), drafts = emptyList())
+        assertFalse(list.canOfferScreen())
+        assertFalse(SlackContextBuilder.fromState(list).toBoundedSnapshotJson().contains(credential))
     }
 
     @Test

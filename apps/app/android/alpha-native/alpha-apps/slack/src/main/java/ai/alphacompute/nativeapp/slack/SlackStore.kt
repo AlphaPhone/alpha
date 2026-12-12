@@ -107,6 +107,15 @@ data class SlackUiState(
         get() = isOAuthInProgress || signOutConfirmOpen || pendingDeleteMessage != null ||
             newDmDialogOpen || workspaceSwitcherOpen
 
+    internal fun hasSensitiveConversation(): Boolean {
+        if (OtpRedactionGuard.containsCredential(activeAccount?.teamName)) return true
+        val channel = activeConversation ?: return false
+        return OtpRedactionGuard.containsCredential(SlackTextFormatter.formatTitle(channel, directory, activeAccount)) ||
+            OtpRedactionGuard.containsCredential(composerText) ||
+            SlackStore.isSensitiveThread(channel.id, messages) ||
+            (activeThreadTs != null && SlackStore.isSensitiveThread(channel.id, threadReplies))
+    }
+
     val openDrafts: List<SlackDraft>
         get() = drafts.filter { it.isOpen }
 
@@ -138,6 +147,7 @@ class SlackStore(
     private val attemptedPeerLookups = mutableSetOf<String>()
     private var historyRequest = 0L
     private var composerRevision = 0L
+    private var replyDraftRequest = 0L
     private var replyRequest = 0L
     internal var chatVisit = 0L
         private set
@@ -150,7 +160,8 @@ class SlackStore(
             statusRequest++
             replyRequest++
             historyRequest++
-            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isConnected) }
+            replyDraftRequest++
+            _uiState.update { it.copy(loadingMessages = false, draftingReply = false, checkingIdentity = it.isConnected) }
             presence.setResumed(false)
         }
     }
@@ -973,21 +984,43 @@ class SlackStore(
         }
     }
 
+    private fun canDraft(state: SlackUiState): Boolean {
+        if (state.activeConversation == null) return false
+        return foreground && presence.isResumed && state.isConnected && !state.checkingIdentity &&
+            !state.ownerSheetOpen && !state.signingOut && !state.unreachable && !state.loadingMessages &&
+            !state.sendingMessage && !state.uploadingFile && state.messageActionTarget == null &&
+            state.editingMessage == null && state.mutatingMessageTs == null &&
+            state.historyLoaded && (state.activeThreadTs == null || state.repliesLoaded) &&
+            !state.hasSensitiveConversation()
+    }
+
     suspend fun generateAiDraftReply(): Boolean {
         val state = _uiState.value
         val conv = state.activeConversation ?: return false
-        if (state.draftingReply || state.sendingMessage) return false
-        val activeMessages = if (state.activeThreadTs != null) state.threadReplies else state.messages
-        if (isSensitiveThread(conv.id, activeMessages)) {
-            _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
+        if (state.draftingReply) return false
+        if (!canDraft(state)) {
+            if (state.hasSensitiveConversation()) {
+                _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
+            }
             return false
         }
+        val activeMessages = if (state.activeThreadTs != null) state.threadReplies else state.messages
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
         val visit = chatVisit
         val revision = composerRevision
-        val res = api.requestReplyDraft(conv, activeMessages, state.directory)
-        if (visit != chatVisit) return false
-        if (revision != composerRevision) {
+        val request = ++replyDraftRequest
+        val res = try {
+            api.requestReplyDraft(conv, activeMessages, state.directory)
+        } catch (cancelled: CancellationException) {
+            if (visit == chatVisit && request == replyDraftRequest) _uiState.update { it.copy(draftingReply = false) }
+            throw cancelled
+        }
+        if (visit != chatVisit || request != replyDraftRequest) return false
+        val live = _uiState.value
+        if (!live.draftingReply || revision != composerRevision ||
+            live.panelVisit !== state.panelVisit || live.activeConversation?.title != conv.title ||
+            live.messages != state.messages || live.threadReplies != state.threadReplies || !canDraft(live)
+        ) {
             _uiState.update { it.copy(draftingReply = false) }
             return false
         }
@@ -1384,6 +1417,7 @@ class SlackStore(
                 _uiState.update { current ->
                     current.copy(
                         messages = msgs,
+                        draftingReply = current.draftingReply && current.messages == msgs,
                         historyLoaded = true,
                         loadingMessages = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
@@ -1428,7 +1462,11 @@ class SlackStore(
                 current.activeChannelId != channelId || current.activeThreadTs != threadTs
             ) return@update current
             when (res) {
-                is SlackApiResult.Ok -> current.copy(threadReplies = res.value, repliesLoaded = true)
+                is SlackApiResult.Ok -> current.copy(
+                    threadReplies = res.value,
+                    draftingReply = current.draftingReply && current.threadReplies == res.value,
+                    repliesLoaded = true,
+                )
                 is SlackApiResult.Error -> current.copy(repliesLoaded = false, errorBanner = res.message)
                 is SlackApiResult.Unreachable -> current.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message)
             }
@@ -1460,10 +1498,10 @@ class SlackStore(
             )
 
         fun isSensitiveThread(channelId: String, messages: List<SlackMessage>): Boolean =
-            OtpRedactionGuard.looksLikeSensitiveThread(
-                chatId = channelId,
-                recentBodies = messages.filterNot { it.own }.map { it.text },
-            )
+            messages.any { message ->
+                OtpRedactionGuard.containsCredential(message.userName) ||
+                    message.files.any { OtpRedactionGuard.containsCredential(it.displayName) }
+            } || OtpRedactionGuard.looksLikeSensitiveThread(channelId, messages.map { it.text })
     }
 }
 
