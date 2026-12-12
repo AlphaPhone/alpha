@@ -9,6 +9,8 @@ import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.containsScreenRow
+import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
@@ -410,11 +412,17 @@ class MapsLogicTest {
         }, true)
         var closeDetailMounted = true
         var resultPosition = 1
+        val results = Rect(0f, 400f, 350f, 900f)
+        val row = Rect(0f, 650f, 350f, 700f)
+        var rowBottom = 700f
         fun draw(): MapsScreenFrame? {
             val state = store.uiState.value
             val targets: Set<MapsPlacement.Target> = when (state.activeSheet) {
                 MapsSheet.NONE -> setOf(MapsPlacement.Button.ZOOM_IN, MapsPlacement.Button.ZOOM_OUT, MapsPlacement.Button.STYLE)
-                MapsSheet.SEARCH_RESULTS -> setOf(MapsPlacement.Button.CLOSE_RESULTS, MapsPlacement.Result(resultPosition, "p-$resultPosition"))
+                MapsSheet.SEARCH_RESULTS -> buildSet {
+                    add(MapsPlacement.Button.CLOSE_RESULTS)
+                    if (results.containsScreenRow(row, rowBottom)) add(MapsPlacement.Result(resultPosition, "p-$resultPosition"))
+                }
                 MapsSheet.PLACE_DETAIL -> if (closeDetailMounted) setOf(MapsPlacement.Button.CLOSE_PLACE) else emptySet()
                 MapsSheet.DIRECTIONS -> setOf(MapsPlacement.Button.CLOSE_DIRECTIONS)
                 MapsSheet.SAVED_PLACES -> setOf(MapsPlacement.Button.CLOSE_SAVED)
@@ -456,6 +464,15 @@ class MapsLogicTest {
         frame = draw()
         assertEquals("maps-results", offer().layer)
         assertFalse(offer().targets.any { "Golden Gate" in it.label || "37.8199" in it.label })
+        val covered = offer().targets.single { it.label == "Open result in position 1" }
+        rowBottom = 699f
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, covered.id, ScreenInput.Press))
+        assertNull(store.uiState.value.selectedPlace)
+        assertFalse(offer().targets.any { it.label == covered.label })
+        rowBottom = 700f
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, covered.id, ScreenInput.Press))
         val oldResult = offer().targets.single { it.label == "Open result in position 1" }
         store.updateSearchQuery("Different")
         frame = draw()

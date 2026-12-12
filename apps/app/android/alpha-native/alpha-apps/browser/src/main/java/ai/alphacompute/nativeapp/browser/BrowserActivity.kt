@@ -70,7 +70,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private var displayedState: BrowserUiState? = null
     private val tabCards = ScreenPlacements(Unit) { currentScreen() }
     private val screenFrames = BrowserScreenFrames(
-        visibleTabs = { tabCards.visible(Unit) },
+        visibleTabs = {
+            val bottom = rowViewportBottom()
+            tabCards.visible(Unit) { _, bounds -> bounds.bottom <= bottom }
+        },
         retainedPage = { if (pageSharing.permitsSelection(it)) webViewPool.retainedPage(it) else null },
     )
 

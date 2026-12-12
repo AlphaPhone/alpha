@@ -65,7 +65,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var hasRequestedNotificationPermission = false
     private var ownsNotificationPrompt = false
     private val screenMounts = ClockScreenMounts(::captureScreen)
-    private val screenFrames = ClockScreenFrames(screenMounts::visibleControls)
+    private val screenFrames = ClockScreenFrames { page ->
+        screenMounts.visibleControls(page, rowViewportBottom())
+    }
     private var renderedClock: ClockUiState? = null
     private var screenForeground = false
 

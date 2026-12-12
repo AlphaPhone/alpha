@@ -497,7 +497,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 task.pendingIntent == null && it === store.uiState.value && it.canOfferMapControls()
         }
         val search = searchPills.capture(state?.takeIf { placements.searchVisible() })
-        val frame = screenFrames.capture(state, displayedStyle, search, placements.visibleTargets(), displayedVisit)
+        val targets = placements.visibleTargets(rowViewportBottom())
+        val frame = screenFrames.capture(state, displayedStyle, search, targets, displayedVisit)
         screenRendered(frame)
         mounted.value = frame
         return frame

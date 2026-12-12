@@ -125,7 +125,6 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
     private var listWindow: View? = null
-    private var keyboardBeforeFocusLoss: Int? = null
     private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -334,7 +333,6 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        if (!topResumed) keyboardBeforeFocusLoss = null
         foreground.value = if (topResumed) foreground.value ?: Any() else null
         currentScreen()
     }
@@ -343,7 +341,6 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        keyboardBeforeFocusLoss = if (hasFocus || foreground.value == null) null else window.decorView.keyboardInset()
         currentScreen()
     }
 
@@ -359,11 +356,13 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         val viewport = editorViewport?.takeIf { (owner, coordinates) ->
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
-        val root = listWindow ?: window.decorView
-        val availableBottom = root.height - (listWindow?.keyboardInset() ?: keyboardBeforeFocusLoss ?: root.keyboardInset())
-        val rowBottom = minOf(availableBottom.toFloat(), root.height - DockClearanceBottom.value * resources.displayMetrics.density)
+        val availableBottom = listWindow?.let { it.height - it.keyboardInset() } ?: keyboardViewportBottom()
         placedRows.values.removeAll { !it.coordinates.isAttached }
         val rows = if (state == null || visit != null || state.sortMenuOpen || state.isSyncing) emptyList() else {
+            val rowBottom = minOf(
+                rowViewportBottom(),
+                window.decorView.height - DockClearanceBottom.value * resources.displayMetrics.density,
+            )
             placedRows.values.mapNotNull { (owner, row, coordinates) ->
                 if (owner !== state) return@mapNotNull null
                 val bounds = coordinates.boundsInWindow()
