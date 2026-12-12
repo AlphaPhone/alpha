@@ -161,6 +161,14 @@ async function rejectedRun(fixture: ReturnType<typeof lab>) {
   return stages;
 }
 
+async function allHosts(fixture: ReturnType<typeof lab>) {
+  const result = await exercise(fixture, "all");
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const covered = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
+  expect(covered.hosts).toHaveLength(23);
+  return covered;
+}
+
 test("the lab restores both initial consent states after explicit capture, activity switches and voice Stop", async () => {
   for (const initial of [true, false]) {
     const fixture = lab(initial, true);
@@ -211,10 +219,7 @@ test("a failed screen assertion survives a separate failure to clean up the shee
 
 test("all hosts cover every native launcher plus three Android activities with repeat opens", async () => {
   const fixture = lab(true, true);
-  const result = await exercise(fixture, "all");
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
-  expect(hosts).toHaveLength(23);
+  const { hosts, entries } = await allHosts(fixture);
   expect(hosts).toContain("com.android.gallery3d");
   expect(hosts).toContain("com.android.calendar");
   expect(hosts).toContain("ai.alphacompute.native.signal");
@@ -234,10 +239,7 @@ test("Google API emulators exercise the installed external apps and keep both Cl
         .replace("com.android.gallery3d", "com.google.android.apps.photos")
       : reply;
   };
-  const result = await exercise(fixture, "all");
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
-  expect(hosts).toHaveLength(23);
+  const { hosts, entries } = await allHosts(fixture);
   expect(hosts).toContain("com.google.android.calendar");
   expect(hosts).toContain("com.google.android.apps.photos");
   expect(hosts[0]).toBe("com.google.android.deskclock");
