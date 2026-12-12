@@ -134,7 +134,7 @@ export function Problems({ runtime, alpha, common }: AboutProps) {
       clearing={state.clearing.read.status === "Loading"}
       exporting={state.exporting.read.status === "Loading"}
       onRetry={word === "unavailable" && can(retry) ? () => void send(retry) : undefined}
-      onClear={can(clear) ? openDialog : undefined}
+      onClear={can(clear) ? () => void openDialog() : undefined}
       onExport={can(startExport) ? () => void send(startExport) : undefined}
       onRecover={(store) => {
         const recover = { type: "recoverStore", store: storesNamed[store] } as const;
