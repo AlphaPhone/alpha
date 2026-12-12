@@ -1009,7 +1009,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         AgentChannel.Listener listener
     ) {
         synchronized (origin.channel().policy()) {
-            if (!origin.current()) return FailCode.NOT_READY;
+            if (!origin.current()
+                || !AlphaAgentService.admitsInference(origin.epoch(), prepared.method(), prepared.path())) {
+                return FailCode.NOT_READY;
+            }
             return origin.channel().ask(
                 owner, id, prepared.method(), prepared.path(), streamed, prepared.body(), prepared.headers(), listener
             );

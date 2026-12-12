@@ -118,6 +118,7 @@ describe("Ask Alpha dock", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
+    await expect.element(dock.getByRole("button", { name: "Open conversation" })).toBeVisible();
     await userEvent.keyboard("{Tab}");
     await expect.poll(() => dock.element().contains(document.activeElement)).toBe(true);
 

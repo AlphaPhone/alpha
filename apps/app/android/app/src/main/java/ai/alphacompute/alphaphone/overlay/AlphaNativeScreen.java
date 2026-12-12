@@ -342,6 +342,14 @@ final class AlphaNativeScreen {
         }
     }
 
+    private static final ComponentName SETTINGS_HUB = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+
+    /** These signed activities can offer their own controls, never a generic screen observation. */
+    static boolean requiresAppControls(ComponentName target) {
+        return NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
+            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target);
+    }
+
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
@@ -509,8 +517,7 @@ final class AlphaNativeScreen {
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
                 new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
                 new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
-        new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
-            "Settings", settingsLayers()));
+        new App(SETTINGS_HUB, "Settings", settingsLayers()));
 
     private static Map<String, Set<Control>> settingsLayers() {
         Set<Control> back = Set.of(new Control("button", "Back"));

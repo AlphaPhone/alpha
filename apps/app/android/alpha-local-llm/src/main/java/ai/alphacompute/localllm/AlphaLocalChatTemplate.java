@@ -14,8 +14,9 @@ import org.json.JSONObject;
  */
 public final class AlphaLocalChatTemplate {
     private static final Pattern PRIVATE_CHANNEL = Pattern.compile("<\\|channel>[\\s\\S]*?(?:<channel\\|>|\\z)");
-    private static final Pattern GEMMA_THOUGHT = Pattern.compile("<\\|thought\\|?>[\\s\\S]*?<\\|?thought\\|?>");
-    private static final Pattern QWEN_THINK = Pattern.compile("<think>[\\s\\S]*?</think>");
+    private static final Pattern GEMMA_THOUGHT = Pattern.compile("<\\|thought\\|?>[\\s\\S]*?(?:<\\|?thought\\|?>|\\z)");
+    private static final Pattern QWEN_THINK = Pattern.compile("<think>[\\s\\S]*?(?:</think>|\\z)");
+    private static final List<String> PRIVATE_STARTS = List.of("<|channel>", "<|thought>", "<|thought|>", "<think>");
     private static final Pattern GEMMA_WRAPPED_CALL = Pattern.compile("<\\|tool_call>\\s*call:([A-Za-z0-9_.-]+)(\\{[\\s\\S]*?\\})\\s*<tool_call\\|>");
     private static final Pattern GEMMA_DIRECT_CALL = Pattern.compile("<\\|call:([A-Za-z0-9_.-]+)(\\{[\\s\\S]*?\\})\\|>");
     private static final Pattern QWEN_TOOL_BLOCK = Pattern.compile("<tool_call>([\\s\\S]*?)</tool_call>");
@@ -124,12 +125,12 @@ public final class AlphaLocalChatTemplate {
         return "gemma4";
     }
 
-    /** Returns textual stop markers for the given model family. */
+    /** Native model delimiters first, followed by the legacy output boundaries accepted by both parsers. */
     public static List<String> stopSequences(String familyOrModelId) {
         if ("qwen35".equals(normalizeFamily(familyOrModelId))) {
-            return List.of("<|im_end|>", "<|endoftext|>");
+            return List.of("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<eos>", "<turn|>");
         }
-        return List.of("<turn|>", "<eos>", "<end_of_turn>");
+        return List.of("<turn|>", "<eos>", "<end_of_turn>", "<|im_end|>", "<|endoftext|>");
     }
 
     /** Formats a conversation and optional tool declarations into a prompt string for {@code familyOrModelId}. */
@@ -281,8 +282,6 @@ public final class AlphaLocalChatTemplate {
     ) {
         String family = normalizeFamily(familyOrModelId);
         String cleaned = stripPrivateChannels(stripStopMarkers(family, rawOutput == null ? "" : rawOutput));
-        cleaned = GEMMA_THOUGHT.matcher(cleaned).replaceAll("");
-        cleaned = QWEN_THINK.matcher(cleaned).replaceAll("");
 
         List<ParsedToolCall> calls = new ArrayList<>();
         String visibleText;
@@ -362,8 +361,18 @@ public final class AlphaLocalChatTemplate {
         return rawContent.toString();
     }
 
+    static int safeDeltaEnd(StringBuilder text, int from, int end) {
+        for (String marker : PRIVATE_STARTS) {
+            int start = text.indexOf(marker, from);
+            if (start >= 0) end = Math.min(end, start);
+        }
+        return end;
+    }
+
     static String stripPrivateChannels(String text) {
-        return PRIVATE_CHANNEL.matcher(text).replaceAll("");
+        String visible = PRIVATE_CHANNEL.matcher(text).replaceAll("");
+        visible = GEMMA_THOUGHT.matcher(visible).replaceAll("");
+        return QWEN_THINK.matcher(visible).replaceAll("");
     }
 
     private static String stripStopMarkers(String family, String text) {

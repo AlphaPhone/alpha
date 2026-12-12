@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.os.agent.AgentPlugin;
+import ai.eliza.os.agent.AgentService;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -34,6 +35,35 @@ public final class AlphaAgentPlugin extends AgentPlugin {
 
   @Override @PluginMethod public void restart(PluginCall call) {
     runLifecycle(call, () -> AlphaAgentService.restartAgent(getContext()));
+  }
+
+  @Override @PluginMethod public void request(PluginCall call) {
+    submit(call, false);
+  }
+
+  @Override @PluginMethod public void requestStream(PluginCall call) {
+    submit(call, true);
+  }
+
+  private void submit(PluginCall call, boolean streamed) {
+    Runnable send = () -> {
+      if (streamed) super.requestStream(call);
+      else super.request(call);
+    };
+    String method = call.getString("method", "");
+    String path = call.getString("path", "");
+    if (!AlphaAgentService.isInferenceTurn(method, path)) {
+      send.run();
+      return;
+    }
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      if (AlphaAgentService.admitsInference(policy.servingEpoch(), method, path)) {
+        send.run();
+        return;
+      }
+    }
+    call.reject("NotReady", "NotReady");
   }
 
   @Override protected void handleOnDestroy() {
