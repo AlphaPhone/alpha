@@ -27,6 +27,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,9 +38,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -132,7 +135,17 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
                 val uiState = store.uiState.collectAsState().value
-                val today = store.today()
+                val today = uiState.today
+                var nowMinutes by remember { mutableIntStateOf(LocalTime.now().toSecondOfDay() / 60) }
+                LaunchedEffect(isActivityResumed) {
+                    while (isActivityResumed) {
+                        val month = store.uiState.value.visibleMonth
+                        // The visibleMonth effect already fetches a new month.
+                        if (store.refreshDate() && store.uiState.value.visibleMonth == month) refreshRemote()
+                        nowMinutes = LocalTime.now().toSecondOfDay() / 60
+                        delay(30_000L - System.currentTimeMillis() % 30_000L)
+                    }
+                }
                 val contextSnapshot = remember(uiState) {
                     uiState.takeUnless { it.pendingDeletion != null || it.draft?.approvalPending == true }
                         ?.let { CalendarContextBuilder.fromState(it) }
@@ -157,7 +170,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
                 CalendarScreen(
                     uiState = uiState,
-                    today = today,
+                    nowMinutes = nowMinutes,
                     onSelectViewMode = store::selectViewMode,
                     onSelectDate = store::selectDate,
                     onJumpToToday = store::jumpToToday,
@@ -267,7 +280,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        store.refreshLocalCalendar()
+        store.refreshDate(forceRead = true)
     }
 
     private fun refreshRemote() {

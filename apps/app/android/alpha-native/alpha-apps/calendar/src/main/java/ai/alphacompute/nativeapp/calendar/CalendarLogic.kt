@@ -296,7 +296,8 @@ data class CalendarUiState(
     val viewMode: CalendarViewMode = CalendarViewMode.DAY,
     val panel: CalendarPanel = CalendarPanel.Closed,
     val selectedDate: LocalDate = LocalDate.now(),
-    val visibleMonth: YearMonth = YearMonth.now(),
+    val today: LocalDate = selectedDate,
+    val visibleMonth: YearMonth = YearMonth.from(selectedDate),
     val calendars: List<CalendarAccount> = emptyList(),
     val events: List<CalendarEvent> = emptyList(),
     val selectedEventId: String? = null,
@@ -749,13 +750,7 @@ class CalendarStore(
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
 ) {
-    private val initialDate = todayProvider()
-    private val _uiState = MutableStateFlow(
-        CalendarUiState(
-            selectedDate = initialDate,
-            visibleMonth = YearMonth.from(initialDate),
-        ),
-    )
+    private val _uiState = MutableStateFlow(CalendarUiState(selectedDate = todayProvider()))
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
     private var deviceEventsCache: List<CalendarEvent> = emptyList()
@@ -957,6 +952,25 @@ class CalendarStore(
     }
 
     internal fun today(): LocalDate = todayProvider()
+
+    // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
+    /** Returns true when a change of civil day needs a fresh feed for the new anchor. */
+    internal fun refreshDate(forceRead: Boolean = false): Boolean {
+        val date = today()
+        val before = uiState.value
+        val changed = date != before.today
+        val follow = changed && (before.selectedDate == before.today || before.viewMode == CalendarViewMode.AGENDA)
+        if (follow) invalidateSnapshot()
+        if (changed) {
+            updateScreen { state ->
+                if (follow) {
+                    state.copy(today = date, selectedDate = date, visibleMonth = YearMonth.from(date))
+                } else state.copy(today = date)
+            }
+        }
+        if (follow || forceRead) refreshLocalCalendar()
+        return follow
+    }
 
     fun openMonthPicker() {
         updateScreen { it.copy(panel = CalendarPanel.Month) }

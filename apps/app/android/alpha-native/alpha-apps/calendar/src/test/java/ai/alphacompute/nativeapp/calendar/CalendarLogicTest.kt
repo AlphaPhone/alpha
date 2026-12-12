@@ -1205,6 +1205,60 @@ class CalendarLogicTest {
         assertEquals(targetDate, store.uiState.value.selectedDate)
     }
 
+    // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
+    @Test
+    fun midnightAndResumeFollowTodayWithoutRewritingDraftsOrAPickedDay() {
+        val yearEnd = LocalDate.of(2026, 12, 31)
+        var today = yearEnd
+        val store = CalendarStore(zoneProvider = { utc }, todayProvider = { today })
+        val initial = store.uiState.value
+        assertFalse(store.refreshDate())
+        assertTrue(initial === store.uiState.value)
+
+        val visit = store.openNewEventDraft(prefillTitle = "Tonight")
+        today = yearEnd.plusDays(1)
+        assertTrue(store.refreshDate())
+        val afterMidnight = store.uiState.value
+        assertEquals(today, afterMidnight.today)
+        assertEquals(today, afterMidnight.selectedDate)
+        assertEquals(YearMonth.of(2027, 1), afterMidnight.visibleMonth)
+        assertEquals(yearEnd, afterMidnight.draft?.startDate)
+        assertTrue(store.closeDraft(visit))
+
+        today = yearEnd
+        assertTrue(store.refreshDate(forceRead = true))
+        assertEquals(yearEnd, store.uiState.value.selectedDate)
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+        store.selectDate(fixedToday)
+        today = yearEnd.plusDays(1)
+        assertFalse(store.refreshDate(forceRead = true))
+        assertEquals(today, store.uiState.value.today)
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        assertEquals(YearMonth.from(fixedToday), store.uiState.value.visibleMonth)
+        store.selectViewMode(CalendarViewMode.AGENDA)
+        today = today.plusDays(1)
+        assertTrue(store.refreshDate())
+        assertEquals(today, store.uiState.value.selectedDate)
+    }
+
+    @Test
+    fun dayChangeRetiresAnOldReadEvenWithinTheSameMonth() = runTest {
+        val reply = CompletableDeferred<CalendarRemoteSnapshot>()
+        val remote = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = reply.await()
+        }
+        var today = fixedToday
+        val store = CalendarStore(remoteSyncClient = remote, zoneProvider = { utc }, todayProvider = { today })
+        val old = async(start = CoroutineStart.UNDISPATCHED) { store.syncRemoteSources() }
+        today = today.plusDays(1)
+        store.refreshDate()
+        reply.complete(CalendarRemoteSnapshot(cloudAccountEmail = "previous@example.org"))
+        assertNull(old.await())
+        assertFalse(store.uiState.value.syncStatus.isSyncing)
+        assertNull(store.uiState.value.syncStatus.cloudAccountEmail)
+        assertEquals(today, store.uiState.value.selectedDate)
+    }
+
     @Test
     fun lateSnapshotAfterMonthChangeOrSignOutDoesNotReplaceCurrentState() = runTest {
         val first = CompletableDeferred<CalendarRemoteSnapshot>()
