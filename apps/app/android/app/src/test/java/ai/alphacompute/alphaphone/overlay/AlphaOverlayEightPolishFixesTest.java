@@ -301,6 +301,7 @@ public class AlphaOverlayEightPolishFixesTest {
     @Test
     public void sheetWindowStaysFullScreenBehindKeyboardWithoutGapAndAppliesImePaddingOnce() {
         runWithExpandedSheet(controller -> {
+            assertTrue(controller.debugRootView().findViewById(R.id.alpha_overlay_input).isFocused());
             android.view.WindowManager.LayoutParams sheetLp = org.robolectric.util.ReflectionHelpers.getField(
                 controller,
                 "sheetLayoutParams"
@@ -355,6 +356,10 @@ public class AlphaOverlayEightPolishFixesTest {
                 "sheetWindowAttached"
             )));
             assertFalse(controller.collapseToPillForBackSync(400L));
+            controller.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.debugRootView().findViewById(R.id.alpha_overlay_input).isFocused());
         });
     }
 

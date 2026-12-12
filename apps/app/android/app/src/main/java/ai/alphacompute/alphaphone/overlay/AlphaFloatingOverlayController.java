@@ -821,9 +821,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean dockStowed;
     private boolean appBarStowDeclined;
     private String lastForegroundAppBarPackage = "";
-    private boolean pendingFocusKeyboard;
-    private ViewTreeObserver.OnWindowFocusChangeListener sheetWindowFocusListener;
-    private Runnable pendingKeyboardFallbackTask;
+    private SheetKeyboardRequest pendingKeyboard;
     private Runnable pendingEnvRestoreTask;
     private Runnable pendingPlacementSettleTask;
     private long dockAnchorTransitionGen;
@@ -5230,7 +5228,6 @@ public final class AlphaFloatingOverlayController implements
             sheetSearchBar.setTranslationY(0f);
         }
         if (sheetSearchInput != null) {
-            sheetSearchInput.requestFocus();
             showSoftKeyboard(sheetSearchInput);
             updateSheetSearchMatches(sheetSearchInput.getText() == null ? "" : sheetSearchInput.getText().toString());
         }
@@ -6717,7 +6714,6 @@ public final class AlphaFloatingOverlayController implements
         dockStowed = false;
         updateSheetDetentUi();
         boolean wantsKeyboard = action == PillAction.TYPE && !isSheetTalkVoiceActive();
-        pendingFocusKeyboard = wantsKeyboard;
         setMode(Mode.SHEET, wantsKeyboard);
         animateSheetRise(targetHeight);
         updatePrivacyBadge();
@@ -6738,9 +6734,8 @@ public final class AlphaFloatingOverlayController implements
             clearPendingKeyboardFocus();
             submitCurrentInput(Submission.SUGGESTED);
         } else if (wantsKeyboard && inputField != null) {
-            requestSheetKeyboardFocus();
+            showSoftKeyboard(inputField);
         } else {
-            clearPendingKeyboardFocus();
             if (sheetCard != null) {
                 sheetCard.setFocusableInTouchMode(true);
                 sheetCard.requestFocus();
@@ -6748,77 +6743,56 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void requestSheetKeyboardFocus() {
-        View sheetHost = activeSheetHostView();
-        if (!pendingFocusKeyboard || inputField == null || sheetHost == null) return;
-        detachKeyboardFocusObservers();
-        ViewTreeObserver vto = sheetHost.getViewTreeObserver();
-        if (vto != null && vto.isAlive()) {
-            ViewTreeObserver.OnWindowFocusChangeListener listener = hasFocus -> {
-                if (hasFocus && pendingFocusKeyboard && mode == Mode.SHEET) {
-                    deliverSheetKeyboardFocusNow(false);
-                }
-            };
-            sheetWindowFocusListener = listener;
-            vto.addOnWindowFocusChangeListener(listener);
-        }
-        if (sheetHost.hasWindowFocus()) {
-            inputField.post(() -> deliverSheetKeyboardFocusNow(false));
-        }
-        Runnable fallback = () -> {
-            pendingKeyboardFallbackTask = null;
-            if (pendingFocusKeyboard && mode == Mode.SHEET) {
-                deliverSheetKeyboardFocusNow(true);
-            }
-        };
-        pendingKeyboardFallbackTask = fallback;
-        mainHandler.postDelayed(fallback, 60L);
-    }
+    private final class SheetKeyboardRequest implements ViewTreeObserver.OnWindowFocusChangeListener, Runnable {
+        private final View editor;
+        private final View host = activeSheetHostView();
+        private final Object presentation = sheetPresentation;
 
-    private void deliverSheetKeyboardFocusNow(boolean isFallback) {
-        if (!pendingFocusKeyboard || mode != Mode.SHEET || inputField == null) {
-            clearPendingKeyboardFocus();
-            return;
+        SheetKeyboardRequest(View editor) {
+            this.editor = editor;
         }
-        inputField.setFocusableInTouchMode(true);
-        inputField.requestFocus();
-        InputMethodManager imm = appContext.getSystemService(InputMethodManager.class);
-        boolean shown = imm != null && imm.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT);
-        if (shown || !isFallback) {
-            if (shown) {
-                clearPendingKeyboardFocus();
-            }
-        } else {
+
+        @Override public void onWindowFocusChanged(boolean focused) {
+            if (pendingKeyboard != this || !focused) return;
+            editor.removeCallbacks(this);
+            editor.post(this);
+        }
+
+        @Override public void run() {
+            if (pendingKeyboard != this) return;
             clearPendingKeyboardFocus();
-            if (imm != null) {
-                inputField.postDelayed(() -> {
-                    if (mode == Mode.SHEET && inputField != null) {
-                        inputField.requestFocus();
-                        imm.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT);
-                    }
-                }, 80L);
+            if (presentation == null || presentation != sheetPresentation || host != activeSheetHostView()
+                || mode != Mode.SHEET || sheetDismissing || screenFocusYield != null || externalScreenReveal != null
+                || keyguardHidden || isSensitiveHidden() || isDeviceLocked() || isSheetTalkVoiceActive()
+                || !shownOnSheet(editor) || !editor.isEnabled() || !editor.isFocused() || !editor.hasWindowFocus()
+                || host == null || host.getWindowToken() != editor.getWindowToken()) return;
+            if (Build.VERSION.SDK_INT >= 30) {
+                var insets = editor.getWindowInsetsController();
+                if (insets != null) insets.show(WindowInsets.Type.ime());
+            } else {
+                var imm = editor.getContext().getSystemService(InputMethodManager.class);
+                if (imm != null) imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
             }
         }
     }
 
-    private void detachKeyboardFocusObservers() {
-        if (pendingKeyboardFallbackTask != null) {
-            mainHandler.removeCallbacks(pendingKeyboardFallbackTask);
-            pendingKeyboardFallbackTask = null;
-        }
-        View sheetHost = activeSheetHostView();
-        if (sheetWindowFocusListener != null && sheetHost != null) {
-            ViewTreeObserver vto = sheetHost.getViewTreeObserver();
-            if (vto != null && vto.isAlive()) {
-                vto.removeOnWindowFocusChangeListener(sheetWindowFocusListener);
-            }
-            sheetWindowFocusListener = null;
-        }
+    private void showSoftKeyboard(View editor) {
+        clearPendingKeyboardFocus();
+        if (mode != Mode.SHEET || screenFocusYield != null) return;
+        editor.setFocusableInTouchMode(true);
+        if (!editor.requestFocus()) return;
+        pendingKeyboard = new SheetKeyboardRequest(editor);
+        editor.getViewTreeObserver().addOnWindowFocusChangeListener(pendingKeyboard);
+        pendingKeyboard.onWindowFocusChanged(editor.hasWindowFocus());
     }
 
     private void clearPendingKeyboardFocus() {
-        pendingFocusKeyboard = false;
-        detachKeyboardFocusObservers();
+        if (pendingKeyboard == null) return;
+        var editor = pendingKeyboard.editor;
+        editor.removeCallbacks(pendingKeyboard);
+        var observer = editor.getViewTreeObserver();
+        if (observer.isAlive()) observer.removeOnWindowFocusChangeListener(pendingKeyboard);
+        pendingKeyboard = null;
     }
 
     private void toggleCurrentVoice() {
@@ -8290,7 +8264,6 @@ public final class AlphaFloatingOverlayController implements
             renderQuoteEditBar();
             closeExpandedMessageActions();
             if (inputField != null) {
-                inputField.requestFocus();
                 showSoftKeyboard(inputField);
             }
         }));
@@ -8309,7 +8282,6 @@ public final class AlphaFloatingOverlayController implements
                 if (inputField != null) {
                     inputField.setText(entry.text);
                     inputField.setSelection(entry.text.length());
-                    inputField.requestFocus();
                     showSoftKeyboard(inputField);
                 }
             }));
@@ -8508,6 +8480,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void setMode(Mode next, boolean showKeyboard) {
+        clearPendingKeyboardFocus();
         clearLeasePrompt();
         pendingTransientSurface = false;
         cancelPendingPlacementSettle();
@@ -9708,6 +9681,8 @@ public final class AlphaFloatingOverlayController implements
             || layoutParams == null || activeWindowManager == null || screenFocusYield != null) return null;
         var window = rootView;
         var permit = new Object();
+        clearPendingKeyboardFocus();
+        sheetWantsKeyboard = false;
         screenFocusYield = permit;
         updateWindowParamsForCurrentMode(false);
         return () -> {
@@ -10119,14 +10094,9 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void showSoftKeyboard(View target) {
-        InputMethodManager imm = appContext.getSystemService(InputMethodManager.class);
-        if (imm != null) {
-            target.post(() -> imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT));
-        }
-    }
-
     private void hideSoftKeyboard() {
+        clearPendingKeyboardFocus();
+        sheetWantsKeyboard = false;
         if (inputField == null || inputField.getWindowToken() == null) return;
         InputMethodManager imm = appContext.getSystemService(InputMethodManager.class);
         if (imm != null) {

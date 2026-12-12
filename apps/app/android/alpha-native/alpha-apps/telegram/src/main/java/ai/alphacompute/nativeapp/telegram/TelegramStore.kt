@@ -28,6 +28,7 @@ data class TelegramUiState(
     val passwordInput: String = "",
     val filter: TelegramChatFilter = TelegramChatFilter.ALL,
     val searchQuery: String = "",
+    internal val searchEdit: Any = Any(),
     val contactMatches: List<TelegramChat> = emptyList(),
     val chats: List<TelegramChat> = emptyList(),
     val loadingChats: Boolean = false,
@@ -39,6 +40,7 @@ data class TelegramUiState(
     val loadedChatId: String? = null,
     val inChatSearchOpen: Boolean = false,
     val inChatSearchQuery: String = "",
+    internal val inChatSearchEdit: Any = Any(),
     val inChatSearchHits: List<TelegramMessage> = emptyList(),
     val composerText: String = "",
     val actionTarget: TelegramMessage? = null,
@@ -320,30 +322,25 @@ class TelegramStore(
     }
 
     suspend fun setFilter(filter: TelegramChatFilter) {
-        _uiState.update { it.copy(filter = filter, chats = emptyList(), contactMatches = emptyList()) }
+        _uiState.update { it.copy(filter = filter, searchEdit = Any(), chats = emptyList(), contactMatches = emptyList()) }
         refreshChats()
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
             if (state.searchQuery == query) state
-            else state.copy(searchQuery = query, searchResults = null, contactMatches = emptyList(), loadingChats = false)
+            else state.copy(searchQuery = query, searchEdit = Any(), searchResults = null, contactMatches = emptyList(), loadingChats = false)
         }
     }
 
-    suspend fun runSearch() {
+    suspend fun runSearch(): Boolean {
         val state = _uiState.value
-        val entered = state.searchQuery
-        val query = entered.trim()
-        if (query.isEmpty()) {
-            _uiState.update { it.copy(searchResults = null) }
-            refreshChats()
-            return
-        }
+        val query = state.searchQuery.trim()
+        if (query.isEmpty()) return refreshChats()
         val account = accountRevision
         val result = api.search(query)
         _uiState.update { current ->
-            if (accountRevision != account || !current.isSignedIn || current.searchQuery != entered || current.status?.user?.id != state.status?.user?.id) return@update current
+            if (accountRevision != account || !current.isSignedIn || current.searchEdit !== state.searchEdit || current.status?.user?.id != state.status?.user?.id) return@update current
             when (result) {
                 is TelegramApiResult.Ok -> current.copy(searchResults = result.value, errorBanner = null)
                 is TelegramApiResult.Error -> current.copy(errorBanner = result.message)
@@ -351,11 +348,12 @@ class TelegramStore(
                 TelegramApiResult.NotOffered -> current.copy(notOffered = true)
             }
         }
+        return result is TelegramApiResult.Ok && account == accountRevision && uiState.value.searchEdit === state.searchEdit
     }
 
-    suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
+    suspend fun refreshChats(isBackgroundPoll: Boolean = false): Boolean {
         val state = _uiState.value
-        if (!state.isSignedIn) return
+        if (!state.isSignedIn) return false
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
@@ -365,7 +363,7 @@ class TelegramStore(
         val result = api.listChats(filter = state.filter, query = query)
         _uiState.update { current ->
             if (request != listRequest || account != accountRevision || !current.isSignedIn || current.status?.user?.id != state.status?.user?.id ||
-                current.filter != state.filter || (query.isNotEmpty() && current.searchQuery.trim() != query)
+                current.filter != state.filter || current.searchEdit !== state.searchEdit
             ) return@update current
             when (result) {
                 is TelegramApiResult.Ok -> {
@@ -383,6 +381,8 @@ class TelegramStore(
                 TelegramApiResult.NotOffered -> current.copy(loadingChats = false, notOffered = true)
             }
         }
+        return result is TelegramApiResult.Ok && request == listRequest && account == accountRevision &&
+            uiState.value.searchEdit === state.searchEdit
     }
 
     suspend fun openChat(chatId: String, prefillDraft: String? = null) {
@@ -1280,6 +1280,7 @@ class TelegramStore(
         _uiState.update {
             it.copy(
                 inChatSearchOpen = open,
+                inChatSearchEdit = Any(),
                 inChatSearchQuery = if (open) it.inChatSearchQuery else "",
                 inChatSearchHits = if (open) it.inChatSearchHits else emptyList(),
             )
@@ -1287,24 +1288,24 @@ class TelegramStore(
     }
 
     fun updateInChatSearchQuery(query: String) {
-        _uiState.update { it.copy(inChatSearchQuery = query) }
+        _uiState.update {
+            if (!it.inChatSearchOpen || it.inChatSearchQuery == query) it
+            else it.copy(inChatSearchQuery = query, inChatSearchEdit = Any(), inChatSearchHits = emptyList())
+        }
     }
 
-    suspend fun runInChatSearch() {
+    suspend fun runInChatSearch(): Boolean {
         val state = _uiState.value
-        val chatId = state.activeChatId ?: return
-        if (!state.inChatSearchOpen) return
+        val chatId = state.activeChatId ?: return false
+        if (!state.inChatSearchOpen) return false
         val query = state.inChatSearchQuery.trim()
-        if (query.isEmpty()) {
-            _uiState.update { it.copy(inChatSearchHits = emptyList()) }
-            return
-        }
+        if (query.isEmpty()) return state.inChatSearchHits.isEmpty()
         val visit = chatVisit
         val result = api.search(query, chat = chatId)
-        if (visit != chatVisit) return
+        if (visit != chatVisit) return false
         _uiState.update { current ->
             if (!current.isSignedIn || current.activeChatId != chatId || !current.inChatSearchOpen ||
-                current.inChatSearchQuery != state.inChatSearchQuery
+                current.inChatSearchEdit !== state.inChatSearchEdit
             ) return@update current
             when (result) {
                 is TelegramApiResult.Ok -> current.copy(inChatSearchHits = result.value.messages)
@@ -1313,6 +1314,7 @@ class TelegramStore(
                 TelegramApiResult.NotOffered -> current.copy(notOffered = true)
             }
         }
+        return result is TelegramApiResult.Ok && uiState.value.inChatSearchEdit === state.inChatSearchEdit
     }
 
     fun setChatsMenuOpen(open: Boolean) {

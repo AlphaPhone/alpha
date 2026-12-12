@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -143,6 +144,7 @@ internal fun TelegramScreen(
     onBackToPhone: () -> Unit,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onCloseChat: () -> Unit,
@@ -177,6 +179,7 @@ internal fun TelegramScreen(
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
+    onInChatSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunInChatSearch: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
     onChatsMenuChange: (Boolean) -> Unit,
@@ -255,6 +258,7 @@ internal fun TelegramScreen(
                 onToggleMute = onToggleMute,
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
+                onInChatSearchPlaced = onInChatSearchPlaced,
                 onRunInChatSearch = onRunInChatSearch,
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
@@ -267,6 +271,7 @@ internal fun TelegramScreen(
                 mediaLoader = mediaLoader,
                 onFilterChange = onFilterChange,
                 onSearchChange = onSearchChange,
+                onSearchPlaced = onSearchPlaced,
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
@@ -892,6 +897,7 @@ private fun TelegramChatsListScreen(
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -993,6 +999,7 @@ private fun TelegramChatsListScreen(
                             onSearchChange(next)
                             onRunSearch()
                         },
+                        onPlaced = onSearchPlaced,
                         placeholder = TELEGRAM_SEARCH_LABEL,
                     )
                 }
@@ -1310,6 +1317,7 @@ private fun TelegramConversationScreen(
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
+    onInChatSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunInChatSearch: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
@@ -1424,6 +1432,7 @@ private fun TelegramConversationScreen(
                                 onInChatSearchQueryChange(next)
                                 onRunInChatSearch()
                             },
+                            onPlaced = onInChatSearchPlaced,
                             placeholder = TELEGRAM_CHAT_QUERY_LABEL,
                         )
                     }

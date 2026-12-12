@@ -1,7 +1,10 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 
 internal const val TELEGRAM_SEARCH_LABEL = "Search Telegram"
 internal const val TELEGRAM_NEW_CHAT_LABEL = "New chat"
@@ -16,15 +19,27 @@ internal const val TELEGRAM_USERNAME_LABEL = "Username (e.g. @alex)"
 
 class TelegramScreenFrame internal constructor(
     internal val state: TelegramUiState,
+    internal val visit: Any = Any(),
+    internal val search: DrawnSearchPill<TelegramUiState>? = null,
 )
 
 internal class TelegramScreenFrameCache {
+    val list = SearchPillFrames<TelegramUiState> { it.searchQuery }
+    val chat = SearchPillFrames<TelegramUiState> { it.inChatSearchQuery }
     private var presented: TelegramScreenFrame? = null
 
-    fun frame(state: TelegramUiState?): TelegramScreenFrame? =
-        state?.let { visible ->
-            presented?.takeIf { it.state === visible } ?: TelegramScreenFrame(visible)
-        }.also { presented = it }
+    fun frame(state: TelegramUiState?): TelegramScreenFrame? {
+        val safe = state?.takeIf { it.canOfferScreen() }
+        val open = safe?.takeUnless { it.newChatDialogOpen || it.chatsMenuOpen }
+        list.foregroundChanged(open != null && open.activeChatId == null)
+        chat.foregroundChanged(open?.activeChatId != null && open.inChatSearchOpen)
+        val search = if (open?.activeChatId == null) list.capture(open) else chat.capture(open)
+        val previous = presented
+        if (previous?.state !== safe || previous?.search !== search) {
+            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), search) }
+        }
+        return presented
+    }
 }
 
 internal fun TelegramUiState.canOfferScreen(): Boolean =
@@ -39,10 +54,11 @@ internal fun TelegramUiState.canOfferScreen(): Boolean =
 
 internal fun TelegramStore.telegramScreenSurface(
     frame: TelegramScreenFrame,
-    confirm: suspend ((TelegramUiState) -> Boolean) -> Boolean?,
+    confirmFrame: suspend ((TelegramScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.canOfferScreen()) return null
+    if (state !== uiState.value || !state.canOfferScreen()) return null
+    suspend fun confirm(matches: (TelegramUiState) -> Boolean) = confirmFrame { matches(it.state) }
     if (state.newChatDialogOpen) {
         return ScreenSurface("telegram", "telegram-new-chat", listOf(
             ScreenControl.Field(TELEGRAM_USERNAME_LABEL) { value ->
@@ -56,6 +72,28 @@ internal fun TelegramStore.telegramScreenSurface(
         ))
     }
     val active = state.activeChat
+    suspend fun search(value: String): Boolean? {
+        if (state !== uiState.value) return false
+        val visit = chatVisit
+        if (active == null) {
+            updateSearchQuery(value)
+            if (!runSearch()) return null
+        } else {
+            updateInChatSearchQuery(value)
+            if (!runInChatSearch()) return null
+        }
+        val expected = uiState.value
+        if (visit != chatVisit || expected.activeChatId != state.activeChatId || !expected.canOfferScreen()) return null
+        if (active == null) {
+            if (expected.filter != state.filter || expected.searchQuery != value || expected.loadingChats) return null
+        } else if (!expected.inChatSearchOpen || expected.inChatSearchQuery != value) return null
+        return confirmFrame { it.state === expected && it.search != null && (value.isNotEmpty() || !it.search.clearVisible) }
+    }
+    fun MutableList<ScreenControl>.searchControls(label: String) {
+        val pill = frame.search ?: return
+        add(ScreenControl.Field(label) { search(it) })
+        if (pill.clearVisible) add(ScreenControl.Button(CLEAR_SEARCH_LABEL) { search("") })
+    }
     if (active != null) {
         return ScreenSurface(
             view = "telegram",
@@ -71,13 +109,7 @@ internal fun TelegramStore.telegramScreenSurface(
                     setInChatSearchOpen(!state.inChatSearchOpen)
                     confirm { it.activeChatId == active.chat && it.inChatSearchOpen != state.inChatSearchOpen }
                 })
-                if (state.inChatSearchOpen) {
-                    add(ScreenControl.Field(TELEGRAM_CHAT_QUERY_LABEL) { value ->
-                        updateInChatSearchQuery(value)
-                        runInChatSearch()
-                        confirm { it.activeChatId == active.chat && it.inChatSearchOpen && it.inChatSearchQuery == value }
-                    })
-                }
+                if (state.inChatSearchOpen) searchControls(TELEGRAM_CHAT_QUERY_LABEL)
                 if (active.canPost && !state.sendingMessage && !state.draftingReply) {
                     add(
                         ScreenControl.Field(TELEGRAM_MESSAGE_FIELD_LABEL, multiline = true) { value ->
@@ -104,11 +136,7 @@ internal fun TelegramStore.telegramScreenSurface(
         view = "telegram",
         layer = "telegram-chats",
         controls = buildList {
-            add(ScreenControl.Field(TELEGRAM_SEARCH_LABEL) { value ->
-                updateSearchQuery(value)
-                runSearch()
-                confirm { it.activeChatId == null && it.isSignedIn && it.searchQuery == value }
-            })
+            searchControls(TELEGRAM_SEARCH_LABEL)
             add(ScreenControl.Button(TELEGRAM_NEW_CHAT_LABEL) {
                 setNewChatDialogOpen(true)
                 confirm { it.activeChatId == null && it.newChatDialogOpen }

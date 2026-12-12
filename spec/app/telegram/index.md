@@ -31,7 +31,12 @@ The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username
 (e.g. @alex)** and **Cancel**, and the owner uses **Open** to resolve the
 username. In an ordinary loaded conversation **Search in chat** opens
-or closes **Search messages in chat**. A writable conversation can offer
+or closes **Search messages in chat**. On the native chat list and in
+that conversation, **Clear search** belongs to the visible search field
+and appears only when the field has text and the button is fully visible.
+It leaves the list filter or the open chat in place. Clearing in a chat
+drops its matches locally. An earlier search cannot restore them, even
+if the owner types the same query again. A writable conversation can offer
 **Message** while the composer is idle. The owner reviews each fill of
 that unsent draft and each press of **Back to chats**, which can discard
 it. Account setup, verification threads, pending send reviews and
