@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -100,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
@@ -248,8 +250,8 @@ fun CalendarScreen(
     onJoinMeeting: (String) -> Unit = {},
 ) {
     val palette = rememberOgCalendarPalette()
-    val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(zone) }
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
@@ -275,6 +277,7 @@ fun CalendarScreen(
             palette = palette,
             draft = draft,
             today = today,
+            zone = zone,
             writableCalendars = uiState.writableCalendars,
             onFieldChange = { field, value -> onDraftFieldChange(draft.visit, field, value) },
             onAllDayChange = { onDraftAllDayChange(draft.visit, it) },
@@ -618,10 +621,10 @@ private fun OgCalendarPill(
 ) {
     Box(
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) palette.pillActiveBg else palette.pillInactiveBg)
-            .clickable(onClick = onClick)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1614,7 +1617,7 @@ private fun CalendarEventPage(
     onJoinMeeting: (String) -> Unit,
 ) {
     val eventDate = remember(event, zone) {
-        java.time.Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
+        Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
     }
     val meetingLink = remember(event.conferenceUrl, event.location, event.description) {
         CalendarMeetingLinkExtractor.extract(event)
@@ -1834,6 +1837,7 @@ private fun CalendarFormPage(
     palette: OgCalendarPalette,
     draft: CalendarDraft,
     today: LocalDate,
+    zone: ZoneId,
     writableCalendars: List<CalendarAccount>,
     onFieldChange: (CalendarDraftField, String) -> Unit,
     onAllDayChange: (Boolean) -> Unit,
@@ -1844,22 +1848,14 @@ private fun CalendarFormPage(
     onClose: () -> Unit,
     onSave: () -> Unit,
 ) {
-    val canSave = draft.canSave
+    val destination = draft.destination(writableCalendars)
+    val canSave = draft.canSave && destination != null
     val quickDates = remember(today, draft.startDate) {
         val base = if (draft.startDate.isBefore(today)) draft.startDate else today
         (0L until 14L).map { base.plusDays(it) }
     }
-    val durationLabel = remember(draft.startHour, draft.startMinute, draft.endHour, draft.endMinute) {
-        val mins = ((draft.endHour * 60 + draft.endMinute) - (draft.startHour * 60 + draft.startMinute))
-            .coerceAtLeast(15)
-        val h = mins / 60
-        val m = mins % 60
-        when {
-            h > 0 && m > 0 -> "${h} h ${m} m"
-            h > 0 -> "$h h"
-            else -> "$m m"
-        }
-    }
+    val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(draft, zone)
+    val durationLabel = CalendarDateMath.durationLabel(startMs, endMs)
 
     Scaffold(
         containerColor = palette.canvas,
@@ -1895,10 +1891,10 @@ private fun CalendarFormPage(
 
                 Box(
                     modifier = Modifier
-                        .height(44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (canSave) palette.alphaBlue else palette.surface)
-                        .clickable(enabled = canSave, onClick = onSave)
+                        .clickable(enabled = canSave, role = Role.Button, onClick = onSave)
                         .padding(horizontal = 22.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1948,6 +1944,24 @@ private fun CalendarFormPage(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                Text(
+                    text = destination?.let { "Calendar · $it" } ?: "Selected calendar unavailable",
+                    color = if (destination == null) palette.danger else palette.secondary,
+                    fontSize = 14.sp,
+                )
+                if (draft.hasOtherDestination(writableCalendars)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(writableCalendars) { calendar ->
+                            OgCalendarPill(
+                                palette = palette,
+                                label = calendar.destinationLabel,
+                                selected = draft.targets(calendar),
+                                onClick = { onSelectCalendar(calendar) },
+                            )
+                        }
+                    }
                 }
 
                 draft.errorMessage?.let { err ->
@@ -2056,7 +2070,7 @@ private fun CalendarFormPage(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatHourMinute(draft.startHour, draft.startMinute),
+                                    text = CalendarDateMath.formatTime(startMs, zone),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2091,7 +2105,7 @@ private fun CalendarFormPage(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatHourMinute(draft.endHour, draft.endMinute),
+                                    text = CalendarDateMath.formatTime(endMs, zone),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2131,7 +2145,7 @@ private fun CalendarFormPage(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Text(
-                                    text = CalendarDateMath.numericDate(draft.endDate),
+                                    text = CalendarDateMath.numericDate(Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()),
                                     fontSize = 15.sp,
                                     color = palette.foreground,
                                 )
@@ -2191,37 +2205,6 @@ private fun CalendarFormPage(
                     singleLine = false,
                     onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
                 )
-
-                if (draft.canSelectCalendar && writableCalendars.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.surface)
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CalendarToday,
-                            contentDescription = null,
-                            tint = palette.muted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(writableCalendars) { cal ->
-                                OgCalendarPill(
-                                    palette = palette,
-                                    label = if (writableCalendars.count { it.displayName == cal.displayName } > 1) {
-                                        "${cal.displayName} · ${cal.accountName}"
-                                    } else cal.displayName,
-                                    selected = draft.targets(cal),
-                                    onClick = { onSelectCalendar(cal) },
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -2330,7 +2313,7 @@ private fun DeleteEventDialog(
                 Text(event.title)
                 Text(event.calendarName)
                 val zone = if (event.isAllDay) java.time.ZoneOffset.UTC else ZoneId.systemDefault()
-                val time = java.time.Instant.ofEpochMilli(event.startEpochMs).atZone(zone)
+                val time = Instant.ofEpochMilli(event.startEpochMs).atZone(zone)
                 Text(time.format(DateTimeFormatter.ofPattern(if (event.isAllDay) "MMM d, uuuu" else "MMM d, uuuu, h:mm a z")))
                 if (event.repeating) {
                     if (scope == null) {

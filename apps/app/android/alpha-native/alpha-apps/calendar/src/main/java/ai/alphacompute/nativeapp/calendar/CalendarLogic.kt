@@ -53,7 +53,10 @@ data class CalendarAccount(
     val grantId: String? = null,
     val origin: CalendarOrigin? = null,
     val detailsVisible: Boolean = true,
-)
+) {
+    internal val destinationLabel: String
+        get() = listOf(source.label, displayName, accountName).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+}
 
 data class CalendarEvent(
     val id: String,
@@ -147,6 +150,13 @@ data class CalendarDraft(
 
     val canSelectCalendar: Boolean
         get() = !isEditing && !approvalPending && unconfirmedKey == null
+
+    internal fun destination(calendars: List<CalendarAccount>): String? =
+        if (targetSource == CalendarSource.DEVICE && !requiresProviderWrite) "On this device"
+        else calendars.singleOrNull(::targets)?.destinationLabel
+
+    internal fun hasOtherDestination(calendars: List<CalendarAccount>): Boolean =
+        canSelectCalendar && calendars.any { !targets(it) }
 }
 
 enum class CalendarDraftField(val label: String) {
@@ -326,10 +336,15 @@ object CalendarDateMath {
         return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime().format(timeFormatter)
     }
 
-    fun formatHourMinute(hour: Int, minute: Int): String {
-        val safeHour = hour.coerceIn(0, 23)
-        val safeMinute = minute.coerceIn(0, 59)
-        return LocalTime.of(safeHour, safeMinute).format(timeFormatter)
+    internal fun durationLabel(startMs: Long, endMs: Long): String {
+        val minutes = (endMs - startMs) / 60_000
+        val h = minutes / 60
+        val m = minutes % 60
+        return when {
+            h > 0 && m > 0 -> "$h h $m m"
+            h > 0 -> "$h h"
+            else -> "$m m"
+        }
     }
 
     fun formatEventTimeRange(event: CalendarEvent, zone: ZoneId): String {

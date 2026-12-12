@@ -1146,6 +1146,46 @@ class CalendarLogicTest {
     }
 
     @Test
+    fun newDraftShowsLocalTargetUntilTheUserPicksALateCalendar() = runTest {
+        val calendar = CalendarAccount("primary", "Family", "person@example.org", CalendarSource.GOOGLE_CLOUD,
+            writable = true, grantId = "a")
+        val remote = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(calendars = listOf(calendar))
+        }
+        val store = CalendarStore(remoteSyncClient = remote, zoneProvider = { utc }, todayProvider = { fixedToday })
+        val visit = store.openNewEventDraft(prefillTitle = "Trip")
+        store.syncRemoteSources()
+        val choices = store.uiState.value.writableCalendars
+        val device = requireNotNull(store.uiState.value.draft)
+        assertEquals("On this device", device.destination(choices))
+        assertTrue(device.hasOtherDestination(choices))
+        assertTrue(store.selectDraftCalendar(visit, calendar))
+        val selected = requireNotNull(store.uiState.value.draft)
+        assertEquals("Google · Family · person@example.org", selected.destination(choices))
+        assertFalse(selected.hasOtherDestination(choices))
+        assertNull(selected.destination(listOf(calendar.copy(grantId = "other"))))
+        assertFalse(selected.copy(unconfirmedKey = "sent").hasOtherDestination(listOf(calendar.copy(grantId = "other"))))
+    }
+
+    @Test
+    fun durationUsesSavedDatesIncludingShortEventsAndClockChanges() {
+        fun duration(draft: CalendarDraft, zone: ZoneId = utc): String {
+            val (start, end) = CalendarDateMath.computeDraftEpochRange(draft, zone)
+            return CalendarDateMath.durationLabel(start, end)
+        }
+        val overnight = CalendarDraft(1L, startDate = fixedToday, endDate = fixedToday.plusDays(1),
+            startHour = 23, startMinute = 45, endHour = 0, endMinute = 45)
+        assertEquals("1 h", duration(overnight))
+        assertEquals("1 h 15 m", duration(overnight.copy(endHour = 1, endMinute = 0)))
+        assertEquals("25 h", duration(overnight.copy(endDate = fixedToday.plusDays(2))))
+        assertEquals("5 m", duration(overnight.copy(startMinute = 59, endMinute = 4)))
+        val spring = LocalDate.of(2026, 3, 8)
+        val change = overnight.copy(startDate = spring, endDate = spring, startHour = 1, endHour = 3)
+        assertEquals("1 h", duration(change, ZoneId.of("America/New_York")))
+    }
+
+    @Test
     fun adjustingLateNightDurationRollsIntoNextDate() {
         val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
         val visit = store.openNewEventDraft(startHour = 23, startMinute = 45)
