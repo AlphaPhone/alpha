@@ -280,6 +280,7 @@ data class SavedLlmKeySummary(
     val model: String,
     val maskedKey: String,
     val verifiedAtMs: Long?,
+    val updatedAtMs: Long,
 )
 
 data class SavedVoiceKeySummary(
@@ -293,7 +294,7 @@ data class SavedVoiceKeySummary(
 
 data class ProviderKeysUiState(
     val loaded: Boolean = false,
-    val activeMode: LocalAiMode = LocalAiMode.CLOUD,
+    val activeMode: LocalAiMode? = null,
     val llmProviderId: String = ByokPresets.LLM_PROVIDERS.first().id,
     val llmBaseUrl: String = ByokPresets.LLM_PROVIDERS.first().defaultBaseUrl,
     val llmModel: String = ByokPresets.LLM_PROVIDERS.first().defaultModel,
@@ -330,15 +331,18 @@ data class ProviderKeysUiState(
 
     val hubStatusPill: String
         get() = when (activeMode) {
-            LocalAiMode.OWN_KEY -> if (savedLlm != null) "Own key" else "Setup"
+            null -> "Check"
+            LocalAiMode.OWN_KEY -> if (savedLlm != null && coreBridgeSynced) "Own key" else "Setup"
             LocalAiMode.LOCAL -> "Local"
             LocalAiMode.CLOUD -> "Cloud"
         }
 
     val hubSummaryLine: String
         get() = when {
+            activeMode == null -> "Connect to Alpha Core to check the AI engine"
             activeMode == LocalAiMode.LOCAL -> "On-device AI selected"
             activeMode == LocalAiMode.OWN_KEY && savedLlm == null -> "Save a provider key to finish setup"
+            activeMode == LocalAiMode.OWN_KEY && !coreBridgeSynced -> "Confirm your provider key with Alpha Core"
             activeMode == LocalAiMode.OWN_KEY && savedLlm != null ->
                 "${savedLlm.providerLabel} (${savedLlm.model}) - ${savedLlm.maskedKey}"
             savedLlm != null ->
@@ -366,9 +370,9 @@ class ProviderKeysController(
 
     private var activeJob: Job? = null
 
-    fun start(initialMode: LocalAiMode = LocalAiMode.CLOUD) {
+    fun start(initialMode: LocalAiMode? = null) {
         val loaded = runCatching { keyStore.load() }.getOrElse {
-            _state.value = ProviderKeysUiState(errorMessage = "Saved keys are unavailable. Unlock your device and try again.")
+            _state.value = ProviderKeysUiState(activeMode = initialMode, errorMessage = "Saved keys are unavailable. Unlock your device and try again.")
             return
         }
         val llmSummary = loaded.llm?.toSummary()
@@ -381,6 +385,8 @@ class ProviderKeysController(
         _state.update { current ->
             current.copy(
                 loaded = true,
+                coreBridgeSynced = false,
+                errorMessage = null,
                 activeMode = initialMode,
                 llmProviderId = loaded.llm?.providerId ?: defaultLlmPreset.id,
                 llmBaseUrl = loaded.llm?.baseUrl ?: defaultLlmPreset.defaultBaseUrl,
@@ -399,7 +405,7 @@ class ProviderKeysController(
 
     fun syncExternalMode(mode: LocalAiMode) {
         _state.update { current ->
-            if (current.activeMode == mode) current else current.copy(activeMode = mode)
+            if (current.activeMode == mode) current else current.copy(activeMode = mode, coreBridgeSynced = false)
         }
     }
 
@@ -410,29 +416,55 @@ class ProviderKeysController(
 
     fun selectAiEngine(mode: LocalAiMode) {
         if (activeJob?.isActive == true) return
-        if (mode == LocalAiMode.OWN_KEY && _state.value.savedLlm == null) {
+        val saved = _state.value.savedLlm
+        if (mode == LocalAiMode.OWN_KEY && saved == null) {
             _state.update {
-                it.copy(
-                    activeMode = LocalAiMode.OWN_KEY,
-                    statusMessage = "Enter and save an LLM API key below to route requests through your own key.",
-                    errorMessage = null,
-                )
+                it.copy(errorMessage = "Verify and save a provider key before choosing your own API key.")
             }
             return
         }
         activeJob = scope.launch {
             _state.update { it.copy(busyAction = "mode", errorMessage = null, statusMessage = null) }
-            val synced = pushModeToCore(mode)
-            onSelectLocalAiMode(mode)
-            _state.update {
-                it.copy(
-                    activeMode = mode,
-                    busyAction = null,
-                    coreBridgeSynced = synced,
-                    statusMessage = "AI engine set to ${mode.title}.",
-                )
+            if (mode == LocalAiMode.OWN_KEY) {
+                val credentials = runCatching { keyStore.load().llm }.getOrNull()
+                if (credentials == null || credentials.toSummary() != saved) {
+                    unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
+                    return@launch
+                }
+                activateSavedKey(credentials)
+            } else {
+                selectConfirmedMode(mode)
             }
         }
+    }
+
+    private fun unconfirmed(message: String) {
+        _state.update {
+            it.copy(busyAction = null, coreBridgeSynced = false, statusMessage = null, errorMessage = message)
+        }
+    }
+
+    private suspend fun selectConfirmedMode(mode: LocalAiMode) {
+        val reply = bridge.corePluginCall(
+            pluginName = "AlphaLocalLlm",
+            method = "setMode",
+            argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id)),
+        )
+        val result = reply.result
+        if (!reply.ok || result?.bool("ok") != true || result.str("mode") != mode.id) {
+            unconfirmed("Alpha Core did not confirm the AI engine. Check your selection before sending.")
+            return
+        }
+        _state.update {
+            it.copy(
+                activeMode = mode,
+                busyAction = null,
+                coreBridgeSynced = mode == LocalAiMode.OWN_KEY,
+                statusMessage = "AI engine set to ${mode.title}.",
+            )
+        }
+        if (mode == LocalAiMode.OWN_KEY) onByokConfiguredChanged(true)
+        onSelectLocalAiMode(mode)
     }
 
     fun selectLlmProvider(providerId: String) {
@@ -600,77 +632,84 @@ class ProviderKeysController(
                 return@launch
             }
 
-            val directPayload = SettingsJson.obj(
-                "enabled" to "true",
-                "provider" to SettingsJson.quote(creds.providerId),
-                "baseUrl" to SettingsJson.quote(creds.baseUrl),
-                "model" to SettingsJson.quote(creds.model),
-                "apiKey" to SettingsJson.quote(creds.apiKey),
-            )
-            val directReply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", directPayload)
-            val modeSynced = pushModeToCore(LocalAiMode.OWN_KEY)
-            onSelectLocalAiMode(LocalAiMode.OWN_KEY)
-            onByokConfiguredChanged(true)
-
-            val summary = creds.toSummary()
-            val fullCoreSync = directReply.ok && modeSynced
-            val statusMsg = when {
-                fullCoreSync ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) and synced with Alpha."
-                modeSynced ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; direct key forwarding is not yet registered on this build."
-                else ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; reconnect Alpha to sync routing."
-            }
             _state.update {
                 it.copy(
-                    activeMode = LocalAiMode.OWN_KEY,
                     llmBaseUrl = validatedBase,
                     llmModel = cleanModel,
                     llmApiKeyInput = "",
-                    savedLlm = summary,
-                    busyAction = null,
-                    coreBridgeSynced = fullCoreSync,
+                    savedLlm = creds.toSummary(),
+                    coreBridgeSynced = false,
                     llmVerifiedMessage = if (verifiedAt != null) "Verified and saved in Android Keystore." else null,
-                    statusMessage = statusMsg,
-                    errorMessage = null,
                 )
             }
+            activateSavedKey(creds)
         }
     }
 
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    private suspend fun activateSavedKey(creds: ByokLlmCredentials) {
+        val payload = SettingsJson.obj(
+            "enabled" to "true",
+            "provider" to SettingsJson.quote(creds.providerId),
+            "baseUrl" to SettingsJson.quote(creds.baseUrl),
+            "model" to SettingsJson.quote(creds.model),
+            "apiKey" to SettingsJson.quote(creds.apiKey),
+        )
+        val reply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", payload)
+        val result = reply.result
+        val config = result?.obj("config")
+        val confirmed = reply.ok && result?.bool("ok") == true && config?.bool("configured") == true &&
+            config.str("maskedKey") == creds.maskedKey &&
+            config.bool("enabled") == true && config.bool("hasApiKey") == true &&
+            config.str("provider") == creds.providerId && config.str("baseUrl") == creds.baseUrl &&
+            config.str("model") == creds.model && runCatching { keyStore.load().llm == creds }.getOrDefault(false)
+        when {
+            reply.errorCode == "BUSY" -> unconfirmed(
+                "Key saved on this device. Alpha Core is busy and still uses its previous settings. When the request finishes, select Own API key.",
+            )
+            confirmed -> selectConfirmedMode(LocalAiMode.OWN_KEY)
+            else -> unconfirmed("Saved on this device. Alpha Core did not confirm the key. Reconnect and verify before sending.")
+        }
+    }
+
+    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
     fun removeLlmKey() {
+        val saved = _state.value.savedLlm ?: return
         if (activeJob?.isActive == true) return
         activeJob = scope.launch {
             _state.update { it.copy(busyAction = "remove-llm", errorMessage = null, statusMessage = null) }
-            val result = runCatching { keyStore.clearLlm() }
-            if (result.isFailure) {
-                _state.update {
-                    it.copy(
-                        busyAction = null,
-                        errorMessage = "Could not remove stored LLM API key.",
-                    )
-                }
+            val original = runCatching { keyStore.load().llm }.getOrNull()
+            if (original == null || original.toSummary() != saved) {
+                unconfirmed("The stored key changed or is unavailable. Reopen Settings before removing it.")
                 return@launch
             }
-            bridge.corePluginCall("ElizaDirectLlm", "clearConfig", "{}")
-            val nextMode = if (_state.value.activeMode == LocalAiMode.OWN_KEY) {
-                pushModeToCore(LocalAiMode.CLOUD)
-                onSelectLocalAiMode(LocalAiMode.CLOUD)
-                LocalAiMode.CLOUD
-            } else {
-                _state.value.activeMode
+            val reply = bridge.corePluginCall("ElizaDirectLlm", "clearConfig", "{}")
+            if (reply.errorCode == "BUSY") {
+                unconfirmed("Alpha Core is busy. Your key is still saved. When the request finishes, try removing it again.")
+                return@launch
+            }
+            val config = reply.result?.obj("config")
+            if (!reply.ok || reply.result?.bool("ok") != true || config?.bool("enabled") != false ||
+                config.bool("configured") != false || config.bool("hasApiKey") != false
+            ) {
+                unconfirmed("Alpha Core did not confirm removal. The saved key is still on this device. Reconnect and try again.")
+                return@launch
+            }
+            if (!runCatching { keyStore.clearLlm(original).llm == null }.getOrDefault(false)) {
+                unconfirmed("Alpha Core cleared the key. Reopen Settings to finish removing the saved copy.")
+                return@launch
             }
             onByokConfiguredChanged(false)
             _state.update {
                 it.copy(
-                    activeMode = nextMode,
                     savedLlm = null,
                     llmApiKeyInput = "",
                     llmVerifiedMessage = null,
                     busyAction = null,
                     coreBridgeSynced = false,
-                    statusMessage = "Removed stored LLM API key.",
+                    statusMessage = if (it.activeMode == LocalAiMode.OWN_KEY) {
+                        "Key removed. Requests are paused until you choose an AI engine."
+                    } else "Removed stored LLM API key.",
                     errorMessage = null,
                 )
             }
@@ -847,21 +886,12 @@ class ProviderKeysController(
         }
     }
 
-    private suspend fun pushModeToCore(mode: LocalAiMode): Boolean {
-        val reply = bridge.corePluginCall(
-            pluginName = "AlphaLocalLlm",
-            method = "setMode",
-            argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id)),
-        )
-        return reply.ok
-    }
-
     private fun resolveEffectiveLlmKey(state: ProviderKeysUiState): String {
         val typed = state.llmApiKeyInput.trim()
         if (typed.isNotEmpty()) return typed
         if (state.matchingLlm == null) return ""
         return runCatching {
-            keyStore.load().llm?.takeIf { state.matchesEndpoint(it.providerId, it.baseUrl) }?.apiKey.orEmpty()
+            keyStore.load().llm?.takeIf { it.toSummary() == state.matchingLlm }?.apiKey.orEmpty()
         }.getOrDefault("")
     }
 
@@ -875,7 +905,12 @@ class ProviderKeysController(
     }
 
     private fun ByokLlmCredentials.toSummary(): SavedLlmKeySummary {
-        val label = ByokPresets.findLlm(providerId)?.label ?: providerId
+        val preset = ByokPresets.findLlm(providerId)
+        val label = if (preset != null && preset.defaultBaseUrl == baseUrl && baseUrl.isNotBlank()) {
+            preset.label
+        } else {
+            HttpProviderKeyVerifier.validateHttpsBaseUrl(baseUrl)?.let { URI(it).host } ?: "Custom provider"
+        }
         return SavedLlmKeySummary(
             providerId = providerId,
             providerLabel = label,
@@ -883,6 +918,7 @@ class ProviderKeysController(
             model = model,
             maskedKey = maskedKey,
             verifiedAtMs = verifiedAtMs,
+            updatedAtMs = updatedAtMs,
         )
     }
 

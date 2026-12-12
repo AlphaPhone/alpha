@@ -1987,6 +1987,16 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isAssistantForegroundHidden());
             assertFalse(controller.isRootVisible());
 
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            controller.expandFromAssist("gesture", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            controller.collapseSheet();
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+
             registry.clearContext("assistant");
             drainFrame();
             assertFalse(controller.isAssistantForegroundHidden());

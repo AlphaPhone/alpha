@@ -9255,7 +9255,7 @@ public final class AlphaFloatingOverlayController implements
 
     private boolean isAssistantSurfaceActive() {
         return assistantForegroundHidden
-            || isFullScreenAssistantSurface(AlphaContextRegistryService.currentActiveContextPackage());
+            || isFullScreenAssistantSurface(AlphaContextRegistryService.currentForegroundRegisteredPackage());
     }
 
     private boolean hidesAmbientPill(Mode candidate) {
