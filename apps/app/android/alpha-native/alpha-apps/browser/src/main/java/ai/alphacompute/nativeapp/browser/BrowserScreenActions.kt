@@ -187,7 +187,7 @@ internal fun BrowserStore.browserScreenSurface(
         frame.state.findState.active -> BrowserScreenLayer.FIND
         else -> page
     }
-    val controls = when (frame.layer) {
+    val controls: List<ScreenControl> = when (frame.layer) {
         BrowserScreenLayer.HOME, BrowserScreenLayer.PAGE -> buildList {
             add(layerButton(BROWSER_EDIT_ADDRESS, BrowserScreenLayer.ADDRESS) { setEditingOmnibox(true) })
             add(sheetButton(BROWSER_TABS, BrowserScreenLayer.TABS, BrowserSheet.TABS))
