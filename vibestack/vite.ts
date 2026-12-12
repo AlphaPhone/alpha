@@ -1438,12 +1438,35 @@ export function mobileHmr(options: MobileHmrOptions = {}): Plugin {
   };
 }
 
+function previewBuild(): Plugin {
+  let root: string | undefined;
+  let inputs: string | undefined;
+  return {
+    name: "vibestack:preview-build",
+    apply: "build",
+    configResolved(config) {
+      if (config.mode === "production" && config.build.write && !config.build.ssr && !config.build.lib && !config.server.proxy
+        && path.resolve(config.root, config.build.outDir) === path.join(config.root, "dist")) root = config.root;
+    },
+    async buildStart() {
+      if (!root) return;
+      try { inputs = (await import("./explore.ts")).pageInputs(root); }
+      catch { inputs = undefined; }
+    },
+    async writeBundle(_, bundle) {
+      if (!root || !inputs || !Object.hasOwn(bundle, "index.html")) return;
+      try { (await import("./explore.ts")).recordPreviewBuild(root, inputs); }
+      catch { inputs = undefined; }
+    },
+  };
+}
+
 /**
  * Composable Vibestack Vite dev preset combining `vibelangHmrGuard`, `designTokens`, and `mobileHmr`, with
  * `answerAppDir` so Studio and `pnpm cli device` find the server.
  */
 export function vibestackVite(options: VibestackViteOptions = {}): Plugin[] {
-  const plugins: Plugin[] = [answerAppDir()];
+  const plugins: Plugin[] = [answerAppDir(), previewBuild()];
   if (options.vibelangHmr !== false) plugins.push(vibelangHmrGuard(options.vibelangHmr));
   if (options.tokens !== false) plugins.push(designTokens(options.tokens));
   if (options.mobile !== false) plugins.push(mobileHmr(options.mobile));
