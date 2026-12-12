@@ -7,6 +7,8 @@ import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -14,6 +16,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,7 +31,7 @@ class PasswordVaultControllerTest {
     private class FakeVaultBridge : SettingsPlatformBridge {
         override var isPlatformConnected: Boolean = true
         override var isAgentConnected: Boolean = false
-        var pluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
+        var pluginHandler: suspend (String, String, String) -> CorePluginReply = { _, _, _ ->
             CorePluginReply(ok = false)
         }
 
@@ -199,7 +203,7 @@ class PasswordVaultControllerTest {
             }
         }
         val adapter = FakePasswordSystemAdapter()
-        val controller = PasswordVaultController(bridge, vault, adapter, dispatcher)
+        val controller = PasswordVaultController(bridge, vault, adapter, dispatcher, dispatcher)
         controller.refreshStatus()
         advanceUntilIdle()
 
@@ -214,6 +218,7 @@ class PasswordVaultControllerTest {
         assertTrue(controller.state.value.revealedEntryIds.isEmpty())
 
         controller.onUnlockAuthenticated()
+        advanceUntilIdle()
         assertTrue(controller.state.value.unlocked)
 
         controller.openNewEntryEditor()
@@ -226,8 +231,13 @@ class PasswordVaultControllerTest {
             )
         }
         controller.saveEditorDraft()
+        advanceUntilIdle()
         assertEquals(1, controller.state.value.entries.size)
         val entryId = controller.state.value.entries.first().id
+
+        controller.openEditEntryEditor(entryId)
+        assertNull(controller.state.value.editorDraft)
+        assertNotNull(controller.state.value.errorMessage)
 
         controller.onRevealAuthenticated(entryId)
         assertTrue(entryId in controller.state.value.revealedEntryIds)
@@ -237,8 +247,10 @@ class PasswordVaultControllerTest {
         assertFalse(controller.state.value.statusMessage.orEmpty().contains("VaultPassword#2026"))
 
         controller.openEditEntryEditor(entryId)
+        assertNotNull(controller.state.value.editorDraft)
         controller.updateEditorDraft { it.copy(username = "updated@alpha.test") }
         controller.saveEditorDraft()
+        advanceUntilIdle()
         assertEquals("updated@alpha.test", controller.state.value.entries.first().username)
         assertEquals(2, controller.state.value.entries.first().revision)
 
@@ -260,9 +272,164 @@ class PasswordVaultControllerTest {
         assertTrue(controller.state.value.revealedEntryIds.isEmpty())
 
         controller.onUnlockAuthenticated()
+        advanceUntilIdle()
         assertEquals(1, controller.state.value.entries.size)
         controller.deleteEntry(entryId)
+        advanceUntilIdle()
         assertTrue(controller.state.value.entries.isEmpty())
         controller.close()
+    }
+
+    @Test
+    fun atomicVaultPersistencePreservesExistingFileOnErrorAndRejectsCorruptPayloads() {
+        val dir = tempFolder.newFolder("atomic-vault")
+        val vaultFile = File(dir, "vault.enc")
+        val baseCipher = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey())
+        var failNextEncrypt = false
+        val flakyCipher = object : VaultCipher {
+            override fun encrypt(plaintext: ByteArray, aad: ByteArray): ByteArray {
+                if (failNextEncrypt) throw GeneralSecurityException("Simulated encrypt failure")
+                return baseCipher.encrypt(plaintext, aad)
+            }
+
+            override fun decrypt(envelope: ByteArray, aad: ByteArray): ByteArray =
+                baseCipher.decrypt(envelope, aad)
+        }
+        val vault = AlphaKeystorePasswordVault(
+            vaultFile = vaultFile,
+            cipher = flakyCipher,
+            clockMs = { 1_750_000_000_000L },
+            idGenerator = { "rec-1" },
+        )
+        vault.save(
+            VaultCredentialDraft(
+                label = "Primary",
+                username = "nubs@alpha.test",
+                password = "KeepSafe!Password1",
+                website = "https://alpha.example",
+            ),
+        )
+        assertFalse(File(dir, "vault.enc.tmp").exists())
+
+        failNextEncrypt = true
+        var encryptFailed = false
+        try {
+            vault.save(
+                VaultCredentialDraft(
+                    label = "Second",
+                    username = "other@alpha.test",
+                    password = "Second!Password2",
+                    website = "https://second.example",
+                ),
+            )
+        } catch (_: GeneralSecurityException) {
+            encryptFailed = true
+        }
+        assertTrue(encryptFailed)
+        assertFalse(File(dir, "vault.enc.tmp").exists())
+        failNextEncrypt = false
+        val intact = vault.loadAll()
+        assertEquals(1, intact.size)
+        assertEquals("KeepSafe!Password1", intact.single().password)
+
+        val aad = AlphaVaultContract.VAULT_AAD.toByteArray(StandardCharsets.UTF_8)
+        for (badJson in listOf(
+            "not-valid-json",
+            "{}",
+            """{"schemaVersion":99,"entries":[]}""",
+            """{"schemaVersion":1,"entries":["bad-item"]}""",
+        )) {
+            val badEnvelope = baseCipher.encrypt(badJson.toByteArray(StandardCharsets.UTF_8), aad)
+            vaultFile.writeBytes(badEnvelope)
+            var loadThrew = false
+            try {
+                vault.loadAll()
+            } catch (_: VaultCorruptionException) {
+                loadThrew = true
+            }
+            assertTrue(loadThrew)
+
+            var saveThrew = false
+            try {
+                vault.save(
+                    VaultCredentialDraft(
+                        label = "OverwriteAttempt",
+                        username = "u",
+                        password = "p",
+                        website = "example.com",
+                    ),
+                )
+            } catch (_: VaultCorruptionException) {
+                saveThrew = true
+            }
+            assertTrue(saveThrew)
+            assertTrue(vaultFile.readBytes().contentEquals(badEnvelope))
+        }
+    }
+
+    @Test
+    fun controllerDefersIoOffInitResetsLoadingOnErrorOrCancelAndGuardsLockRace() = runTest {
+        val mainDispatcher = StandardTestDispatcher(testScheduler)
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val vaultFile = File(tempFolder.newFolder("vault-async"), "vault.enc")
+        val cipher = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey())
+        val vault = AlphaKeystorePasswordVault(
+            vaultFile = vaultFile,
+            cipher = cipher,
+            idGenerator = { "async-1" },
+        )
+        vault.save(
+            VaultCredentialDraft(
+                label = "GitHub",
+                username = "nubs",
+                password = "Secret!Async99",
+                website = "github.com",
+            ),
+        )
+
+        val statusReads = AtomicInteger()
+        val adapter = object : PasswordSystemAdapter by FakePasswordSystemAdapter() {
+            override fun readLocalSystemStatus(): AutofillRoleStatus {
+                statusReads.incrementAndGet()
+                return AutofillRoleStatus(deviceSecure = true, biometricReady = true, autofillSupported = true)
+            }
+        }
+        val bridgeGate = CompletableDeferred<Unit>()
+        var throwOnBridge = true
+        val bridge = FakeVaultBridge().apply {
+            pluginHandler = { _, _, _ ->
+                if (throwOnBridge) {
+                    throw IllegalStateException("Broker offline")
+                }
+                bridgeGate.await()
+                CorePluginReply(ok = false)
+            }
+        }
+
+        val controller = PasswordVaultController(bridge, vault, adapter, mainDispatcher, ioDispatcher)
+        assertEquals(0, statusReads.get())
+        assertFalse(controller.state.value.loading)
+
+        controller.refreshStatus()
+        assertTrue(controller.state.value.loading)
+        advanceUntilIdle()
+        assertFalse(controller.state.value.loading)
+        assertNotNull(controller.state.value.errorMessage)
+        assertEquals(1, statusReads.get())
+
+        controller.onUnlockAuthenticated()
+        assertFalse(controller.state.value.unlocked)
+        controller.lockVault()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.unlocked)
+        assertTrue(controller.state.value.entries.isEmpty())
+        assertFalse(controller.state.value.loading)
+
+        throwOnBridge = false
+        controller.refreshStatus()
+        assertTrue(controller.state.value.loading)
+        controller.close()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.loading)
     }
 }

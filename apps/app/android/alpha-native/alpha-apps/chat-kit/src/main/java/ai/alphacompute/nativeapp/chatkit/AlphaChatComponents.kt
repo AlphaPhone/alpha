@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -180,6 +181,7 @@ fun ChatListRow(
     unreadCount: Int,
     modifier: Modifier = Modifier,
     avatarName: String = title,
+    avatarBitmap: ImageBitmap? = null,
     leadingPrefix: String? = null,
     isPinned: Boolean = false,
     isMuted: Boolean = false,
@@ -196,7 +198,7 @@ fun ChatListRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ContactMonogramAvatar(name = avatarName, size = 46.dp)
+            CircularAvatarImage(name = avatarName, avatarBitmap = avatarBitmap, size = 46.dp)
             Spacer(modifier = Modifier.width(14.dp))
             Column(
                 modifier = Modifier.weight(1f),

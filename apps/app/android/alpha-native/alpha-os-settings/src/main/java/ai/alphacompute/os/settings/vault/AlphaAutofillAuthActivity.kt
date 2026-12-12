@@ -8,10 +8,38 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.util.Log
 import android.view.WindowManager
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+
+internal object AlphaAutofillAuthRunner {
+    fun <T> execute(
+        executor: Executor,
+        work: () -> T?,
+        onCompleteOnUi: (T?) -> Unit,
+        onErrorLog: (Throwable) -> Unit = {},
+    ) {
+        try {
+            executor.execute {
+                var result: T? = null
+                try {
+                    result = work()
+                } catch (t: Throwable) {
+                    onErrorLog(t)
+                    result = null
+                } finally {
+                    onCompleteOnUi(result)
+                }
+            }
+        } catch (t: Throwable) {
+            onErrorLog(t)
+            onCompleteOnUi(null)
+        }
+    }
+}
 
 class AlphaAutofillAuthActivity : Activity() {
 
@@ -26,6 +54,7 @@ class AlphaAutofillAuthActivity : Activity() {
 
         val targetPackage = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
         val webDomain = intent.getStringExtra(EXTRA_WEB_DOMAIN)
+        val webScheme = intent.getStringExtra(EXTRA_WEB_SCHEME)
         val usernameId = readAutofillId(EXTRA_USERNAME_ID)
         val passwordId = readAutofillId(EXTRA_PASSWORD_ID)
         val confirmPasswordId = readAutofillId(EXTRA_CONFIRM_PASSWORD_ID)
@@ -40,7 +69,7 @@ class AlphaAutofillAuthActivity : Activity() {
         val form = ParsedAutofillForm(
             packageName = targetPackage,
             webDomain = webDomain,
-            webScheme = if (!webDomain.isNullOrBlank()) "https" else null,
+            webScheme = webScheme?.trim()?.takeIf { it.isNotEmpty() },
             usernameNodeId = if (usernameId != null) "user" else null,
             passwordNodeId = if (passwordId != null) "pass" else null,
             confirmPasswordNodeId = if (confirmPasswordId != null) "confirm" else null,
@@ -72,28 +101,38 @@ class AlphaAutofillAuthActivity : Activity() {
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
                         AlphaAutofillSession.markUnlocked()
-                        worker.submit {
-                            val response = AlphaAutofillService.buildFillResponseForForm(
-                                context = applicationContext,
-                                form = form,
-                                usernameId = usernameId,
-                                passwordId = passwordId,
-                                confirmPasswordId = confirmPasswordId,
-                                allowUnlockPrompt = false,
-                            )
-                            runOnUiThread {
-                                if (response != null) {
-                                    val reply = Intent().putExtra(
-                                        AutofillManager.EXTRA_AUTHENTICATION_RESULT,
-                                        response,
-                                    )
-                                    setResult(RESULT_OK, reply)
-                                } else {
-                                    setResult(RESULT_CANCELED)
+                        AlphaAutofillAuthRunner.execute(
+                            executor = worker,
+                            work = {
+                                AlphaAutofillService.buildFillResponseForForm(
+                                    context = applicationContext,
+                                    form = form,
+                                    usernameId = usernameId,
+                                    passwordId = passwordId,
+                                    confirmPasswordId = confirmPasswordId,
+                                    allowUnlockPrompt = false,
+                                )
+                            },
+                            onCompleteOnUi = { response ->
+                                runOnUiThread {
+                                    if (!isFinishing && !isDestroyed) {
+                                        if (response != null) {
+                                            val reply = Intent().putExtra(
+                                                AutofillManager.EXTRA_AUTHENTICATION_RESULT,
+                                                response,
+                                            )
+                                            setResult(RESULT_OK, reply)
+                                        } else {
+                                            setResult(RESULT_CANCELED)
+                                        }
+                                        finish()
+                                    }
                                 }
-                                finish()
-                            }
-                        }
+                            },
+                            onErrorLog = { err ->
+                                Log.w(TAG, "Autofill auth fill build failed: ${err.javaClass.simpleName}")
+                            },
+                        )
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
@@ -123,8 +162,10 @@ class AlphaAutofillAuthActivity : Activity() {
         }
 
     companion object {
+        private const val TAG = "AlphaAutofillAuthActivity"
         private const val EXTRA_PACKAGE_NAME = "alpha.autofill.PACKAGE_NAME"
         private const val EXTRA_WEB_DOMAIN = "alpha.autofill.WEB_DOMAIN"
+        private const val EXTRA_WEB_SCHEME = "alpha.autofill.WEB_SCHEME"
         private const val EXTRA_USERNAME_ID = "alpha.autofill.USERNAME_ID"
         private const val EXTRA_PASSWORD_ID = "alpha.autofill.PASSWORD_ID"
         private const val EXTRA_CONFIRM_PASSWORD_ID = "alpha.autofill.CONFIRM_PASSWORD_ID"
@@ -134,6 +175,7 @@ class AlphaAutofillAuthActivity : Activity() {
             context: Context,
             packageName: String,
             webDomain: String?,
+            webScheme: String? = null,
             usernameId: AutofillId?,
             passwordId: AutofillId?,
             confirmPasswordId: AutofillId?,
@@ -141,6 +183,7 @@ class AlphaAutofillAuthActivity : Activity() {
         ): Intent = Intent(context, AlphaAutofillAuthActivity::class.java).apply {
             putExtra(EXTRA_PACKAGE_NAME, packageName)
             putExtra(EXTRA_WEB_DOMAIN, webDomain)
+            putExtra(EXTRA_WEB_SCHEME, webScheme)
             putExtra(EXTRA_USERNAME_ID, usernameId)
             putExtra(EXTRA_PASSWORD_ID, passwordId)
             putExtra(EXTRA_CONFIRM_PASSWORD_ID, confirmPasswordId)

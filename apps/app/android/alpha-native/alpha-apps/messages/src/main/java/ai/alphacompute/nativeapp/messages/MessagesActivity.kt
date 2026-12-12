@@ -9,6 +9,8 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
 import android.content.Intent
 import android.database.ContentObserver
@@ -20,6 +22,7 @@ import android.provider.Telephony
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +39,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val mounts = MessagesScreenMounts()
     private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
     private var isActivityResumed by mutableStateOf(false)
@@ -50,6 +54,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        contactPhotoLoader.clearAll()
         store.refreshFromSystemTelephony()
     }
 
@@ -59,6 +64,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
         val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
         val smsProvider = AndroidSmsSystemProvider(applicationContext)
         val notifications = AndroidMessagesNotifications.create(applicationContext, smsProvider)
@@ -73,6 +79,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
         setContent {
             AlphaAppTheme {
+                CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
                 val uiState by store.uiState.collectAsState()
                 val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
@@ -129,6 +136,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     renderedState = uiState
                     currentScreen()
                 }
+                }
             }
         }
     }
@@ -156,6 +164,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         registerSmsObserver()
         store.refreshFromSystemTelephony()
     }
@@ -196,6 +205,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }

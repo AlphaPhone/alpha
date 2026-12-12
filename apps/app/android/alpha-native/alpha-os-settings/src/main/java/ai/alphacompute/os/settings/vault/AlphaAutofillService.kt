@@ -109,27 +109,36 @@ class AlphaAutofillService : AutofillService() {
         request: SaveRequest,
         callback: SaveCallback,
     ) {
-        val latestStructure = request.fillContexts.lastOrNull()?.structure
-        if (latestStructure == null) {
+        val parsedForms = request.fillContexts.mapNotNull { fillContext ->
+            val structure = fillContext.structure ?: return@mapNotNull null
+            val extracted = extractStructure(structure)
+            AlphaAutofillEngine.parseForm(
+                packageName = extracted.packageName,
+                nodes = extracted.nodes,
+            )
+        }
+        if (parsedForms.isEmpty()) {
             callback.onSuccess()
             return
         }
-        val extracted = extractStructure(latestStructure)
-        val form = AlphaAutofillEngine.parseForm(
-            packageName = extracted.packageName,
-            nodes = extracted.nodes,
-        )
         worker.submit {
             try {
-                val appLabel = resolveAppLabel(applicationContext, form.packageName)
+                val deviceSecure = isDeviceSecure(applicationContext)
+                val targetPackage = parsedForms.last().packageName
+                val appLabel = resolveAppLabel(applicationContext, targetPackage)
                 val vault = AlphaKeystorePasswordVault.forAndroid(applicationContext)
-                val existing = runCatching { vault.loadAll() }.getOrDefault(emptyList())
-                when (val decision = AlphaAutofillEngine.buildSaveDraft(form, existing, appLabel)) {
-                    AutofillSaveDecision.Skip,
-                    AutofillSaveDecision.Unchanged,
-                    -> callback.onSuccess()
-                    is AutofillSaveDecision.Upsert -> {
-                        vault.save(decision.draft)
+                when (
+                    val outcome = AlphaAutofillEngine.evaluateSaveRequest(
+                        deviceSecure = deviceSecure,
+                        forms = parsedForms,
+                        loadExisting = { vault.loadAll() },
+                        appDisplayName = appLabel,
+                    )
+                ) {
+                    AutofillSaveOutcome.Skipped -> callback.onSuccess()
+                    is AutofillSaveOutcome.Failed -> callback.onFailure(outcome.reason)
+                    is AutofillSaveOutcome.Upsert -> {
+                        vault.save(outcome.draft)
                         callback.onSuccess()
                     }
                 }
@@ -152,6 +161,14 @@ class AlphaAutofillService : AutofillService() {
         private const val MAX_TRAVERSE_DEPTH = 48
         private val authRequestCode = AtomicInteger(4000)
 
+        internal fun isDeviceSecure(context: Context): Boolean {
+            return try {
+                context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         internal fun buildFillResponseForForm(
             context: Context,
             form: ParsedAutofillForm,
@@ -160,19 +177,25 @@ class AlphaAutofillService : AutofillService() {
             confirmPasswordId: AutofillId?,
             allowUnlockPrompt: Boolean,
         ): FillResponse? {
+            if (!isDeviceSecure(context)) {
+                return null
+            }
             val saveInfo = buildSaveInfo(
                 usernameId = usernameId,
                 passwordId = passwordId,
             )
-            val keyguard = context.getSystemService(KeyguardManager::class.java)
-            val deviceSecure = runCatching { keyguard?.isDeviceSecure == true }.getOrDefault(false)
             val vault = AlphaKeystorePasswordVault.forAndroid(context)
 
-            if (!deviceSecure || !vault.hasVaultFile()) {
+            if (!vault.hasVaultFile()) {
                 return saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() }
             }
 
-            val records = runCatching { vault.loadAll() }.getOrElse { return saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() } }
+            val records = try {
+                vault.loadAll()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Autofill vault load failed cleanly: ${t.javaClass.simpleName}")
+                return null
+            }
             val matches = AlphaAutofillEngine.matchCredentials(form, records)
             if (matches.isEmpty()) {
                 return saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() }
@@ -189,6 +212,7 @@ class AlphaAutofillService : AutofillService() {
                     context = context,
                     packageName = form.packageName,
                     webDomain = form.webDomain,
+                    webScheme = form.webScheme,
                     usernameId = usernameId,
                     passwordId = passwordId,
                     confirmPasswordId = confirmPasswordId,
@@ -310,18 +334,25 @@ class AlphaAutofillService : AutofillService() {
             usernameId: AutofillId?,
             passwordId: AutofillId?,
         ): SaveInfo? {
-            if (passwordId == null) return null
-            val saveType = if (usernameId != null) {
-                SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD
-            } else {
-                SaveInfo.SAVE_DATA_TYPE_PASSWORD
+            if (passwordId != null) {
+                val saveType = if (usernameId != null) {
+                    SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD
+                } else {
+                    SaveInfo.SAVE_DATA_TYPE_PASSWORD
+                }
+                val builder = SaveInfo.Builder(saveType, arrayOf(passwordId))
+                if (usernameId != null) {
+                    builder.setOptionalIds(arrayOf(usernameId))
+                }
+                builder.setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
+                return builder.build()
             }
-            val builder = SaveInfo.Builder(saveType, arrayOf(passwordId))
             if (usernameId != null) {
-                builder.setOptionalIds(arrayOf(usernameId))
+                return SaveInfo.Builder(SaveInfo.SAVE_DATA_TYPE_USERNAME, arrayOf(usernameId))
+                    .setFlags(SaveInfo.FLAG_DELAY_SAVE)
+                    .build()
             }
-            builder.setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
-            return builder.build()
+            return null
         }
 
         internal fun buildPresentation(
