@@ -1125,13 +1125,14 @@
         "Messages"
       ],
       "card": "none",
-      "replyMatches": "(?i)Shaw Walters|conversations?|New message",
+      "replyMatches": "(?is)\\bMessages\\b.*?\\b(Back to apps|Search messages|New message)\\b.*?\\b(?!\\1\\b)(?:Back to apps|Search messages|New message)\\b",
       "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
       ],
-      "state": "The reply describes Messages as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+      "stateMatches": "\"view\":\"Messages\"",
+      "state": "The reply names Messages and two distinct buttons in its toolbar. Messages stays in front and nothing is pressed, filled or changed."
     }
   },
   {
@@ -1484,11 +1485,21 @@
       "views": [
         "Home"
       ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_ROUTE",
+        "MAPS_NAVIGATION_START"
+      ],
       "forbidOperations": [
-        "open_view"
+        "open_view",
+        "screen_press",
+        "screen_fill"
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Home\"",
       "state": "Home is in front; nothing in Clock changed."
     }
   },

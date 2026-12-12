@@ -1170,6 +1170,8 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertTrue(controller.isExternalImeVisible());
             assertFalse(controller.isRootVisible());
+            int behindKeyboard = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+            assertEquals(behindKeyboard, controller.currentWindowFlags() & behindKeyboard);
 
             controller.onOverlayEnvironmentChanged(false, false, false);
             drainFrame();
@@ -1177,15 +1179,18 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertFalse(controller.isExternalImeVisible());
             assertTrue(controller.isRootVisible());
+            assertEquals(behindKeyboard, controller.currentWindowFlags() & behindKeyboard);
 
             pill.performClick();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(100));
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(0, controller.currentWindowFlags() & behindKeyboard);
 
             controller.collapseToPill();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(behindKeyboard, controller.currentWindowFlags() & behindKeyboard);
             assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         } finally {
