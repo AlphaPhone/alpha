@@ -65,6 +65,35 @@ describe("U1: sharded test receipts, typecheck receipts, and remote spec-cache s
     expect(generated).not.toBe(configured);
     write("apps/api/gen/counter.ts", "export const step = 2;");
     expect(fingerprint()).not.toBe(generated);
+    const inputs = ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/api/aosp/**", "$TURBO_ROOT$/.github/actions/pixel-vm/transport.sh"];
+    const configure = () => write("turbo.json", JSON.stringify({ tasks: { "@demo/web#test": { inputs, env: ["ANDROID_HOME"] } } }));
+    configure();
+    write("apps/api/package.json", "{}");
+    write("apps/api/aosp/signing/release.json", "first");
+    write(".github/actions/pixel-vm/transport.sh", "first");
+    const original = fingerprint();
+    expect(original).toBeDefined();
+    write("apps/api/unrelated.txt", "changed");
+    expect(fingerprint()).toBe(original);
+    for (const file of ["apps/api/aosp/signing/release.json", ".github/actions/pixel-vm/transport.sh"]) {
+      write(file, "second");
+      expect(fingerprint(), file).not.toBe(original);
+      fs.unlinkSync(path.join(root, file));
+      expect(fingerprint(), file).not.toBe(original);
+      write(file, "first");
+      expect(fingerprint(), file).toBe(original);
+    }
+    const sdk = process.env.ANDROID_HOME;
+    try {
+      process.env.ANDROID_HOME = path.join(root, "sdk");
+      expect(fingerprint()).not.toBe(original);
+    } finally {
+      if (sdk === undefined) delete process.env.ANDROID_HOME;
+      else process.env.ANDROID_HOME = sdk;
+    }
+    inputs.push("$TURBO_ROOT$/../escape");
+    configure();
+    expect(fingerprint()).toBeUndefined();
   });
 
   it("accepts complete 1..N sharded test receipts and rejects incomplete or mismatched shards", () => {

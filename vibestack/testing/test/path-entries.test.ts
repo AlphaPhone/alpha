@@ -31,8 +31,11 @@ describe("the PATH a check runs on", () => {
       fs.mkdirSync(path.dirname(shim), { recursive: true });
       fs.mkdirSync(vitest);
       fs.writeFileSync(path.join(vitest, "package.json"), JSON.stringify({ name: "vitest" }));
-      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
-      fs.writeFileSync(shim, win ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`);
+      const scripts = (value: Record<string, string>) => fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: value }));
+      scripts({ test: "vitest run" });
+      const assign = win ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+      const initial = win ? `@SET "NODE_PATH=${prefix}"` : `export NODE_PATH="${prefix}"`;
+      fs.writeFileSync(shim, `  ${initial}\n  ${assign}\n`);
       delete process.env.CI;
       const key = (...entries: string[]) => {
         process.env.NODE_PATH = entries.join(path.delimiter);
@@ -49,6 +52,20 @@ describe("the PATH a check runs on", () => {
       expect(key(prefix + "-other")).not.toBe(plain);
       process.env.CI = "true";
       expect(key(prefix)).not.toBe(plain);
+      for (const test of ["node check.js", "vitest run && node check.js", "vitest run --config alternate.ts"]) {
+        scripts({ test });
+        expect(key(prefix), test).not.toBe(key());
+      }
+      for (const hook of ["pretest", "posttest"]) {
+        scripts({ test: "vitest run", [hook]: "node check.js" });
+        expect(key(prefix), hook).not.toBe(key());
+      }
+      scripts({ test: "pnpm exec vitest run" });
+      expect(key(prefix)).toBe(key());
+      fs.writeFileSync(shim, `${initial}\n# ${assign}\n`);
+      expect(key(prefix)).not.toBe(key());
+      fs.writeFileSync(shim, `${initial}\n${assign}\n${initial}\n`);
+      expect(key(prefix)).not.toBe(key());
     } finally {
       for (const [name, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[name];
