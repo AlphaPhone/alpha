@@ -241,6 +241,16 @@ public final class SignalClientEngine {
         private static final int INITIAL_ONE_TIME_PREKEYS = 20;
         private static final int MIN_PREKEY_REPLENISH_THRESHOLD = 10;
         private static final int MAX_MISMATCH_RETRY_ATTEMPTS = 3;
+        private static final int PRIMARY_DEVICE_ID = 1;
+        private static final int MAX_SYNC_CONTACTS = 500;
+        static final int[] INITIAL_SYNC_REQUEST_TYPES = new int[] {
+            SignalProtoWire.SYNC_REQUEST_CONTACTS,
+            SignalProtoWire.SYNC_REQUEST_GROUPS,
+            SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
+            SignalProtoWire.SYNC_REQUEST_BLOCKED
+        };
+
+        record LinkDeviceIdentity(String aci, String pni, int deviceId) {}
 
         private final SignalEncryptedStore store;
         private final SignalAttachmentCdnClient cdnClient;
@@ -489,7 +499,12 @@ public final class SignalClientEngine {
                 );
                 String normalizedAci = normalizeAciServiceId(prov.aci());
                 String normalizedPni = normalizePniServiceId(prov.pni());
-                if (normalizedAci == null || prov.aciIdentityKeyPrivate() == null
+                String trimmedNumber = prov.number() == null ? null : prov.number().trim();
+                if (trimmedNumber != null && trimmedNumber.isEmpty()) {
+                    trimmedNumber = null;
+                }
+                String basicAuthPrincipal = normalizedAci != null ? normalizedAci : trimmedNumber;
+                if (basicAuthPrincipal == null || prov.aciIdentityKeyPrivate() == null
                     || prov.provisioningCode() == null || prov.provisioningCode().isBlank()) {
                     throw new IOException("ProvisionMessage missing required ACI identity or provisioning code");
                 }
@@ -555,7 +570,7 @@ public final class SignalClientEngine {
                 }
 
                 String basicAuth = "Basic " + Base64.getEncoder().encodeToString(
-                    (normalizedAci + ":" + password).getBytes(StandardCharsets.UTF_8)
+                    (basicAuthPrincipal + ":" + password).getBytes(StandardCharsets.UTF_8)
                 );
                 Map<String, String> headers = new LinkedHashMap<>();
                 headers.put("Authorization", basicAuth);
@@ -588,16 +603,23 @@ public final class SignalClientEngine {
                 if (response.status() < 200 || response.status() >= 300) {
                     throw new IOException("Signal device link rejected with HTTP " + response.status());
                 }
-                JSONObject respJson = new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
-                int deviceId = respJson.optInt("deviceId", 2);
+                String respBodyStr = response.body() == null
+                    ? ""
+                    : new String(response.body(), StandardCharsets.UTF_8).trim();
+                JSONObject respJson = respBodyStr.isEmpty() ? new JSONObject() : new JSONObject(respBodyStr);
+                LinkDeviceIdentity linkedIdentity = resolveLinkedDeviceIdentity(respJson, normalizedAci, normalizedPni);
+                if (linkedIdentity.aci() == null) {
+                    throw new IOException("Signal device link response missing ACI");
+                }
+                int deviceId = linkedIdentity.deviceId();
                 String profileKeyB64 = prov.profileKey() != null
                     ? Base64.getEncoder().encodeToString(prov.profileKey())
                     : null;
 
                 SignalEncryptedStore.AccountState linkedAccount = new SignalEncryptedStore.AccountState(
-                    normalizedAci,
-                    normalizedPni,
-                    prov.number(),
+                    linkedIdentity.aci(),
+                    linkedIdentity.pni(),
+                    trimmedNumber,
                     deviceId,
                     deviceName,
                     password,
@@ -620,6 +642,7 @@ public final class SignalClientEngine {
                 closeProvisioningQuietly(source);
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
+                requestInitialSyncQuietly();
             } catch (Exception failed) {
                 synchronized (stateLock) {
                     if (source != provisioningConnection || scheduler.isShutdown()) return;
@@ -877,6 +900,35 @@ public final class SignalClientEngine {
             return "PNI:" + normalized;
         }
 
+        static LinkDeviceIdentity resolveLinkedDeviceIdentity(
+            JSONObject responseJson,
+            String provisionAci,
+            String provisionPni
+        ) {
+            String aci = normalizeAciServiceId(provisionAci);
+            if (aci == null) {
+                aci = normalizeAciServiceId(optNonBlankJsonString(responseJson, "uuid"));
+            }
+            if (aci == null) {
+                aci = normalizeAciServiceId(optNonBlankJsonString(responseJson, "aci"));
+            }
+            String pni = normalizePniServiceId(provisionPni);
+            if (pni == null) {
+                pni = normalizePniServiceId(optNonBlankJsonString(responseJson, "pni"));
+            }
+            int rawDeviceId = responseJson != null ? responseJson.optInt("deviceId", 2) : 2;
+            int deviceId = rawDeviceId > 0 ? rawDeviceId : 2;
+            return new LinkDeviceIdentity(aci, pni, deviceId);
+        }
+
+        private static String optNonBlankJsonString(JSONObject obj, String key) {
+            if (obj == null || key == null || !obj.has(key) || obj.isNull(key)) {
+                return null;
+            }
+            String value = obj.optString(key, "").trim();
+            return value.isEmpty() ? null : value;
+        }
+
         static boolean matchesPniServiceId(String accountPni, String destinationServiceId) {
             String normAcct = normalizePniServiceId(accountPni);
             if (normAcct == null || destinationServiceId == null || destinationServiceId.isBlank()) {
@@ -994,12 +1046,21 @@ public final class SignalClientEngine {
                 }
             }
 
+            if (!store.matchesLinkedDevice(acct)) return;
+            String normalizedSelf = normalizeAciServiceId(acct.aci());
+            String normalizedSender = normalizeAciServiceId(senderId);
+            if (normalizedSelf == null || !normalizedSelf.equalsIgnoreCase(normalizedSender)) return;
             if (decoded.syncReadReceipts() != null && !decoded.syncReadReceipts().isEmpty()) {
                 for (SignalProtoWire.SyncReadReceipt rr : decoded.syncReadReceipts()) {
                     if (rr.senderAci() != null && !rr.senderAci().isBlank()) {
                         store.markChatRead(rr.senderAci(), rr.timestamp());
                     }
                 }
+            }
+
+            if (decoded.syncContacts() != null && decoded.syncContacts().blob() != null && !scheduler.isShutdown()) {
+                SignalProtoWire.AttachmentPointer contactsBlob = decoded.syncContacts().blob();
+                scheduler.execute(() -> ingestSyncedContactsBlobQuietly(acct, contactsBlob));
             }
 
             if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null) {
@@ -1050,6 +1111,47 @@ public final class SignalClientEngine {
                         );
                     }
                 }
+            }
+        }
+
+        int ingestSyncedContactsBlob(
+            SignalEncryptedStore.AccountState acct,
+            SignalProtoWire.AttachmentPointer blob
+        ) throws BridgeException, IOException {
+            if (blob == null || !store.matchesLinkedDevice(acct)) return 0;
+            SignalEncryptedStore.AttachmentRecord record = new SignalEncryptedStore.AttachmentRecord(
+                "sync_contacts_blob",
+                blob.contentType() == null || blob.contentType().isBlank()
+                    ? "application/octet-stream"
+                    : blob.contentType().trim(),
+                null,
+                Math.max(0, blob.size()),
+                0,
+                0,
+                null,
+                blob.cdnNumber(),
+                blob.cdnKey(),
+                blob.cdnId(),
+                blob.key() != null && blob.key().length > 0 ? Base64.getEncoder().encodeToString(blob.key()) : null,
+                blob.digest() != null && blob.digest().length > 0 ? Base64.getEncoder().encodeToString(blob.digest()) : null,
+                blob.uploadTimestamp()
+            );
+            byte[] plaintext = downloadAndDecryptAttachment(record);
+            List<SignalProtoWire.ContactDetails> contacts = SignalProtoWire.decodeContactDetailsStream(
+                plaintext,
+                MAX_SYNC_CONTACTS
+            );
+            return store.upsertSyncedContacts(acct, contacts, MAX_SYNC_CONTACTS);
+        }
+
+        private void ingestSyncedContactsBlobQuietly(
+            SignalEncryptedStore.AccountState acct,
+            SignalProtoWire.AttachmentPointer blob
+        ) {
+            try {
+                ingestSyncedContactsBlob(acct, blob);
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to ingest Signal SyncMessage.Contacts blob", failed);
             }
         }
 
@@ -1663,6 +1765,30 @@ public final class SignalClientEngine {
             }
         }
 
+        private void requestInitialSyncQuietly() {
+            AuthenticatedChatConnection conn = authConnection;
+            SignalEncryptedStore.AccountState acct = store.account();
+            if (conn == null || !websocketConnected || acct == null || !acct.isLinked()) {
+                return;
+            }
+            if (acct.deviceId() == PRIMARY_DEVICE_ID) {
+                return;
+            }
+            SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
+            long baseTimestamp = System.currentTimeMillis();
+            for (int i = 0; i < INITIAL_SYNC_REQUEST_TYPES.length; i++) {
+                byte[] requestContent = SignalProtoWire.encodeSyncRequestContent(INITIAL_SYNC_REQUEST_TYPES[i]);
+                sendSyncContentToOwnDevicesQuietly(
+                    conn,
+                    acct,
+                    localAddress,
+                    requestContent,
+                    baseTimestamp + i,
+                    true
+                );
+            }
+        }
+
         private void sendSyncCopyToOwnDevicesQuietly(
             AuthenticatedChatConnection conn,
             SignalEncryptedStore.AccountState acct,
@@ -1672,27 +1798,46 @@ public final class SignalClientEngine {
             long timestamp,
             SignalProtoWire.DataMessage dataMessage
         ) {
+            byte[] encodedSync = SignalProtoWire.encodeSyncSentContent(
+                recipientAci,
+                recipientE164,
+                timestamp,
+                dataMessage
+            );
+            sendSyncContentToOwnDevicesQuietly(conn, acct, localAddress, encodedSync, timestamp, false);
+        }
+
+        private void sendSyncContentToOwnDevicesQuietly(
+            AuthenticatedChatConnection conn,
+            SignalEncryptedStore.AccountState acct,
+            SignalProtocolAddress localAddress,
+            byte[] encodedSyncContent,
+            long timestamp,
+            boolean ensurePrimaryDevice
+        ) {
             try {
                 ServiceId selfId = parseServiceIdNormalized(acct.aci());
                 String selfKey = selfId.toServiceIdString();
                 AuthKeysService keysService = new AuthKeysService(conn);
                 AuthMessagesService messagesService = new AuthMessagesService(conn);
-                byte[] syncPadded = SignalProtoWire.padMessage(
-                    SignalProtoWire.encodeSyncSentContent(recipientAci, recipientE164, timestamp, dataMessage)
-                );
+                byte[] syncPadded = SignalProtoWire.padMessage(encodedSyncContent);
 
                 for (int attempt = 0; attempt < MAX_MISMATCH_RETRY_ATTEMPTS; attempt++) {
                     List<Integer> ownDevices = new ArrayList<>();
                     for (int devId : store.getAllDeviceSessionIds(selfKey)) {
                         if (devId != acct.deviceId()) ownDevices.add(devId);
                     }
-                    if (ownDevices.isEmpty()) {
+                    boolean needsPrimaryFetch = ensurePrimaryDevice
+                        && acct.deviceId() != PRIMARY_DEVICE_ID
+                        && !ownDevices.contains(PRIMARY_DEVICE_ID);
+                    if (ownDevices.isEmpty() || needsPrimaryFetch) {
                         List<Integer> fetched = fetchAndEstablishSessions(
                             keysService,
                             localAddress,
                             selfId,
                             DeviceSpecifier.AllDevices.INSTANCE
                         );
+                        ownDevices.clear();
                         for (int devId : fetched) {
                             if (devId != acct.deviceId()) ownDevices.add(devId);
                         }
