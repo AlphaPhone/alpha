@@ -592,6 +592,16 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
+    // The plugin reports its in-memory selection before Core reconciles shared preferences.
+    static boolean confirmedLlmSelection(Context context, JSONObject request, JSONObject result) {
+        String mode = request.optString("mode", "").trim();
+        if (!result.optBoolean("ok") || !mode.equals(result.optString("mode"))
+            || !mode.equals(AlphaAgentService.resolvedLlmMode(context))) return false;
+        String model = request.optString("modelId", "");
+        return model.isBlank() || (model.equals(result.optString("activeModelId"))
+            && model.equals(AlphaAgentService.resolvedLocalModel(context)));
+    }
+
     private static void handleLocalLlm(
         Context context,
         String method,
@@ -618,6 +628,10 @@ public final class AlphaCorePluginDispatch {
             JSONObject result = AlphaLocalLlmPlugin.invoke(context, method, options);
             if ("setMode".equals(method)) {
                 AlphaAgentService.onAiPreferenceChanged(context);
+                if (!confirmedLlmSelection(context, options, result)) {
+                    reject.accept("SELECTION_CHANGED", "The current AI selection could not be confirmed.");
+                    return;
+                }
             }
             resolve.accept(result);
         } catch (AlphaLocalModelManager.ModelRefusedException refused) {

@@ -965,7 +965,7 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static String resolvedLocalModel(Context appContext) {
+  static String resolvedLocalModel(Context appContext) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
     String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
     if (prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null) return prefModel.trim();
