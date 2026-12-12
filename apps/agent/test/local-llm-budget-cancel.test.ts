@@ -160,6 +160,47 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     );
   });
 
+  // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+  it("confirms only the latest native selection even after an earlier client timed out", async () => {
+    const controller = new AlphaLocalLlmController({
+      launchBackend: "cloud", environment: { ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:8080" },
+    });
+    const request = async (mode: string, modeRevision?: number | string) => {
+      const route = localLlmRoutes(controller).find(({ path }) => path === "/api/alpha/local-llm/mode")!;
+      return route.handler({
+        parameters: new Map(), query: new Map(), headers: new Map(), signal: new AbortController().signal,
+        body: { mode, modelId: LOCAL_LLM_DEFAULT_MODEL_ID, modeRevision },
+      });
+    };
+    expect(await request("cloud")).toMatchObject({ status: 200 });
+    expect(await request("local", 2)).toMatchObject({ status: 503 });
+    const settings = new Map<string, unknown>();
+    let apply = false;
+    controller.bindRuntime({
+      setSetting: (key: string, value: unknown) => { if (apply) settings.set(key, value); },
+      getSetting: (key: string) => settings.get(key),
+    });
+    expect(await request("local", 2)).toMatchObject({ status: 503 });
+    expect(await request("cloud", 1)).toMatchObject({ status: 409 });
+    apply = true;
+    expect(await request("local", 2)).toMatchObject({
+      status: 200, body: { ok: true, modeRevision: 2, mode: "local", activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID },
+    });
+    expect(await request("local", 2)).toMatchObject({ status: 200 });
+    expect(await request("cloud", 1)).toMatchObject({ status: 409 });
+    expect(await request("cloud", 2)).toMatchObject({ status: 409 });
+    expect(await request("cloud")).toMatchObject({ status: 409 });
+    for (const invalid of [0, -1, 2.5, "3", Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await request("cloud", invalid)).toMatchObject({ status: 400 });
+    }
+    expect(controller.mode()).toBe("local");
+    expect(await controller.activate(LOCAL_LLM_DEFAULT_MODEL_ID)).toMatchObject({ ok: true });
+    expect(await controller.activate("qwen3.5-4b-q4")).toMatchObject({ ok: false, activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID });
+    expect(await request("cloud", 3)).toMatchObject({ status: 200, body: { mode: "cloud", modeRevision: 3 } });
+    expect(await controller.activate(LOCAL_LLM_DEFAULT_MODEL_ID)).toMatchObject({ ok: false });
+    expect(controller.mode()).toBe("cloud");
+  });
+
   it("reports unavailable and crossed local model replies without changing the selected provider", async () => {
     const request = async (controller: AlphaLocalLlmController, operation: string, signal = new AbortController().signal) => {
       const route = localLlmRoutes(controller).find(({ path }) => path === `/api/alpha/local-llm/${operation}`)!;
