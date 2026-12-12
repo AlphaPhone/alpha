@@ -295,6 +295,25 @@ identifies, and the separate London field and result. It stops before
 selecting the city. The resident can answer explicit control listings
 and handle literal commands locally without model generation.
 
+The same command accepts one of the following journeys in place of
+`live-clock-city`. Put the named native app in front on the same disposable
+emulator and start with a fresh Ask Alpha chat. Use empty test accounts
+and the English UI. The draft checks open the editor, ask Core to name its
+visible controls, then compare the Android text fields before and after
+the fill. The draft stays open. The checks never press Save, Start or Allow.
+
+| Journey | Starting screen | Expected change |
+| --- | --- | --- |
+| `live-calendar-draft` | Empty day | New event with Title set to Planning |
+| `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar |
+| `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
+| `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
+| `live-photos-albums` | Empty Library | Albums shows No albums |
+
+These checks stop if Ask Alpha presents a review or retry. A missing
+control, a successful reply without the expected app state, or an edit
+to another visible field fails the journey.
+
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
 With signed Workflows and Core from `48d039997d`, Ask Alpha opened **Add
