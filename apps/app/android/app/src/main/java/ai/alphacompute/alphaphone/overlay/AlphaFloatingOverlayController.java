@@ -558,7 +558,22 @@ public final class AlphaFloatingOverlayController implements
         }
     };
 
-    private record DraftBinding(AlphaAgentService.Session owner, AlphaOverlayChatClient.DraftRoute route) {}
+    private record DraftSlot(AlphaAgentService.Session owner, String conversation, String room) {}
+
+    private record DraftBinding(AlphaAgentService.Session owner, AlphaOverlayChatClient.DraftRoute route) {
+        DraftSlot slot() {
+            if (!route.handed().isEmpty() || route.forked()) return null;
+            if (route.conversation().isEmpty()) return route.fresh() ? new DraftSlot(owner, "", "") : null;
+            return route.room().isEmpty() || route.epoch() != owner.epoch() ? null
+                : new DraftSlot(owner, route.conversation(), route.room());
+        }
+    }
+
+    private record ChatOrigin(long generation, Object presentation, long revision, DraftBinding binding) {}
+    private static final int HISTORY_LIMIT = 25;
+    private static final int SAVED_TEXT_LIMIT = 65_536;
+    private final java.util.Map<DraftSlot, RehostDraft> conversationDrafts = new java.util.HashMap<>();
+    private long pickerGeneration;
 
     private record RehostDraft(DraftBinding binding, String text, int start, int end) {}
 
@@ -1636,6 +1651,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        conversationDrafts.clear();
         AlphaAgentBrokerService.clearRecentNativeCaller();
         clearPendingVoiceHandoff();
         AlphaAccessibilityService.clearAssistWebUri();
@@ -4505,7 +4521,9 @@ public final class AlphaFloatingOverlayController implements
             36
         );
         newChatBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
-        newChatBtn.setOnClickListener(view -> startNewChatFromOverlay());
+        newChatBtn.setOnClickListener(view -> {
+            if (view.isShown()) requestChatSwitch(null, List.of());
+        });
         headerRight.addView(newChatBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
         sheetNewChatButton = newChatBtn;
 
@@ -5229,13 +5247,16 @@ public final class AlphaFloatingOverlayController implements
 
         TextView newChatBtn = new TextView(ctx);
         newChatBtn.setText("New chat");
+        newChatBtn.setMinimumHeight(dp(48));
         newChatBtn.setContentDescription("Start new chat");
         newChatBtn.setTextColor(activePalette.onAlphaBlue());
         newChatBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         newChatBtn.setTypeface(Typeface.DEFAULT_BOLD);
         newChatBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         newChatBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(14)));
-        newChatBtn.setOnClickListener(view -> startNewChatFromOverlay());
+        newChatBtn.setOnClickListener(view -> {
+            if (view.isShown()) requestChatSwitch(null, List.of());
+        });
         LinearLayout.LayoutParams newLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -5300,13 +5321,20 @@ public final class AlphaFloatingOverlayController implements
             sheetHistoryStatus.setVisibility(View.VISIBLE);
         }
         long gen = ++sheetHistoryGeneration;
-        chatClient.fetchConversationHistory(
+        DraftBinding origin = currentDraftBinding();
+        if (origin == null) {
+            chatSwitchNotice("Connect to Alpha to see saved chats.");
+            return;
+        }
+        chatClient.fetchConversationHistory(origin.owner().epoch(),
             items -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration || sheetHistoryPanel == null
-                    || sheetHistoryPanel.getVisibility() != View.VISIBLE) {
+                    || sheetHistoryPanel.getVisibility() != View.VISIBLE) return;
+                if (!origin.equals(currentDraftBinding()) || isDeviceLocked() || isSensitiveHidden()) {
+                    closeSheetHistoryPanel();
                     return;
                 }
-                renderSheetHistoryItems(items);
+                renderSheetHistoryItems(items, origin);
             }),
             errorMessage -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration || sheetHistoryStatus == null) return;
@@ -5319,12 +5347,13 @@ public final class AlphaFloatingOverlayController implements
 
     private void closeSheetHistoryPanel() {
         sheetHistoryGeneration++;
+        if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
         if (sheetHistoryPanel != null) {
             sheetHistoryPanel.setVisibility(View.GONE);
         }
     }
 
-    private void renderSheetHistoryItems(List<AlphaOverlayChatClient.ConversationSummary> items) {
+    private void renderSheetHistoryItems(List<AlphaOverlayChatClient.ConversationSummary> items, DraftBinding origin) {
         if (sheetHistoryList == null || sheetHistoryStatus == null || sheetHistoryPanel == null) return;
         sheetHistoryList.removeAllViews();
         if (items == null || items.isEmpty()) {
@@ -5335,7 +5364,7 @@ public final class AlphaFloatingOverlayController implements
         sheetHistoryStatus.setVisibility(View.GONE);
         Context ctx = sheetHistoryPanel.getContext();
         String activeId = chatClient.activeConversationId();
-        int limit = Math.min(items.size(), 25);
+        int limit = Math.min(items.size(), HISTORY_LIMIT);
         for (int i = 0; i < limit; i++) {
             AlphaOverlayChatClient.ConversationSummary item = items.get(i);
             boolean current = !activeId.isEmpty() && activeId.equals(item.id());
@@ -5350,7 +5379,12 @@ public final class AlphaFloatingOverlayController implements
                 dp(12)
             ));
             row.setContentDescription("Open chat " + item.title());
-            row.setOnClickListener(view -> selectHistoryConversation(item));
+            row.setMinimumHeight(dp(48));
+            row.setOnClickListener(view -> {
+                if (view.getParent() == sheetHistoryList && view.isShown() && origin.equals(currentDraftBinding())) {
+                    selectHistoryConversation(item);
+                }
+            });
 
             TextView titleView = new TextView(ctx);
             titleView.setText(item.title());
@@ -5438,44 +5472,146 @@ public final class AlphaFloatingOverlayController implements
         updateSheetComposerMode();
     }
 
-    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
-        if (summary == null) return;
-        long gen = ++sheetHistoryGeneration;
-        String leavingConversationId = chatClient.activeConversationId();
-        if (sheetHistoryStatus != null) {
-            sheetHistoryStatus.setText("Opening chat...");
+    private ChatOrigin chatOrigin() {
+        return new ChatOrigin(interactionGeneration.get(), sheetPresentation, composerRevision, currentDraftBinding());
+    }
+
+    private void chatSwitchNotice(String message) {
+        if (sheetHistoryPanel != null && sheetHistoryPanel.getVisibility() == View.VISIBLE && sheetHistoryStatus != null) {
+            sheetHistoryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            sheetHistoryStatus.setText(message);
             sheetHistoryStatus.setVisibility(View.VISIBLE);
+        } else {
+            showVoiceNotice(message);
         }
-        chatClient.openConversation(
-            summary.id(),
-            summary.roomId(),
+    }
+
+    private boolean canChangeChat() {
+        if (mode != Mode.SHEET || inputField == null || !isRootVisible() || isDeviceLocked() || isSensitiveHidden()
+            || pickerHidden || externalScreenReveal != null || screenFocusYield != null) return false;
+        if (turnInFlight || isVoiceSessionActive() || pendingScreenReviewRequiresCoreVisit || pendingLease != null) {
+            chatSwitchNotice("Finish the current turn or review before switching chats.");
+            return false;
+        }
+        return true;
+    }
+
+    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
+        if (summary == null || !canChangeChat()) return;
+        ChatOrigin origin = chatOrigin();
+        if (origin.binding() == null) {
+            chatSwitchNotice("Connect to Alpha to open saved chats.");
+            return;
+        }
+        var route = origin.binding().route();
+        if (summary.id().equals(route.conversation()) && summary.roomId().equals(route.room())) {
+            closeSheetHistoryPanel();
+            return;
+        }
+        long gen = ++sheetHistoryGeneration;
+        chatSwitchNotice("Opening chat…");
+        chatClient.fetchConversationMessages(summary, origin.binding().owner().epoch(),
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
-                closeSheetHistoryPanel();
-                if (!summary.id().equals(leavingConversationId)) {
-                    suppressStaleReviewsForConversationSwitch(leavingConversationId, false);
+                if (!origin.equals(chatOrigin())) {
+                    chatSwitchNotice("The current chat changed. Choose a chat again.");
+                    return;
                 }
-                clearSuppressedReviewsForConversation(summary.id());
-                clearSheetMessagesForSwitch();
-                if (messages != null) {
-                    for (AlphaOverlayChatClient.StoredMessage msg : messages) {
-                        appendMessageEntry(msg.user(), msg.text(), false, "", List.of());
-                    }
-                }
-                updateComposerActionButton();
-                updateSheetComposerMode();
+                prepareChatSwitch(summary, messages, origin);
             }),
-            errorMessage -> mainHandler.post(() -> {
-                if (gen != sheetHistoryGeneration || sheetHistoryStatus == null) return;
-                sheetHistoryStatus.setText(errorMessage == null || errorMessage.isBlank()
-                    ? "Could not open conversation." : errorMessage);
-                sheetHistoryStatus.setVisibility(View.VISIBLE);
+            error -> mainHandler.post(() -> {
+                if (gen == sheetHistoryGeneration) chatSwitchNotice(error);
             })
         );
     }
 
+    private void requestChatSwitch(AlphaOverlayChatClient.ConversationSummary target,
+        List<AlphaOverlayChatClient.StoredMessage> messages) {
+        prepareChatSwitch(target, messages, chatOrigin());
+    }
+
+    private void prepareChatSwitch(AlphaOverlayChatClient.ConversationSummary target,
+        List<AlphaOverlayChatClient.StoredMessage> messages, ChatOrigin origin) {
+        if (!canChangeChat()) return;
+        DraftBinding binding = origin.binding();
+        if (target != null && binding == null) return;
+        DraftSlot from = binding == null ? null : binding.slot();
+        boolean hasText = inputField.length() != 0;
+        boolean attached = !pendingAttachments.isEmpty() || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty();
+        boolean keep = hasText && !attached && from != null && binding.equals(draftBinding)
+            && (target != null || !from.conversation().isEmpty()) && !conversationDrafts.containsKey(from)
+            && conversationDrafts.size() < HISTORY_LIMIT && inputField.length() <= SAVED_TEXT_LIMIT;
+        if (attached || (hasText && !keep)) {
+            if (pendingScreenReview != null) {
+                chatSwitchNotice("Finish the current review before switching chats.");
+                return;
+            }
+            closeSheetHistoryPanel();
+            String action = target == null ? "start a new chat" : "open the selected chat";
+            onProposalReview("Discard this draft?", "Your unsent message and attachments will be removed if you " + action + ".",
+                "Discard", "Keep editing", approved -> {
+                    if (!Boolean.TRUE.equals(approved) || !canChangeChat()) return;
+                    changeChat(target, messages, origin, false);
+                });
+            return;
+        }
+        changeChat(target, messages, origin, keep);
+    }
+
+    private void changeChat(AlphaOverlayChatClient.ConversationSummary target,
+        List<AlphaOverlayChatClient.StoredMessage> messages, ChatOrigin expected, boolean keep) {
+        if (!expected.equals(chatOrigin())) {
+            chatSwitchNotice("Your draft changed. It is still here.");
+            return;
+        }
+        DraftBinding origin = expected.binding();
+        if (keep) {
+            conversationDrafts.put(origin.slot(), new RehostDraft(origin, inputField.getText().toString(),
+                inputField.getSelectionStart(), inputField.getSelectionEnd()));
+        }
+        if (target == null) {
+            startNewChatFromOverlay();
+        } else {
+            closeSheetHistoryPanel();
+            suppressStaleReviewsForConversationSwitch(chatClient.activeConversationId(), false);
+            clearSuppressedReviewsForConversation(target.id());
+            clearSheetMessagesForSwitch();
+            if (!origin.equals(currentDraftBinding())) return;
+            chatClient.activateConversation(target, origin.owner().epoch());
+            for (var message : messages) appendMessageEntry(message.user(), message.text(), false, "", List.of());
+        }
+        DraftBinding current = currentDraftBinding();
+        if (origin != null && current != null && origin.owner().equals(current.owner())) {
+            DraftSlot slot = current.slot();
+            RehostDraft saved = conversationDrafts.get(slot);
+            if (saved != null) {
+                inputField.setText(saved.text());
+                if (current.equals(draftBinding)) {
+                    if (saved.start() >= 0 && saved.end() >= 0) inputField.setSelection(saved.start(), saved.end());
+                    conversationDrafts.remove(slot);
+                } else {
+                    inputField.setText("");
+                }
+            }
+        }
+        updateComposerActionButton();
+        updateSheetComposerMode();
+    }
+
     private void clearSheetMessagesForSwitch() {
         uiTurnEpoch.incrementAndGet();
+        pickerGeneration++;
+        pickerHidden = false;
+        AlphaOverlayAttachments.clearPickerSession();
+        if (inputField != null) inputField.setText("");
+        pendingAttachments.clear();
+        renderPendingAttachmentsStrip();
+        if (sheetPresentation != null) sheetPresentation = new Object();
+        capturedScreen = null;
+        AlphaAccessibilityService.clearAssistWebUri();
+        clearLeasePrompt();
+        endAssist();
+        updatePrivacyBadge();
         closeExpandedMessageActions();
         clearQuoteAndEditState();
         clearVoiceInterimBubble();
@@ -6267,7 +6403,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean hasPendingComposerWork() {
-        return !pendingAttachments.isEmpty()
+        return pickerHidden || !pendingAttachments.isEmpty()
             || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || pendingLease != null
             || pendingScreenReview != null || turnInFlight || isVoiceSessionActive();
     }
@@ -6747,10 +6883,11 @@ public final class AlphaFloatingOverlayController implements
         if (remaining <= 0) return;
         hideSoftKeyboard();
         long generation = interactionGeneration.get();
+        long picker = ++pickerGeneration;
         String token = AlphaOverlayAttachments.registerPickerSession(
             remaining,
             items -> mainHandler.post(() -> {
-                if (generation == interactionGeneration.get()) handlePickedAttachments(items);
+                if (generation == interactionGeneration.get() && picker == pickerGeneration) handlePickedAttachments(items);
             })
         );
         pickerHidden = true;
@@ -6891,6 +7028,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void renderPendingAttachmentsStrip() {
+        composerRevision++;
         updateAttachScreenshotTileState();
         if (pendingAttachmentsScroll == null || pendingAttachmentsRow == null) return;
         pendingAttachmentsRow.removeAllViews();
@@ -6967,6 +7105,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void renderQuoteEditBar() {
+        composerRevision++;
         if (quoteEditBar == null || quoteEditLabel == null) return;
         if (!editingMessageId.isEmpty()) {
             quoteEditLabel.setText("Editing message");
