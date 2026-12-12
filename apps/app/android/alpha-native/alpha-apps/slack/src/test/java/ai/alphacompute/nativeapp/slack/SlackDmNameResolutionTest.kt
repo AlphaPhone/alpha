@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.slack
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import kotlinx.coroutines.CompletableDeferred
@@ -294,5 +295,29 @@ class SlackDmNameResolutionTest {
 
         assertTrue(store.signOutActiveWorkspace())
         assertTrue(probe.userQueries.count { it == "USLACK" } >= 2)
+    }
+
+    @Test
+    fun parseDraftNormalizesUslackAndUslackbotDestinations() {
+        val slackbotDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-bot","accountId":"T1","teamName":"Alpha","channel":"D_BOT","destination":"USLACKBOT","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("Slackbot", slackbotDraft?.destination)
+
+        val uslackDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-sys","accountId":"T1","teamName":"Alpha","channel":"D_SYS","destination":"USLACK","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("Slack", uslackDraft?.destination)
+
+        val channelDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-ch","accountId":"T1","teamName":"Alpha","channel":"C123","destination":"#general","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("#general", channelDraft?.destination)
     }
 }

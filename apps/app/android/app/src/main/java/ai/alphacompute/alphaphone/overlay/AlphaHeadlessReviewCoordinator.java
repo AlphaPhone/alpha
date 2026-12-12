@@ -650,8 +650,7 @@ public final class AlphaHeadlessReviewCoordinator {
                         proposal.detail(),
                         approved -> resolveSignalProposalAsync(rpc, proposal, approved, revKey)
                     );
-                    String approveLabel = proposal.title().startsWith("Signal message")
-                        || proposal.title().startsWith("Signal reply")
+                    String approveLabel = isSignalSendTitle(proposal.title())
                         ? "Send"
                         : "Approve";
                     if (registerAndPresent(entry, approveLabel, "Decline", presenter)) {
@@ -707,7 +706,7 @@ public final class AlphaHeadlessReviewCoordinator {
             if (id.isEmpty() || channel.isEmpty() || !seen.add(id)) continue;
             int revision = row.optInt("revision", 1);
             if (revision < 0) continue;
-            String destination = firstNonBlank(row.optString("destination", ""), channel);
+            String destination = normalizeSlackSystemLabel(firstNonBlank(row.optString("destination", ""), channel));
             String teamName = firstNonBlank(row.optString("teamName", ""), row.optString("accountId", ""));
             String text = cleanMultiLine(row.optString("text", ""), MAX_DETAIL_CHARS);
             String reviewId = makeReviewId("slack", id);
@@ -744,10 +743,20 @@ public final class AlphaHeadlessReviewCoordinator {
         String opKind = pending.optString("opKind", "").trim();
         long targetMsg = pending.optLong("targetMsg", 0L);
         String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
-        if (id < 0L || revision < 0 || chatId.isEmpty()) return null;
-        String destination = firstNonBlank(pending.optString("title", ""), pending.optString("chatTitle", ""), chatId);
+        if (id < 0L || revision < 0 || !isSupportedSignalOpKind(opKind)) return null;
+        boolean chatOptional = isSignalChatOptionalOp(opKind);
+        if (!chatOptional && chatId.isEmpty()) return null;
+        String destination = firstNonBlank(
+            pending.optString("title", ""),
+            pending.optString("chatTitle", ""),
+            chatId,
+            defaultSignalDestination(opKind)
+        );
         if (text.isEmpty()) {
             if (opKind.isEmpty()
+                || "SendText".equals(opKind)
+                || "ReplyText".equals(opKind)
+                || "EditMsg".equals(opKind)
                 || "SendMessage".equals(opKind)
                 || "ReplyMessage".equals(opKind)
                 || "EditMessage".equals(opKind)) {
@@ -761,16 +770,68 @@ public final class AlphaHeadlessReviewCoordinator {
         return new SignalProposalItem(id, revision, reviewId, title, text);
     }
 
+    private static boolean isSupportedSignalOpKind(String opKind) {
+        return opKind.isEmpty()
+            || "SendText".equals(opKind)
+            || "ReplyText".equals(opKind)
+            || "ForwardMsg".equals(opKind)
+            || "React".equals(opKind)
+            || "EditMsg".equals(opKind)
+            || "DeleteMsg".equals(opKind)
+            || "SetTimer".equals(opKind)
+            || "ManageChat".equals(opKind)
+            || "ManageGroup".equals(opKind)
+            || "VerifySafety".equals(opKind)
+            || "LinkCompanion".equals(opKind)
+            || "UnlinkDevice".equals(opKind)
+            || "ChangePolicy".equals(opKind)
+            || "SendMessage".equals(opKind)
+            || "ReplyMessage".equals(opKind)
+            || "ReactMessage".equals(opKind)
+            || "EditMessage".equals(opKind)
+            || "DeleteMessage".equals(opKind)
+            || "VerifySafetyNumber".equals(opKind)
+            || "ManageDevices".equals(opKind);
+    }
+
+    private static boolean isSignalChatOptionalOp(String opKind) {
+        return "LinkCompanion".equals(opKind)
+            || "UnlinkDevice".equals(opKind)
+            || "ManageDevices".equals(opKind)
+            || "ChangePolicy".equals(opKind);
+    }
+
+    private static String defaultSignalDestination(String opKind) {
+        return "ChangePolicy".equals(opKind) ? "Signal settings" : "Signal devices";
+    }
+
+    private static boolean isSignalSendTitle(String title) {
+        return title.startsWith("Signal message")
+            || title.startsWith("Signal reply")
+            || title.startsWith("Forward Signal message");
+    }
+
+    private static String normalizeSlackSystemLabel(String label) {
+        if ("USLACK".equals(label)) return "Slack";
+        if ("USLACKBOT".equals(label)) return "Slackbot";
+        return label;
+    }
+
     private static String formatSignalProposalTitle(String opKind, String destination) {
         return switch (opKind) {
-            case "ReplyMessage" -> "Signal reply to " + destination;
-            case "ReactMessage" -> "Signal reaction in " + destination;
-            case "EditMessage" -> "Edit Signal message in " + destination;
-            case "DeleteMessage" -> "Delete Signal message in " + destination;
+            case "ReplyText", "ReplyMessage" -> "Signal reply to " + destination;
+            case "ForwardMsg" -> "Forward Signal message to " + destination;
+            case "React", "ReactMessage" -> "Signal reaction in " + destination;
+            case "EditMsg", "EditMessage" -> "Edit Signal message in " + destination;
+            case "DeleteMsg", "DeleteMessage" -> "Delete Signal message in " + destination;
+            case "SetTimer" -> "Signal disappearing timer: " + destination;
             case "ManageChat" -> "Signal chat update: " + destination;
             case "ManageGroup" -> "Signal group update: " + destination;
-            case "VerifySafetyNumber" -> "Verify Signal safety number: " + destination;
+            case "VerifySafety", "VerifySafetyNumber" -> "Verify Signal safety number: " + destination;
+            case "LinkCompanion" -> "Link Signal companion device";
+            case "UnlinkDevice" -> "Unlink Signal device";
             case "ManageDevices" -> "Manage Signal devices";
+            case "ChangePolicy" -> "Update Signal Ask Alpha policy";
             default -> "Signal message to " + destination;
         };
     }
@@ -778,12 +839,17 @@ public final class AlphaHeadlessReviewCoordinator {
     private static String describeNonTextSignalProposal(String opKind, String destination, long targetMsg) {
         String msgSuffix = targetMsg > 0L ? " #" + targetMsg : "";
         return switch (opKind) {
-            case "ReactMessage" -> "React to message" + msgSuffix + " in " + destination;
-            case "DeleteMessage" -> "Delete message" + msgSuffix + " in " + destination;
+            case "ForwardMsg" -> "Forward message" + msgSuffix + " to " + destination;
+            case "React", "ReactMessage" -> "React to message" + msgSuffix + " in " + destination;
+            case "DeleteMsg", "DeleteMessage" -> "Delete message" + msgSuffix + " in " + destination;
+            case "SetTimer" -> "Update disappearing messages in " + destination;
             case "ManageChat" -> "Update chat settings for " + destination;
             case "ManageGroup" -> "Update group settings for " + destination;
-            case "VerifySafetyNumber" -> "Verify safety number for " + destination;
+            case "VerifySafety", "VerifySafetyNumber" -> "Verify safety number for " + destination;
+            case "LinkCompanion" -> "Link a companion device";
+            case "UnlinkDevice" -> "Unlink linked device" + msgSuffix;
             case "ManageDevices" -> "Manage linked Signal devices";
+            case "ChangePolicy" -> "Update Ask Alpha Signal settings";
             default -> "Signal " + opKind + " for " + destination;
         };
     }

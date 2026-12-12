@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.messages
 import ai.eliza.plugins.messages.MmsPdu
 import ai.eliza.plugins.messages.ReviewedCarrierJournal
 import ai.eliza.plugins.messages.SmsSendJournal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -123,5 +125,74 @@ class CarrierSendTest {
         assertFalse(store.currentDraft(old))
         store.submitted(store.uiState.value)
         assertEquals("", store.uiState.value.composerText)
+    }
+
+    @Test
+    fun checkCarrierReceiptRethrowsCancellationWithoutSettingError() = runTest {
+        var errorCalled = false
+        var threwCancellation = false
+        try {
+            checkCarrierReceipt(
+                operation = "op-cancel",
+                currentPending = { "op-cancel" },
+                readStatus = { throw CancellationException("collectLatest superseded") },
+                settle = { _, _ -> },
+                onConfirmed = {},
+                onFailed = {},
+                onPending = {},
+                onError = { errorCalled = true },
+            )
+        } catch (_: CancellationException) {
+            threwCancellation = true
+        }
+        assertTrue(threwCancellation)
+        assertFalse(errorCalled)
+
+        var settleCancelled = false
+        try {
+            checkCarrierReceipt(
+                operation = "op-settle-cancel",
+                currentPending = { "op-settle-cancel" },
+                readStatus = { "sent" },
+                settle = { _, _ -> throw CancellationException("leaving screen") },
+                onConfirmed = {},
+                onFailed = {},
+                onPending = {},
+                onError = { errorCalled = true },
+            )
+        } catch (_: CancellationException) {
+            settleCancelled = true
+        }
+        assertTrue(settleCancelled)
+        assertFalse(errorCalled)
+
+        var nonCancelError = false
+        checkCarrierReceipt(
+            operation = "op-io-error",
+            currentPending = { "op-io-error" },
+            readStatus = { "sent" },
+            settle = { _, _ -> throw IllegalStateException("disk full") },
+            onConfirmed = {},
+            onFailed = {},
+            onPending = {},
+            onError = { nonCancelError = true },
+        )
+        assertTrue(nonCancelError)
+
+        var confirmed = false
+        var settledClear: Boolean? = null
+        checkCarrierReceipt(
+            operation = "op-ok",
+            currentPending = { "op-ok" },
+            readStatus = { "delivered" },
+            settle = { _, clear -> settledClear = clear },
+            onConfirmed = { confirmed = true },
+            onFailed = {},
+            onPending = {},
+            onError = { errorCalled = true },
+        )
+        assertTrue(confirmed)
+        assertEquals(true, settledClear)
+        assertFalse(errorCalled)
     }
 }

@@ -502,12 +502,13 @@ class SlackApiClient(
             val accountId = json.nonBlankStringOrNull("accountId") ?: return null
             val channel = json.nonBlankStringOrNull("channel") ?: return null
             val text = json.stringOrNull("text").orEmpty()
+            val rawDestination = json.nonBlankStringOrNull("destination") ?: channel
             return SlackDraft(
                 id = id,
                 accountId = accountId,
                 teamName = json.nonBlankStringOrNull("teamName") ?: accountId,
                 channel = channel,
-                destination = json.nonBlankStringOrNull("destination") ?: channel,
+                destination = SlackTextFormatter.knownSystemUserName(rawDestination) ?: rawDestination,
                 text = text,
                 revision = json.intOrNull("revision") ?: 1,
                 phase = json.nonBlankStringOrNull("phase") ?: "open",
