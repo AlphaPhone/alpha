@@ -122,6 +122,11 @@ data class WorldCityRecord(
     val sortOrder: Int = 0,
 )
 
+internal const val MAX_WORLD_CITIES = 24
+
+internal fun Collection<WorldCityRecord>.containsCity(city: String, timeZoneId: String): Boolean =
+    any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == timeZoneId }
+
 data class RingingAlert(
     val kind: Kind,
     val id: String,
@@ -837,6 +842,9 @@ class ClockStore(
         }
     }
 
+    private fun ClockUiState.revisionWithCities(cities: List<WorldCityRecord>): Long =
+        if (selectedTab == ClockTab.WORLD && worldCities != cities) screenRevision + 1 else screenRevision
+
     fun reloadFromPersistence() {
         val fresh = loadInitialState()
         _uiState.update { current ->
@@ -844,6 +852,7 @@ class ClockStore(
                 alarms = fresh.alarms,
                 timers = fresh.timers,
                 worldCities = fresh.worldCities,
+                screenRevision = current.revisionWithCities(fresh.worldCities),
                 canScheduleExactAlarms = fresh.canScheduleExactAlarms,
                 nowEpochMs = fresh.nowEpochMs,
             )
@@ -1535,10 +1544,7 @@ class ClockStore(
     fun addWorldCity(city: String, region: String, timeZoneId: String): WorldCityRecord? {
         val validZone = runCatching { ZoneId.of(timeZoneId) }.getOrNull() ?: return null
         val existing = _uiState.value.worldCities
-        if (existing.any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == validZone.id }) {
-            _uiState.update { it.copy(cityPickerVisit = null, statusBanner = "$city already added") }
-            return null
-        }
+        if (existing.size >= MAX_WORLD_CITIES || existing.containsCity(city.trim(), validZone.id)) return null
         val record = WorldCityRecord(
             id = "city-${UUID.randomUUID().toString().take(8)}",
             city = city.trim(),
@@ -1552,7 +1558,7 @@ class ClockStore(
             pendingDeletedWorldIds.remove(record.id)
             persistSyncMetaLocked()
         }
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(
                 worldCities = state.worldCities + record,
                 cityPickerVisit = null,
@@ -1576,7 +1582,7 @@ class ClockStore(
             persistSyncMetaLocked()
             isRemote
         }
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(worldCities = state.worldCities.filterNot { it.id == cityId })
         }
         if (shouldSync) {
@@ -2067,9 +2073,7 @@ class ClockStore(
         }
         for (localCity in existingCitiesById.values.sortedBy { it.sortOrder }) {
             if (localCity.id in mergedCities) continue
-            val alreadyMatchZone = mergedCities.values.any {
-                it.city.equals(localCity.city, ignoreCase = true) && it.timeZoneId == localCity.timeZoneId
-            }
+            val alreadyMatchZone = mergedCities.values.containsCity(localCity.city, localCity.timeZoneId)
             val keepLocal = !alreadyMatchZone && (localCity.id !in knownWorld || isWorldDirty)
             if (keepLocal) {
                 val kept = localCity.copy(sortOrder = mergedCities.size)
@@ -2161,6 +2165,7 @@ class ClockStore(
                 timers = sortedTimers,
                 stopwatch = mergedStopwatch,
                 worldCities = sortedCities,
+                screenRevision = state.revisionWithCities(sortedCities),
                 nowEpochMs = now,
             )
         }

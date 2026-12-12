@@ -106,7 +106,8 @@ final class AlphaNativeScreen {
     private static final String BROWSER_FIND = "browser-find";
     private static final Set<Control> FIND_CONTROLS = Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"));
     private static final Set<Control> FIND_WITH_STEPS = withButtons(FIND_CONTROLS, "Previous match", "Next match");
-    private static final ComponentName NATIVE_CALENDAR = new ComponentName("ai.alphacompute.native.calendar",
+    private static final String CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
+    private static final ComponentName NATIVE_CALENDAR = new ComponentName(CALENDAR_PACKAGE,
         "ai.alphacompute.nativeapp.calendar.CalendarActivity");
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
     private static final String CALENDAR_EDIT_EVENT = "calendar-edit-event";
@@ -115,6 +116,7 @@ final class AlphaNativeScreen {
     private static final Control CALENDAR_ADD = new Control("button", "New event");
     private static final Control CALENDAR_CANCEL = new Control("button", "Cancel");
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
+    private static final Set<Control> CALENDAR_MONTH = calendarMonth();
     private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes")),
         "Earlier start", "Later start", "Shorter duration", "Longer duration", "All day");
@@ -123,6 +125,7 @@ final class AlphaNativeScreen {
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
     private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
     private static final Control CLOCK_CANCEL = new Control("button", "Cancel");
+    private static final Control SEARCH_CITIES = new Control("field", "Search cities");
     private static final Set<Control> CLOCK_TABS = Set.of(new Control("button", "Alarms"), new Control("button", "Timers"),
         new Control("button", "Stopwatch"), new Control("button", "World"));
     private static final Set<Control> CLOCK_ALARM_DRAFT = withButtons(Set.of(CLOCK_CANCEL, new Control("field", "Alarm label")),
@@ -406,9 +409,7 @@ final class AlphaNativeScreen {
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
             "calendar-day", CALENDAR_OVERVIEW,
             "calendar-agenda", CALENDAR_OVERVIEW,
-            "calendar-month", Set.of(new Control("button", "Close month picker"), CALENDAR_TODAY,
-                new Control("button", "Day"), new Control("button", "Schedule"), new Control("button", "Previous"),
-                new Control("button", "Next"), new Control("button", "Search events")),
+            "calendar-month", CALENDAR_MONTH,
             "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
@@ -425,7 +426,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
                 new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
-            "clock-add-city", Set.of(new Control("field", "Search cities"), CLEAR_SEARCH, new Control("button", "Close add city")))),
+            "clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city")))),
         new App(NATIVE_CONTACTS, "Contacts", Map.of(
             "contacts-permission", Set.of(new Control("heading", "Contacts off")),
             CONTACTS_LIST, CONTACTS_DIRECTORY,
@@ -543,6 +544,12 @@ final class AlphaNativeScreen {
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
 
+    private static Set<Control> calendarMonth() {
+        var days = new HashSet<Control>();
+        for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
+        return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events");
+    }
+
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
         for (String label : labels) extended.add(new Control("button", label));
@@ -591,8 +598,11 @@ final class AlphaNativeScreen {
             && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean opensNativeRow(App app, String layer, Control control) {
+    private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_CLOCK.equals(app.activity())) {
+            return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
+        }
         if (NATIVE_FILES.equals(app.activity())) {
             return ("files-library".equals(layer) || "files-filter".equals(layer))
                 && FILES_FOLDER_POSITION.matcher(control.label()).matches();
@@ -734,6 +744,7 @@ final class AlphaNativeScreen {
             if (app == null) return null;
             int controlLimit = switch (app.activity().getPackageName()) {
                 case NATIVE_NOTES -> NATIVE_NOTES_CONTROL_LIMIT;
+                case CALENDAR_PACKAGE -> CALENDAR_MONTH.size();
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
                 default -> 16;
             };
@@ -748,6 +759,7 @@ final class AlphaNativeScreen {
             boolean workflowStatusVisible = false;
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
+            boolean cityResult = false;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -798,8 +810,9 @@ final class AlphaNativeScreen {
                 }
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
-                    || opensNativeRow(app, place, control);
+                    || targetsNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (recent != null) {
                     if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
@@ -811,6 +824,7 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
+            if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)

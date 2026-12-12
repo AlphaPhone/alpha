@@ -309,6 +309,10 @@ The month dialog closes; from the agenda, the timeline shows the day picked.
 On the standalone day view, Ask Alpha can press an enabled week-strip button
 by its full date, including the year. It confirms the selected date in the same
 week strip. The event titles and busy indicators stay out of that turn.
+In the native month picker, **Choose day N** selects a fully visible,
+unselected day of the displayed month. Changing the month, closing the
+picker or losing sight of that date retires the offer. The timeline
+must show the chosen date before Ask Alpha confirms the press.
 
 ```quint
 pure def canPickDay(s: Calendar, day: int): bool = s.open == 0 and s.reminder == 0 and s.overlay != LayoutMenu and uncovered(s) and day != s.anchor

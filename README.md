@@ -342,7 +342,8 @@ pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
 
 The driver types only in Ask Alpha. It checks the reply about Alarms,
 the transitions to World and Add city, the panel and field the model
-identifies, and the separate London field and result. It stops before
+identifies, and the separate London field and result. It checks that
+Ask Alpha can identify the first result by position and stops before
 selecting the city. The resident can answer explicit control listings
 and handle literal commands locally without model generation.
 
@@ -373,8 +374,10 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
+| `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
+| `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-reminders-list` | Empty overview with the default Reminders row visible | Ask Alpha opens Reminders and identifies Sort and filter and the empty quick entry field |
