@@ -1057,9 +1057,10 @@ effect function turnReviews(
 ): PendingReviewSnapshot!! {
   if (!effectiveTold) return emptyPendingReviews
   const seen = board.snapshot()
-  // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"
-  const media = keptReviews(seen.media, conversation).filter((card) => card.reviewRequest === undefined || card.reviewRequest === board.lastSentId)
-  return try capturePendingReviews({ seen: { ...seen, media }, conversation, conversationId, revision, sensitive })
+  return try capturePendingReviews({
+    seen: { ...seen, media: keptReviews(seen.media, conversation) }, lastSentId: board.lastSentId,
+    conversation, conversationId, revision, sensitive,
+  })
 }
 
 function dropUnkeptReviews(board: Board, conversation: number): void {
@@ -1194,7 +1195,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     board.lastSent = text
     if (command !== undefined) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
-      board.lastPost = undefined
+      if (command.kind !== "ownerReview") board.lastPost = undefined
       const live = effect {
         const state = try conversation.get()
         return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
@@ -1210,7 +1211,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       } else {
         const state = try conversation.get()
         const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
-          : command.kind === "ownerReview" ? "Only you can approve an action on its review card. If the card was withdrawn, ask again to get a new one."
+          : command.kind === "ownerReview" ? "Only you can approve this action. Review the details and choose on the card."
           : command.kind === "review" ? openedReview ? command.success : command.failure
           : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })

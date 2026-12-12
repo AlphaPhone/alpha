@@ -532,10 +532,10 @@ pure def stepTheAgentIsToldOnlyWhatThePhoneAnswered(before: Preferences, via: st
 
 ### The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save
 
-On Privacy, when I type a request to turn the one available Ask before
-Alpha acts switch on or off, Settings shows me the requested change for
-review. Only my confirmation can start the same save as my own tap on the
-switch. Alpha cannot see or press the confirmation. Cancel, Back, leaving
+On the launcher's Privacy page, when I type a request to turn the one
+available Ask before Alpha acts switch on or off, Settings shows me the
+change for review. Only my confirmation can start the same save as my own
+tap on the switch. Alpha cannot see or press the confirmation. Cancel, Back, leaving
 Privacy or another read or save of the preferences ends the review. A
 request for the value already saved leaves the switch alone.
 

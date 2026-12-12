@@ -16,6 +16,21 @@ const stock = { clock, gallery: "com.android.gallery3d", calendar: "com.android.
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
 
+function packageDump(pkg: string, granted = true) {
+  return [
+    "Packages:",
+    `  Package [${pkg}] (abc):`,
+    "    requested permissions:",
+    "      android.permission.RECORD_AUDIO",
+    "      ai.alphacompute.permission.AGENT_IPC",
+    "    install permissions:",
+    ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
+    "    User 0: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=true",
+  ].join("\n");
+}
+
 test("a preview or non-emulator target never sends an ADB command", async () => {
   const adb = vi.fn(() => "");
   expect((await runOverlayLab({ ...flags, dryRun: true }, adb)).ok).toBe(true);
@@ -97,7 +112,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
     if (command === "shell dumpsys activity activities") return "topResumedActivity=ActivityRecord{42 u0 " + host + "/.Activity t1}";
-    if (command.startsWith("shell dumpsys package")) return "android.permission.RECORD_AUDIO: granted=true";
+    if (command.startsWith("shell dumpsys package")) return packageDump(args[3]);
     if (command.startsWith("shell dumpsys activity service")) {
       if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
@@ -304,6 +319,25 @@ test.each([
   if (recorder === "ended") expect(fixture.actions).not.toContain("60");
   else expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
   if (recorder === "unverified") expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["an unreadable package dump", "", "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["an undeclared permission", packageDump(assistant).replace("      ai.alphacompute.permission.AGENT_IPC\n", ""), "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["a grant only in a hidden copy", [
+    packageDump(assistant, false),
+    "        ai.alphacompute.permission.AGENT_IPC: granted=true",
+    packageDump(assistant).replace("Packages:", "Hidden system packages:"),
+  ].join("\n"), "Missing ai.alphacompute.permission.AGENT_IPC install grant for "],
+])("voice is blocked before Talk when Assistant has %s", async (_, dump, reason) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${assistant}` ? dump : read(...args);
+  expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "blocked", detail: reason + assistant,
+  }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { sleepMs } from "../lib/sleep.ts";
 import type { CliContext, CommandResult } from "../runner.ts";
+import { installedAgentIpcProblem, IPC_PERMISSION } from "./alpha-next-ipc.ts";
 import { resolveAapt2Path, resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 
 const DEFAULT_AVD_NAME = "alpha_next_api35";
@@ -17,7 +18,6 @@ const THIN_APP_POLL_TIMEOUT_MS = 4000;
 const ACCESSIBILITY_LABEL_PATTERN = /AlphaAccessibilityService|Alpha(?: Device)? Control/i;
 const CORE_PACKAGE = "ai.alphacompute.alphaphone";
 const PREFERENCES_AUTHORITY = `${CORE_PACKAGE}.preferences`;
-const IPC_PERMISSION = "ai.alphacompute.permission.AGENT_IPC";
 const ACCESSIBILITY_COMPONENT = `${CORE_PACKAGE}/ai.alphacompute.control.AlphaAccessibilityService`;
 const PREFERRED_THIN_PACKAGE = "ai.alphacompute.notes";
 const FULL_SUITE_THIN_COUNT = 18;
@@ -782,11 +782,13 @@ async function verifyDeviceSuite(
   for (const relApk of plan.discoveredApks) {
     adbWithSerial(adbPath, serial, ["install", "-r", "-g", path.join(rootDir, relApk)], allowExplicitNonEmulator);
   }
+  const ipcProblem = await installedAgentIpcProblem(rootDir, shell);
   results.push({
     stage: "install-apks",
-    status: "passed",
-    detail: `Installed ${String(plan.discoveredApks.length)} APK(s): ${plan.discoveredApks.map((item) => path.basename(item)).join(", ")}`,
+    status: ipcProblem ? "failed" : "passed",
+    detail: ipcProblem ?? `Installed ${String(plan.discoveredApks.length)} APK(s): ${plan.discoveredApks.map((item) => path.basename(item)).join(", ")}`,
   });
+  if (ipcProblem) return results;
 
   const launcherDump = shell([
     "cmd",

@@ -210,15 +210,14 @@ function liveReview(chat: Chat) {
     const { chosen } = yield* (yield* Chats).get();
     const { context } = yield* (yield* Conversation).get();
     const pending = yield* capturePendingReviews({
-      seen: board.snapshot(), conversation: chosen, conversationId: board.known(chosen)?.record.id,
+      seen: board.snapshot(), lastSentId: board.lastSentId, conversation: chosen, conversationId: board.known(chosen)?.record.id,
       revision: context.revision, sensitive: context.sensitive,
     });
     const [only] = pending.summaries;
     if (pending.summaries.length !== 1 || only?.status !== "awaiting_decision") return;
     const target = pending.targets.get(only.id);
     if (target?.target !== "media") return;
-    const { card } = target;
-    return card.reviewRequest === undefined || card.reviewRequest === board.lastSentId ? card : undefined;
+    return target.card;
   }));
 }
 
@@ -597,7 +596,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const front = shell.trail.at(-1) ?? "Home";
   const drawnNow = screen(one, front);
   const privacy = typeof askFirst === "boolean" ? await privacyOf(alpha) : undefined;
-  const retained = board.media.find((card) => card.id === pending?.id && card.digest === pending?.digest && card.decision === undefined);
+  const currentReview = pending && await liveReview(chat);
+  const retained = pending && currentReview?.id === pending.id && currentReview.digest === pending.digest ? currentReview : undefined;
   const pendingSend = inboxReview?.();
   const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingSend) cards.push(pendingSend);
