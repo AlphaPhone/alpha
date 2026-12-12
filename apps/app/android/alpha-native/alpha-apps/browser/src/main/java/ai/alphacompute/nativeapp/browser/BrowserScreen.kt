@@ -468,7 +468,7 @@ private fun BrowserTopBar(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-            } else if (hasPage) {
+            } else if (activeTab?.shareable == true) {
                 Icon(
                     imageVector = if (activeTab.isSecure) BrowserOgIcons.Lock else BrowserOgIcons.LockOpen,
                     contentDescription = if (activeTab.isSecure) "Secure connection" else "Not secure",

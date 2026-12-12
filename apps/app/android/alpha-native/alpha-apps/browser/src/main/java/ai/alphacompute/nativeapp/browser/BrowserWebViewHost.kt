@@ -7,9 +7,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -135,11 +137,11 @@ internal object LegacyBrowserIcons {
 
 class BrowserWebViewPool(
     private val context: Context,
-    private val onPageStarted: (tabId: String, url: String) -> Unit,
-    private val onProgressChanged: (tabId: String, progress: Int) -> Unit,
-    private val onTitleChanged: (tabId: String, title: String) -> Unit,
-    private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
-    private val onNavigationError: (tabId: String, description: String) -> Unit,
+    private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
+    private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
+    private val onTitleChanged: (tabId: String, title: String, load: BrowserLoad?) -> Unit,
+    private val onPageFinished: (BrowserLoad, String, String?, Boolean, Boolean, Boolean) -> Boolean,
+    private val onNavigationError: (tabId: String, description: String, load: BrowserLoad?) -> Unit,
     private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -152,6 +154,7 @@ class BrowserWebViewPool(
         var lastExecutedCommandSeq: Long = 0L,
         var findSeq: Long? = null,
         var navigationGen: Long = 0L,
+        var load: BrowserLoad? = null,
     )
 
     private val entries = LinkedHashMap<String, ManagedWebView>()
@@ -171,7 +174,7 @@ class BrowserWebViewPool(
         val managed = entries.getOrPut(tab.id) {
             createManagedWebView(tab) ?: run {
                 container.removeAllViews()
-                onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.")
+                onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
                 return
             }
         }
@@ -320,13 +323,13 @@ class BrowserWebViewPool(
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (entries[tab.id]?.webView === view) onProgressChanged(tab.id, newProgress)
+                    val load = entries[tab.id]?.takeIf { it.webView === view }?.load ?: return
+                    onProgressChanged(tab.id, newProgress, load)
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
-                    if (!title.isNullOrBlank() && entries[tab.id]?.webView === view) {
-                        onTitleChanged(tab.id, title)
-                    }
+                    val load = entries[tab.id]?.takeIf { it.webView === view }?.load ?: return
+                    if (!title.isNullOrBlank() && title == view?.title) onTitleChanged(tab.id, title, load)
                 }
             }
 
@@ -346,7 +349,9 @@ class BrowserWebViewPool(
                             if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) launched else true
                         }
                         WebNavigationPolicy.BLOCK -> {
-                            onNavigationError(tab.id, "Blocked unsafe navigation target.")
+                            if (request?.isForMainFrame == true && entries[tab.id]?.webView === view) {
+                                onNavigationError(tab.id, "Blocked unsafe navigation target.", null)
+                            }
                             true
                         }
                     }
@@ -356,24 +361,21 @@ class BrowserWebViewPool(
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     current.navigationGen += 1L
                     clearFind(current)
-                    if (!url.isNullOrBlank()) {
-                        onPageStarted(tab.id, url)
+                    current.load = url?.takeIf { it.isNotBlank() }?.let {
+                        onPageStarted(tab.id, it, current.lastExecutedCommandSeq)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
-                    val finishedUrl = url?.takeIf { it == managed.webView.url } ?: return
+                    val load = managed.load ?: return
+                    val page = managed.webView
+                    val finishedUrl = url?.takeIf { it == page.url } ?: return
+                    val secure = BrowserUrlEngine.isSecureUrl(finishedUrl) && runCatching { page.certificate != null }.getOrDefault(false)
+                    val accepted = onPageFinished(load, finishedUrl, page.title, page.canGoBack(), page.canGoForward(), secure)
+                    if (!accepted) return
                     val expectedGen = ++managed.navigationGen
-                    onPageFinished(
-                        tab.id,
-                        finishedUrl,
-                        view?.title,
-                        view?.canGoBack() == true,
-                        view?.canGoForward() == true,
-                    )
-                    if (!tab.isPrivate &&
-                        view != null &&
+                    if (!tab.isPrivate && secure &&
                         finishedUrl.isNotBlank() &&
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
                     ) {
@@ -386,15 +388,27 @@ class BrowserWebViewPool(
                     }
                 }
 
+                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                    handler?.cancel()
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val load = managed.load ?: return
+                    val failed = error?.url ?: return
+                    if (failed == load.requestedUrl || failed == managed.webView.url) {
+                        onNavigationError(tab.id, "A secure connection could not be verified.", load)
+                    }
+                }
+
                 override fun onReceivedError(
                     view: WebView?,
                     request: WebResourceRequest?,
                     error: WebResourceError?,
                 ) {
-                    if (request?.isForMainFrame == true && entries[tab.id]?.webView === view) {
-                        val desc = error?.description?.toString().orEmpty()
-                        onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." })
-                    }
+                    if (request?.isForMainFrame != true) return
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val load = managed.load ?: return
+                    if (request.url.toString() != load.requestedUrl && request.url.toString() != managed.webView.url) return
+                    val desc = error?.description?.toString().orEmpty()
+                    onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." }, load)
                 }
             }
         }
@@ -432,13 +446,22 @@ class BrowserWebViewPool(
 
     private fun executeCommand(tabId: String, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
         val webView = managed.webView
+        when (command.action) {
+            BrowserNavAction.FindInPage, is BrowserNavAction.FindNext, BrowserNavAction.ClearFind -> Unit
+            else -> {
+                managed.load = null
+                managed.navigationGen += 1L
+            }
+        }
         when (val action = command.action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
                 webView.loadUrl(safe)
             }
             BrowserNavAction.GoBack -> if (webView.canGoBack()) webView.goBack()
+                else onNavigationError(tabId, "No previous page is available.", null)
             BrowserNavAction.GoForward -> if (webView.canGoForward()) webView.goForward()
+                else onNavigationError(tabId, "No next page is available.", null)
             BrowserNavAction.Reload -> webView.reload()
             BrowserNavAction.Stop -> webView.stopLoading()
             BrowserNavAction.FindInPage, is BrowserNavAction.FindNext -> {

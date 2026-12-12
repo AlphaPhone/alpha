@@ -31,6 +31,19 @@ import org.junit.Test
 
 class BrowserLogicTest {
 
+    private fun BrowserStore.onWebPageFinished(
+        tabId: String,
+        url: String,
+        title: String?,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+    ) {
+        val existing = uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val load = if (existing.isLoading && url == existing.url) BrowserLoad(tabId, existing.navigationGeneration, url)
+            else requireNotNull(onWebPageStarted(tabId, url))
+        assertTrue(onWebPageFinished(load, url, title, canGoBack, canGoForward, BrowserUrlEngine.isSecureUrl(url)))
+    }
+
     private fun createStore(
         persistence: BrowserPersistence = InMemoryBrowserPersistence(),
         clock: () -> Long = { 1_764_700_000_000L },
@@ -723,14 +736,14 @@ class BrowserLogicTest {
         val reviewed = store.uiState.value.activeTab
         assertNotNull(store.reviewedPage(reviewed))
         val id = store.uiState.value.activeTabId
-        store.onWebPageStarted(id, "https://example.org")
+        val current = requireNotNull(store.onWebPageStarted(id, "https://example.org"))
         store.onWebProgressChanged(id, 100)
         assertNull(store.reviewedPage(store.uiState.value.activeTab))
         store.onWebPageFinished(id, "https://example.org", "Example", true, false)
         assertFalse(store.openFixtureDraft(reviewed))
         assertNull(store.reviewedPage(reviewed))
         store.onWebNavigationError(id, "Offline")
-        store.onWebPageFinished(id, "https://example.org", "Example", true, false)
+        assertFalse(store.onWebPageFinished(current, "https://example.org", "Example", true, false, true))
         assertNull(store.reviewedPage(store.uiState.value.activeTab))
         assertFalse(store.openFixtureDraft())
         val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
@@ -1043,6 +1056,8 @@ class BrowserLogicTest {
         store.onWebPageFinished(id, url, "Example", false, false)
         begin()
         store.onWebProgressChanged(id, 15)
+        assertTrue(store.uiState.value.findState.active)
+        store.onWebPageStarted(id, url)
         assertFalse(store.uiState.value.findState.active)
         store.onWebPageFinished(id, url, "Example", false, false)
         begin()
@@ -1144,6 +1159,90 @@ class BrowserLogicTest {
             sensitiveWithheld = false,
         )
         assertEquals("", store.uiState.value.activeTab?.pageText)
+    }
+
+    @Test
+    fun stopRetiresTheLoadAndEveryLateCallbackBeforeWebViewCanRespond() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/page"
+        fun page() = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(store.navigateActiveTab(url))
+        val seq = requireNotNull(page().lastCommand).seq
+        assertFalse(page().isSecure)
+        val first = requireNotNull(store.onWebPageStarted(id, url, seq))
+        assertTrue(first.matches(page()))
+        assertFalse(first.toString().contains(url))
+        store.onWebProgressChanged(id, 100, first)
+        assertTrue(page().isLoading)
+        assertFalse(page().isSecure)
+        store.reloadOrStop()
+        val stopped = page()
+        assertFalse(first.matches(stopped))
+        assertTrue(stopped.stopped)
+        assertFalse(stopped.isLoading)
+        assertFalse(stopped.isSecure)
+        assertFalse(stopped.shareable)
+        assertNull(store.onWebPageStarted(id, url, seq))
+        store.onWebProgressChanged(id, 10, first)
+        store.onWebTitleChanged(id, "Stale", first)
+        store.onWebNavigationError(id, "Stale", first)
+        assertFalse(store.onWebPageFinished(first, url, "Stale", false, false, true))
+        store.onWebPageTextExtracted(id, url, "Stale")
+        assertEquals(stopped, page())
+        assertTrue(db.loadHistory().isEmpty())
+        store.reloadOrStop()
+        val retry = requireNotNull(page().lastCommand)
+        assertEquals(BrowserNavAction.LoadUrl(url), retry.action)
+        assertNull(store.onWebPageStarted(id, url, seq))
+        val second = requireNotNull(store.onWebPageStarted(id, url, retry.seq))
+        assertFalse(store.onWebPageFinished(first, url, "Stale", false, false, true))
+        assertTrue(store.onWebPageFinished(second, url, "Fresh", false, false, true))
+        assertFalse(store.onWebPageFinished(second, url, "Duplicate", false, false, true))
+        assertTrue(page().isSecure)
+        assertEquals("Fresh", db.loadHistory().single().title)
+        store.onWebNavigationError(id, "Late error", second)
+        assertTrue(page().isSecure)
+    }
+
+    @Test
+    fun secureMarkRequiresACommittedHttpsCertificateAndDoesNotSurviveRestoreErrorOrReload() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        fun page() = requireNotNull(store.uiState.value.activeTab)
+        val http = requireNotNull(store.onWebPageStarted(id, "http://example.org/"))
+        assertTrue(store.onWebPageFinished(http, "http://example.org/", "HTTP", false, false, true))
+        assertFalse(page().isSecure)
+        val unverified = requireNotNull(store.onWebPageStarted(id, url))
+        assertTrue(store.onWebPageFinished(unverified, url, "Unverified", false, false, false))
+        store.onWebPageTextExtracted(id, url, "Unverified")
+        assertFalse(page().isSecure)
+        assertFalse(page().canAskAlpha)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        val old = requireNotNull(store.onWebPageStarted(id, url))
+        val newer = requireNotNull(store.onWebPageStarted(id, url))
+        assertFalse(store.onWebPageFinished(old, url, "Earlier", false, false, true))
+        store.onWebNavigationError(id, "Older", old)
+        assertTrue(store.onWebPageFinished(newer, url, "Verified", false, false, true))
+        store.onWebPageTextExtracted(id, url, "Verified")
+        assertTrue(page().isSecure)
+        assertTrue(page().canAskAlpha)
+        val restored = requireNotNull(createStore(db).uiState.value.activeTab)
+        assertTrue(restored.isLoading)
+        assertFalse(restored.isSecure)
+        assertTrue(store.reloadActiveTab())
+        assertFalse(page().isSecure)
+        assertFalse(page().shareable)
+        assertTrue(page().pageText.isEmpty())
+        val failed = requireNotNull(store.onWebPageStarted(id, url))
+        store.onWebNavigationError(id, "Could not load", failed)
+        assertFalse(store.onWebPageFinished(failed, url, "Late", false, false, true))
+        assertFalse(page().isSecure)
+        assertEquals("Could not load", page().errorMessage)
+        assertEquals("Verified", db.loadHistory().first().title)
     }
 
     @Test

@@ -36,6 +36,10 @@ data class BrowserNavCommand(
     val action: BrowserNavAction,
 )
 
+class BrowserLoad internal constructor(val tabId: String, val generation: Long, val requestedUrl: String) {
+    fun matches(tab: BrowserTab): Boolean = tab.id == tabId && tab.navigationGeneration == generation
+}
+
 data class BrowserTab(
     val id: String,
     val url: String = "",
@@ -60,6 +64,26 @@ data class BrowserTab(
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
+
+    val stopped: Boolean
+        get() = lastCommand?.action == BrowserNavAction.Stop
+
+    internal fun issue(command: BrowserNavCommand): BrowserTab = when (command.action) {
+        BrowserNavAction.FindInPage, BrowserNavAction.ClearFind, is BrowserNavAction.FindNext -> copy(lastCommand = command)
+        else -> copy(
+            lastCommand = command,
+            navigationGeneration = navigationGeneration + 1L,
+            committed = false,
+            isSecure = false,
+            isLoading = command.action != BrowserNavAction.Stop,
+            progress = if (command.action == BrowserNavAction.Stop) 0 else 10,
+            errorMessage = null,
+            pageText = "",
+            pageTextTruncated = false,
+            pageTextCapturedAtMs = 0L,
+            pageTextSensitive = false,
+        )
+    }
 
     val shareable: Boolean
         get() = committed && !isLoading && !isBlank && errorMessage == null
@@ -186,7 +210,7 @@ class BrowserStore(
                 title = entry.title.ifBlank { if (safeUrl.isBlank()) "New Tab" else BrowserUrlEngine.displayHost(safeUrl) },
                 isPrivate = false,
                 isDesktopMode = entry.isDesktopMode,
-                isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
+                isLoading = safeUrl.isNotBlank(),
                 lastCommand = if (safeUrl.isNotBlank()) BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl)) else null,
                 updatedEpochMs = entry.updatedEpochMs,
             )
@@ -250,20 +274,10 @@ class BrowserStore(
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == activeId) {
-                        tab.copy(
+                        tab.issue(cmd).copy(
                             url = safeUrl,
-                            title = tab.title.takeIf { it != "New Tab" } ?: BrowserUrlEngine.displayHost(safeUrl),
-                            isLoading = true,
-                            committed = false,
-                            progress = 10,
-                            isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
-                            errorMessage = null,
-                            lastCommand = cmd,
+                            title = BrowserUrlEngine.displayHost(safeUrl),
                             updatedEpochMs = stamp,
-                            pageText = "",
-                            pageTextTruncated = false,
-                            pageTextCapturedAtMs = 0L,
-                            pageTextSensitive = false,
                         )
                     } else {
                         tab
@@ -378,10 +392,13 @@ class BrowserStore(
 
     fun goForward() = dispatchActiveCommand(BrowserNavAction.GoForward)
 
+    private fun reloadAction(tab: BrowserTab) =
+        if (tab.stopped || tab.errorMessage != null) BrowserNavAction.LoadUrl(tab.url) else BrowserNavAction.Reload
+
     fun reloadActiveTab(): Boolean {
         val active = _uiState.value.activeTab ?: return false
         if (active.isPrivate || active.isBlank) return false
-        dispatchActiveCommand(BrowserNavAction.Reload)
+        dispatchActiveCommand(reloadAction(active))
         return true
     }
 
@@ -390,7 +407,7 @@ class BrowserStore(
         if (active.isLoading) {
             dispatchActiveCommand(BrowserNavAction.Stop)
         } else if (active.url.isNotBlank()) {
-            dispatchActiveCommand(BrowserNavAction.Reload)
+            dispatchActiveCommand(reloadAction(active))
         }
     }
 
@@ -398,7 +415,7 @@ class BrowserStore(
         val active = _uiState.value.activeTab ?: return
         val nextDesktop = !active.isDesktopMode
         val reloadCmd = if (active.url.isNotBlank()) {
-            BrowserNavCommand(nextCommandSeq(), BrowserNavAction.Reload)
+            BrowserNavCommand(nextCommandSeq(), reloadAction(active))
         } else {
             active.lastCommand
         }
@@ -406,7 +423,7 @@ class BrowserStore(
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == active.id) {
-                        tab.copy(isDesktopMode = nextDesktop, lastCommand = reloadCmd)
+                        (reloadCmd?.let(tab::issue) ?: tab).copy(isDesktopMode = nextDesktop)
                     } else {
                         tab
                     }
@@ -419,8 +436,14 @@ class BrowserStore(
         persistNormalTabs()
     }
 
-    fun onWebPageStarted(tabId: String, url: String) {
-        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: return
+    fun onWebPageStarted(tabId: String, url: String, commandSeq: Long? = null): BrowserLoad? {
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return null
+        if (current.stopped || (commandSeq != null && current.isLoading &&
+                (current.lastCommand?.seq ?: 0L) != commandSeq)) return null
+        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: run {
+            onWebNavigationError(tabId, "Blocked unsafe page address.")
+            return null
+        }
         _uiState.update { state ->
             val updated = state.tabs.map { tab ->
                 if (tab.id == tabId) {
@@ -429,8 +452,9 @@ class BrowserStore(
                         isLoading = true,
                         committed = false,
                         navigationGeneration = tab.navigationGeneration + 1L,
-                        progress = tab.progress.coerceAtLeast(15),
-                        isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
+                        progress = 15,
+                        isSecure = false,
+                        title = BrowserUrlEngine.displayHost(safeUrl),
                         errorMessage = null,
                         updatedEpochMs = nowMs(),
                         pageText = "",
@@ -449,31 +473,31 @@ class BrowserStore(
                 findState = if (state.activeTabId == tabId) FindInPageState() else state.findState,
             )
         }
+        return BrowserLoad(tabId, current.navigationGeneration + 1L, safeUrl)
     }
 
-    fun onWebProgressChanged(tabId: String, progress: Int) {
+    fun onWebProgressChanged(tabId: String, progress: Int, load: BrowserLoad? = null) {
         val clamped = progress.coerceIn(0, 100)
         _uiState.update { state ->
             state.copy(
-                findState = if (state.activeTabId == tabId && clamped < 100) FindInPageState() else state.findState,
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) {
-                        tab.copy(progress = clamped, isLoading = clamped < 100)
-                    } else {
-                        tab
-                    }
+                    if (tab.id == tabId && tab.isLoading && (load == null || load.matches(tab))) {
+                        tab.copy(progress = clamped)
+                    } else tab
                 },
             )
         }
     }
 
-    fun onWebTitleChanged(tabId: String, title: String) {
+    fun onWebTitleChanged(tabId: String, title: String, load: BrowserLoad? = null) {
         val cleaned = title.trim()
         if (cleaned.isEmpty()) return
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) tab.copy(title = cleaned) else tab
+                    if (tab.id == tabId && tab.shareable && (load == null || load.matches(tab))) {
+                        tab.copy(title = cleaned)
+                    } else tab
                 },
             )
         }
@@ -481,17 +505,21 @@ class BrowserStore(
     }
 
     fun onWebPageFinished(
-        tabId: String,
+        load: BrowserLoad,
         url: String,
         title: String?,
         canGoBack: Boolean,
         canGoForward: Boolean,
-    ) {
-        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url)
+        certificateAccepted: Boolean,
+    ): Boolean {
+        val tabId = load.tabId
+        val targetBefore = _uiState.value.tabs.firstOrNull(load::matches) ?: return false
+        if (!targetBefore.isLoading || targetBefore.errorMessage != null || targetBefore.stopped) return false
+        val effectiveUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: run {
+            onWebNavigationError(tabId, "Blocked unsafe page address.", load)
+            return false
+        }
         val stamp = nowMs()
-        val targetBefore = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
-        if (targetBefore.errorMessage != null) return
-        val effectiveUrl = safeUrl ?: targetBefore.url
         val effectiveTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: targetBefore.title.takeIf { it != "New Tab" }
             ?: BrowserUrlEngine.displayHost(effectiveUrl).ifBlank { "New Tab" }
@@ -499,8 +527,8 @@ class BrowserStore(
         val before = _uiState.value
         var updatedHistory = before.history
         var historyFailed = false
-        if (!targetBefore.isPrivate && safeUrl != null && before.libraryStatus == BrowserLibraryStatus.READY) {
-            val visit = HistoryEntry(java.util.UUID.randomUUID().toString(), safeUrl, effectiveTitle, stamp)
+        if (!targetBefore.isPrivate && before.libraryStatus == BrowserLibraryStatus.READY) {
+            val visit = HistoryEntry(java.util.UUID.randomUUID().toString(), effectiveUrl, effectiveTitle, stamp)
             try {
                 persistence.recordHistory(visit)
                 updatedHistory = (listOf(visit) + before.history.filterNot { it.url == visit.url })
@@ -525,10 +553,10 @@ class BrowserStore(
                         title = effectiveTitle,
                         isLoading = false,
                         progress = 100,
-                        committed = safeUrl != null,
+                        committed = true,
                         canGoBack = canGoBack,
                         canGoForward = canGoForward,
-                        isSecure = BrowserUrlEngine.isSecureUrl(effectiveUrl),
+                        isSecure = certificateAccepted && BrowserUrlEngine.isSecureUrl(effectiveUrl),
                         updatedEpochMs = stamp,
                         pageText = if (clearText) "" else tab.pageText,
                         pageTextTruncated = if (clearText) false else tab.pageTextTruncated,
@@ -551,7 +579,7 @@ class BrowserStore(
                 statusBanner = if (historyFailed) "Could not save this visit." else
                     state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE && state.activeTabId == tabId },
                 omniboxText = if (shouldSyncOmnibox) effectiveUrl else state.omniboxText,
-                findState = if (state.activeTabId == tabId && (effectiveUrlChanged || safeUrl == null)) {
+                findState = if (state.activeTabId == tabId && effectiveUrlChanged) {
                     FindInPageState()
                 } else {
                     state.findState
@@ -559,9 +587,12 @@ class BrowserStore(
             )
         }
         persistNormalTabs()
+        return true
     }
 
-    fun onWebNavigationError(tabId: String, description: String) {
+    fun onWebNavigationError(tabId: String, description: String, load: BrowserLoad? = null) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (tab.stopped || load != null && (!load.matches(tab) || !tab.isLoading)) return
         val message = description.trim().ifEmpty { "Unable to load page." }
         _uiState.update { state ->
             state.copy(
@@ -573,6 +604,8 @@ class BrowserStore(
                             progress = 0,
                             errorMessage = message,
                             committed = false,
+                            isSecure = false,
+                            navigationGeneration = tab.navigationGeneration + 1L,
                             pageText = "",
                             pageTextTruncated = false,
                             pageTextCapturedAtMs = 0L,
@@ -729,7 +762,7 @@ class BrowserStore(
             if (deleteBookmark(safeUrl)) libraryNotice("Removed bookmark.")
             return false
         }
-        if (!BrowserUrlEngine.isSecureUrl(safeUrl)) return libraryNotice("Only HTTPS pages can be bookmarked.")
+        if (!active.isSecure || !BrowserUrlEngine.isSecureUrl(safeUrl)) return libraryNotice("Only secure HTTPS pages can be bookmarked.")
         if (state.bookmarks.size >= BrowserDbSchema.MAX_BOOKMARKS) {
             return libraryNotice("Remove a bookmark before adding another. You can save up to 100.")
         }
@@ -1005,8 +1038,13 @@ class BrowserStore(
         _uiState.update { state ->
             state.copy(
                 findState = findState,
+                statusBanner = when (action) {
+                    BrowserNavAction.Stop -> "Loading stopped."
+                    BrowserNavAction.Reload, is BrowserNavAction.LoadUrl, BrowserNavAction.GoBack, BrowserNavAction.GoForward -> null
+                    else -> state.statusBanner
+                },
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == activeId) tab.copy(lastCommand = cmd) else tab
+                    if (tab.id == activeId) tab.issue(cmd) else tab
                 },
             )
         }
