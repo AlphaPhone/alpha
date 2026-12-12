@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -702,7 +703,7 @@ class AlphaOverlayAgentClientTest {
     @Test
     fun onBindingDiedAutoRebindsAndSucceedsOnNextChatTurn() = runBlocking {
         val bindCount = AtomicInteger(0)
-        var lastConn: android.content.ServiceConnection? = null
+        lateinit var lastConn: ServiceConnection
         val broker1 = FakeBinder(alive = true)
         val broker2 = FakeBinder(alive = true)
         val transport = FakeTransport(
@@ -742,8 +743,14 @@ class AlphaOverlayAgentClientTest {
         assertTrue(client.bind())
         assertEquals(1, bindCount.get())
 
-        lastConn!!.onBindingDied(null)
+        val retired = lastConn
+        retired.onBindingDied(null)
         assertEquals(2, bindCount.get())
+        retired.onServiceDisconnected(null)
+        retired.onNullBinding(null)
+        assertTrue(client.connected.value)
+        retired.onBindingDied(null)
+        retired.onServiceConnected(null, broker1)
 
         val outcome = client.sendChat(prompt = "Open Notes", timeoutMs = 1_000L)
         assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
@@ -751,6 +758,49 @@ class AlphaOverlayAgentClientTest {
             "Recovered cleanly after update.",
             (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text,
         )
+        assertEquals(2, bindCount.get())
+        lastConn.onServiceDisconnected(null)
+        assertFalse(client.connected.value)
+        lastConn.onServiceConnected(null, broker2)
+        assertTrue(client.connected.value)
+        client.unbind()
+        lastConn.onBindingDied(null)
+        assertFalse(client.connected.value)
+        assertEquals(2, bindCount.get())
+    }
+
+    @Test
+    fun stopWaitingForCoreCannotFollowTheNextActivityBinding() = runBlocking {
+        lateinit var connection: ServiceConnection
+        val broker = FakeBinder()
+        val transport = FakeTransport(
+            onBind = { conn, attempt ->
+                connection = conn
+                if (attempt > 1) conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, _, reply ->
+                reply(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = "{}"))
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+        fun waitingStop() = async(start = CoroutineStart.UNDISPATCHED) {
+            client.sendControlStop(timeoutMs = 1_000L)
+        }
+        val pending = waitingStop()
+        client.unbind()
+        assertTrue(client.bind())
+        assertTrue(pending.await() is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable)
+        connection.onServiceDisconnected(null)
+        val resuming = waitingStop()
+        connection.onServiceConnected(null, broker)
+        client.unbind()
+        assertTrue(client.bind())
+        assertTrue(resuming.await() is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable)
+        assertTrue(client.sendControlStop() is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted)
+        client.unbind()
     }
 
     @Test

@@ -329,7 +329,7 @@ class WorkflowsLogicTest {
         assertEquals(WJson.Str("inject_now"), created.entries["wakeMode"])
         assertTrue(store.openEditTriggerEditor("evening-wrap"))
         val frames = WorkflowsScreenFrames()
-        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val visible = WorkflowEditorField.entries.map { it.label }.toSet() + setOf("Close editor", "Review workflow")
         assertNull(actions.offer(Any(), frames.capture(store.uiState.value, visible)))
         store.updateEditorDraft {
@@ -359,7 +359,7 @@ class WorkflowsLogicTest {
         val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
         val frames = WorkflowsScreenFrames()
-        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val home = setOf("Filter workflows", "Add to Workflows")
         val add = setOf("Back", "Automation", "Scheduled digest", "More options", "Alarm")
         val editor = setOf("Close editor", "Name", "Instructions", "Save workflow")
@@ -704,6 +704,95 @@ class WorkflowsLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    fun visibleRoutineNavigationConfirmsTheExactDetailAndListWithoutWaitingForHistory() = runTest {
+        val first = RoutineItem("read-first", AutomationKind.WORKFLOW, "Private first", "Instructions", enabled = true)
+        val second = first.copy(id = "read-second", name = "Private second")
+        val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(first, second)) }
+        val waitForHistory = CompletableDeferred<Unit>()
+        var listing = true
+        val probe = FakeWorkflowsProbe { request ->
+            assertEquals("GET", request.method)
+            if (listing) {
+                val body = when (request.path) {
+                    WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[
+                        {"id":"read-first","name":"Private first","active":true,"versionId":"v1"},
+                        {"id":"read-second","name":"Private second","active":true,"versionId":"v2"}
+                    ]}"""
+                    WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                    WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[]}"""
+                    WorkflowsApiRoutes.APPROVALS_PENDING -> """{"ownerEntityId":"owner","approvals":[]}"""
+                    WorkflowsApiRoutes.workflowExecutions(first.id),
+                    WorkflowsApiRoutes.workflowExecutions(second.id) -> """{"executions":[]}"""
+                    else -> error("Unexpected list request")
+                }
+                return@FakeWorkflowsProbe BrokerResponseFrame(request.callId, 200, body)
+            }
+            assertEquals(WorkflowsApiRoutes.workflowExecutions(second.id), request.path)
+            waitForHistory.await()
+            BrokerResponseFrame(request.callId, 200, """{"executions":[]}""")
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
+        val assistant = Any()
+        val frames = WorkflowsScreenFrames()
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
+        val position = "Open routine in position 2"
+        fun draw(labels: Set<String> = setOf(WORKFLOWS_FILTER_LABEL), rows: List<MountedRoutineRow> = emptyList()) =
+            frames.capture(store.uiState.value, labels, rows)
+        fun target(label: String, frame: WorkflowsScreenFrame?) =
+            actions.offer(assistant, frame)?.targets?.singleOrNull { it.label == label }
+        fun press(label: String, frame: WorkflowsScreenFrame?) = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame, requireNotNull(target(label, frame)).id, ScreenInput.Press)
+        }
+
+        store.updateSearch("Private")
+        assertNull(target(position, draw(rows = listOf(MountedRoutineRow(2, second, Any())))))
+        assertTrue(probe.requests.isEmpty())
+        assertTrue(store.refreshAll())
+        listing = false
+        probe.requests.clear()
+        val row = MountedRoutineRow(2, store.uiState.value.filteredRoutines.single { it.id == second.id }, Any())
+        val fromList = draw(rows = listOf(row))
+        val stale = requireNotNull(target(position, fromList))
+        assertFalse(requireNotNull(actions.offer(assistant, fromList)).toString().contains(second.name))
+        assertNull(target("Open routine in position 1", fromList))
+        val afterScroll = draw()
+        assertEquals(false, actions.perform(assistant, afterScroll, stale.id, ScreenInput.Press))
+        assertNull(target(position, afterScroll))
+        assertNull(target(position, draw(rows = listOf(row, row.copy(routine = first)))))
+        store.selectTab(WorkflowsTab.APPROVALS)
+        assertNull(target(position, draw(rows = listOf(row))))
+        store.selectTab(WorkflowsTab.ROUTINES)
+        assertTrue(probe.requests.isEmpty())
+
+        val opening = press(position, draw(rows = listOf(row)))
+        assertEquals(second.id, store.uiState.value.selectedRoutineId)
+        assertTrue(store.uiState.value.isLoadingDetail)
+        assertFalse(opening.isCompleted)
+        val detail = draw(setOf(WORKFLOWS_BACK_LABEL))
+        assertEquals(true, opening.await())
+        assertFalse(waitForHistory.isCompleted)
+        val back = press(WORKFLOWS_BACK_LABEL, detail)
+        assertNull(store.uiState.value.selectedRoutineId)
+        assertFalse(back.isCompleted)
+        draw()
+        assertEquals(true, back.await())
+        assertEquals("Private", store.uiState.value.searchQuery)
+        assertEquals(WorkflowsTab.ROUTINES, store.uiState.value.activeTab)
+
+        val replaced = press(position, draw(rows = listOf(row.copy(mount = Any()))))
+        store.closeRoutineDetail()
+        store.launchRoutineDetail(this, second.id)
+        draw(setOf(WORKFLOWS_BACK_LABEL))
+        assertNull(replaced.await())
+        assertEquals(second.id, store.uiState.value.selectedRoutineId)
+        waitForHistory.complete(Unit)
+        testScheduler.runCurrent()
+        assertFalse(store.uiState.value.isLoadingDetail)
+        assertEquals(3, probe.requests.size)
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
     fun refreshInFiltersRequiresTheSameVisitAndTheCompleteReadDrawnAgain() = runTest {
         var complete = true
         val probe = FakeWorkflowsProbe { frame ->
@@ -719,7 +808,7 @@ class WorkflowsLogicTest {
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         val assistant = Any()
         val frames = WorkflowsScreenFrames()
-        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         store.showPanel(WorkflowsPanel.FILTERS)
         store.updateSearch("Morning")
         val visible = setOf("Done", "Refresh workflows")
@@ -880,7 +969,7 @@ class WorkflowsLogicTest {
         val draft = requireNotNull(store.uiState.value.editorDraft)
         val frames = WorkflowsScreenFrames()
         fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Review workflow"))
-        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val assistant = Any()
         val target = requireNotNull(actions.offer(assistant, frame())).targets.single { it.label == "Review workflow" }
         assertTrue(actions.perform(assistant, frame(), target.id, ScreenInput.Press) == true)

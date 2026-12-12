@@ -561,6 +561,23 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
+    + liveNode("Willow practice") + liveNode("All day"));
+  expect(initialBlocker("Calendar", practice)).toBeUndefined();
+  expect(day?.initial(practice)).toBe(false);
+  const openPractice = liveStep("calendar-events", 1, practice);
+  const event = (date: string) => liveUi(calendar, liveNode("Close event") + liveNode("Edit event") + liveNode("Willow practice")
+    + liveNode(date) + liveNode("All day") + liveNode("Paper lantern 1"));
+  expect(openPractice.after(event("Sat, Dec 12"))).toBe(true);
+  expect(openPractice.after(event("Fri, Dec 11"))).toBe(false);
+  const searchResults = liveStep("calendar-events", -3);
+  const rows = "Search events\nVisible controls include Search events, Open event in position 1, Open event in position 2.";
+  expect(searchResults.reply.test(rows)).toBe(true);
+  expect(searchResults.reply.test(rows + " Willow exhibition")).toBe(false);
+  expect(searchResults.reply.test(rows.replace("position 2", "position 20"))).toBe(false);
+  const openResult = liveStep("calendar-events", -2);
+  expect(openResult.after(event("Sat, Dec 12"))).toBe(false);
+  expect(openResult.after(liveUi(calendar, liveNode("Close event") + liveNode("Willow exhibition") + liveNode("Paper lantern 2")))).toBe(true);
   expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
   expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
   expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);
@@ -692,4 +709,20 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
+  const address = liveStep("browser-address", 2);
+  const filled = stableReply(address);
+  const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
+  expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeDefined();
+  const browser = (value: string) => liveUi("ai.alphacompute.native.browser", liveNode("Address")
+    + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
+  expect(address.after(browser("orchid.invalid"))).toBe(true);
+  expect(address.after(browser("other.invalid"))).toBe(false);
+  const readAddress = liveStep("browser-address", 3).reply;
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
+  expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
 });

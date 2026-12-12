@@ -212,17 +212,20 @@ object AlarmScheduleCalculator {
     const val MASK_WEEKENDS = MASK_SUN or MASK_SAT
     const val MASK_EVERY_DAY = 0x7F
 
-    val dayLabels: List<Pair<Int, String>> = listOf(
-        MASK_SUN to "S",
-        MASK_MON to "M",
-        MASK_TUE to "T",
-        MASK_WED to "W",
-        MASK_THU to "T",
-        MASK_FRI to "F",
-        MASK_SAT to "S",
+    internal data class RepeatDay(val bit: Int, val name: String) {
+        val label = "Repeat on $name"
+    }
+
+    internal val repeatDays = listOf(
+        RepeatDay(MASK_SUN, "Sunday"),
+        RepeatDay(MASK_MON, "Monday"),
+        RepeatDay(MASK_TUE, "Tuesday"),
+        RepeatDay(MASK_WED, "Wednesday"),
+        RepeatDay(MASK_THU, "Thursday"),
+        RepeatDay(MASK_FRI, "Friday"),
+        RepeatDay(MASK_SAT, "Saturday"),
     )
 
-    private val shortDayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     private val time12Formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val time12DigitsFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
     private val time12SecondsDigitsFormatter = DateTimeFormatter.ofPattern("h:mm:ss", Locale.US)
@@ -331,8 +334,7 @@ object AlarmScheduleCalculator {
             MASK_EVERY_DAY -> "Every day"
             MASK_WEEKDAYS -> "Weekdays"
             MASK_WEEKENDS -> "Weekends"
-            else -> shortDayNames.filterIndexed { index, _ -> (clean and (1 shl index)) != 0 }
-                .joinToString(", ")
+            else -> repeatDays.filter { (clean and it.bit) != 0 }.joinToString(", ") { it.name.take(3) }
         }
     }
 

@@ -39,6 +39,16 @@ internal sealed interface ContactsPlacement {
         override val region = ContactsRegion.DRAFT_FIELDS
     }
 
+    data class PhoneType(val kind: PhoneKind) : Target {
+        override val region = ContactsRegion.DRAFT_FIELDS
+        val label: String get() = "Phone ${kind.label}"
+    }
+
+    data class EmailType(val kind: EmailKind) : Target {
+        override val region = ContactsRegion.DRAFT_FIELDS
+        val label: String get() = "Email ${kind.label}"
+    }
+
     data class Row(val contactId: String, val position: Int) : Target {
         override val region = ContactsRegion.ROWS
     }
@@ -116,6 +126,25 @@ internal fun ContactsStore.contactsScreenSurface(
                         same != null && same.visit == draft.visit && target in after.targets && field.read(same) == value
                     }
                 })
+            }
+            if (!draft.isEditing) {
+                fun pickKind(target: ContactsPlacement.Target, label: String, expected: ContactDraft, change: () -> Boolean) {
+                    if (target !in frame.targets) return
+                    add(if (expected == draft) ScreenControl.SelectedOption(label) else ScreenControl.Button(label) {
+                        if (uiState.value !== state || !change()) return@Button false
+                        confirmChange { after ->
+                            after.state.draft == expected && target in after.targets && after.state.permissions.writeContacts
+                        }
+                    })
+                }
+                for (kind in PhoneKind.entries) {
+                    val target = ContactsPlacement.PhoneType(kind)
+                    pickKind(target, target.label, draft.copy(phoneKind = kind)) { updateDraftPhoneKind(draft.visit, kind) }
+                }
+                for (kind in EmailKind.entries) {
+                    val target = ContactsPlacement.EmailType(kind)
+                    pickKind(target, target.label, draft.copy(emailKind = kind)) { updateDraftEmailKind(draft.visit, kind) }
+                }
             }
             if (ContactsPlacement.Button.CANCEL in frame.targets) {
                 add(ScreenControl.Button(CANCEL_DRAFT_LABEL) {

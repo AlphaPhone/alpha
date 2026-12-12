@@ -2468,6 +2468,45 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
         expect(activeTab).toHaveProperty("messages.0.content", expect.stringContaining("World” tab selected"));
+        const whichOptions = "Which options are selected?";
+        const sorting = {
+          view: "reminders", reading: { layer: "Sort and filter", text: "" },
+          displayed: [
+            { role: "option", label: "Sort by Due date", value: "selected", disabled: true },
+            { role: "option", label: "Sort by Title" },
+            { role: "option", label: "All priorities", value: "selected", disabled: true },
+            { role: "option", label: "High priority" },
+            { role: "button", label: "Show completed", value: "selected" },
+            { role: "field", label: "Search reminders", value: "Private search" },
+          ],
+        } as const;
+        expect(await ask(whichOptions, sorting)).toMatchObject({
+          text: "[answer] Option “Sort by Due date” (selected). Option “All priorities” (selected).", toolCalls: [],
+        });
+        const nativeSorting = { view: "reminders", reading: { layer: "reminders-filters", text: "Sort and filter" }, displayed: [
+          { role: "option", label: "Due date" }, { role: "option", label: "Title", value: "selected" },
+          { role: "option", label: "All priorities" }, { role: "option", label: "High priority", value: "selected" },
+        ] } as const;
+        for (const layer of ["reminders-filters", "reminders-sort-filter"]) {
+          expect(await ask("What controls are visible?", { ...nativeSorting, reading: { ...nativeSorting.reading, layer } })).toMatchObject({
+            text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
+          });
+        }
+        expect(await ask(whichOptions, { ...nativeSorting, reading: { ...nativeSorting.reading, truncated: true } })).toMatchObject({
+          text: "[answer] Option “Title” (selected). Option “High priority” (selected). The screen description is partial.", toolCalls: [],
+        });
+        expect(await ask(whichOptions, { ...sorting, sensitive: true })).toMatchObject(unavailable);
+        expect(await ask(whichOptions, { ...sorting, reading: { ...sorting.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(await ask(whichOptions, { ...sorting, displayed: [{ role: "field", label: "Search reminders", value: "selected" }] }))
+          .toMatchObject(unavailable);
+        const sharedSelection = await ask(whichOptions, {
+          ...sorting, hosted: true,
+          hostScreen: 'view: reminders\n- option "Sort by Due date" (value "selected"; disabled)\n- option "All priorities"'
+            + '\n- field "Search reminders" (value "Private search")\nvisible text:\n- option "All priorities" (value "selected")',
+        });
+        expect(sharedSelection).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(sharedSelection)).toMatch(/Sort by Due date.*selected.*description is partial/u);
+        expect(JSON.stringify(sharedSelection)).not.toMatch(/All priorities|Title|Show completed|Search reminders|Private search/u);
         const currentView = await ask("What am I looking at?", picker);
         expect(currentView).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
         expect(currentView).toHaveProperty("messages.0.content", expect.stringContaining("Add city"));
@@ -2613,6 +2652,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
         });
         expect(JSON.stringify(selections.at(-1)?.messages)).toContain("Close Clock");
+        selection = () => ({ text: "5,6" });
+        expect(await ask("List the visible controls", clockDraft)).toMatchObject({
+          text: "[answer] Toggle “Repeat on Mon” (off). Toggle “Repeat on Tue” (on).", toolCalls: [],
+        });
+        const readDays = await ask("List the visible controls", {
+          ...clockDraft, hosted: true,
+          hostScreen: 'view: workflows\n- toggle "Repeat on Mon" (value "off")\n- toggle "Repeat on Tue"\n- field "Alarm label" (value "Private Clock label")',
+        });
+        expect(readDays).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(readDays)).toContain("Repeat on Mon” (off)");
+        expect(JSON.stringify(readDays)).not.toMatch(/Repeat on Tue|08:25|Private Clock label/u);
         const enabled = await ask("Which fields are available?", {
           ...picker, displayed: [...city.displayed, { role: "field", label: "Region", disabled: true }],
           hostScreen: 'view: clock\n- field "Search cities"\n- field "Region" (disabled)\n- button "Close add city"',

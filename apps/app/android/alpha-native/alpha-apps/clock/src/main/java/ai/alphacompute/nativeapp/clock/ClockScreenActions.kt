@@ -208,6 +208,14 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             for ((label, days) in RepeatPresets) {
                 button(label) { changeAndConfirm(label) { setAlarmDraftDaysMask(draft.visit, days) } }?.let(::add)
             }
+            for (day in AlarmScheduleCalculator.repeatDays) {
+                button(day.label) {
+                    if (frames.current(uiState.value) !== frame || !toggleAlarmDraftDay(draft.visit, day.bit)) return@button false
+                    val after = uiState.value
+                    if (after.alarmDraft != draft.copy(daysMask = draft.daysMask xor day.bit)) return@button null
+                    frames.confirm(frame, after, day.label) { uiState.value }
+                }?.let(::add)
+            }
             button(VIBRATE_LABEL) {
                 changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
             }?.let(::add)

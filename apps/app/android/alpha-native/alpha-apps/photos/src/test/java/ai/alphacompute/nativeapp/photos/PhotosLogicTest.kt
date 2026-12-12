@@ -298,8 +298,21 @@ class PhotosLogicTest {
         val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
         var drawField = true
         var drawViewer = true
+        var drawPosition = true
         var playing = true
         var completed = false
+        val video = sampleItems.single { it.kind == MediaKind.VIDEO }
+        var measuredMs = 300
+        var shownMs = measuredMs
+        val seeks = mutableListOf<Int>()
+        val player = VideoSeeks(
+            uri = video.uriString,
+            durationMs = video.durationMs.toInt(),
+            pausedPosition = { measuredMs.takeUnless { playing } },
+            write = { seeks.add(it) },
+            show = { shownMs = it },
+        )
+        var onReadback: () -> Unit = {}
         fun draw(): PhotosScreenFrame? {
             val state = store.uiState.value
             val targets = mutableListOf<PhotoTarget>()
@@ -314,6 +327,7 @@ class PhotosLogicTest {
                     button(PHOTOS_SHARE_LABEL)
                     button(PHOTOS_DELETE_LABEL)
                     if (state.activeViewerItem?.kind == MediaKind.VIDEO) {
+                        if (!playing && drawPosition) player.target(shownMs)?.let { targets.add(it) }
                         val label = if (playing) "Pause" else "Play"
                         button(label)
                         mounts.getOrPut(PhotoTarget.Button(label)) {
@@ -344,6 +358,7 @@ class PhotosLogicTest {
         }
         val actions = ScreenActions<Any, PhotosScreenFrame> { frame ->
             store.photosScreenSurface(frame, { store.setInfoSheetOpen(true) }) { expected, shown ->
+                onReadback()
                 val after = draw()
                 true.takeIf { after != null && after.state === expected && shown(after) }
             }
@@ -391,8 +406,61 @@ class PhotosLogicTest {
         assertEquals(false, press("Pause"))
         completed = false
         assertEquals(true, press("Play"))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
         assertEquals(true, press("Pause"))
+        val slider = offer().targets.single { it.role == "field" }
+        assertEquals(PHOTOS_POSITION_LABEL, slider.label)
+        suspend fun seek(value: String) = actions.perform(caller, draw(), target(PHOTOS_POSITION_LABEL), ScreenInput.Fill(value))
+        for (invalid in listOf("-1", "0.01", "1e2", "2s", "74.1", "99999999999")) {
+            assertEquals(false, seek(invalid))
+        }
+        assertTrue(seeks.isEmpty())
+        val stalePosition = target(PHOTOS_POSITION_LABEL)
+        player.seek(800)
+        assertEquals(false, actions.perform(caller, draw(), stalePosition, ScreenInput.Fill("2")))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
+        measuredMs = 800
+        player.completed()
+        assertNull(seek("1.2"))
+        assertEquals(1200, shownMs)
+        assertEquals(800, measuredMs)
+        measuredMs = 1200
+        player.completed()
+        onReadback = {
+            measuredMs = 2100
+            player.completed()
+        }
+        assertNull(seek("2"))
+        assertEquals(2100, shownMs)
+        onReadback = {
+            measuredMs = 3020
+            player.completed()
+        }
+        assertEquals(true, seek("3"))
+        assertEquals(3020, shownMs)
+        onReadback = {
+            player.seek(4500)
+            player.seek(4000)
+            assertEquals(listOf(800, 1200, 2000, 3000, 4000), seeks)
+            measuredMs = 4000
+            player.completed()
+            player.completed()
+        }
+        assertNull(seek("4"))
+        assertEquals(listOf(800, 1200, 2000, 3000, 4000, 4000), seeks)
+        onReadback = {
+            measuredMs = 5000
+            player.completed()
+            drawPosition = false
+        }
+        assertNull(seek("5"))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
+        drawPosition = true
+        onReadback = {}
+        val priorClip = target(PHOTOS_POSITION_LABEL)
         assertEquals(true, press(PHOTOS_PREVIOUS_LABEL))
+        assertEquals(false, actions.perform(caller, draw(), priorClip, ScreenInput.Fill("0")))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
         assertEquals(1L, store.uiState.value.activeViewerItem?.id)
         val close = target(PHOTOS_CLOSE_VIEWER_LABEL)
         drawViewer = false

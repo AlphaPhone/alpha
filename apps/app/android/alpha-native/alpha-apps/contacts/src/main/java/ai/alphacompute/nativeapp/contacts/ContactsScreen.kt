@@ -92,6 +92,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -1537,8 +1540,15 @@ private fun ContactEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (kind in PhoneKind.entries) {
                         val active = draft.phoneKind == kind
+                        val target = ContactsPlacement.PhoneType(kind)
                         Surface(
                             onClick = { onPhoneKindChange(kind) },
+                            modifier = if (draft.isEditing) Modifier else Modifier
+                                .trackContactPlacement(placements, target)
+                                .semantics {
+                                    contentDescription = target.label
+                                    selected = active
+                                },
                             shape = CircleShape,
                             color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
@@ -1579,8 +1589,15 @@ private fun ContactEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (kind in EmailKind.entries) {
                         val active = draft.emailKind == kind
+                        val target = ContactsPlacement.EmailType(kind)
                         Surface(
                             onClick = { onEmailKindChange(kind) },
+                            modifier = if (draft.isEditing) Modifier else Modifier
+                                .trackContactPlacement(placements, target)
+                                .semantics {
+                                    contentDescription = target.label
+                                    selected = active
+                                },
                             shape = CircleShape,
                             color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {

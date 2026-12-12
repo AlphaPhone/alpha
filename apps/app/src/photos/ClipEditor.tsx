@@ -41,7 +41,7 @@ function clock(tenths: number): string {
   return `${minutes}:${seconds}`;
 }
 
-function trimSeconds(text: string): number | undefined {
+export function clipTenths(text: string): number | undefined {
   const decimal = /^(\d+)(?:\.(\d))?$/u.exec(text);
   if (decimal === null) return undefined;
   const tenths = Number(decimal[1]) * 10 + Number(decimal[2] ?? 0);
@@ -86,7 +86,7 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
           return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={handleLabel[handle]}
             data-alpha-thin-control={thinEditReady ? "" : undefined}
             ref={(node) => node && canTrim ? bindScreenFill(node, (text) => {
-              const requested = trimSeconds(text);
+              const requested = clipTenths(text);
               const timeline = timelineRef.current;
               if (requested === undefined || requested < min || requested > max || timeline === null) return undefined;
               const startField = timeline.querySelector(`[aria-label="${handleLabel.start}"]`);

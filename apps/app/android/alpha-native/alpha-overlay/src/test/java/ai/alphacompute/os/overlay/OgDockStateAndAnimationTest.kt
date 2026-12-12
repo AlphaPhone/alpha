@@ -172,12 +172,45 @@ class OgDockStateAndAnimationTest {
         assertEquals(200f, AlphaLucideIcons.Starburst.viewportHeight, 0.01f)
     }
 
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun failedPlaybackStopKeepsTheMicrophoneClosedEvenAfterLateCompletion() {
+        val playback = ReadAloudPlayback()
+        assertTrue(playback.interruptAudio { error("nothing to stop") })
+        playback.begin(1, "first")
+        assertTrue(playback.interruptAudio { true })
+        val replay = playback.begin(1, "second")
+        assertFalse(playback.interruptAudio { false })
+        assertTrue(playback.latched)
+        assertFalse(playback.finish(replay.id))
+        assertFalse(playback.interruptAudio { true })
+        val unavailable = ReadAloudPlayback()
+        unavailable.begin(2, "interrupted")
+        assertFalse(unavailable.interruptAudio { error("engine disconnected") })
+    }
+
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
     @Test
     fun bargeInFromSpeakingStartsListeningOrRequestsPermissionWithoutStopping() {
-        val speaking = AssistSheetReducer.setVoicePhase(
-            AssistSheetState.defaultState(),
-            OverlayVoiceUiPhase.SPEAKING,
-        )
+        val initial = AssistSheetState(composerText = "unsent")
+        for (phase in listOf(OverlayVoiceUiPhase.LISTENING, OverlayVoiceUiPhase.PAUSED, OverlayVoiceUiPhase.TRANSCRIBING)) {
+            val busy = AssistSheetReducer.setVoicePhase(initial, phase)
+            assertFalse(busy.canReadAloud)
+            assertEquals(busy, AssistSheetReducer.setReadingAloudTurn(busy, 4))
+        }
+        val playback = ReadAloudPlayback()
+        val first = playback.begin(4, "a reply")
+        val speaking = AssistSheetReducer.setReadingAloudTurn(initial, first.turn)
+        assertEquals(OverlayVoiceUiPhase.SPEAKING, speaking.voicePhase)
+        assertEquals(initial, AssistSheetReducer.setReadingAloudTurn(speaking, null))
+        assertEquals(initial.copy(isSpeakerMuted = true), AssistSheetReducer.toggleSpeakerMuted(speaking))
+        playback.retire()
+        val replay = playback.begin(4, "a reply")
+        assertFalse(playback.finish(first.id))
+        assertFalse(playback.finish(null))
+        assertEquals(replay, playback.current)
+        assertTrue(playback.finish(replay.id))
+        assertFalse(playback.finish(replay.id))
 
         val granted = AlphaAssistSheetActivity.resolveBargeInOutcome(
             state = speaking,
@@ -186,6 +219,8 @@ class OgDockStateAndAnimationTest {
         )
         assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.START_LISTENING, granted.action)
         assertTrue(granted.nextState.isVoiceListening)
+        assertNull(granted.nextState.readingAloudTurnId)
+        assertEquals("unsent", granted.nextState.composerText)
         assertEquals(OverlayVoiceUiPhase.LISTENING, granted.nextState.voicePhase)
 
         val voiceStarted = VoiceCaptureReducer.onMicToggle(

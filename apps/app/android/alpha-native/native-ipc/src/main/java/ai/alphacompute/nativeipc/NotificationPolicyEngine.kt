@@ -32,34 +32,37 @@ class NotificationPolicyEngine(
 
         /** Whether [ramGb] meets [MIN_LOCAL_MODEL_RAM_GB] for local Gemma 4 E2B inference. */
         fun meetsLocalModelRamGuardrail(ramGb: Double): Boolean = ramGb >= MIN_LOCAL_MODEL_RAM_GB
+
+        /** One snapshot for the page and the overlay, including edits made in another activity. */
+        fun readDigest(prefs: SettingsPreferenceStore): Digest = synchronized(SettingsPreferenceStore.writeLock) {
+            Digest(
+                enabled = prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true),
+                smartBundles = prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true),
+                excluded = prefs.getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
+                    .mapTo(mutableSetOf()) { it.trim() }.apply { remove("") },
+            )
+        }
     }
 
-    private val lock = Any()
+    class Digest internal constructor(
+        val enabled: Boolean,
+        val smartBundles: Boolean,
+        internal val excluded: Set<String>,
+    ) {
+        fun allows(packageName: String): Boolean = enabled && packageName !in excluded
+    }
 
-    private val optedOutPackages: MutableSet<String> = prefs
-        .getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toMutableSet()
+    private val lock = SettingsPreferenceStore.writeLock
 
     @Volatile
-    private var state: NotificationSummaryState
+    private var state = NotificationSummaryState(
+        deviceRamGb = deviceRamGb,
+        meetsLocalModelRamGuardrail = meetsLocalModelRamGuardrail(deviceRamGb),
+        mode = if (meetsLocalModelRamGuardrail(deviceRamGb)) NotificationSummaryMode.HYBRID else NotificationSummaryMode.CLOUD_ONLY,
+    )
 
     init {
-        val meetsGuardrail = meetsLocalModelRamGuardrail(deviceRamGb)
-        val defaultMode = if (meetsGuardrail) NotificationSummaryMode.HYBRID else NotificationSummaryMode.CLOUD_ONLY
-        val savedShade = prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)
-        val savedBundles = prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true)
-        val savedModeRaw = prefs.getString(SettingsPreferenceStore.KEY_SUMMARY_MODE, defaultMode.id)
-        val savedMode = NotificationSummaryMode.fromId(savedModeRaw)
-        state = NotificationSummaryState(
-            shadeSummariesEnabled = savedShade,
-            smartBundlesEnabled = savedBundles,
-            mode = savedMode,
-            deviceRamGb = deviceRamGb,
-            meetsLocalModelRamGuardrail = meetsGuardrail,
-        )
-        if (initialApps != null) updateInstalledApps(initialApps)
+        updateInstalledApps(initialApps.orEmpty())
     }
 
     fun currentState(): NotificationSummaryState = state
@@ -73,63 +76,88 @@ class NotificationPolicyEngine(
         state
     }
 
+    /** Keep the scroll anchor while PackageManager runs, but retire the old rows' actions. */
+    fun beginAppDiscovery(): NotificationSummaryState = synchronized(lock) { refresh(refreshing = true) }
+
     /**
      * Replace the per-app toggle list with real installed apps discovered via Android
      * `PackageManager`, preserving durable user opt-outs and enforcing fail-closed Privacy Shield
      * classification via [NotificationPrivacyFilter.classifyPackage].
      */
-    fun updateInstalledApps(discoveredApps: List<InstalledAppDescriptor>): NotificationSummaryState = synchronized(lock) {
+    fun updateInstalledApps(discoveredApps: List<InstalledAppDescriptor>): NotificationSummaryState {
         val cleaned = discoveredApps
             .mapNotNull { descriptor ->
                 val pkg = descriptor.packageName.trim()
                 if (pkg.isEmpty()) null else descriptor.copy(packageName = pkg)
             }
-        val policies = buildPolicies(cleaned.distinctBy { it.packageName }, optedOutPackages).sortedWith(
+        val policies = buildPolicies(cleaned.distinctBy { it.packageName }).sortedWith(
             compareBy<AppNotificationPolicy> { it.lockedByPrivacyShield }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.appName }
                 .thenBy { it.packageName },
         )
-        state = state.copy(
-            installedUserAppsCount = policies.size,
-            livePackagesDiscovered = policies.isNotEmpty(),
-            appPolicies = policies,
-        )
-        state
+        return synchronized(lock) { refresh(policies, refreshing = false) }
     }
 
-    fun setShadeSummariesEnabled(enabled: Boolean): NotificationSummaryState = synchronized(lock) {
-        prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, enabled)
-        state = state.copy(shadeSummariesEnabled = enabled)
-        state
-    }
-
-    fun setSmartBundlesEnabled(enabled: Boolean): NotificationSummaryState = synchronized(lock) {
-        prefs.putBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, enabled)
-        state = state.copy(smartBundlesEnabled = enabled)
-        state
-    }
-
-    fun setSummaryMode(mode: NotificationSummaryMode): NotificationSummaryState = synchronized(lock) {
-        prefs.putString(SettingsPreferenceStore.KEY_SUMMARY_MODE, mode.id)
-        state = state.copy(mode = mode)
-        state
-    }
-
-    /**
-     * Toggle summarization for [packageName] and persist durably. Packages classified as sensitive
-     * by [NotificationPrivacyFilter.classifyPackage] stay fail-closed (`summarizeEnabled = false`).
-     */
-    fun setAppSummarizeEnabled(packageName: String, enabled: Boolean): NotificationSummaryState = synchronized(lock) {
-        val cleanPkg = packageName.trim()
-        val app = state.appPolicies.firstOrNull { it.packageName == cleanPkg } ?: return@synchronized state
-        if (!state.shadeSummariesEnabled || app.lockedByPrivacyShield || app.summarizeEnabled == enabled) {
-            return@synchronized state
+    private fun refresh(
+        policies: List<AppNotificationPolicy> = state.appPolicies,
+        refreshing: Boolean = state.refreshingApps,
+        saveFailed: Boolean = false,
+    ): NotificationSummaryState {
+        val saved = try {
+            readDigest(prefs)
+        } catch (_: Exception) {
+            null
         }
-        if (enabled) optedOutPackages.remove(cleanPkg) else optedOutPackages.add(cleanPkg)
-        prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, optedOutPackages.toSet())
-        val updated = state.appPolicies.map { if (it === app) app.copy(summarizeEnabled = enabled) else it }
-        state = state.copy(appPolicies = updated)
-        state
+        val mode = runCatching {
+            NotificationSummaryMode.fromId(prefs.getString(SettingsPreferenceStore.KEY_SUMMARY_MODE, state.mode.id))
+        }.getOrDefault(state.mode)
+        state = state.copy(
+            shadeSummariesEnabled = saved?.enabled == true,
+            smartBundlesEnabled = saved?.smartBundles == true,
+            mode = mode,
+            refreshingApps = refreshing,
+            appPolicies = policies.map { app ->
+                val allowed = saved != null && !app.lockedByPrivacyShield && app.packageName !in saved.excluded
+                if (app.summarizeEnabled == allowed) app else app.copy(summarizeEnabled = allowed)
+            },
+            preferenceError = when {
+                saved == null -> "Notification settings are unavailable. Reopen this page to try again."
+                saveFailed -> "Couldn’t save your notification choice. Try again."
+                else -> null
+            },
+        )
+        return state
+    }
+
+    private inline fun change(write: (Digest) -> Unit): NotificationSummaryState = synchronized(lock) {
+        val failed = try {
+            write(readDigest(prefs))
+            false
+        } catch (_: Exception) {
+            true
+        }
+        refresh(saveFailed = failed)
+    }
+
+    fun setShadeSummariesEnabled(enabled: Boolean): NotificationSummaryState = change {
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, enabled)
+    }
+
+    fun setSmartBundlesEnabled(enabled: Boolean): NotificationSummaryState = change {
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, enabled)
+    }
+
+    fun setSummaryMode(mode: NotificationSummaryMode): NotificationSummaryState = change {
+        prefs.putString(SettingsPreferenceStore.KEY_SUMMARY_MODE, mode.id)
+    }
+
+    fun setAppSummarizeEnabled(packageName: String, enabled: Boolean): NotificationSummaryState = change { saved ->
+        if (!state.livePackagesDiscovered || !saved.enabled || !state.shadeSummariesEnabled) return@change
+        val pkg = packageName.trim()
+        val app = state.appPolicies.firstOrNull { it.packageName == pkg } ?: return@change
+        if (app.lockedByPrivacyShield || app.summarizeEnabled == enabled || saved.allows(pkg) == enabled) return@change
+        val next = if (enabled) saved.excluded - pkg else saved.excluded + pkg
+        prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, next)
     }
 
     /** Evaluate a live notification through Phase 1's fail-closed [NotificationPrivacyFilter]. */
@@ -143,9 +171,7 @@ class NotificationPolicyEngine(
         bigText: String = "",
         category: String = "",
     ): NotificationPrivacyFilter.FilterDecision {
-        val allOptedOut = synchronized(lock) {
-            if (state.shadeSummariesEnabled) optedOutPackages.toSet() else setOf(packageName)
-        }
+        val saved = runCatching { readDigest(prefs) }.getOrNull()
         val input = NotificationPrivacyFilter.NotificationInput(
             packageName,
             title,
@@ -156,12 +182,12 @@ class NotificationPolicyEngine(
             deviceLocked,
             userUnlocked,
         )
-        return NotificationPrivacyFilter.evaluate(input, allOptedOut)
+        val excluded = if (saved?.enabled == true) saved.excluded else setOf(input.packageName)
+        return NotificationPrivacyFilter.evaluate(input, excluded)
     }
 
     private fun buildPolicies(
         apps: List<InstalledAppDescriptor>,
-        optedOut: Set<String>,
     ): List<AppNotificationPolicy> = apps.map { descriptor ->
         val sensitivity = NotificationPrivacyFilter.classifyPackage(descriptor.packageName)
         val locked = sensitivity != NotificationPrivacyFilter.Sensitivity.CLEAR
@@ -174,7 +200,7 @@ class NotificationPolicyEngine(
             packageName = descriptor.packageName,
             appName = descriptor.appName,
             categoryLabel = descriptor.categoryLabel,
-            summarizeEnabled = !locked && descriptor.packageName !in optedOut,
+            summarizeEnabled = !locked,
             lockedByPrivacyShield = locked,
             privacyReason = reason,
         )

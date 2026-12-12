@@ -3,9 +3,13 @@ package ai.alphacompute.nativeapp.photos
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
+import kotlin.math.abs
 
 internal const val PHOTOS_SEARCH_LABEL = "Search photos and albums"
 internal const val PHOTOS_CLOSE_VIEWER_LABEL = "Close photo"
@@ -19,12 +23,67 @@ internal const val PHOTOS_BACK_ALBUM_LABEL = "Back to albums"
 internal const val PHOTOS_OPEN_CAMERA_LABEL = "Open camera"
 internal const val PHOTOS_GRANT_ACCESS_LABEL = "Grant photos access"
 internal const val PHOTOS_TOOLS_LABEL = "Photos tools"
+internal const val PHOTOS_POSITION_LABEL = "Video position"
+private val positionSeconds = Regex("""([0-9]+)(?:\.([0-9]))?""")
 
 internal sealed interface PhotoTarget {
     data class Button(val label: String) : PhotoTarget
     data class Field(val text: String) : PhotoTarget
     data class Item(val position: Int, val uri: String) : PhotoTarget
     data class Album(val position: Int, val id: String) : PhotoTarget
+    data class Position(val player: VideoSeeks, val visit: Any, val shownMs: Int) : PhotoTarget
+}
+
+internal class VideoSeeks(
+    val uri: String,
+    private val durationMs: Int,
+    private val pausedPosition: () -> Int?,
+    private val write: (Int) -> Unit,
+    private val show: (Int) -> Unit,
+) {
+    private var visit by mutableStateOf(Any())
+    private var pending by mutableStateOf(false)
+    private var queued: Int? = null
+
+    fun retire() { visit = Any() }
+
+    fun target(shownMs: Int) = if (pending || durationMs <= 0) null else PhotoTarget.Position(this, visit, shownMs)
+
+    fun current(target: PhotoTarget.Position): Boolean =
+        target.player === this && target.visit === visit && !pending &&
+            target.shownMs in 0..durationMs && pausedPosition() == target.shownMs
+
+    fun milliseconds(text: String): Int? {
+        val match = positionSeconds.matchEntire(text) ?: return null
+        val seconds = match.groupValues[1].toIntOrNull() ?: return null
+        val ms = seconds * 1000L + (match.groupValues[2].toIntOrNull() ?: 0) * 100
+        return ms.takeIf { it <= durationMs }?.toInt()
+    }
+
+    fun seek(ms: Int): Any? {
+        if (ms !in 0..durationMs) return null
+        retire()
+        if (pending) queued = ms else if (!start(ms)) return null
+        show(ms)
+        return visit
+    }
+
+    private fun start(ms: Int): Boolean {
+        pending = true
+        if (runCatching { write(ms) }.isSuccess) return true
+        pending = false
+        retire()
+        return false
+    }
+
+    fun completed() {
+        if (!pending) return
+        val next = queued
+        queued = null
+        if (next != null && start(next)) return
+        pausedPosition()?.let(show)
+        pending = false
+    }
 }
 
 internal class PhotoMount(val playback: (() -> Boolean)? = null)
@@ -77,6 +136,12 @@ internal class PhotosScreenFrames {
     }
 }
 
+private fun PhotosScreenFrame.pausedPosition(uri: String): PhotoTarget.Position? {
+    if (state.activeViewerUri != uri || state.isInfoSheetOpen || !shows("Play") || shows("Pause")) return null
+    return mounted.keys.filterIsInstance<PhotoTarget.Position>().singleOrNull()
+        ?.takeIf { it.player.uri == uri && it.player.current(it) }
+}
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal fun PhotosStore.photosScreenSurface(
     frame: PhotosScreenFrame,
@@ -113,6 +178,17 @@ internal fun PhotosStore.photosScreenSurface(
                 button(label, { openInfo(item) }) { it.shows(PHOTOS_CLOSE_INFO_LABEL) && it.state.activeViewerUri == item.uriString }
             }
             if (item.kind == MediaKind.VIDEO) {
+                frame.pausedPosition(item.uriString)?.let { thumb ->
+                    controls.add(ScreenControl.Field(PHOTOS_POSITION_LABEL) { text ->
+                        val ms = thumb.player.milliseconds(text) ?: return@Field false
+                        if (uiState.value !== state || !thumb.player.current(thumb)) return@Field false
+                        val receipt = thumb.player.seek(ms) ?: return@Field null
+                        confirm(state) { after ->
+                            val drawn = after.pausedPosition(item.uriString)
+                            drawn != null && drawn.player === thumb.player && drawn.visit === receipt && abs(drawn.shownMs - ms) < 50
+                        }
+                    })
+                }
                 for ((label, next) in listOf("Play" to "Pause", "Pause" to "Play", "Mute" to "Unmute", "Unmute" to "Mute")) {
                     val press = frame.mounted[PhotoTarget.Button(label)]?.playback ?: continue
                     controls.add(ScreenControl.Button(label) {

@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
+import ai.alphacompute.nativeipc.NotificationPolicyEngine
 import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -150,14 +151,10 @@ class AlphaThemeProvider : ContentProvider() {
             prefs: SettingsPreferenceStore,
         ): NotificationDigestPolicy.Decision? = runCatching {
             if (reader != SettingsProviderReader.OVERLAY || !NotificationDigestPolicy.valid(packages)) return null
-            if (!prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)) {
-                return NotificationDigestPolicy.Decision(BooleanArray(packages.size), smartBundles = false)
-            }
-            val excluded = prefs.getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
-                .mapTo(mutableSetOf()) { it.trim() }
-            val allowed = BooleanArray(packages.size) { packages[it] !in excluded }
+            val saved = NotificationPolicyEngine.readDigest(prefs)
+            val allowed = BooleanArray(packages.size) { saved.allows(packages[it]) }
             NotificationDigestPolicy.Decision(
-                allowed, smartBundles = allowed.any { it } && prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true),
+                allowed, smartBundles = saved.smartBundles && allowed.any { it },
             )
         }.getOrNull()
 

@@ -96,9 +96,17 @@ data class AssistSheetState(
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
 ) {
-    val canSwitchChat: Boolean
-        get() = !isSending && !isVoiceSessionActive && composerText.isEmpty() && pendingApproval == null &&
+    private val composerFree: Boolean
+        get() = !isSending && composerText.isEmpty() && pendingApproval == null &&
             attachedScreenshots.isEmpty() && sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+
+    val canSwitchChat: Boolean get() = composerFree && !isVoiceSessionActive
+
+    val canSendDictation: Boolean get() = composerFree && !attachSheetOpen
+
+    val canReadAloud: Boolean
+        get() = !isSending && !isSpeakerMuted && !isVoiceListening &&
+            (voicePhase == OverlayVoiceUiPhase.IDLE || voicePhase == OverlayVoiceUiPhase.SPEAKING)
 
     val activeContext: ActiveAppContext?
         get() = contexts.getOrNull(activeContextIndex)
@@ -141,7 +149,7 @@ internal class OwnerComposerVisit {
     fun submitVoice(state: AssistSheetState, words: String, foreground: () -> Boolean): Submission {
         retire()
         if (words.isBlank()) return Submission.KeepDraft(state)
-        if (state.canSwitchChat && !state.attachSheetOpen && foreground()) return Submission.Send
+        if (state.canSendDictation && !state.isVoiceSessionActive && foreground()) return Submission.Send
         val draft = state.composerText
         val separator = if (draft.isEmpty() || draft.last().isWhitespace()) "" else " "
         return Submission.KeepDraft(state.copy(composerText = draft + separator + words))
@@ -244,6 +252,7 @@ object AssistSheetReducer {
     }
 
     fun stopVoice(state: AssistSheetState): AssistSheetState = state.copy(
+        readingAloudTurnId = null,
         isVoiceListening = false,
         voicePhase = OverlayVoiceUiPhase.IDLE,
         voiceLevel = 0f,
@@ -251,6 +260,7 @@ object AssistSheetReducer {
     )
 
     fun interruptSpeakingAndListen(state: AssistSheetState): AssistSheetState = state.copy(
+        readingAloudTurnId = null,
         isVoiceListening = true,
         voicePhase = OverlayVoiceUiPhase.LISTENING,
         voicePartialTranscript = "",
@@ -332,11 +342,15 @@ object AssistSheetReducer {
             )
         }
 
-    fun setReadingAloudTurn(state: AssistSheetState, turnId: Int?): AssistSheetState =
-        state.copy(
+    fun setReadingAloudTurn(state: AssistSheetState, turnId: Int?): AssistSheetState {
+        if (turnId == null) return if (state.readingAloudTurnId == null) state else stopVoice(state)
+        if (!state.canReadAloud) return state
+        return state.copy(
             readingAloudTurnId = turnId,
-            selectedActionMessageKey = if (turnId != null) null else state.selectedActionMessageKey,
+            voicePhase = OverlayVoiceUiPhase.SPEAKING,
+            selectedActionMessageKey = null,
         )
+    }
 
     fun forkConversationFromTurn(
         state: AssistSheetState,
