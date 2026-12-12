@@ -2367,10 +2367,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const proof = evidenceFile("bridge-proof", verified);
   const prefix = `private/pixel-bridges/${source.signedTargetsSha256}/${target.signedTargetsSha256}/${digest("100:1").slice(0, 32)}/`;
   const owner = { run: "100", attempt: "1", signAttempt: "1", controllerCommit: "a".repeat(40) };
-  const registry = JSON.parse(readFileSync(new URL("../aosp/pixel10a-bridge-sources.json", import.meta.url), "utf8")) as {
-    sources: { targetFiles: ReturnType<typeof immutable>; record: ReturnType<typeof immutable>; ota: ReturnType<typeof immutable> }[];
-  };
-  const [originalSource, originalTarget] = registry.sources;
+  const [originalSource, originalTarget] = bridgePolicy.sources;
   if (!originalSource || !originalTarget) throw new Error("Missing original signed releases");
   const signed = { schema: "alpha-pixel-historical-signing/v1", ...owner, commit: owner.controllerCommit, signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40),
     privateBridgeSelection: "original-v1508-v1532", privateBridges: [{ sourceRecord: originalSource.record, sourceTargets: originalSource.targetFiles,
