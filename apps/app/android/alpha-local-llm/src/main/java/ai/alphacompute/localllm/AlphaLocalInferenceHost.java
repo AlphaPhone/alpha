@@ -761,9 +761,8 @@ public final class AlphaLocalInferenceHost {
                         break;
                     }
                     if (deltaConsumer != null) {
-                        int safeEnd = accumulated.length() - maxStopLen;
-                        int channel = accumulated.indexOf("<|channel>", emittedOffset);
-                        if (channel >= 0) safeEnd = Math.min(safeEnd, channel);
+                        int safeEnd = AlphaLocalChatTemplate.safeDeltaEnd(
+                            accumulated, emittedOffset, accumulated.length() - maxStopLen);
                         if (safeEnd > emittedOffset) {
                             deltaConsumer.onDelta(accumulated.substring(emittedOffset, safeEnd));
                             emittedOffset = safeEnd;
