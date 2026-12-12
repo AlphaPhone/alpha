@@ -2223,13 +2223,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 StreamedReply reply = new StreamedReply(prompt, preTurnReviews);
                 if (coordinator != null && !sensitiveTurn && !conversationRoom.isBlank()) {
-                    JSONObject metadata = payload.optJSONObject("metadata");
-                    if (metadata == null) payload.put("metadata", metadata = new JSONObject());
-                    metadata.put("driveReviewTurn", reply.turnScope);
                     String room = conversationRoom;
                     reply.drive = coordinator.driveReview(channel, reply.turnScope, room, () ->
                         turnCurrent.getAsBoolean() && room.equals(conversationRoom) && epoch == channel.policy().servingEpoch()
                         && reply.viewOrigin != null && !reply.done, reviewPresenter());
+                }
+                JSONObject metadata = payload.optJSONObject("metadata");
+                if (reply.drive != null) {
+                    if (metadata == null) payload.put("metadata", metadata = new JSONObject());
+                    metadata.put("driveReviewTurn", reply.turnScope);
+                } else if (metadata != null) {
+                    metadata.remove("driveReviewTurn");
                 }
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(

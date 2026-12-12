@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -756,6 +757,17 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
         JSONObject secondMeta = sentTurnPayloads.get(1).optJSONObject("metadata");
         assertFalse(secondMeta != null && secondMeta.has("askBeforeActing"));
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            assertNotNull(secondMeta);
+            var first = java.util.UUID.fromString(firstMeta.getString("driveReviewTurn"));
+            var second = java.util.UUID.fromString(secondMeta.getString("driveReviewTurn"));
+            assertEquals(4, first.version());
+            assertEquals(4, second.version());
+            assertFalse(first.equals(second));
+        } else {
+            assertFalse(firstMeta.has("driveReviewTurn"));
+            assertFalse(secondMeta != null && secondMeta.has("driveReviewTurn"));
+        }
     }
 
     private static AgentChannel newTestChannel(String replyText) {

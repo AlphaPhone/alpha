@@ -23,10 +23,11 @@ module node {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   const withheld = "Drive access changed. No Drive results were returned. Check your connected account and try again."
   const uncertain = "I could not verify the outcome. Check Drive before trying again."
-  const reviewNeeded = "This action needs your approval on a Drive card in the phone overlay. No action was taken."
+  const noReviewer = "I can’t show a Drive approval card in this chat. Open Drive to review and complete the action yourself. No action was taken."
 
   function refused(text: string, reason: string): ActionResult {
-    return { success: false, text, userFacingText: text, verifiedUserFacing: true, data: { refusal: reason } }
+    return { success: false, text, userFacingText: text, verifiedUserFacing: true,
+      data: { refusal: reason, ...(reason === "phone-required" ? { safetyCopy: true } : {}) } }
   }
 
   interface Offer {
@@ -205,9 +206,10 @@ module node {
           return refused("Open Drive first, then choose a file, folder or tab.", "root-only")
         }
         if (askBeforeActingOf(message)) {
-          if (!host || typeof turn !== "string" || !uuid.test(turn) || !room || !(await host.confirm(
+          if (!host || typeof turn !== "string" || !uuid.test(turn) || !room) return refused(noReviewer, "phone-required")
+          if (!(await host.confirm(
             { turn, room, action: name, account: "", parameters: {} }, () => hosts.get(runtime) === host, signal,
-          )) || !(await owner())) return refused(reviewNeeded, "unconfirmed")
+          )) || !(await owner())) return refused("Opening Drive was not approved. Nothing was opened.", "unconfirmed")
         }
         const views = runtime.actions.find((candidate) => candidate.name === "VIEWS")
         const navigation = { ...options, parameters: { view: "drive" } }
@@ -222,7 +224,7 @@ module node {
       const cloud = cloudLinkOf(runtime)
       if (!client || !cloud) return refused("Connect Google Drive in Settings first.", "no-cloud")
       if (write && !driveChangesAdmitted(runtime)) return refused("Drive changes are turned off in Settings.", "changes-off")
-      if (!host || !room || typeof turn !== "string" || !uuid.test(turn)) return refused(reviewNeeded, "phone-required")
+      if (!host || !room || typeof turn !== "string" || !uuid.test(turn)) return refused(noReviewer, "phone-required")
       const limit = input.limit ?? DRIVE_MAX_LIST_ITEMS
       const bytes = input.maxBytes ?? DRIVE_MAX_TEXT_BYTES
       if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > DRIVE_MAX_LIST_ITEMS

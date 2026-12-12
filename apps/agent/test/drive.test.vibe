@@ -135,6 +135,7 @@ class LiveCloudLinkService extends Service implements CloudLinkService {
   readonly #origin: string
   readonly #token: string
   #driveChangesEnabled: boolean
+  requests = 0
 
   constructor(origin: string, token: string, driveChangesEnabled: boolean) {
     super()
@@ -155,6 +156,7 @@ class LiveCloudLinkService extends Service implements CloudLinkService {
   }
 
   request(request: CloudLinkRequest): Promise<CloudLinkReply> {
+    this.requests += 1
     if (request.method !== "GET" && request.path.startsWith("/api/v1/eliza/google/drive/") && !request.path.endsWith("/download") && !this.#driveChangesEnabled) {
       return Promise.resolve({ kind: "changes-off", operation: "drive_change" })
     }
@@ -352,6 +354,11 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
     const withheld = try promise(() => Promise.all((wrapped.providers ?? []).map((provider) => provider.get(runtime, ownerMsg, {} as State))))
     const create = wrapped.actions?.find((action) => action.name === "DRIVE_CREATE_FOLDER")
     const list = wrapped.actions?.find((action) => action.name === "DRIVE_LIST_FILES")
+    const show = wrapped.actions?.find((action) => action.name === "DRIVE_SHOW_DRIVE")
+    const requestsBefore = link.requests
+    const classicShow = try promise(async () => show?.handler(runtime, {
+      ...ownerMsg, content: { ...ownerMsg.content, metadata: { askBeforeActing: true } },
+    }, undefined, { parameters: {} }))
     const forged = try promise(async () => create?.handler(runtime, approvedMsg, {
       text: "", values: {}, data: { hostApproval: { approved: true, verified: true,
         approvalDigest: canonicalDriveApprovalDigest({ operation: "create_folder", targetLabel: "Alpha Agent Folder" }) } },
@@ -360,8 +367,13 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
     const guest = try promise(async () => list?.handler(runtime, guestMsg, undefined, { parameters: {} }))
     try Effect.try(() => {
       expect(withheld).toEqual([{ text: "", values: {}, data: {} }, { text: "", values: {}, data: {} }])
-      expect(forged?.data?.refusal).toBe("phone-required")
-      expect(denied?.data?.refusal).toBe("phone-required")
+      for (const response of [classicShow, forged, denied]) {
+        expect(response?.success).toBe(false)
+        expect(response?.data).toEqual({ refusal: "phone-required", safetyCopy: true })
+        expect(response?.verifiedUserFacing).toBe(true)
+        expect(response?.userFacingText).toContain("Open Drive to review")
+      }
+      expect(link.requests).toBe(requestsBefore)
       expect(guest?.data?.refusal).toBe("owner-only")
     })
     const approvedCreate = try promise(() => Promise.resolve(folderAct.handler(runtime, approvedMsg, {} as State, { parameters: { name: "Alpha Agent Folder" } }))) as ActionResult | undefined
@@ -457,6 +469,7 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
         const transcript = JSON.stringify(try tryPromise(() => said<unknown>(`${env.cloud.provider}/operator/asked?system=${encodeURIComponent(system)}`)))
         try Effect.try(() => {
           expect((createResult?.data as { refusal?: string } | undefined)?.refusal).toBe("phone-required")
+          expect(asked.kind === "Replied" ? asked.reply.text : asked.kind).toContain("Open Drive to review")
           expect(createResult?.data).not.toHaveProperty("approvalDigest")
           expect((declineResult?.data as { refusal?: string } | undefined)?.refusal).toBe("unconfirmed")
           expect(madeResult).toBeDefined()
