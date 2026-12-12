@@ -120,10 +120,41 @@ data class SignalUiState(
         get() = unlinkConfirmOpen || pendingDeleteMessage != null || safetyNumberSheet != null || settingsOpen ||
             (pendingProposal != null && (activeChatId == null || pendingProposal.chatId == activeChatId))
 
+    val containsCredentials: Boolean
+        get() {
+            val chat = activeChat
+            if (chat == null) {
+                return searchQuery.isCredential() || chats.any { it.containsCredentials } ||
+                    searchResults.any { it.containsCredentials }
+            }
+            return chat.containsCredentials || composerText.isCredential() ||
+                SignalStore.isSensitiveThread(chat.id, messages) ||
+                pendingAttachments.any { it.fileName.isCredential() } ||
+                replyingToMessage?.containsCredentials == true || editingMessage?.containsCredentials == true ||
+                (inChatSearchOpen && (inChatSearchQuery.isCredential() || inChatSearchResults.any { it.containsCredentials }))
+        }
+
+    val canRequestAiDraft: Boolean
+        get() = isLinked && !checkingIdentity && !reviewingAction && !loadingMessages &&
+            activeChat?.canWrite == true && !sendingMessage && !draftingReply &&
+            editingMessage == null && pendingAttachments.isEmpty() && composerText.isBlank() && !containsCredentials
+
     val canSendMessage: Boolean
         get() = activeChat?.canWrite == true && composerText.isNotBlank() && !sendingMessage &&
             (editingMessage == null || mutatingMessageId == null)
 }
+
+private fun String?.isCredential() = OtpRedactionGuard.containsCredential(this)
+
+internal val SignalChat.containsCredentials: Boolean
+    get() = title.isCredential() || lastMessage.isCredential()
+
+private val SignalSearchResult.containsCredentials: Boolean
+    get() = text.isCredential() || chatTitle.isCredential() || senderName.isCredential()
+
+private val SignalMessage.containsCredentials: Boolean
+    get() = text.isCredential() || senderName.isCredential() || quoteText.isCredential() || quoteAuthor.isCredential() ||
+        attachments.any { it.caption.isCredential() || it.fileName.isCredential() }
 
 data class PendingSignalExport(
     val attachment: SignalAttachment,
@@ -1406,17 +1437,16 @@ class SignalStore(
     suspend fun generateAiDraftReply(): Boolean {
         val state = _uiState.value
         val chat = state.activeChat ?: return false
-        if (state.draftingReply || state.sendingMessage) return false
-        if (isSensitiveThread(chat.id, state.messages)) {
-            _uiState.update { it.copy(statusMessage = "Unavailable for verification codes.") }
-            return false
-        }
+        if (!isActiveAccount() || !state.canRequestAiDraft) return false
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
         val visit = chatVisit
         val revision = composerRevision
         val res = api.requestReplyDraft(chat, state.messages)
         if (visit != chatVisit) return false
-        if (revision != composerRevision) {
+        val current = _uiState.value
+        if (revision != composerRevision || !isActiveAccount() || current.messages != state.messages ||
+            current.reviewingAction || current.containsCredentials || current.activeChat?.canWrite != true
+        ) {
             _uiState.update { it.copy(draftingReply = false) }
             return false
         }
@@ -1814,24 +1844,13 @@ class SignalStore(
             )
 
         fun isSensitiveThread(chatId: String, messages: List<SignalMessage>): Boolean =
-            OtpRedactionGuard.looksLikeSensitiveThread(
-                chatId = chatId,
-                recentBodies = messages.filterNot { it.isOutbound }.flatMap { msg ->
-                    buildList {
-                        if (msg.text.isNotBlank()) add(msg.text)
-                        for (att in msg.attachments) {
-                            att.caption?.takeIf { it.isNotBlank() }?.let(::add)
-                            att.fileName?.takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }
-                },
-            )
+            chatId == "user:777000" || messages.any { it.containsCredentials }
     }
 }
 
 object SignalContextBuilder {
     fun fromState(state: SignalUiState): ForegroundContextSnapshot {
-        if (state.reviewingAction && state.safetyNumberSheet == null) {
+        if (state.checkingIdentity || (state.reviewingAction && state.safetyNumberSheet == null)) {
             return ForegroundContextSnapshot(
                 view = "signal",
                 route = "/signal/review",
@@ -1860,7 +1879,7 @@ object SignalContextBuilder {
         }
         val active = state.activeChat
         if (active != null) {
-            val sensitive = SignalStore.isSensitiveThread(active.id, state.messages)
+            val sensitive = state.containsCredentials
             return ForegroundContextSnapshot(
                 view = "signal",
                 route = if (sensitive) "/signal/chat/redacted" else "/signal/chat/${active.id}",
@@ -1881,7 +1900,7 @@ object SignalContextBuilder {
             route = "/signal",
             screen = "chats",
             summary = "${state.chats.size} chats, $unread unread",
-            sensitive = false,
+            sensitive = state.containsCredentials,
             metadata = mapOf(
                 "chatCount" to state.chats.size.toString(),
                 "unreadCount" to unread.toString(),

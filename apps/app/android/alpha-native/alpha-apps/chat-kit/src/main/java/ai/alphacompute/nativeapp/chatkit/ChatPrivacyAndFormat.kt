@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.chatkit
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -56,7 +57,8 @@ object ChatTimeFormatter {
 }
 
 object OtpRedactionGuard {
-    private val otpCodeRegex = Regex("\\b\\d{4,8}\\b")
+    private val otpCodeRegex = Regex("""(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})""")
+    private val setupUri = Regex("""(?:sgnl://(?:linkdevice|transfer)\?|signalcaptcha://|tg://login\?)""", RegexOption.IGNORE_CASE)
     private val otpKeywords = listOf(
         "code",
         "verification",
@@ -72,16 +74,20 @@ object OtpRedactionGuard {
     )
 
     fun looksLikeVerificationMessage(body: String): Boolean {
+        if (!otpCodeRegex.containsMatchIn(body)) return false
         val lower = body.lowercase(Locale.ROOT)
-        return otpCodeRegex.containsMatchIn(lower) && otpKeywords.any { lower.contains(it) }
+        return otpKeywords.any { lower.contains(it) }
     }
+
+    fun containsCredential(text: String?): Boolean =
+        !text.isNullOrBlank() && (looksLikeVerificationMessage(text) || ("://" in text && setupUri.containsMatchIn(text)))
 
     fun looksLikeSensitiveThread(
         chatId: String,
         recentBodies: List<String>,
     ): Boolean {
         if (chatId == "user:777000") return true
-        return recentBodies.takeLast(3).any { looksLikeVerificationMessage(it) }
+        return recentBodies.any(::containsCredential)
     }
 
     fun redactCodes(text: String): String = otpCodeRegex.replace(text, "******")
@@ -91,7 +97,11 @@ object ChatClipboardHelper {
     fun copyText(context: Context, label: String, text: String): Boolean {
         val manager = context.getSystemService(ClipboardManager::class.java) ?: return false
         return runCatching {
-            manager.setPrimaryClip(ClipData.newPlainText(label, text))
+            val clip = ClipData.newPlainText(label, text)
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            manager.setPrimaryClip(clip)
             true
         }.getOrDefault(false)
     }

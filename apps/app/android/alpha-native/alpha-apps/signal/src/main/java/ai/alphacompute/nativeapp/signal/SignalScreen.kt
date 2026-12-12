@@ -199,6 +199,7 @@ internal fun SignalScreen(
     onReactToMessage: (String, String) -> Unit = { _, _ -> },
     onPickPhoto: () -> Unit = {},
     onPickFile: () -> Unit = {},
+    onRecordVoice: () -> Unit = {},
     onRemovePendingAttachment: (String) -> Unit = {},
     onLoadAttachment: (String) -> Unit = {},
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit = { _, _ -> },
@@ -297,6 +298,7 @@ internal fun SignalScreen(
                 onReactToMessage = onReactToMessage,
                 onPickPhoto = onPickPhoto,
                 onPickFile = onPickFile,
+                onRecordVoice = onRecordVoice,
                 onRemovePendingAttachment = onRemovePendingAttachment,
                 onLoadAttachment = onLoadAttachment,
                 onSaveAttachment = onSaveAttachment,
@@ -1483,6 +1485,7 @@ private fun SignalConversationScreen(
     onReactToMessage: (String, String) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
+    onRecordVoice: () -> Unit,
     onRemovePendingAttachment: (String) -> Unit,
     onLoadAttachment: (String) -> Unit,
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
@@ -1749,6 +1752,9 @@ private fun SignalConversationScreen(
                                 )
                             }
                         }
+                        if (uiState.canRecordVoice) {
+                            TextButton(onClick = onRecordVoice) { Text("Voice") }
+                        }
                         Spacer(modifier = Modifier.weight(1f))
                         if (uiState.pendingAttachments.isNotEmpty()) {
                             Text(
@@ -1769,7 +1775,7 @@ private fun SignalConversationScreen(
                     },
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,
-                    onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
+                    onRequestAiDraft = onRequestAiDraft.takeIf { uiState.canRequestAiDraft || uiState.draftingReply },
                     isDraftLoading = uiState.draftingReply,
                     isSending = uiState.sendingMessage,
                     sendEnabled = uiState.canSendMessage,

@@ -131,6 +131,29 @@ class ChatKitTest {
     }
 
     @Test
+    fun draftTransportRejectsEveryDisclosedCredentialBeforeSendingAnyBinderFrame() = runTest {
+        val probe = FakeProbe { error("No sensitive body should cross Binder") }
+        val client = BinderResidentAgentClient(probe, "guard-test")
+        client.connect()
+        val ordinary = List(5) { ReplyDraftTurn("in", 10L + it, "How are you?") }
+        for (secret in listOf(
+            "Your login code is 482-910",
+            "Verification code 482 910",
+            "Use OTP １２３４５６",
+            "sgnl://linkdevice?uuid=example&pub_key=example",
+            "SGNL://TRANSFER?token=example",
+            "tg://login?token=example",
+        )) {
+            val turns = listOf(ReplyDraftTurn("out", 1L, secret)) + ordinary
+            assertTrue(client.requestReplyDraft("Person", turns) is ReplyDraftResult.Failed)
+            assertTrue(client.requestReplyDraft(secret, ordinary) is ReplyDraftResult.Failed)
+        }
+        assertTrue(probe.requests.isEmpty())
+        assertEquals("Code ******", OtpRedactionGuard.redactCodes("Code 482-910"))
+        assertFalse(OtpRedactionGuard.containsCredential("See you 3:00pm on Friday."))
+    }
+
+    @Test
     fun binderClientCallsReplyDraftAndMapsErrors() = runTest {
         val probe = FakeProbe { frame ->
             when (frame.path) {

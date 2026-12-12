@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
+import ai.alphacompute.nativeapp.chatkit.AndroidChatVoiceMedia
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -13,7 +14,12 @@ import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.PowerManager
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -25,6 +31,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -254,6 +261,18 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private val frameCache = SignalScreenFrameCache()
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
+    private val voiceMedia by lazy { AndroidChatVoiceMedia(application) }
+    private var currentVoice: SignalVoiceReview? = null
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val message = if (granted) "Tap Voice to start recording." else "Allow microphone access in Settings to record a voice message."
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun mayRecord(): Boolean =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            getSystemService(AudioManager::class.java)?.isMicrophoneMute == false
 
     private val photoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -295,6 +314,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         lifecycleScope.launch {
             sessions.binding.collect { binding ->
+                currentVoice?.cancel()
                 renderedState = null
                 contactPhotoLoader.clearAll()
                 contextPublisher.clear()
@@ -376,17 +396,34 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 return@AlphaCommsTheme
             }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed) {
-                    contextPublisher.publish(contextSnapshot)
-                }
-            }
-
             val visit = store.chatVisit
             fun sameVisit() = isActivityResumed && sessions.isCurrent(store) && visit == store.chatVisit
             fun submit(action: suspend SignalStore.() -> Unit) {
                 if (sameVisit()) sessions.submit(store) { if (chatVisit == visit) action() }
             }
+
+            val voice = remember(store, visit) {
+                SignalVoiceReview(
+                    lifecycleScope,
+                    voiceMedia,
+                    allowed = { sameVisit() && store.uiState.value.canRecordVoice && mayRecord() },
+                    stageAttachment = store::addPendingAttachment,
+                    report = store::reportError,
+                )
+            }
+            val reviewingVoice = voice.stage != null
+            DisposableEffect(voice) {
+                currentVoice = voice
+                onDispose {
+                    voice.cancel()
+                    if (currentVoice === voice) currentVoice = null
+                }
+            }
+            LaunchedEffect(isActivityResumed, contextSnapshot, reviewingVoice) {
+                if (reviewingVoice) contextPublisher.clear()
+                else if (isActivityResumed) contextPublisher.publish(contextSnapshot)
+            }
+            if (reviewingVoice) SignalVoiceDialog(voice)
 
             BackHandler(enabled = !uiState.isLinked && uiState.onboardingChoice != SignalOnboardingChoice.HUB) {
                 submit { cancelOnboarding() }
@@ -469,6 +506,16 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     },
                     onPickPhoto = { if (sameVisit()) launchPhotoPicker() },
                     onPickFile = { if (sameVisit()) launchFilePicker() },
+                    onRecordVoice = {
+                        if (sameVisit() && currentVoice === voice && store.uiState.value.canRecordVoice) {
+                            when {
+                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+                                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                !mayRecord() -> store.reportError("Microphone unavailable. Check microphone access.")
+                                else -> voice.start()
+                            }
+                        }
+                    },
                     onRemovePendingAttachment = { if (sameVisit()) store.removePendingAttachment(it) },
                     onLoadAttachment = { id -> submit { loadAttachment(id) } },
                     onSaveAttachment = { attachment, bytes ->
@@ -511,6 +558,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        currentVoice?.cancel()
         acceptIntent(intent)
     }
 
@@ -544,6 +592,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        currentVoice?.cancel()
         sessions.setResumed(false)
         contextPublisher.clear()
         super.onPause()
@@ -555,13 +604,14 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     override fun onDestroy() {
+        currentVoice?.cancel()
         contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): SignalScreenFrame? {
-        val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
+        val state = if (currentVoice?.stage == null && activeSession != null && activeSession === agentClient.ownerSession.value) {
             store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
         } else null
         return frameCache.frame(state).also(::screenRendered)

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.signal
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.chatkit.QrCodeEncoder
+import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -1139,6 +1140,9 @@ class SignalAppTest {
         client.connect()
         val store = SignalStore(SignalApiClient(client))
         store.refreshStatusAndData()
+        val list = store.uiState.value
+        assertTrue(SignalContextBuilder.fromState(list).sensitive)
+        assertNull(store.signalScreenSurface(SignalScreenFrame(list)))
         store.openChat("aci:auth")
 
         val ctx = SignalContextBuilder.fromState(store.uiState.value)
@@ -1149,6 +1153,88 @@ class SignalAppTest {
         val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
         assertNull(actions.offer(Any(), SignalScreenFrameCache().frame(store.uiState.value)))
         assertFalse(store.generateAiDraftReply())
+    }
+
+    @Test
+    fun draftsAndScreenControlRejectPrivateHistoryRegardlessOfDirectionOrAttachmentOrder() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "signal-private")
+        client.connect()
+        val api = SignalApiClient(client)
+        val store = SignalStore(api)
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        val state = store.uiState.value
+        val chat = requireNotNull(state.activeChat)
+        val outbound = state.messages.first { it.isOutbound }
+        val secret = "Your verification code is 482-910"
+        val unrelated = List(4) { SignalAttachment("sample$it", "image/png", fileName = "sample$it.png") }
+        for (privateMessage in listOf(
+            outbound.copy(text = secret),
+            outbound.copy(quote = SignalQuote("m0", "Sender", secret)),
+            outbound.copy(attachments = listOf(SignalAttachment("private", "text/plain", caption = secret)) + unrelated),
+            outbound.copy(attachments = listOf(SignalAttachment("private", "text/plain", fileName = secret)) + unrelated),
+        )) {
+            val transcript = listOf(privateMessage) + List(4) { state.messages.last() }
+            val changed = state.copy(messages = transcript)
+            assertTrue(SignalContextBuilder.fromState(changed).sensitive)
+            assertFalse(changed.canRequestAiDraft)
+            assertTrue(api.requestReplyDraft(chat, transcript) is ReplyDraftResult.Failed)
+        }
+        assertTrue(api.requestReplyDraft(chat, listOf(outbound.copy(chatId = "other"))) is ReplyDraftResult.Failed)
+        assertTrue(api.requestReplyDraft(chat.copy(title = secret), state.messages) is ReplyDraftResult.Failed)
+        val hit = SignalSearchResult(chat.id, chat.title, "m3", "sender", "Name", secret, 1L)
+        assertTrue(state.copy(inChatSearchOpen = true, inChatSearchResults = listOf(hit)).containsCredentials)
+        assertTrue(state.copy(activeChatId = null, searchQuery = "match", searchResults = listOf(hit)).containsCredentials)
+        assertFalse(state.containsCredentials)
+
+        val assistant = Any()
+        val frame = SignalScreenFrame(state)
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        val offer = requireNotNull(actions.offer(assistant, frame))
+        val fillId = offer.targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }.id
+        store.updateComposer(secret)
+        assertEquals(false, actions.perform(assistant, frame, fillId, ScreenInput.Fill("New")))
+        assertEquals(secret, store.uiState.value.composerText)
+        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        assertFalse(store.generateAiDraftReply())
+        assertTrue(probe.recordedTimeouts.none { it.first.endsWith("/reply-draft") })
+    }
+
+    @Test
+    fun freshVerificationMessagesInvalidatePendingSuggestionsAndPreventAnotherDraft() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "signal-draft-refresh")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        val gate = CompletableDeferred<Unit>()
+        var requested = 0
+        probe.intercept = { frame ->
+            when (frame.path.substringBefore('?')) {
+                "/api/messages/reply-draft" -> {
+                    requested++
+                    gate.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"draft":"Old suggestion"}""")
+                }
+                "/api/signal/account/history" -> BrokerResponseFrame(
+                    frame.callId, 200,
+                    """{"chat":"aci:maya","messages":[{"id":4,"chat":"aci:maya","text":"Your login code is 482 910","timestamp":1764750000001}]}""",
+                )
+                else -> null
+            }
+        }
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertEquals(1, requested)
+        store.refreshStatusAndData()
+        gate.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(store.uiState.value.draftingReply)
+        assertEquals("", store.uiState.value.composerText)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        assertFalse(store.generateAiDraftReply())
+        assertEquals(1, requested)
     }
 
     @Test

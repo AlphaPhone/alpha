@@ -447,6 +447,32 @@ class AlphaAgentTransportTest {
     }
 
     @Test
+    fun invalidDocumentsNeverAuthorizePageSharingImageLoadsOrUnreviewedActions() {
+        for (invalid in listOf(
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"]""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"]} trailing""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"ask\u0046irst":false}""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"bad":"\u+002"}""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"bad":""" +
+                "[".repeat(100) + "null" + "]".repeat(100) + "}",
+            """{"extra":{"images":true,"askFirst":false,"shares":["BrowserPage"]}}""",
+            """{"images":"true","askFirst":"false","shares":[["BrowserPage"]]}""",
+        )) {
+            assertTrue(AlphaShareChoices.askBeforeActing(invalid))
+            assertFalse(AlphaShareChoices.imagesAllowed(invalid))
+            assertFalse(AlphaShareChoices.browserPageAllowed(invalid, """{"agentBrowserPageEnabled":true}"""))
+        }
+        assertFalse(AlphaShareChoices.browserPageAllowed("""{"shares":["BrowserPage",false]}""", null))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":true"""))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":"false"}"""))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":null}"""))
+        val valid = """{"extra":{"askFirst":true,"images":false},"images":true,"askFirst":false,"shares":["Browser\u0050age"]}"""
+        assertFalse(AlphaShareChoices.askBeforeActing(valid))
+        assertTrue(AlphaShareChoices.imagesAllowed(valid))
+        assertTrue(AlphaShareChoices.browserPageAllowed(valid, null))
+    }
+
+    @Test
     fun askBeforeActingPreferenceDecodesAndPropagatesThroughNativeAssistantTransport() = runTest {
         assertFalse(AlphaShareChoices.askBeforeActing(null))
         assertFalse(AlphaShareChoices.askBeforeActing("""{"askFirst":false,"images":true,"shares":[]}"""))

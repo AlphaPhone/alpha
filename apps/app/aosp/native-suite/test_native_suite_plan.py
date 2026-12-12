@@ -1351,6 +1351,34 @@ class NativeSuitePlanTest(unittest.TestCase):
         ]
         self.assertEqual(len(assist_aliases), 1, "AlphaOverlay AlphaAssistEntryAlias drift")
 
+    def test_signal_microphone_is_optional_and_private_state_is_excluded_from_transfer(self):
+        manifest_path = NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaSignal"]["manifest_rel"]
+        if not (NATIVE_GRADLE_ROOT / "settings.gradle.kts").exists():
+            self.skipTest("Native app sources are unavailable")
+        manifest = ET.parse(manifest_path).getroot()
+        microphones = [
+            feature.get(ANDROID_NS + "required")
+            for feature in manifest.findall("uses-feature")
+            if feature.get(ANDROID_NS + "name") == "android.hardware.microphone"
+        ]
+        self.assertEqual(microphones, ["false"])
+        application = manifest.find("application")
+        self.assertEqual(application.get(ANDROID_NS + "allowBackup"), "false")
+        self.assertEqual(application.get(ANDROID_NS + "fullBackupContent"), "false")
+        self.assertEqual(application.get(ANDROID_NS + "dataExtractionRules"), "@xml/alpha_private_data_rules")
+        policy_path = NATIVE_GRADLE_ROOT / "alpha-apps/common/src/main/res/xml/alpha_private_data_rules.xml"
+        policy = ET.parse(policy_path).getroot()
+        for mode in ("cloud-backup", "device-transfer"):
+            excluded = {
+                entry.get("domain")
+                for entry in policy.findall(f"{mode}/exclude")
+                if entry.get("path") == "."
+            }
+            self.assertEqual(excluded, {
+                "root", "file", "database", "sharedpref", "external",
+                "device_root", "device_file", "device_database", "device_sharedpref",
+            })
+
     def test_default_permissions_exact_bidirectional_manifest_parity_and_revocable(self):
         bp = (ROOT / "Android.bp").read_text()
         etc_blocks = parse_named_soong_blocks(bp, "prebuilt_etc")
@@ -1411,7 +1439,10 @@ class NativeSuitePlanTest(unittest.TestCase):
             if dangerous_requested:
                 expected_by_pkg[spec["application_id"]] = dangerous_requested
 
-        owner_requested = {"ai.alphacompute.native.messages": {"android.permission.READ_PHONE_STATE"}}
+        owner_requested = {
+            "ai.alphacompute.native.messages": {"android.permission.READ_PHONE_STATE"},
+            "ai.alphacompute.native.signal": {"android.permission.RECORD_AUDIO"},
+        }
         for package, permissions in owner_requested.items():
             self.assertTrue(permissions <= expected_by_pkg[package])
             self.assertTrue(permissions.isdisjoint(granted_by_pkg[package]))

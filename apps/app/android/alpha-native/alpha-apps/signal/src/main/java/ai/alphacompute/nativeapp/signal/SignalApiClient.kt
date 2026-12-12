@@ -780,7 +780,10 @@ class SignalApiClient(
         chat: SignalChat,
         messages: List<SignalMessage>,
     ): ReplyDraftResult {
-        val turns = messages.map { msg ->
+        if (!chat.canWrite || chat.containsCredentials || messages.any { it.chatId != chat.id } ||
+            SignalStore.isSensitiveThread(chat.id, messages)
+        ) return ReplyDraftResult.Failed("A reply draft is unavailable for this conversation.")
+        val turns = messages.filterNot { it.isDeleted }.map { msg ->
             ReplyDraftTurn(
                 direction = if (msg.isOutbound) "out" else "in",
                 dateEpochMs = msg.timestamp,
