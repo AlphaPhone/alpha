@@ -1298,7 +1298,6 @@ public final class AlphaHeadlessDeviceActionClient {
                 Map<String, Object> headers = new LinkedHashMap<>();
                 headers.put(HEADER_DEVICE_ID, agentId);
                 headers.put(HEADER_DEVICE_KEY, key);
-                // A capability the installation supports is not consent for an individual turn.
                 List<String> ordinary = new ArrayList<>(negotiated);
                 ordinary.remove(CAP_BROWSER_OPEN_DIRECT_V1);
                 headers.put(HEADER_DEVICE_CAPABILITIES, String.join(",", ordinary));
@@ -1580,7 +1579,6 @@ public final class AlphaHeadlessDeviceActionClient {
             if (isFilesOperation(op) && (!"device_action".equals(payload.opt("action")) || !Integer.valueOf(1).equals(payload.opt("version"))
                 || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
                 || payload.has("workflow") || (payload.has("requestMessageId") && request.isBlank()))) continue;
-            // A reviewed draft may ignore unknown fields. They must never confer direct authority.
             if (op instanceof CalendarCreateLocalOperation && (!"device_action".equals(payload.opt("action"))
                 || !Integer.valueOf(1).equals(payload.opt("version")) || payload.has("workflow")
                 || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
@@ -2056,7 +2054,7 @@ public final class AlphaHeadlessDeviceActionClient {
         return reviewAndExecuteDeviceProposal(rpc, state, proposal, asTrackedReviewer(reviewer));
     }
 
-    // The owner can always require review in the prompt. Text can veto a shortcut, never authorize one.
+    /** A prompt can veto a shortcut. The signed turn supplies authority. */
     private static final Pattern CALENDAR_REVIEW_REQUEST = Pattern.compile(
         "\\b(?:review(?:ing)?|approv(?:e|al|ing)|confirm(?:ation)?|permission|ask\\s+(?:me|first|before)|"
             + "check\\s+with\\s+me|wait\\s+for|hold\\s+off|do\\s+not|don['’]?t|guests?|attendees?|invit\\w*)\\b",
@@ -2069,8 +2067,7 @@ public final class AlphaHeadlessDeviceActionClient {
         return !request.isEmpty() && !CALENDAR_REVIEW_REQUEST.matcher(request).find();
     }
 
-    // Recheck on both sides of the claim. A delayed reply cannot open a page or draft
-    // after the owner, foreground, consent setting, or request has changed.
+    /** Checks the live owner, consent and request before and after claiming a proposal. */
     private boolean admitsDirectOpen(PendingDeviceProposal proposal, EnrollmentState state, FilesTurn turn) {
         if (proposal.workflow() || turn == null
             || (turn.mode() != AlphaFilesReply.Mode.TYPED && turn.mode() != AlphaFilesReply.Mode.SPOKEN)
@@ -2260,7 +2257,7 @@ public final class AlphaHeadlessDeviceActionClient {
 
     private record ReviewPrompt(String title, String detail, String approveLabel, String cancelLabel) {}
 
-    // The editor uses the device zone for these instants. Show both dates or offsets when they differ.
+    /** Shows the dates and offsets the Calendar editor displays in the device zone. */
     private static String calendarDraftWhen(CalendarCreateLocalOperation draft, ZoneId zone) {
         Instant start = parseInstantOrNull(draft.start());
         Instant end = parseInstantOrNull(draft.end());

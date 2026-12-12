@@ -261,7 +261,6 @@ public final class SignalClientEngine {
         private final SignalEncryptedStore store;
         private final SignalAttachmentCdnClient cdnClient;
 
-        // Fixed vocabulary only. Transport acceptance is not a reply or a history restore.
         enum SyncPart { CONTACTS, GROUPS }
         enum SyncStage {
             TRANSPORT_ACCEPTED, TRANSPORT_UNCONFIRMED, RECEIVED, MISSING_BLOB,
@@ -273,7 +272,6 @@ public final class SignalClientEngine {
             try {
                 syncTrace.accept("sync " + part.name() + " " + stage.name());
             } catch (RuntimeException ignored) {
-                // Diagnostics must not affect the linked account or its event stream.
             }
         }
 
@@ -281,7 +279,6 @@ public final class SignalClientEngine {
             try {
                 syncTrace.accept("sync REQUEST " + result.name());
             } catch (RuntimeException ignored) {
-                // Keep the original request result even if logging is unavailable.
             }
             return result;
         }

@@ -1673,7 +1673,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
-    // spec/app/calendar/editor.md: opening an owner-finished draft never saves an event.
+    // spec/app/calendar/editor.md, "Story: Write an event"
     @Test public void onlyTheCurrentOwnersDirectGuestFreeCalendarDraftCanSkipReview() throws Exception {
         for (String scenario : List.of("direct", "spoken", "ask-first", "midnight", "fall-back", "review-mode", "workflow", "guests",
             "invites", "stale-turn", "stale-window", "other-message", "other-installation", "no-authority",
