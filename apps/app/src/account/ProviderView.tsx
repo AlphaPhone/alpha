@@ -3142,6 +3142,12 @@ function VoiceModeCard({
   );
 }
 
+const openTextEvent = { type: "openKeyForm", kind: "TextKey" } as const;
+const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
+const useCloudEvent = { type: "offer", what: "UseCloud", origin: "ByOwner" } as const;
+const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
+const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
+
 /** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
   const provider = useTimed(runtime, useProvider);
@@ -3156,14 +3162,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
 
   const activeSends = sends(state.mode);
   const currentError = troubleText[state.trouble];
-  const openTextEvent = { type: "openKeyForm", kind: "TextKey" } as const;
-  const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
-  const useCloudEvent = { type: "offer", what: "UseCloud", origin: "ByOwner" } as const;
-  const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
   const choose = (busy: boolean) => ({ type: "choose", busy, origin: "ByOwner", now: untimed } as const);
   const confirmChoice = provider.can(choose(turn.busy)) ? () => { void provider.send(choose(turn.replying())); } : undefined;
   const remove = (kind: Kind, busy: boolean) => ({ type: "removeKey", kind, busy, origin: "ByOwner", now: untimed } as const);
-  const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
   const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
   const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
