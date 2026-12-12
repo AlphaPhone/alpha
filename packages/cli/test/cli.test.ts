@@ -9,7 +9,8 @@ import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
+import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -797,6 +798,54 @@ sys.exit(2)
       const files = pieces.map(p => fs.readFileSync(path.join(dir, p.name)));
       expect(files.map(digest)).toEqual(pieces.map(p => p.sha256));
       expect(Buffer.concat(files)).toEqual(image);
+      const app = path.join(dir, "field-authority/apps/app");
+      fs.mkdirSync(path.join(app, "aosp"), { recursive: true });
+      fs.copyFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/pixel10a-ota-channel.json"), path.join(app, "aosp/pixel10a-ota-channel.json"));
+      const archived = (run: string) => {
+        const { build, signed } = prepare(run, { signAttempt: "2" });
+        const bytes = Buffer.from("published full OTA " + run);
+        const full = stored("signed/os-ota/" + digest(bytes) + "/" + pixelOtaAttemptKey(run, "1", "2") + "/ota.zip", bytes);
+        const originalRecord = objects.get(signed.record.object);
+        if (!originalRecord) throw new Error("Missing archived fixture release record");
+        const record = JSON.parse(originalRecord.toString());
+        Object.assign(record, { product: "alpha_stallion_phone", device: "stallion",
+          build: { fingerprint: signed.fingerprint, dateUtc: run },
+          artifacts: { signedTargetFiles: { sha256: signed.targetFiles.sha256, sizeBytes: signed.targetFiles.bytes },
+            ota: { type: "full", sha256: full.sha256, sizeBytes: full.bytes } } });
+        const signedRecord = stored(signed.record.object, Buffer.from(JSON.stringify(record)));
+        const signer = { ...signed, controllerCommit: pixel, record: signedRecord, ota: full, finalImagePolicy: finalImagePolicy({ ...signed, record: signedRecord, ota: full }) };
+        const row = { version: 1009, commit: pixel, controllerCommit: pixel, signAttempt: "2", timestamp: Number(run), fingerprint: signed.fingerprint,
+          publishedBundleSha256: digest(marker), record: signedRecord, targetFiles: signed.targetFiles, ota: full, unsignedTarget: build.targetFiles,
+          signReceipt: stored(pixelObjectPrefix("release", run, "1", "2") + "/sign/receipt.json", Buffer.from(JSON.stringify(signer))),
+          buildReceipt: stored(pixelObjectPrefix("release", run, "1", "1") + "/build/receipt.json", Buffer.from(JSON.stringify(build))) };
+        return { row, publication: { sign: signer, build, delivery,
+          manifest: { ...JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), sha256: full.sha256, sizeBytes: full.bytes }, pins: JSON.parse(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
+      };
+      const previous = archived("77"), latest = archived("78");
+      const hash = latest.row.ota.sha256;
+      const ledger = (name: string, body: unknown) => stored("pixel-stable-publications/v1/" + name + ".json", Buffer.from(JSON.stringify(body)));
+      const published = { parent: ledger("parent/" + hash, { parent: "genesis" }), next: ledger("next/genesis", { schema: 1, parent: "genesis", publication: latest.publication }),
+        published: ledger("published/" + hash, { parent: "genesis" }) };
+      const fieldTarget = { ...latest.row, sources: [previous.row.targetFiles.sha256], publication: published };
+      const review = (fieldTargets: readonly unknown[]) => {
+        fs.writeFileSync(path.join(app, "aosp/pixel10a-bridge-sources.json"), JSON.stringify({ schema: "alpha-pixel-bridge-sources/v1", sources: [previous.row], fieldTargets }));
+        return publishedFieldPairs(app, fs.mkdtempSync(path.join(dir, "field-signed-")));
+      };
+      vi.stubGlobal("fetch", async (target: string | URL, options: RequestInit) => {
+        const url = new URL(target);
+        if (url.hostname === "metadata.google.internal") return Response.json({ access_token: "guest" }, { headers: { "metadata-flavor": "Google" } });
+        expect(url.hostname).toBe("storage.googleapis.com");
+        expect(options.headers).toEqual({ Authorization: "Bearer guest" });
+        expect(url.searchParams.get("generation")).toBe("77");
+        const data = objects.get(decodeURIComponent(url.pathname.split("/o/")[1] ?? ""));
+        return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 });
+      });
+      await expect(review([])).rejects.toThrow("one reviewed published");
+      await expect(review([{ ...fieldTarget, targetFiles: previous.row.targetFiles }])).rejects.toThrow("differs from the original");
+      await expect(review([{ ...fieldTarget, publication: { ...published, published: published.parent } }])).rejects.toThrow("expected private release location");
+      const eligible = await review([fieldTarget]);
+      expect(eligible.pairs.map(({ from, to }) => [from.targets.sha256, to.targets.sha256])).toEqual([[previous.row.targetFiles.sha256, latest.row.targetFiles.sha256]]);
+      expect(eligible.signReceipt).toEqual(latest.row.signReceipt);
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }

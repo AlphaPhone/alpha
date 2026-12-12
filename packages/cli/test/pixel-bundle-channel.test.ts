@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { pixelBundleInputs } from "../src/commands/pixel-bundle.ts";
 import { isVersionedPixelTag, publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 
 const shaOf = (text: string) => createHash("sha256").update(text).digest("hex");
 

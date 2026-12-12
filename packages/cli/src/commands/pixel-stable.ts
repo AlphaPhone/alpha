@@ -6,6 +6,16 @@ export const stableOsTag = "os-stable";
 export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/" + stableOsTag + "/alpha-os-update.json";
 export const stableOsHosts: readonly string[] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 
+export function pixelObjectPrefix(purpose: "release" | "qualification", run: string, attempt: string, jobAttempt: string): string {
+  const root = purpose === "qualification" ? "pixel-qualification" : "pixel-builds";
+  return jobAttempt === attempt ? `${root}/${run}/${attempt}` : `${root}/${run}/${attempt}/${jobAttempt}`;
+}
+
+export function pixelOtaAttemptKey(run: string, attempt: string, signAttempt: string): string {
+  const scope = signAttempt === attempt ? `${run}:${attempt}` : `${run}:${attempt}:${signAttempt}`;
+  return createHash("sha256").update(scope).digest("hex").slice(0, 32);
+}
+
 const versionedLauncherTag = /^alpha-v([1-9][0-9]{0,9})$/;
 const versionedOsBuildTag = /^alpha-os-alpha\.[1-9][0-9]{0,24}\.[1-9][0-9]{0,24}$/;
 
