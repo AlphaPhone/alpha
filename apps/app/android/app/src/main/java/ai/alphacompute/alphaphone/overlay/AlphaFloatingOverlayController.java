@@ -1005,8 +1005,11 @@ public final class AlphaFloatingOverlayController implements
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
-            out.println("talk=" + screenBounds(sendButton != null && "Talk".equals(sendButton.getContentDescription())
-                ? sendButton : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
+            out.println("interactionGeneration=" + interactionGeneration.get() + " composerRevision=" + composerRevision
+                + " servingEpoch=" + ai.eliza.os.agent.AgentService.channel().policy().servingEpoch());
+            View talk = mode == Mode.SHEET ? sendButton : pillMicButton;
+            out.println("talk=" + screenBounds(talk != null && talk.isEnabled() && "Talk".equals(talk.getContentDescription())
+                ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
     }

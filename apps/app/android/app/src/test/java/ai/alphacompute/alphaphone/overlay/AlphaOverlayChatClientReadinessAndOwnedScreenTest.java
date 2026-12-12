@@ -544,6 +544,50 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test
+    public void replacedScreenTurnsCannotFinishOrFailTheNextPrompt() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Fresh answer", requests);
+        var listener = new RecordingListener();
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
+            .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+            new AlphaNativeScreen.Description(metadata, "Notes", current));
+        assertTrue(channel.open(1, "first", Path.of("/tmp/first.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var started = new CompletableFuture<AlphaCoreScreenTurn>();
+            var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                started::complete, () -> null);
+            client.sendPrompt("Edit the note", null, true, false, offer, access);
+            var previous = started.get(5, TimeUnit.SECONDS);
+            client.sendPrompt("Tell me a story", null, false, false, null, null);
+            assertFalse(previous.current());
+            assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+            assertTrue(listener.errors.isEmpty());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(1, requests.size());
+
+            var restarted = new CountDownLatch(1);
+            listener.nextSettled.set(restarted);
+            var replacing = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                channel.retire(1);
+                channel.open(2, "second", Path.of("/tmp/second.sock"));
+                turn.end(AlphaCoreScreenTurn.End.FINISHED, "Old answer");
+            }, () -> null);
+            client.sendPrompt("Edit the note again", null, true, false, offer, replacing);
+            assertTrue(restarted.await(5, TimeUnit.SECONDS));
+            assertEquals(2L, channel.policy().servingEpoch());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(1, listener.errors.size());
+            assertEquals(1, requests.size());
+        } finally {
+            channel.retire(channel.policy().servingEpoch());
+        }
+    }
+
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
     @Test
     public void replacementAfterChoosingAConversationRequiresANewPrompt() throws Exception {
