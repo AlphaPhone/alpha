@@ -699,7 +699,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     : pinAsked ? undefined : organised.pin ?? (pinWhenSaved ? run(writer.pinWhenSaved(!organised.pinned)) : undefined);
   const deleteChoice = isFresh ? discarding ? run(writer.discard()) : undefined
     : deletable ? () => send(deletion) : deleteWhenSaved ? run(writer.deleteWhenSaved(ready)) : undefined;
-  const deleteRevision = deleteChoice && kind === "Text" && current.link.tie === "NoLink"
+  const canShowDiscard = isFresh ? discarding : deletable && !current.binning && heldDraft !== undefined && heldDraft.id !== creation;
+  const deleteRevision = canShowDiscard && kind === "Text" && current.link.tie === "NoLink"
     ? JSON.stringify([current.owner, creation, current.note, current.ticket, current.draft.base, current.draft.edits]) : undefined;
   const menu = (isFresh || current.note > 0) &&
     <Menu open={(menuBound && actionsState.open) || (!menuBound && unboundMenu)} onOpenChange={(open) => {
