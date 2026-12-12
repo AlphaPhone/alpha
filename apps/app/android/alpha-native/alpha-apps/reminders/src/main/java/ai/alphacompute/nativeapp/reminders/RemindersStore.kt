@@ -194,7 +194,8 @@ class RemindersStore(
         val now = nowProvider()
         val zone = zoneProvider()
         val state = _uiState.value
-        val defaultDue = initialDueDate ?: when (val nav = state.navView) {
+        val timeOnlyDate = initialDueMinute?.let { ReminderTimeMath.todayCivilDate(now, zone) }
+        val defaultDue = initialDueDate ?: timeOnlyDate ?: when (val nav = state.navView) {
             is ReminderNavView.Smart -> when (nav.view) {
                 ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
                     ReminderTimeMath.todayCivilDate(now, zone)
@@ -263,7 +264,8 @@ class RemindersStore(
         val now = nowProvider()
         val zone = zoneProvider()
         val state = _uiState.value
-        val dueDate = explicitDueDate ?: when (val nav = state.navView) {
+        val explicit = explicitDueDate?.let { ReminderTimeMath.parseCivilDate(it)?.toString() ?: return null }
+        val dueDate = explicit ?: when (val nav = state.navView) {
             is ReminderNavView.Smart -> when (nav.view) {
                 ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
                     ReminderTimeMath.todayCivilDate(now, zone)
@@ -314,18 +316,21 @@ class RemindersStore(
         if (draft.listId != DEFAULT_REMINDER_LIST_ID && persistence.loadLists().none { it.id == draft.listId }) {
             return reject("This list no longer exists. Choose a different list.")
         }
-        if (draft.dueDate != null && ReminderTimeMath.parseCivilDate(draft.dueDate) == null) {
-            return reject("Choose a valid due date.")
+        val dueDate = draft.dueDate?.let {
+            ReminderTimeMath.parseCivilDate(it)?.toString() ?: return reject("Choose a valid due date.")
+        }
+        if (draft.dueMinute != null && (dueDate == null || draft.dueMinute !in 0..1439)) {
+            return reject("Choose a valid due date and time.")
         }
         val saved = if (draft.editingItemId == null) {
             createReminder(
                 title = cleanTitle,
                 notes = draft.notes.trim(),
                 listId = draft.listId,
-                dueDate = draft.dueDate,
-                dueMinute = if (draft.dueDate == null) null else draft.dueMinute,
-                alertMinutes = if (draft.dueDate == null) null else draft.alertMinutes,
-                recurrence = if (draft.dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
+                dueDate = dueDate,
+                dueMinute = draft.dueMinute,
+                alertMinutes = if (dueDate == null) null else draft.alertMinutes,
+                recurrence = if (dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
                 priority = draft.priority,
                 flagged = draft.flagged,
                 subtasks = draft.subtasks.filter { it.title.isNotBlank() },
@@ -337,10 +342,10 @@ class RemindersStore(
                 title = cleanTitle,
                 notes = draft.notes.trim(),
                 listId = draft.listId,
-                dueDate = draft.dueDate,
-                dueMinute = if (draft.dueDate == null) null else draft.dueMinute,
-                alertMinutes = if (draft.dueDate == null) null else draft.alertMinutes,
-                recurrence = if (draft.dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
+                dueDate = dueDate,
+                dueMinute = draft.dueMinute,
+                alertMinutes = if (dueDate == null) null else draft.alertMinutes,
+                recurrence = if (dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
                 priority = draft.priority,
                 flagged = draft.flagged,
                 subtasks = draft.subtasks.filter { it.title.isNotBlank() },
@@ -823,6 +828,7 @@ class RemindersStore(
             }
             if (existing != null) continue
             val parsedTiming = ReminderTimeMath.parseIsoToLocalDateAndMinute(task.triggerAtIso, zone)
+            if (task.triggerAtIso != null && parsedTiming == null) continue
             val id = task.alphaReminderId ?: "task-${task.taskId}"
             byId[id] = ReminderItem(
                 id = id,
@@ -921,9 +927,18 @@ object RemindersAgentOpenHandler {
         when (segment) {
             "new", "create" -> {
                 val title = target.queryOrPayload("title").orEmpty()
-                val dueDate = target.queryOrPayload("dueDate", "due")
-                val dueMinute = target.queryOrPayload("dueMinute", "time")?.let { raw ->
-                    raw.toIntOrNull() ?: ReminderTimeMath.parseTimeInput(raw)
+                val rawDate = target.queryOrPayload("dueDate", "due")
+                val dueDate = ReminderTimeMath.parseCivilDate(rawDate)?.toString()
+                val rawMinute = target.queryOrPayload("dueMinute")
+                val rawTime = target.queryOrPayload("dueTime", "time")
+                val dueMinute = if (rawMinute != null) {
+                    rawMinute.trim().toIntOrNull()?.takeIf { it in 0..1439 }
+                } else ReminderTimeMath.parseTimeInput(rawTime)
+                if ((rawDate != null && dueDate == null) ||
+                    ((rawMinute != null || rawTime != null) && dueMinute == null)
+                ) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
                 }
                 store.openNewEditor(initialTitle = title, initialDueDate = dueDate, initialDueMinute = dueMinute)
                 verified.reply(true, """{"screen":"reminders-editor"}""")

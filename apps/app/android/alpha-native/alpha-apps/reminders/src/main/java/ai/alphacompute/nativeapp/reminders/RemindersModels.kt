@@ -228,6 +228,11 @@ data class RemindersUiState(
 const val DEFAULT_REMINDER_LIST_ID = "default"
 
 object ReminderTimeMath {
+    private val supportedYears = 1970..9999
+    private val lastSnoozeMs = Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli()
+
+    internal fun isValidSnooze(ms: Long): Boolean = ms in 1L..lastSnoozeMs
+
     private val displayDateFormat = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
     fun todayCivilDate(nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
@@ -235,27 +240,28 @@ object ReminderTimeMath {
 
     fun addDays(civilDate: String, days: Long): String {
         val parsed = parseCivilDate(civilDate) ?: return civilDate
-        return parsed.plusDays(days).toString()
+        return runCatching { parsed.plusDays(days) }.getOrNull()
+            ?.takeIf { it.year in supportedYears }?.toString() ?: civilDate
     }
 
     fun parseCivilDate(raw: String?): LocalDate? {
-        if (raw.isNullOrBlank()) return null
-        return runCatching { LocalDate.parse(raw.trim()) }.getOrNull()
+        val date = raw?.trim()?.takeIf { it.length == 10 } ?: return null
+        return runCatching { LocalDate.parse(date) }.getOrNull()?.takeIf { it.year in supportedYears }
     }
 
     fun parseIsoToLocalDateAndMinute(iso: String?, zone: ZoneId = ZoneId.systemDefault()): Pair<String, Int>? {
         if (iso.isNullOrBlank()) return null
-        val instant = runCatching { Instant.parse(iso.trim()) }.getOrNull() ?: return null
-        val zoned = instant.atZone(zone)
+        val zoned = runCatching { Instant.parse(iso.trim()).atZone(zone) }.getOrNull()
+            ?.takeIf { it.year in supportedYears } ?: return null
         val minuteOfDay = zoned.hour * 60 + zoned.minute
         return zoned.toLocalDate().toString() to minuteOfDay
     }
 
     fun dueEpochMs(item: ReminderItem, zone: ZoneId = ZoneId.systemDefault()): Long? {
         val snoozed = item.snoozedUntilMs
-        if (snoozed != null && snoozed > 0L) return snoozed
+        if (snoozed != null) return snoozed.takeIf(::isValidSnooze)
         val date = parseCivilDate(item.dueDate) ?: return null
-        val minuteOfDay = (item.dueMinute ?: (9 * 60)).coerceIn(0, 1439)
+        val minuteOfDay = (item.dueMinute ?: (9 * 60)).takeIf { it in 0..1439 } ?: return null
         val zdt = ZonedDateTime.of(
             date.year,
             date.monthValue,
@@ -272,7 +278,7 @@ object ReminderTimeMath {
     fun alertTriggerMs(item: ReminderItem, zone: ZoneId = ZoneId.systemDefault()): Long? {
         if (item.completed) return null
         val snoozed = item.snoozedUntilMs
-        if (snoozed != null && snoozed > 0L) return snoozed
+        if (snoozed != null) return snoozed.takeIf(::isValidSnooze)
         if (item.alertMinutes == null) return null
         val due = dueEpochMs(item, zone) ?: return null
         return due - item.alertMinutes.coerceIn(0, 1440) * 60_000L
@@ -281,12 +287,12 @@ object ReminderTimeMath {
     fun isOverdue(item: ReminderItem, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
         if (item.completed) return false
         val snoozed = item.snoozedUntilMs
-        if (snoozed != null) return snoozed < nowMs
-        val dueDate = item.dueDate ?: return false
+        if (snoozed != null) return isValidSnooze(snoozed) && snoozed < nowMs
+        val dueDate = parseCivilDate(item.dueDate)?.toString() ?: return false
         val today = todayCivilDate(nowMs, zone)
         if (dueDate < today) return true
         if (dueDate > today) return false
-        val minute = item.dueMinute ?: return false
+        if (item.dueMinute == null) return false
         val dueMs = dueEpochMs(item, zone) ?: return false
         return dueMs < nowMs
     }
@@ -335,7 +341,7 @@ object ReminderTimeMath {
             ReminderRecurrence.HALFYEARLY -> parsed.plusMonths(6)
             ReminderRecurrence.YEARLY -> parsed.plusYears(1)
         }
-        return next.toString()
+        return next.takeIf { it.year in supportedYears }?.toString()
     }
 
     fun formatMinute(minuteOfDay: Int): String {
@@ -387,6 +393,7 @@ object ReminderTimeMath {
         var hour = match.groupValues[1].toIntOrNull() ?: return null
         val minute = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
         val meridiem = match.groupValues[3].lowercase(Locale.ROOT)
+        if (meridiem.isNotEmpty() && hour !in 1..12) return null
         if (meridiem == "pm" && hour in 1..11) hour += 12
         if (meridiem == "am" && hour == 12) hour = 0
         if (hour !in 0..23 || minute !in 0..59) return null

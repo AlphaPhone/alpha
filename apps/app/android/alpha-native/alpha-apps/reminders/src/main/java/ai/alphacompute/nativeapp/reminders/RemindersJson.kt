@@ -221,6 +221,11 @@ object RemindersJsonCodec {
             val ownerVisible = obj.bool("ownerVisible") ?: true
             val stateObj = obj.obj("state")
             val triggerObj = obj.obj("trigger")
+            val atIso = when (val value = triggerObj?.entries?.get("atIso")) {
+                null, RJsonValue.Null -> null
+                is RJsonValue.Str -> value.value
+                else -> return@mapNotNull null
+            }
             val metaObj = obj.obj("metadata")
             val title = metaObj?.str("title")?.takeIf { it.isNotBlank() }
                 ?: obj.str("promptInstructions")?.takeIf { it.isNotBlank() }
@@ -232,7 +237,7 @@ object RemindersJsonCodec {
                 title = title,
                 notes = metaObj?.str("body").orEmpty(),
                 status = stateObj?.str("status")?.lowercase() ?: "scheduled",
-                triggerAtIso = triggerObj?.str("atIso"),
+                triggerAtIso = atIso,
                 alphaReminderId = metaObj?.str("alphaReminderId"),
                 listId = metaObj?.str("listId"),
                 priority = ReminderPriority.fromWire(metaObj?.str("priority")),
@@ -331,6 +336,22 @@ object RemindersJsonCodec {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val title = obj.str("title")?.takeIf { it.isNotBlank() } ?: return null
+        val dueDate = when (val value = obj.entries["dueDate"]) {
+            null, RJsonValue.Null -> null
+            is RJsonValue.Str -> ReminderTimeMath.parseCivilDate(value.value)?.toString() ?: return null
+            else -> return null
+        }
+        val dueMinute = when (val value = obj.entries["dueMinute"]) {
+            null, RJsonValue.Null -> null
+            is RJsonValue.Num -> value.raw.toIntOrNull()?.takeIf { it in 0..1439 } ?: return null
+            else -> return null
+        }
+        if (dueMinute != null && dueDate == null) return null
+        val snoozedUntilMs = when (val value = obj.entries["snoozedUntilMs"]) {
+            null, RJsonValue.Null -> null
+            is RJsonValue.Num -> value.raw.toLongOrNull()?.takeIf(ReminderTimeMath::isValidSnooze) ?: return null
+            else -> return null
+        }
         val subtasks = obj.arr("subtasks").mapNotNull { entry ->
             val subObj = entry as? RJsonValue.Obj ?: return@mapNotNull null
             val subId = subObj.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -342,8 +363,8 @@ object RemindersJsonCodec {
             listId = obj.str("listId")?.takeIf { it.isNotBlank() } ?: DEFAULT_REMINDER_LIST_ID,
             title = title,
             notes = obj.str("notes") ?: "",
-            dueDate = obj.str("dueDate")?.takeIf { it.isNotBlank() },
-            dueMinute = obj.int("dueMinute"),
+            dueDate = dueDate,
+            dueMinute = dueMinute,
             alertMinutes = obj.int("alertMinutes"),
             recurrence = ReminderRecurrence.fromWire(obj.str("recurrence")),
             priority = ReminderPriority.fromWire(obj.str("priority")),
@@ -351,7 +372,7 @@ object RemindersJsonCodec {
             subtasks = subtasks,
             completed = obj.bool("completed") ?: false,
             completedAtMs = obj.long("completedAtMs"),
-            snoozedUntilMs = obj.long("snoozedUntilMs"),
+            snoozedUntilMs = snoozedUntilMs,
             notifiedAtMs = obj.long("notifiedAtMs"),
             agentTaskId = obj.str("agentTaskId")?.takeIf { it.isNotBlank() },
             revision = (obj.int("revision") ?: 1).coerceAtLeast(1),

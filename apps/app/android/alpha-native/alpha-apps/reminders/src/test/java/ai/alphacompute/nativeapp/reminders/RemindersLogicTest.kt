@@ -282,6 +282,13 @@ class RemindersLogicTest {
                         {
                           "tasks": [
                             {
+                              "taskId":"invalid-trigger",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "promptInstructions":"Out of range",
+                              "trigger":{"kind":"once","atIso":"+1000000000-12-31T23:59:59.999999999Z"}
+                            },
+                            {
                               "taskId":"task-2",
                               "kind":"personal-assistant.reminder",
                               "ownerVisible":true,
@@ -367,11 +374,107 @@ class RemindersLogicTest {
     }
 
     @Test
+    fun civilDateLimitsMatchTheReminderModelAndCannotOverflowAlarmsOrRepeat() {
+        val item = ReminderItem(id = "r", title = "Boundary", recurrence = ReminderRecurrence.DAILY)
+        for (date in listOf("+999999999-12-31", "-999999999-01-01", "1969-12-31", "2026-02-29", "+10000-01-01")) {
+            val invalid = item.copy(dueDate = date)
+            assertNull(ReminderTimeMath.parseCivilDate(date))
+            assertNull(ReminderTimeMath.dueEpochMs(invalid, utcZone))
+            assertFalse(ReminderAlarmContract.canFire(invalid, fixedNowMs, utcZone))
+            assertFalse(ReminderTimeMath.isOverdue(invalid, fixedNowMs, utcZone))
+            assertNull(ReminderTimeMath.advanceRecurrenceDate(date, ReminderRecurrence.DAILY))
+        }
+        assertNotNull(ReminderTimeMath.parseCivilDate("1970-01-01"))
+        assertEquals("2028-02-29", ReminderTimeMath.addDays("2028-02-28", 1))
+        assertEquals("2028-02-28", ReminderTimeMath.addDays("2028-02-28", Long.MAX_VALUE))
+        assertEquals("9999-12-31", ReminderTimeMath.addDays("9999-12-31", 1))
+        val last = item.copy(dueDate = "9999-12-31", dueMinute = 1439)
+        assertEquals(Instant.parse("9999-12-31T23:59:00Z").toEpochMilli(), ReminderTimeMath.dueEpochMs(last, utcZone))
+        assertTrue(ReminderAlarmContract.complete(last, fixedNowMs).completed)
+        assertNull(ReminderTimeMath.alertTriggerMs(last.copy(snoozedUntilMs = Long.MAX_VALUE), utcZone))
+        assertNull(ReminderTimeMath.alertTriggerMs(last.copy(dueMinute = -1), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute(Instant.MAX.toString(), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute(Instant.MIN.toString(), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute("9999-12-31T23:59:00Z", ZoneId.of("+01:00")))
+    }
+
+    @Test
+    fun invalidDateFillAndQuickAddPreserveDraftAndClearDateRemovesDependentFields() = runTest {
+        val store = newStore()
+        store.openNewEditor("Check", "2028-02-29", 900)
+        store.updateEditorDraft { it.copy(recurrence = ReminderRecurrence.WEEKLY) }
+        val before = store.uiState.value.editorDraft
+        val caller = Any()
+        val actions = ScreenActions<Any, RemindersScreenFrame>(store::remindersScreenSurface)
+        val frame = RemindersScreenFrames().capture(store.uiState.value)
+        suspend fun fill(value: String): Boolean? {
+            val target = requireNotNull(actions.offer(caller, frame)).targets.single { it.label == "Due date (YYYY-MM-DD)" }
+            return actions.perform(caller, frame, target.id, ScreenInput.Fill(value))
+        }
+        assertEquals(false, fill("+999999999-12-31"))
+        assertEquals(before, store.uiState.value.editorDraft)
+        assertEquals(true, fill(""))
+        val cleared = requireNotNull(store.uiState.value.editorDraft)
+        assertNull(cleared.dueDate)
+        assertNull(cleared.dueMinute)
+        assertNull(cleared.alertMinutes)
+        assertEquals(ReminderRecurrence.NONE, cleared.recurrence)
+        store.updateEditorDraft { it.copy(dueDate = "+999999999-12-31") }
+        assertNull(store.saveEditorDraft())
+        assertNotNull(store.uiState.value.editorDraft?.error)
+        store.closeEditor()
+        store.updateQuickTitle("New")
+        assertNull(store.quickCreateFromInput("2026-02-29"))
+        assertEquals("New", store.uiState.value.quickTitle)
+        assertTrue(store.uiState.value.items.isEmpty())
+    }
+
+    @Test
+    fun invalidAgentDatesAndMinutesRefuseOpeningAndTimeUsesCivilHours() {
+        val store = newStore()
+        fun open(query: String) = RemindersAgentOpenHandler.apply(
+            store,
+            VerifiedAgentOpen("alpha://reminders/new?$query", "c", 1, null, null),
+        )
+        assertFalse(open("dueDate=%2B999999999-12-31"))
+        assertFalse(open("dueDate=2026-02-29"))
+        assertFalse(open("dueMinute=1440"))
+        assertFalse(open("time=13pm"))
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(open("time=9"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(540, store.uiState.value.editorDraft?.dueMinute)
+        store.closeEditor()
+        assertTrue(open("dueDate=2028-02-29&dueMinute=9"))
+        assertEquals("2028-02-29", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(9, store.uiState.value.editorDraft?.dueMinute)
+    }
+
+    @Test
+    fun malformedSnapshotTimingNeverBecomesAnUndatedOrMistimedReminder() {
+        fun snapshot(timing: String) = RemindersJsonCodec.parseSnapshot(
+            """{"version":1,"updatedAtMs":1,"lists":[],"items":[{"id":"r","title":"Check",$timing}]}""",
+        )
+        for (timing in listOf(
+            """"dueDate":"+999999999-12-31"""",
+            """"dueDate":20281201""",
+            """"dueDate":"2028-12-01","dueMinute":1440""",
+            """"dueDate":"2028-12-01","dueMinute":3.5""",
+            """"dueDate":null,"dueMinute":0""",
+            """"snoozedUntilMs":9223372036854775807""",
+        )) assertNull(snapshot(timing))
+        assertNotNull(snapshot(""""dueDate":null,"dueMinute":null"""))
+        assertNotNull(snapshot(""""dueDate":"2028-02-29","dueMinute":1439"""))
+    }
+
+    @Test
     fun timeParserAndFormattingHandleClockInputs() {
         assertEquals(14 * 60 + 30, ReminderTimeMath.parseTimeInput("2:30 PM"))
         assertEquals(9 * 60, ReminderTimeMath.parseTimeInput("09:00"))
         assertEquals(0, ReminderTimeMath.parseTimeInput("12:00 am"))
         assertNull(ReminderTimeMath.parseTimeInput("25:99"))
+        assertNull(ReminderTimeMath.parseTimeInput("0:15 PM"))
+        assertNull(ReminderTimeMath.parseTimeInput("13:15 AM"))
         assertEquals("2:30 PM", ReminderTimeMath.formatMinute(14 * 60 + 30))
     }
 

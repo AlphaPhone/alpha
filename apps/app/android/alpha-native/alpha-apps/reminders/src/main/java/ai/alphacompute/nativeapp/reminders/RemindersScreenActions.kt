@@ -48,6 +48,8 @@ internal fun RemindersStore.remindersScreenSurface(frame: RemindersScreenFrame):
                     updateEditorDraft {
                         it.copy(
                             dueDate = cleaned,
+                            dueMinute = if (cleaned == null) null else it.dueMinute,
+                            recurrence = if (cleaned == null) ReminderRecurrence.NONE else it.recurrence,
                             alertMinutes = when {
                                 cleaned == null -> null
                                 it.dueDate == null -> 0
