@@ -1549,6 +1549,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "alpha://browser/search?q=release%20notes&site=https%3A%2F%2Fexample.com%2F",
             AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("release notes", "https://example.com/")
         );
+        assertNull(AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("words", "example.com"));
         assertNull(AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("words", "http://example.com/"));
         assertNull(AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("words", "https://owner@example.com/"));
         assertEquals("2026-12-09T18:00:00.000Z", AlphaHeadlessDeviceActionClient.formatIsoMillisUtc(
@@ -1645,7 +1646,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             new JSONObject()
                 .put("type", "browser_search")
                 .put("query", "pixel 10a")
-                .put("site", "example.com")
+                .put("site", "https://example.com/")
         );
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
@@ -1654,13 +1655,18 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 1L,
                 (title, detail, approve, cancel, choose) -> {
                     assertEquals("Search in Browser?", title);
-                    assertEquals("Search example.com for: pixel 10a", detail);
+                    assertEquals("Search https://example.com/ for: pixel 10a", detail);
                     assertEquals("Search", approve);
                     choose.accept(true);
                 }
             ).get(0).get(5, TimeUnit.SECONDS)
         );
-        assertTrue(exec.events.contains("browser-search:pixel 10a:example.com"));
+        assertTrue(exec.events.contains("browser-search:pixel 10a:https://example.com/"));
+        for (Object invalid : List.of("example.com", "", "http://example.com/", "https://owner@example.com/", JSONObject.NULL)) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "browser_search").put("query", "words").put("site", invalid)
+            ));
+        }
         JSONObject searchReceipt = lastReceipt(searchCalls);
         assertEquals("applied", searchReceipt.getString("outcome"));
         assertEquals("prop-browser-search", searchReceipt.getString("operationId"));

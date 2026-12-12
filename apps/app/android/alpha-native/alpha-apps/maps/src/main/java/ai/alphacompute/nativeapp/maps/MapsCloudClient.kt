@@ -442,6 +442,7 @@ object MapsJsonCodec {
             val coordObj = extractObjectBlock(obj, "coordinate") ?: return@mapNotNull null
             val lat = extractNumberField(coordObj, "latitude") ?: return@mapNotNull null
             val lng = extractNumberField(coordObj, "longitude") ?: return@mapNotNull null
+            if (!GeoPoint(lat, lng).valid()) return@mapNotNull null
             val id = BinderJsonCodec.extractStringField(obj, "id")
                 ?: "cloud-${lat.hashCode()}-${lng.hashCode()}"
             val address = BinderJsonCodec.extractStringField(obj, "address").orEmpty()
@@ -473,6 +474,7 @@ object MapsJsonCodec {
                 ?: extractNumberField(obj, "lat")) ?: return@mapNotNull null
             val lon = (BinderJsonCodec.extractStringField(obj, "lon")?.toDoubleOrNull()
                 ?: extractNumberField(obj, "lon")) ?: return@mapNotNull null
+            if (!GeoPoint(lat, lon).valid()) return@mapNotNull null
             val displayName = BinderJsonCodec.extractStringField(obj, "display_name").orEmpty()
             val name = BinderJsonCodec.extractStringField(obj, "name")
                 ?.takeIf { it.isNotBlank() }

@@ -132,6 +132,27 @@ class MapsTransportTest {
     }
 
     @Test
+    fun searchDropsInvalidProviderCoordinatesBeforeTheyCanWrapIntoTheArea() {
+        val cloud = requireNotNull(MapsJsonCodec.parseCloudSearchResponse(
+            """{"places":[
+                {"name":"Wrapped","coordinate":{"latitude":36,"longitude":238}},
+                {"name":"Clamped","coordinate":{"latitude":91,"longitude":-122}},
+                {"name":"Local","coordinate":{"latitude":36,"longitude":-122}}
+            ]}""",
+        ))
+        val osm = MapsJsonCodec.parseNominatimSearchResponse(
+            """[{"name":"Wrapped","lat":"36","lon":"238"},
+                {"name":"Clamped","lat":"-91","lon":"-122"},
+                {"name":"Invalid","lat":"NaN","lon":"-122"},
+                {"name":"Local","lat":"36","lon":"-122"}]""",
+        )
+        for (rows in listOf(cloud.places, osm)) {
+            assertEquals(listOf("Local"), rows.map { it.name })
+            assertEquals(origin, rows.single().point)
+        }
+    }
+
+    @Test
     fun mismatchedCloudCallCannotSupplySearchResults() = runTest {
         val fallback = Fallback()
         val response = """{"providerId":"alpha-cloud","places":[

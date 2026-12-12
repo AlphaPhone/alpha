@@ -1854,7 +1854,8 @@ public final class AlphaHeadlessDeviceActionClient {
         String query = optTrimmedString(operation, "query");
         if (query == null || query.length() > 512) return null;
         String site = optTrimmedString(operation, "site");
-        if (site != null && site.length() > 512) return null;
+        if (operation.has("site") && (!(operation.opt("site") instanceof String) || site == null
+            || site.length() > 512 || buildBrowserSearchUri(query, site) == null)) return null;
         return new BrowserSearchOperation(query, site);
     }
 
