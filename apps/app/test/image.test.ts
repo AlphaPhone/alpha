@@ -2836,6 +2836,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     ]) {
       expect(overlayConfig).toContain(`package="${rroPkg}" mutable="false" enabled="true"`);
     }
+    expect(overlayConfig).toContain('package="android.auto_generated_rro_product__" mutable="false" enabled="true"');
+    expect(overlayConfig).toContain('package="ai.alphacompute.alpha.overlay.navigation" mutable="false" enabled="true"');
+    expect(overlayConfig).not.toContain("ai.alphacompute.alpha.overlay.heliboard.");
+    expect(overlayConfig.indexOf("android.auto_generated_rro_product__")).toBeLessThan(
+      overlayConfig.indexOf("ai.alphacompute.alpha.overlay.framework"),
+    );
     expect(overlayConfig.indexOf("ai.alphacompute.alpha.overlay.framework")).toBeLessThan(
       overlayConfig.indexOf("ai.alphacompute.alpha.overlay.roles"),
     );
@@ -3090,6 +3096,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
     expect(existsSync(join(output, "heliboard/heliboard-pin.json"))).toBe(true);
+    const overlays = readFileSync(join(output, "overlay-config/config.xml"), "utf8");
+    for (const pkg of ["android.auto_generated_rro_product__", "ai.alphacompute.alpha.overlay.heliboard.ime", "ai.alphacompute.alpha.overlay.heliboard.oled"]) {
+      const entry = `package="${pkg}" mutable="false" enabled="true"`;
+      expect(overlays.split(entry)).toHaveLength(2);
+      expect(overlays.indexOf(entry)).toBeLessThan(overlays.indexOf('mutable="true"'));
+    }
     expect(existsSync(join(output, "seedvault/seedvault-pin.json"))).toBe(true);
     for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp", "AlphaBrowserApp", "AlphaWalletApp"]) {
       expect(suiteMk).not.toContain(skippedModule);
