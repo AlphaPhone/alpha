@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.account
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
@@ -12,14 +13,19 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -243,7 +249,7 @@ class AccountBillingController(
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
     private var unsubscribeEvents: (() -> Unit)? = null
-    private var lastSyncedCredentialId: String? = null
+    private var lastSyncedAccount: SignInAccountInfo? = null
     private var wasSignedOutBeforeLogin: Boolean = false
     private var awaitingBillingReturn: Boolean = false
     private var pendingCheckoutSessionId: String? = null
@@ -252,6 +258,30 @@ class AccountBillingController(
     fun start() {
         bridge.start()
         if (unsubscribeEvents == null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                bridge.residentSession.drop(1).collectLatest { session ->
+                    _state.update { current ->
+                        current.copy(
+                            agentConnected = false,
+                            residentOwner = null,
+                            statusMessage = current.statusMessage?.takeUnless { it == RECONNECTED || it == VERIFIED },
+                            agentRecoveryStatus = when {
+                                current.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING -> AgentRecoveryStatus.RECONNECTING
+                                current.isSignedIn -> AgentRecoveryStatus.NEEDS_RETRY
+                                else -> AgentRecoveryStatus.SIGNED_OUT
+                            },
+                        )
+                    }
+                    if (session == null) return@collectLatest
+                    refreshJob?.join()
+                    val current = _state.value
+                    if (!current.isSignedIn || current.loading || current.agentRecoveryStatus != AgentRecoveryStatus.NEEDS_RETRY) return@collectLatest
+                    val result = probeAgentIdentity()
+                    if (matchesReviewedAccount(current.signIn) && result.session === session && session === bridge.residentSession.value) {
+                        _state.update { it.copy(agentConnected = true, residentOwner = result.owner, agentRecoveryStatus = result.status) }
+                    }
+                }
+            }
             unsubscribeEvents = bridge.observePlatformEvents { eventName, eventPayload ->
                 when (eventName) {
                     "signInSettled" -> {
@@ -335,7 +365,10 @@ class AccountBillingController(
         }
     }
 
-    fun refresh(force: Boolean = false, triggerAgentRehandshake: Boolean = false) {
+    fun refresh(force: Boolean = false, triggerAgentRehandshake: Boolean = false) =
+        refresh(force, triggerAgentRehandshake, retryAccountChange = true)
+
+    private fun refresh(force: Boolean, triggerAgentRehandshake: Boolean, retryAccountChange: Boolean) {
         if (!force && refreshJob?.isActive == true) return
         if (force) {
             refreshJob?.cancel()
@@ -347,10 +380,7 @@ class AccountBillingController(
             )
         }
         refreshJob = scope.launch {
-            val signInRaw = bridge.signInCall("status", PRODUCTION_ENV_JSON)
-                ?: bridge.corePluginCall("ElizaSignIn", "status", PRODUCTION_ENV_JSON).result?.let {
-                    SettingsJson.encode(it)
-                }
+            val signInRaw = readSignIn()
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
             val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
@@ -361,14 +391,11 @@ class AccountBillingController(
                 null
             }
 
-            val newCredentialId = signInInfo.credentialId?.takeIf { it.isNotBlank() }
-            val credentialChanged = signInInfo.signedIn && (
-                wasSignedOutBeforeLogin ||
-                    (lastSyncedCredentialId != null && newCredentialId != null && newCredentialId != lastSyncedCredentialId)
-                )
+            val credentialChanged = signInInfo.signedIn &&
+                (wasSignedOutBeforeLogin || lastSyncedAccount?.sameAccount(signInInfo) == false)
             val needsRehandshake = signInInfo.signedIn && (credentialChanged || triggerAgentRehandshake)
 
-            if (credentialChanged) {
+            if (credentialChanged || !signInInfo.signedIn) {
                 _state.update { current ->
                     current.copy(
                         profile = null,
@@ -377,23 +404,22 @@ class AccountBillingController(
                         invoices = emptyList(),
                         referral = null,
                         googleAccounts = emptyList(),
+                        signIn = signInInfo,
+                        agentConnected = false,
                         residentOwner = null,
+                        agentGmailChangesAllowed = false,
+                        agentCalendarEditsAllowed = false,
+                        agentDriveChangesAllowed = false,
+                        agentRecoveryStatus = if (signInInfo.signedIn) AgentRecoveryStatus.RECONNECTING else AgentRecoveryStatus.SIGNED_OUT,
                         googleLeaseUpgradeNeeded = false,
                     )
                 }
             }
 
-            val rehandshakeOutcome = if (needsRehandshake) {
-                performAgentRehandshake()
-            } else {
-                probeAgentIdentity()
-            }
-            val residentOwner = rehandshakeOutcome.owner
-            val agentReachable = rehandshakeOutcome.agentConnected
-            val recoveryStatus = if (!signInInfo.signedIn) {
-                AgentRecoveryStatus.SIGNED_OUT
-            } else {
-                rehandshakeOutcome.status
+            val handshake = when {
+                !signInInfo.signedIn -> AgentHandshakeOutcome()
+                needsRehandshake -> performAgentRehandshake()
+                else -> probeAgentIdentity()
             }
 
             var profile: CloudUserProfile? = null
@@ -522,6 +548,13 @@ class AccountBillingController(
                 }
             }
 
+            val changed = signInInfo.signedIn && !cloudSignedOut && !signInInfo.sameAccount(parseSignInStatus(readSignIn()))
+            currentCoroutineContext().ensureActive()
+            if (changed) {
+                _state.value = AccountBillingUiState(loaded = true, errorMessage = "Account changed. Refresh to check the current account.")
+                if (retryAccountChange) refresh(force = true, triggerAgentRehandshake = false, retryAccountChange = false)
+                return@launch
+            }
             val resolvedSignIn = if (cloudSignedOut) {
                 signInInfo.copy(signedIn = false, credentialId = null)
             } else {
@@ -529,21 +562,22 @@ class AccountBillingController(
             }
 
             if (resolvedSignIn.signedIn) {
-                lastSyncedCredentialId = resolvedSignIn.credentialId?.takeIf { it.isNotBlank() } ?: lastSyncedCredentialId
+                lastSyncedAccount = resolvedSignIn
                 wasSignedOutBeforeLogin = false
             } else {
-                lastSyncedCredentialId = null
+                lastSyncedAccount = null
                 wasSignedOutBeforeLogin = true
             }
 
             _state.update { current ->
+                val active = handshake.current()
                 current.copy(
                     loaded = true,
                     loading = false,
                     platformConnected = platformReachable,
-                    agentConnected = agentReachable,
-                    agentRecoveryStatus = if (cloudSignedOut) AgentRecoveryStatus.SIGNED_OUT else recoveryStatus,
-                    residentOwner = if (cloudSignedOut) null else residentOwner,
+                    agentConnected = resolvedSignIn.signedIn && active.agentConnected,
+                    agentRecoveryStatus = if (resolvedSignIn.signedIn) active.status else AgentRecoveryStatus.SIGNED_OUT,
+                    residentOwner = active.owner.takeIf { resolvedSignIn.signedIn },
                     signIn = resolvedSignIn,
                     profile = if (cloudSignedOut) null else profile,
                     plan = if (cloudSignedOut) null else plan,
@@ -830,12 +864,18 @@ class AccountBillingController(
         }
     }
 
+    private suspend fun readSignIn() = bridge.signInCall("status", PRODUCTION_ENV_JSON)
+        ?: bridge.corePluginCall("ElizaSignIn", "status", PRODUCTION_ENV_JSON).result?.let { SettingsJson.encode(it) }
+
+    private fun SignInAccountInfo.sameAccount(other: SignInAccountInfo): Boolean =
+        signedIn && other.signedIn && credentialId == other.credentialId &&
+            userId == other.userId && organizationId == other.organizationId
+
     private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
         if (_state.value.signIn != reviewed || _state.value.loading) return false
         val current = parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON))
         return _state.value.signIn == reviewed && !_state.value.loading &&
-            current.signedIn && current.credentialId == reviewed.credentialId &&
-            current.userId == reviewed.userId && current.organizationId == reviewed.organizationId
+            reviewed.sameAccount(current)
     }
 
     private suspend fun stopped(reply: SettingsBrokerReply): Boolean {
@@ -873,7 +913,7 @@ class AccountBillingController(
             val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
                 bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
-                lastSyncedCredentialId = null
+                lastSyncedAccount = null
                 wasSignedOutBeforeLogin = true
                 bridge.reconnectAgent()
                 _state.update {
@@ -891,6 +931,7 @@ class AccountBillingController(
                         invoices = emptyList(),
                         referral = null,
                         googleAccounts = emptyList(),
+                        agentConnected = false,
                         residentOwner = null,
                         agentRecoveryStatus = AgentRecoveryStatus.SIGNED_OUT,
                         agentGmailChangesAllowed = false,
@@ -918,15 +959,25 @@ class AccountBillingController(
 
     fun reconnectResidentAgent() {
         launchAction("reconnect-agent") {
-            val outcome = performAgentRehandshake()
+            val reviewed = _state.value.signIn
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val handshake = performAgentRehandshake()
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val outcome = handshake.current()
             _state.update { current ->
                 current.copy(
                     agentConnected = outcome.agentConnected,
                     residentOwner = outcome.owner,
                     agentRecoveryStatus = outcome.status,
                     statusMessage = when (outcome.status) {
-                        AgentRecoveryStatus.VERIFIED -> "Alpha reconnected and verified."
-                        AgentRecoveryStatus.CONNECTED_UNVERIFIED -> "Alpha reconnected."
+                        AgentRecoveryStatus.VERIFIED -> VERIFIED
+                        AgentRecoveryStatus.CONNECTED_UNVERIFIED -> RECONNECTED
                         else -> null
                     },
                     errorMessage = if (outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
@@ -1361,19 +1412,28 @@ class AccountBillingController(
     }
 
     private data class AgentHandshakeOutcome(
-        val owner: ResidentOwnerInfo?,
-        val agentConnected: Boolean,
-        val status: AgentRecoveryStatus,
-    )
+        val session: ResidentSession? = null,
+        val owner: ResidentOwnerInfo? = null,
+    ) {
+        val agentConnected get() = session != null
+        val status get() = when {
+            session == null -> AgentRecoveryStatus.NEEDS_RETRY
+            owner == null -> AgentRecoveryStatus.CONNECTED_UNVERIFIED
+            else -> AgentRecoveryStatus.VERIFIED
+        }
+    }
+
+    private fun AgentHandshakeOutcome.current() =
+        if (session === bridge.residentSession.value) this else AgentHandshakeOutcome()
 
     private suspend fun performAgentRehandshake(): AgentHandshakeOutcome {
-        _state.update { it.copy(agentRecoveryStatus = AgentRecoveryStatus.RECONNECTING) }
+        _state.update { it.copy(agentConnected = false, residentOwner = null, agentRecoveryStatus = AgentRecoveryStatus.RECONNECTING) }
         bridge.reconnectAgent()
         val restartReply = bridge.agentLifecycle("restart")
         if (!restartReply.isSuccess && !restartReply.isPolicyDenied && restartReply.errorCode != "unsupported") {
             bridge.agentLifecycle("start")
         }
-        var lastOutcome = AgentHandshakeOutcome(null, bridge.isAgentConnected, AgentRecoveryStatus.NEEDS_RETRY)
+        var lastOutcome = AgentHandshakeOutcome()
         for (attempt in 0 until AGENT_REHANDSHAKE_ATTEMPTS) {
             lastOutcome = probeAgentIdentity()
             if (lastOutcome.status == AgentRecoveryStatus.VERIFIED) {
@@ -1390,30 +1450,12 @@ class AccountBillingController(
     }
 
     private suspend fun probeAgentIdentity(): AgentHandshakeOutcome {
-        val meReply = bridge.agentRequest("GET", PATH_AUTH_ME)
-        if (meReply.isSuccess) {
-            val owner = parseResidentOwner(meReply.body)
-            return AgentHandshakeOutcome(
-                owner = owner,
-                agentConnected = true,
-                status = if (owner != null) AgentRecoveryStatus.VERIFIED else AgentRecoveryStatus.CONNECTED_UNVERIFIED,
-            )
-        }
-        val statusReply = bridge.agentRequest("GET", PATH_AGENT_STATUS)
-        val statusJson = bridge.agentStatusJson()
-        val parsedState = SettingsJson.parseObject(statusJson)?.str("state")?.trim()?.lowercase(Locale.ROOT)
-        val daemonDown = parsedState == "stopped" ||
-            parsedState == "failed" ||
-            parsedState == "starting" ||
-            parsedState == "unavailable"
-        val reachable = statusReply.isSuccess ||
-            parsedState == "running" ||
-            (meReply.isPolicyDenied && !daemonDown)
-        return AgentHandshakeOutcome(
-            owner = null,
-            agentConnected = reachable,
-            status = if (reachable) AgentRecoveryStatus.CONNECTED_UNVERIFIED else AgentRecoveryStatus.NEEDS_RETRY,
-        )
+        val session = bridge.residentSession.value ?: return AgentHandshakeOutcome()
+        val me = bridge.agentRequest(session, "GET", PATH_AUTH_ME)
+        if (session !== bridge.residentSession.value) return AgentHandshakeOutcome()
+        if (me.isSuccess) return AgentHandshakeOutcome(session, parseResidentOwner(me.body))
+        val status = bridge.agentRequest(session, "GET", PATH_AGENT_STATUS)
+        return if (status.isSuccess) AgentHandshakeOutcome(session).current() else AgentHandshakeOutcome()
     }
 
     private fun launchAction(actionName: String, block: suspend () -> Unit) {
@@ -1485,6 +1527,8 @@ class AccountBillingController(
 
     companion object {
         const val PATH_AUTH_ME = "/api/auth/me"
+        private const val RECONNECTED = "Alpha reconnected."
+        private const val VERIFIED = "Alpha reconnected and verified."
         const val PATH_AGENT_STATUS = "/api/status"
         const val PATH_USER = "/api/v1/user"
         private const val AGENT_REHANDSHAKE_ATTEMPTS = 3

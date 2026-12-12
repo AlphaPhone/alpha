@@ -155,6 +155,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private var copySetupJob: Job? = null
 
     val uiState: StateFlow<AlphaOsUiState> = client.state
+    internal val residentSession = platformBridge.residentSession
     val accountState: StateFlow<AccountBillingUiState> = accountController.state
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state

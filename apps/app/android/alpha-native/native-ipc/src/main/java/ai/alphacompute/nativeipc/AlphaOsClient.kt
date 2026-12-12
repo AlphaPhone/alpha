@@ -228,21 +228,8 @@ class AlphaOsClient(
             agentRecovery.cancel()
             val proxy = IAlphaAgentBroker.Stub.asInterface(service)
             agentBroker = proxy
-            val statusJson = runCatching { proxy?.statusJson }.getOrNull()
-            val parsedModel = runCatching {
-                if (!statusJson.isNullOrBlank()) {
-                    JSONObject(statusJson).optString("model", "").takeIf { it.isNotBlank() }
-                } else {
-                    null
-                }
-            }.getOrNull()
             _state.update { current ->
                 current.copy(
-                    agent = current.agent.copy(
-                        connectedViaBinder = proxy != null,
-                        modelLabel = parsedModel ?: current.agent.modelLabel,
-                        runtimeStatusLabel = if (proxy != null) "Connected" else "Standby",
-                    ),
                     linuxBridge = current.linuxBridge.copy(
                         brokerConnected = proxy != null,
                         errorMessage = if (proxy != null) null else current.linuxBridge.errorMessage,
@@ -282,10 +269,6 @@ class AlphaOsClient(
         activeLinuxBridgeToken = null
         _state.update { current ->
             current.copy(
-                agent = current.agent.copy(
-                    connectedViaBinder = false,
-                    runtimeStatusLabel = "Local standby",
-                ),
                 linuxBridge = current.linuxBridge.copy(
                     brokerConnected = false,
                     running = false,
@@ -1560,10 +1543,8 @@ class AlphaOsClient(
         )
         return AlphaOsUiState(
             agent = AgentRuntimeStatus(
-                connectedViaBinder = false,
                 modelLabel = "Gemma 4 E2B",
                 routingLabel = "Local + Eliza Cloud",
-                runtimeStatusLabel = "Active",
                 deviceRamGb = resolvedRamGb,
                 meetsLocalRamGuardrail = meetsGuardrail,
             ),

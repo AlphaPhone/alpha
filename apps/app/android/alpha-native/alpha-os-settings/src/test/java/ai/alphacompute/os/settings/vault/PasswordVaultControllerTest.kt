@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.vault
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
@@ -8,6 +9,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -30,14 +32,14 @@ class PasswordVaultControllerTest {
 
     private class FakeVaultBridge : SettingsPlatformBridge {
         override var isPlatformConnected: Boolean = true
-        override var isAgentConnected: Boolean = false
+        override val residentSession = MutableStateFlow<ResidentSession?>(null)
         var pluginHandler: suspend (String, String, String) -> CorePluginReply = { _, _, _ ->
             CorePluginReply(ok = false)
         }
 
         override fun start() {}
         override fun close() {}
-        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+        override suspend fun agentRequest(session: ResidentSession, method: String, path: String, bodyJson: String?, timeoutMs: Long) =
             SettingsBrokerReply(status = 404)
         override suspend fun cloudRequest(
             method: String,

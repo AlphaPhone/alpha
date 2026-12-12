@@ -1,9 +1,11 @@
 package ai.alphacompute.os.settings.account
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -19,7 +21,10 @@ import org.junit.Test
 class AccountBillingControllerTest {
     private class FakeSettingsPlatformBridge : SettingsPlatformBridge {
         override var isPlatformConnected: Boolean = true
-        override var isAgentConnected: Boolean = true
+        fun session(epoch: Long) = requireNotNull(ResidentSession.read(
+            """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}""",
+        ))
+        override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
 
         var signInHandler: (String, String) -> String? = { _, _ -> null }
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
@@ -59,11 +64,13 @@ class AccountBillingControllerTest {
         override fun close() {}
 
         override suspend fun agentRequest(
+            session: ResidentSession,
             method: String,
             path: String,
             bodyJson: String?,
             timeoutMs: Long,
         ): SettingsBrokerReply {
+            check(session === residentSession.value)
             recordedAgentCalls.add(method to path)
             return agentHandler(method, path, bodyJson)
         }
@@ -988,17 +995,100 @@ class AccountBillingControllerTest {
         assertEquals("restart", bridge.recordedLifecycleCalls.last())
 
         agentOffline = true
-        bridge.isAgentConnected = false
+        bridge.residentSession.value = null
         controller.reconnectResidentAgent()
         advanceUntilIdle()
         assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
 
         agentOffline = false
-        bridge.isAgentConnected = true
+        bridge.residentSession.value = bridge.session(2)
         controller.reconnectResidentAgent()
         advanceUntilIdle()
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals("owner-2", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun replaceSessionDuringProbeAndBillingThenDisconnectWhileVerified() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"cred"}""" }
+        val stale = """{"identity":{"id":"stale"},"access":{"role":"OWNER","mode":"cloud"}}"""
+        val fresh = stale.replace("stale", "fresh")
+        var first = true
+        bridge.agentHandler = { _, path, _ ->
+            assertEquals("/api/auth/me", path)
+            if (first) {
+                first = false
+                bridge.residentSession.value = bridge.session(2)
+                SettingsBrokerReply(status = 403)
+            } else SettingsBrokerReply(status = 200, body = fresh)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("fresh", controller.state.value.residentOwner?.id)
+        var replace = true
+        bridge.agentHandler = { _, _, _ -> SettingsBrokerReply(status = 200, body = if (replace) stale else fresh) }
+        bridge.cloudHandler = { _, _, _, _, _ ->
+            if (replace) {
+                replace = false
+                bridge.residentSession.value = bridge.session(2)
+            }
+            SettingsBrokerReply(status = 200, body = "{}")
+        }
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals("fresh", controller.state.value.residentOwner?.id)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        bridge.residentSession.value = null
+        advanceUntilIdle()
+        assertNull(controller.state.value.residentOwner)
+        assertFalse(controller.state.value.agentConnected)
+        assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
+        bridge.residentSession.value = bridge.session(3)
+        advanceUntilIdle()
+        assertEquals("fresh", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun delayedAccountAndReconnectResponsesCannotRestoreAnOldOwner() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        var id = "before"
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$id"}""" }
+        var replacing = false
+        bridge.agentHandler = { _, _, _ ->
+            val owner = id
+            if (replacing) {
+                id = "third"
+                replacing = false
+                bridge.residentSession.value = bridge.session(3)
+            }
+            SettingsBrokerReply(status = 200, body = """{"identity":{"id":"$owner"},"access":{"role":"OWNER","mode":"cloud"}}""")
+        }
+        bridge.cloudHandler = { _, _, _, _, _ ->
+            val old = id == "before"
+            if (old) {
+                id = "after"
+                bridge.residentSession.value = bridge.session(2)
+            }
+            SettingsBrokerReply(status = 200, body = if (old) """{"data":{"id":"stale","email":"stale@alpha.test"}}""" else "{}")
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("after", controller.state.value.signIn.credentialId)
+        assertEquals("after", controller.state.value.residentOwner?.id)
+        assertNull(controller.state.value.profile?.email)
+        replacing = true
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        assertEquals("third", controller.state.value.signIn.credentialId)
+        assertEquals("third", controller.state.value.residentOwner?.id)
+        assertNull(controller.state.value.statusMessage)
         controller.close()
     }
 
@@ -1008,7 +1098,7 @@ class AccountBillingControllerTest {
         var signedIn = false
         var daemonRunning = false
         val bridge = FakeSettingsPlatformBridge().apply {
-            isAgentConnected = true
+            residentSession.value = null
             signInHandler = { method, _ ->
                 when (method) {
                     "status" -> if (signedIn) {
@@ -1070,6 +1160,25 @@ class AccountBillingControllerTest {
         assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
         assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
 
+        val existingHandler = bridge.agentHandler
+        bridge.agentHandler = { _, _, _ -> SettingsBrokerReply(status = 403, errorCode = ai.alphacompute.ipc.AlphaIpcContract.FAIL_ROUTE_REFUSED) }
+        bridge.agentStatusHandler = { """{"state":"running","epoch":12}""" }
+        controller.refresh(force = true)
+        advanceUntilIdle()
+        assertFalse(controller.state.value.agentConnected)
+        assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
+        bridge.residentSession.value = bridge.session(12)
+        bridge.agentHandler = { _, path, _ ->
+            if (path == "/api/status") SettingsBrokerReply(status = 200)
+            else SettingsBrokerReply(status = 403)
+        }
+        controller.refresh(force = true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.agentConnected)
+        assertNull(controller.state.value.residentOwner)
+        assertEquals(AgentRecoveryStatus.CONNECTED_UNVERIFIED, controller.state.value.agentRecoveryStatus)
+
+        bridge.agentHandler = existingHandler
         daemonRunning = true
         controller.reconnectResidentAgent()
         advanceUntilIdle()

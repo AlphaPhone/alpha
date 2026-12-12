@@ -31,7 +31,9 @@ then `check`).
 > it. When the mailbox is unavailable, the widget offers to open Inbox
 > without showing an old sender, subject or count. My Day, Brief and
 > Comms widgets tell me when they can check only some sources. They
-> remove old summaries when access disappears.
+> remove old summaries when access disappears. In Settings I can see
+> when the agent needs me to sign in, when it is connected and when
+> it has verified my session. Losing that session clears the old status.
 
 ### An unreadable credential store pauses startup and preserves the current account
 
@@ -53,6 +55,33 @@ pure def lawResidentRetryBounded(previous: int): bool =
   residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
 pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
+
+### Settings verifies the current resident session
+
+Binding to Core only opens the channel. The Settings hub shows a
+connection for a running session with an owner scope and a positive
+epoch. A signed-out cloud account needs sign-in. Local use and a
+personal provider key can work without a cloud account.
+
+Account checks identity against that session. A status response can
+confirm a connection but cannot verify an owner. Replacing the binding,
+owner or epoch invalidates the result, even when the next binding has
+the same epoch. Before publishing the owner and billing results, Settings
+checks the account, organization and credential again. It retries a
+changed account once. A disconnect clears the old identity immediately.
+
+```quint
+pure def settingsConnected(running: bool, scoped: bool, epoch: int, needsSignIn: bool): bool =
+  running and scoped and epoch > 0 and not(needsSignIn)
+pure def settingsVerified(connected: bool, identity: bool, visit: int, replyVisit: int, sameAccount: bool): bool =
+  connected and identity and visit > 0 and visit == replyVisit and sameAccount
+pure def lawSettingsRequiresServingOwner(running: bool, scoped: bool, epoch: int, needsSignIn: bool): bool =
+  settingsConnected(running, scoped, epoch, needsSignIn) implies
+    (running and scoped and epoch > 0 and not(needsSignIn))
+pure def lawSettingsRejectsOldIdentity(connected: bool, identity: bool, visit: int, replyVisit: int, sameAccount: bool): bool =
+  (visit != replyVisit or not(sameAccount) or not(identity) or not(connected)) implies
+    not(settingsVerified(connected, identity, visit, replyVisit, sameAccount))
 ```
 
 ### Retired overlay bindings cannot reconnect or complete work for a later visit

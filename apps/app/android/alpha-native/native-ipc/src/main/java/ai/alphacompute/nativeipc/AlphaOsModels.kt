@@ -6,10 +6,8 @@ import ai.alphacompute.playbridge.AlphaPlayBridge
 
 /** Resident agent runtime summary surfaced on the Alpha OS Settings Hub. */
 data class AgentRuntimeStatus(
-    val connectedViaBinder: Boolean = false,
     val modelLabel: String = "Gemma 4 E2B",
     val routingLabel: String = "Local + Eliza Cloud",
-    val runtimeStatusLabel: String = "Ready",
     val deviceRamGb: Double = 8.0,
     val meetsLocalRamGuardrail: Boolean = true,
 ) {
