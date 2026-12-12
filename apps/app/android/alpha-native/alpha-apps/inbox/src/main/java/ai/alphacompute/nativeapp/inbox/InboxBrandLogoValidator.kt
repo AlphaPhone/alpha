@@ -24,6 +24,12 @@ internal object InboxBrandLogoValidator {
         val width = bitmap.width
         val height = bitmap.height
         if (!hasValidDimensions(width, height)) return false
+        val needsSoftwareCopy = bitmap.config == Bitmap.Config.HARDWARE
+        val readable = if (needsSoftwareCopy) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return false
+        } else {
+            bitmap
+        }
         val sampleW = minOf(width, MAX_SAMPLE_AXIS)
         val sampleH = minOf(height, MAX_SAMPLE_AXIS)
         val sampled = IntArray(sampleW * sampleH)
@@ -32,7 +38,7 @@ internal object InboxBrandLogoValidator {
         try {
             for (sy in 0 until sampleH) {
                 val srcY = if (sampleH == height) sy else (sy * (height - 1)) / (sampleH - 1)
-                bitmap.getPixels(rowBuffer, 0, width, 0, srcY, width, 1)
+                readable.getPixels(rowBuffer, 0, width, 0, srcY, width, 1)
                 if (sampleW == width) {
                     rowBuffer.copyInto(sampled, destinationOffset = outIndex)
                     outIndex += width
@@ -47,6 +53,10 @@ internal object InboxBrandLogoValidator {
             return false
         } catch (_: IllegalArgumentException) {
             return false
+        } finally {
+            if (needsSoftwareCopy && !readable.isRecycled) {
+                readable.recycle()
+            }
         }
         return hasVisibleLogoContent(sampled, sampleW, sampleH)
     }
