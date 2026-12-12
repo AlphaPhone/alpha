@@ -101,6 +101,7 @@ const SCENARIOS = [
   ["loading", "Loading"],
   ["offline", "Offline / Error"],
   ["signed-out", "Signed Out"],
+  ["no-plan", "Account / No plan"],
   ["model-memory", "Local AI / Insufficient memory"],
   ["photos-ask", "Photos / Before the first request"],
   ["photos-error", "Photos / Read failed"],

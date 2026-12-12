@@ -48,6 +48,71 @@ it.each(["launcher", "native"])('Keeps the current plan on returning from the %s
   expect(await action("checkPayment").count()).toBe(0);
 });
 
+it.each(["launcher", "native"])('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
+  const { phone, page, action, scenario } = await preview("account");
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  else await page.reload();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await scenario("no-plan");
+  const tab = (name: string) => phone.getByRole("tab", { name, exact: true });
+  const selected = action("reviewPlan").and(phone.getByRole("button", { name: /^Subscribe to Plus/ }));
+  const plan = phone.locator('[data-proto-id="billing-standing-card"]').getByRole("heading");
+  const pending = phone.locator('[data-proto-id="billing-waiting-stripe"]').getByRole("status");
+  const held = async () => {
+    expect(await plan.textContent()).toBe("No plan");
+    for (const name of ["reviewPlan", "choosePlan", "resumed", "checkPayment"]) expect(await action(name).count()).toBe(0);
+    expect(await phone.getByRole("button", { name: "Redeem code" }).isDisabled()).toBe(true);
+  };
+  await selected.click();
+  await tab("Overview").click();
+  await tab("Billing").click();
+  expect(await action("choosePlan").count()).toBe(0);
+  await selected.click();
+  await action("choosePlan").click();
+  expect(await pending.textContent()).toBe("Opening Stripe…");
+  await held();
+  await page.clock.runFor(3000);
+  await action("resumed").click();
+  expect(await plan.textContent()).toBe("No plan");
+  expect(await action("reviewPlan").count()).toBe(0);
+  await action("checkPayment").click();
+  await held();
+  await page.clock.runFor(3000);
+  expect(await plan.textContent()).toContain("Alpha Plus");
+  expect(await pending.count()).toBe(0);
+  expect(await phone.getByRole("button", { name: "Manage billing" }).count()).toBe(1);
+
+  await scenario("no-plan");
+  await selected.click();
+  await action("choosePlan").click();
+  await tab("Overview").click();
+  await page.clock.runFor(3000);
+  await tab("Billing").click();
+  await held();
+  await page.clock.fastForward(86_400_000);
+  await selected.click();
+  await action("choosePlan").click();
+  await page.clock.fastForward(1_801_000);
+  await held();
+  await scenario("no-plan");
+  await page.clock.runFor(3000);
+  expect(await pending.count()).toBe(0);
+  await selected.click();
+  await action("choosePlan").click();
+  await page.clock.runFor(3000);
+  await action("resumed").click();
+  await action("checkPayment").click();
+  await tab("Overview").click();
+  await action("askSignOut").and(phone.getByRole("button", { name: "Sign out", exact: true })).click();
+  await phone.getByRole("dialog", { name: "Sign out of Alpha?" }).getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.clock.runFor(3000);
+  await tab("Billing").click();
+  expect(await pending.count()).toBe(0);
+  expect(await plan.count()).toBe(0);
+  expect(await action("reviewPlan").count()).toBe(0);
+});
+
 it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
   const { action, phone, scenario, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
