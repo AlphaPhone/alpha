@@ -153,7 +153,7 @@ export interface QaFingerprintMemo {
   pytestSettings?: Map<string, PytestSettings | undefined>;
   cargoPackageNames?: Map<string, string | null>;
   cargoWorkspaceCrates?: Map<string, string>;
-  targetModuleFiles?: Map<string, readonly string[]>;
+  targetModuleFiles?: Map<string, TargetInputs>;
   lockFile?: string | null;
   disk?: QaDiskIndexState;
   visitMarks?: Uint32Array;
@@ -816,11 +816,10 @@ function directImportIdsOf(root: string, id: number, memo: QaFingerprintMemo): r
   const file = memo.idToFile[id];
   const ext = path.extname(file);
   if (ext === ".kt" || ext === ".java" || ext === ".swift") {
-    const sources = targetModuleSources(root, path.join(root, file), ext, memo);
-    ids = sources.map((target) => internFileId(root, target, memo));
-    for (const member of ids) memo.idToDirectIds[member] = ids;
-    memo.idToDirectIds[id] = ids;
-    return ids;
+    const inputs = targetInputs(root, path.join(root, file), ext, memo);
+    inputs.ids ??= inputs.files.map((target) => internFileId(root, target, memo));
+    memo.idToDirectIds[id] = inputs.ids;
+    return inputs.ids;
   }
   const targets = directImportsOf(root, file, memo);
   ids = targets.map((target) => internFileId(root, target, memo));
@@ -996,11 +995,11 @@ function resolveExactWithinRoot(root: string, candidate: string, memo: QaFingerp
   return rel;
 }
 
-function findEnclosingManifestDir(root: string, absFile: string, manifestFile: string): string | undefined {
+function findEnclosingManifestDir(root: string, absFile: string, ...manifests: string[]): string | undefined {
   const realRoot = path.resolve(root);
   let dir = path.dirname(absFile);
   for (;;) {
-    if (fs.existsSync(path.join(dir, manifestFile))) return dir;
+    if (manifests.some((name) => fs.existsSync(path.join(dir, name)))) return dir;
     if (dir === realRoot) return undefined;
     const parent = path.dirname(dir);
     if (parent === dir || !parent.startsWith(realRoot)) return undefined;
@@ -1404,49 +1403,53 @@ function extractSolidityImports(
   }
 }
 
-function listTargetSourceFiles(
-  root: string,
-  targetDir: string,
-  ext: ".swift" | ".kt" | ".java",
-  memo: QaFingerprintMemo,
-): readonly string[] {
-  memo.targetModuleFiles ??= new Map();
-  const key = `${targetDir}\0${ext}`;
-  const cached = memo.targetModuleFiles.get(key);
-  if (cached !== undefined) return cached;
-
-  const out: string[] = [];
-  if (fs.statSync(targetDir, { throwIfNoEntry: false })?.isDirectory()) {
-    for (const entry of fs.globSync(`**/*${ext}`, {
-      cwd: targetDir,
-      withFileTypes: true,
-      exclude: (entry) => UNREAD.test(entry.name),
-    })) {
-      if (!entry.isFile()) continue;
-      const hit = resolveExactWithinRoot(root, path.join(entry.parentPath, entry.name), memo);
-      if (hit) out.push(hit);
-    }
-  }
-  out.sort();
-  memo.targetModuleFiles.set(key, out);
-  return out;
+interface TargetInputs {
+  readonly files: readonly string[];
+  ids?: readonly number[];
 }
 
-function targetModuleSources(
+/** Android hosts can stage several Gradle builds with shared modules outside each settings directory. */
+function gradleSourceRoot(root: string, absFile: string): string {
+  const module = /^(?:(.+)\/)?src\//.exec(toRelWithinRoot(root, absFile) ?? "");
+  const android = module?.[1]?.match(/^(?:.*\/)?android(?=\/|$)/)?.[0];
+  if (android) return path.join(root, android);
+  return findEnclosingManifestDir(root, absFile, "settings.gradle", "settings.gradle.kts")
+    ?? (module ? path.join(root, module[1] ?? "") : findEnclosingManifestDir(root, absFile, "build.gradle", "build.gradle.kts"))
+    ?? path.dirname(absFile);
+}
+
+function targetInputs(
   root: string,
   absFile: string,
   ext: ".swift" | ".kt" | ".java",
   memo: QaFingerprintMemo,
-): readonly string[] {
-  if (ext === ".swift") {
-    const dir = findEnclosingManifestDir(root, absFile, "Package.swift") ?? root;
-    return listTargetSourceFiles(root, path.join(dir, "Sources"), ".swift", memo);
+): TargetInputs {
+  const swift = ext === ".swift";
+  const dir = swift
+    ? path.join(findEnclosingManifestDir(root, absFile, "Package.swift") ?? root, "Sources")
+    : gradleSourceRoot(root, absFile);
+  memo.targetModuleFiles ??= new Map();
+  const key = (swift ? "swift:" : "gradle:") + dir;
+  const cached = memo.targetModuleFiles.get(key);
+  if (cached) return cached;
+
+  const files: string[] = [];
+  const patterns = swift ? ["**/*.swift"] : [
+    "**/src/**/*.{kt,java,aidl,xml,json}",
+    "**/{*.gradle,*.gradle.kts,gradle.properties,gradle-wrapper.properties,gradle.lockfile,*.versions.toml,*.pro,host.json}",
+  ];
+  if (fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of fs.globSync(patterns, {
+      cwd: dir, withFileTypes: true, exclude: (entry) => UNREAD.test(entry.name),
+    })) {
+      if (!entry.isFile()) continue;
+      const hit = resolveExactWithinRoot(root, path.join(entry.parentPath, entry.name), memo);
+      if (hit) files.push(hit);
+    }
   }
-  const dir = findEnclosingManifestDir(root, absFile, "build.gradle.kts")
-    ?? findEnclosingManifestDir(root, absFile, "build.gradle")
-    ?? root;
-  return ["src/main/kotlin", "src/main/java"].flatMap((sub) =>
-    ([".kt", ".java"] as const).flatMap((suffix) => listTargetSourceFiles(root, path.join(dir, sub), suffix, memo)));
+  const inputs = { files: files.sort() };
+  memo.targetModuleFiles.set(key, inputs);
+  return inputs;
 }
 
 /** Extract direct local/workspace/module dependencies of a source or test file across all supported languages. */
@@ -1495,8 +1498,9 @@ export function extractDirectImports(
     extractSolidityImports(resolvedRoot, absFile, text, activeMemo, found);
   } else if (ext === ".swift" || ext === ".kt" || ext === ".java") {
     const self = toRelWithinRoot(resolvedRoot, absFile);
-    for (const file of targetModuleSources(resolvedRoot, absFile, ext, activeMemo)) {
-      if (file !== self) found.add(file);
+    if (!self) return { files: [], hasUnresolvedImport: true };
+    for (const file of targetInputs(resolvedRoot, absFile, ext, activeMemo).files) {
+      if (file !== self && (ext === ".swift" || /(?:^|\/)src\/main\/.*\.(?:kt|java)$/.test(file))) found.add(file);
     }
   } else {
     const { map: workspaceMap } = getWorkspaceMap(resolvedRoot, activeMemo);

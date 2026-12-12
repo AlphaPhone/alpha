@@ -377,6 +377,44 @@ describe("qa/stories & qa/cache polyglot discovery and import closures", () => {
     expect(isRunnableTestPath("android/app/src/test/kotlin/AppTest.kt", dirs)).toBe(true);
   });
 
+  it("invalidates a cached Android journey when its generated app or shared Gradle inputs change", () => {
+    const journey = "android/native/chat/src/test/java/ChatTest.kt";
+    const shared = "android/ipc/src/main/java/Envelope.java";
+    const host = "android/app/src/launcher/java/Composer.kt";
+    const script = "android/native/chat/build.gradle";
+    const policy = "android/ipc/src/main/assets/policy.json";
+    const root = makeProject({
+      "spec/index.md": "# Chat\n\n## Story: Send\n\nSend a message.\n",
+      "android/host.json": "{}",
+      "android/native/settings.gradle.kts": 'include(":chat", ":ipc")\nproject(":ipc").projectDir = file("../ipc")',
+      "android/native/build.gradle.kts": "",
+      [script]: 'dependencies { implementation project(":ipc") }',
+      [journey]: `// ${cite("spec/index.md", "Story: Send")}\nclass ChatTest\n`,
+      [shared]: "class Envelope {}",
+      [policy]: "{}",
+      [host]: "class Composer",
+      "other/android/src/main/java/Other.java": "class Other {}",
+    });
+    const first = planQa(root).stories[0]!;
+    expect(first.story.testFiles).toContain(journey);
+    recordQaReceipt(root, { storyId: first.story.id, fingerprint: first.fingerprint, status: "pass" });
+    settleIndex(root);
+    fs.writeFileSync(path.join(root, "other/android/src/main/java/Other.java"), "class Other { int n; }");
+    expect(planQa(root).stories[0]!.status).toBe("cached");
+    for (const file of [shared, host, script, policy, "android/host.json"]) {
+      const original = fs.readFileSync(path.join(root, file));
+      fs.appendFileSync(path.join(root, file), "\n");
+      expect(planQa(root).stories[0]!).toMatchObject({ status: "stale", selected: true });
+      fs.writeFileSync(path.join(root, file), original);
+      expect(planQa(root).stories[0]!.status).toBe("cached");
+    }
+    const added = path.join(root, "android/ipc/src/main/java/Format.kt");
+    fs.writeFileSync(added, "class Format");
+    expect(planQa(root).stories[0]!.status).toBe("stale");
+    fs.unlinkSync(added);
+    expect(planQa(root).stories[0]!.status).toBe("cached");
+  });
+
   it("tracks multiline Python imports, fixture dependencies and pytest settings through the QA cache", () => {
     const root = makeProject({
       "pyproject.toml": '[project]\nname = "calc"\nversion = "0.1.0"\n',
