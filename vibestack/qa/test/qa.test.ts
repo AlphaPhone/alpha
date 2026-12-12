@@ -1432,13 +1432,30 @@ describe("qa disk index, branch detection, workspace imports, and evidence edge 
     expect(read()[0].fingerprint).not.toEqual(relaxed.fingerprint);
   });
 
-  it("reuses an app receipt only while the real Vitest harness and phone startup inputs match", () => {
+  it("reuses an app receipt only while the Vitest harness and phone startup inputs match", () => {
     const root = makeTwoStoryProject();
     const config = "apps/app/vitest.config.ts";
-    const hooks = ["packages/eliza-harness/src/setup.ts", "apps/app/test/fakes/system-startup.ts"];
-    for (const file of [config, ...hooks]) {
-      writeFile(root, file, fs.readFileSync(path.resolve(import.meta.dirname, "../../..", file), "utf8"));
-    }
+    const hooks = [
+      "packages/eliza-harness/src/setup.ts", "apps/app/test/fakes/system-startup.ts",
+      "packages/eliza-harness/src/services.ts", "apps/app/test/fakes/phone.ts",
+    ];
+    writeFile(root, "pnpm-workspace.yaml", "packages:\n  - apps/*\n  - packages/*\n");
+    writeFile(root, "apps/app/package.json", JSON.stringify({
+      name: "@repo/app", devDependencies: { "@repo/eliza-harness": "workspace:*" },
+    }));
+    writeFile(root, "packages/eliza-harness/package.json", JSON.stringify({
+      name: "@repo/eliza-harness", exports: { ".": { default: "./dist/src/index.js" } },
+    }));
+    const link = path.join(root, "apps/app/node_modules/@repo/eliza-harness");
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join(root, "packages/eliza-harness"), link, "junction");
+    writeFile(root, config, 'export default { test: { globalSetup: ["@repo/eliza-harness"], setupFiles: ["./test/fakes/system-startup.ts"] } };');
+    writeFile(root, "packages/eliza-harness/dist/src/index.js", "export default function setup() {}");
+    writeFile(root, "packages/eliza-harness/src/index.ts", 'export { default } from "./setup.ts";');
+    writeFile(root, hooks[0], 'import "./services.ts"; export default function setup() {}');
+    writeFile(root, hooks[1], 'import "./phone.ts";');
+    writeFile(root, hooks[2], "export const started = true;");
+    writeFile(root, hooks[3], "export const ready = true;");
     const active = cite("spec/index.md", "Story: Create item");
     writeFile(root, "apps/app/test/settings.test.ts", `import { it } from "vitest"; it('create (${active})', () => {});`);
     const read = () => planQa(root, { story: active }).stories[0];
@@ -1450,6 +1467,10 @@ describe("qa disk index, branch detection, workspace imports, and evidence edge 
       fs.appendFileSync(path.join(root, file), "\nexport const changed = true;\n");
       expect(read().status).toBe("stale");
     }
+    fs.unlinkSync(link);
+    const unlinked = read();
+    recordQaReceipt(root, { storyId: active, fingerprint: unlinked.fingerprint, status: "pass" });
+    expect(read().status).toBe("stale");
   });
 
   it("reruns only stories with computed Vitest setup files, including after a warm cache read", () => {
