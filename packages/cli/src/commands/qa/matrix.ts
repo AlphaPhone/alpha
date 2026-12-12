@@ -155,13 +155,15 @@ const drafts = new Map<string, readonly [string, string]>([
   ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
   ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
   ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
+  ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],
 ]);
 
 function draftOf(view: string, prompt: string, expected: unknown): QaCase["draft"] {
   const target = drafts.get(view);
   if (!target || typeof expected !== "string" || (expected !== "" && !prompt.split(/\s+/u).includes(expected))) return undefined;
   const [form, label] = target;
-  return { label, expected, selector: `[data-alpha-view="${view}"] ${form} input[aria-label="${label}"]` };
+  const scope = view === "Telegram" ? form : `[data-alpha-view="${view}"] ${form}`;
+  return { label, expected, selector: `${scope} input[aria-label="${label}"]` };
 }
 
 /** Every case of the matrix files in `directory`, in file and then written order. */

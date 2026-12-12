@@ -1,4 +1,5 @@
 import { type AgentAsked, qaHere, qaMaps } from "@repo/eliza-harness";
+import { signInTelegram } from "../../fakes/messaging.ts";
 import { type Scene, scene } from "../../fakes/scene.ts";
 import { developTelephony } from "../../fakes/telephony.ts";
 import { manifestDigest, release } from "../../fakes/update.ts";
@@ -110,7 +111,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "askFirst", "leaveReview", "pendingReview"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "telegram", "askFirst", "leaveReview", "pendingReview"] as const;
 
 /** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
 const walletShown = /^Wallet showing a balance and an address$/i;
@@ -158,6 +159,13 @@ export function agentAsked(setups: ReadonlyArray<Readonly<Record<string, unknown
 export async function seed(world: Scene, agentSays: AgentSays, { fixture, setup }: { readonly fixture: string; readonly setup: Readonly<Record<string, unknown>> }): Promise<string[]> {
   const now = Date.now();
   const unmet = Object.keys(setup).filter((key) => !(setupKeys as readonly string[]).includes(key)).map((key) => `setup.${key} is not a key the lever seeds`);
+  if (setup.telegram === "chat-list") {
+    signInTelegram(world.telegram);
+    world.telegram.chats = [{
+      chat: "user:2", title: "Private fixture chat", kind: "DirectMessage", unread: 0, mentions: 0,
+      pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0,
+    }];
+  } else if (setup.telegram !== undefined) unmet.push("setup.telegram needs chat-list");
   const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
   for (const entry of list(setup.contacts)) {
     const name = words(entry.name);
