@@ -1528,10 +1528,10 @@ public final class AlphaFloatingOverlayControllerTest {
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm")) {
             var mounted = new ArrayList<DirectAction>();
             mounted.add(nativeAction("clock", layer, "field", "Alarm label"));
-            for (String label : List.of("Cancel", "Increase hour", "Decrease hour", "Increase minute", "Decrease minute",
+            for (String alarmControl : List.of("Cancel", "Increase hour", "Decrease hour", "Increase minute", "Decrease minute",
                 "PM", "Vibrate", "Weekdays", "Weekends", "Every day", "One-time", "Repeat on Monday", "Repeat on Tuesday",
                 "Repeat on Wednesday", "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday", "Repeat on Sunday")) {
-                mounted.add(nativeAction("clock", layer, "button", label));
+                mounted.add(nativeAction("clock", layer, "button", alarmControl));
             }
             var fullDraft = AlphaNativeScreen.Offer.parse(clock, mounted, 3);
             assertNotNull(fullDraft);
