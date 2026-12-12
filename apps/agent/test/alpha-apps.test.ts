@@ -2257,6 +2257,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] In Workflows, I can see Close Clock, Alarm time, Alarm label, Repeat on Mon, Repeat on Tue, Repeat on Wed, and Repeat on Someday.",
           toolCalls: [], finishReason: "stop",
         });
+        const nativeAlarm = { view: "clock", reading: { layer: "clock-new-alarm", text: "New alarm" }, displayed: [
+          { role: "toggle", label: "Repeat on Monday", value: "on" },
+          { role: "toggle", label: "Vibrate", value: "off" },
+          { role: "toggle", label: "Repeat on Mon", value: "off" },
+          { role: "field", label: "Alarm label", value: "Private label" },
+        ] } as const;
+        expect(await ask(readClock, nativeAlarm)).toMatchObject({
+          text: "[answer] New alarm is open in Clock. I can see Repeat on Monday (on), Vibrate (off), Repeat on Mon, and Alarm label.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const snooze = { view: "clock", reading: { layer: "clock-snooze", text: "Snooze duration" }, displayed: [
+          { role: "option", label: "10m", value: "selected" }, { role: "option", label: "15m" },
+          { role: "button", label: "Close snooze duration" },
+        ] } as const;
+        expect(await ask(readClock, snooze)).toMatchObject({
+          text: "[answer] Snooze duration is open in Clock. I can see 10m (selected), 15m, and Close snooze duration.",
+          toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press 15m", snooze)).toMatchObject(proposal({ type: "screen_press", label: "15m" }));
         const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",

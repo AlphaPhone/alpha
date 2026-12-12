@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -1068,7 +1069,7 @@ private fun Modifier.mountedContactRow(
     source: PositionedContact,
     onDrawn: (MountedContactRow, Boolean) -> Unit,
 ): Modifier {
-    if (source.position.number !in 1..PHONE_SCREEN_POSITION_LIMIT) return this
+    if (source.position.number !in screenRowPositions) return this
     val geometry = remember(source) { ContactRowGeometry() }
     val mounted = remember(source) { MountedContactRow(source) { geometry.bounds?.fullyVisible() == true } }
     DisposableEffect(mounted) {

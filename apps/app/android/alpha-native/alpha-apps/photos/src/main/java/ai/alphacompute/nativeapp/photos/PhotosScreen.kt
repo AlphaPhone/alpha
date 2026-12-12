@@ -942,7 +942,7 @@ private fun PhotoGridTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(palette.secondary)
-            .then(if (bitmap != null && position <= 60) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
+            .then(if (bitmap != null) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = item.displayName },
     ) {
@@ -1056,7 +1056,7 @@ private fun AlbumTile(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .then(if (position <= 60) Modifier.photoTarget(PhotoTarget.Album(position, album.bucketId)) else Modifier)
+            .photoTarget(PhotoTarget.Album(position, album.bucketId))
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

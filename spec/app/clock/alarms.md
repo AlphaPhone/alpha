@@ -23,7 +23,14 @@ Any change to the selected days retires the earlier offer. Ask Alpha can also
 toggle Vibrate and confirm the new setting in the same unsaved draft. This
 choice changes the draft without vibrating the phone. Ask Alpha can cancel
 the draft.
-The owner previews the sound, saves the alarm and grants permissions.
+In native Android Clock, **Snooze duration** opens a chooser over the
+unsaved alarm. It shows the selected duration among 5m, 10m, 15m, 20m and
+30m. Back or **Close snooze duration** returns without changing the draft.
+A choice confirms once that duration appears in the same editor. Closing
+the chooser retires all its controls, even if reopened immediately.
+**Mute alarm sound** sets the draft to Silent. The owner chooses a sound
+in the system picker, previews the sound, saves the alarm and grants
+permissions.
 Ask Alpha can edit a loaded, idle saved alarm from its fully visible row.
 When more than one alarm is idle, use **Edit alarm in row 2** or the row's
 position in the full displayed alarm order. A single idle alarm keeps

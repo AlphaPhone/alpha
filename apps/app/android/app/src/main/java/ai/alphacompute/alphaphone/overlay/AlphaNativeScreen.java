@@ -89,8 +89,9 @@ final class AlphaNativeScreen {
     private static final String NATIVE_PHONE_VOICEMAIL = "phone-voicemail";
     private static final String NATIVE_PHONE_RECENTS = "phone-recents";
     private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
-    private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
-    private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final String ROW_ORDINAL = "[1-9][0-9]{0,8}";
+    private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position (" + ROW_ORDINAL + ")");
+    private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position " + ROW_ORDINAL);
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_MESSAGES_LIST = "messages-list";
     private static final String NATIVE_MESSAGES_THREAD = "messages-thread";
@@ -128,12 +129,15 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
     private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
+    private static final String CLOCK_SNOOZE = "clock-snooze";
+    private static final Set<String> SNOOZE_MINUTES = Set.of("5m", "10m", "15m", "20m", "30m");
+    private static final Control CLOSE_SNOOZE = new Control("button", "Close snooze duration");
     private static final Control CLOCK_CANCEL = new Control("button", "Cancel");
     private static final Control SEARCH_CITIES = new Control("field", "Search cities");
     private static final Set<Control> CLOCK_TABS = Set.of(new Control("button", "Alarms"), new Control("button", "Timers"),
         new Control("button", "Stopwatch"), new Control("button", "World"));
     private static final Set<Control> CLOCK_ALARM_DRAFT = withButtons(Set.of(CLOCK_CANCEL, new Control("field", "Alarm label")),
-        "Increase hour", "Decrease hour", "Increase minute", "Decrease minute", "AM", "PM", "Vibrate",
+        "Increase hour", "Decrease hour", "Increase minute", "Decrease minute", "AM", "PM", "Vibrate", "Snooze duration", "Mute alarm sound",
         "Weekdays", "Weekends", "Every day", "One-time",
         "Repeat on Sunday", "Repeat on Monday", "Repeat on Tuesday", "Repeat on Wednesday",
         "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday");
@@ -153,7 +157,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> CONTACTS_DRAFT = Set.of(CONTACTS_CANCEL, new Control("field", "Name"),
         new Control("field", "Phone"), new Control("field", "Second phone (optional)"), new Control("field", "Email"),
         new Control("field", "Company"), new Control("field", "Job title"), new Control("field", "Address"), new Control("field", "Notes"));
-    private static final Pattern CONTACTS_DIRECTORY_POSITION = Pattern.compile("Open contact in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern CONTACTS_DIRECTORY_POSITION = Pattern.compile("Open contact in position " + ROW_ORDINAL);
     private static final String REMINDERS_PACKAGE = "ai.alphacompute.native.reminders";
     private static final ComponentName NATIVE_REMINDERS = new ComponentName(REMINDERS_PACKAGE,
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
@@ -185,7 +189,7 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.maps.MapsActivity");
     private static final String MAPS_RESULTS = "maps-results";
     private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
-    private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
     private static final Set<Control> CAMERA_LENS = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x");
@@ -194,7 +198,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
-    private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open folder in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open folder in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
     private static final String WALLET_SECTIONS = "wallet-sections";
@@ -208,8 +212,8 @@ final class AlphaNativeScreen {
         new Control("button", "Photos tools"));
     private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
     private static final Control VIDEO_POSITION = new Control("field", "Video position");
-    private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position (?:[1-9]|[1-5][0-9]|60)");
-    private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position " + ROW_ORDINAL);
+    private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_SLACK = new ComponentName("ai.alphacompute.native.slack",
         "ai.alphacompute.nativeapp.slack.SlackActivity");
     private static final Control SLACK_MESSAGE = new Control("field", "Message");
@@ -223,15 +227,15 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
     private static final String WORKFLOWS_LIST = "workflows-list";
     private static final String WORKFLOWS_FILTERS = "workflows-filters";
-    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position [1-9][0-9]{0,8}");
+    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position " + ROW_ORDINAL);
     private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
     private static final String WORKFLOWS_EDITOR = "workflows-editor";
-    private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position " + ROW_ORDINAL);
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
-    private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
+    private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position " + ROW_ORDINAL);
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
@@ -446,6 +450,7 @@ final class AlphaNativeScreen {
             "clock-world", withButtons(CLOCK_TABS, "Add city"),
             CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
+            CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE),
             "clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
                 new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
@@ -834,6 +839,8 @@ final class AlphaNativeScreen {
                 if (NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)) {
                     if (REMINDER_SORTS.contains(label)) group = REMINDER_SORTS;
                     if (REMINDER_PRIORITIES.contains(label)) group = REMINDER_PRIORITIES;
+                } else if (NATIVE_CLOCK.equals(activity) && CLOCK_SNOOZE.equals(place) && SNOOZE_MINUTES.contains(label)) {
+                    group = SNOOZE_MINUTES;
                 } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
                     if (CONTACT_PHONE_KINDS.contains(label)) group = CONTACT_PHONE_KINDS;
                     if (CONTACT_EMAIL_KINDS.contains(label)) group = CONTACT_EMAIL_KINDS;
@@ -862,9 +869,10 @@ final class AlphaNativeScreen {
                     continue;
                 }
                 Object role = extras.get("role");
-                boolean repeatDay = NATIVE_CLOCK.equals(activity) && clockAlarmDraft(place) && label.startsWith("Repeat on ");
-                String state = repeatDay && "toggle-on".equals(role) ? "on"
-                    : repeatDay && "toggle-off".equals(role) ? "off" : null;
+                boolean alarmToggle = NATIVE_CLOCK.equals(activity) && clockAlarmDraft(place)
+                    && (label.startsWith("Repeat on ") || "Vibrate".equals(label));
+                String state = alarmToggle && "toggle-on".equals(role) ? "on"
+                    : alarmToggle && "toggle-off".equals(role) ? "off" : null;
                 Control control = Control.parse(state == null ? role : "button", label);
                 if (control == null || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
@@ -910,6 +918,7 @@ final class AlphaNativeScreen {
             if (NATIVE_CLOCK.equals(activity)) {
                 if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
+                if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
             }
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
@@ -977,6 +986,9 @@ final class AlphaNativeScreen {
                 case "clock-alarms" -> "Alarms";
                 case "clock-timer" -> "Timers";
                 case "clock-stopwatch" -> "Stopwatch";
+                case "launcher-home-menu" -> "Home menu";
+                case "launcher-apps" -> "Apps list";
+                case CLOCK_SNOOZE -> "Snooze duration";
                 case CLOCK_NEW_ALARM -> "New alarm";
                 case CLOCK_EDIT_ALARM -> "Edit alarm";
                 case "clock-new-timer" -> "New timer";

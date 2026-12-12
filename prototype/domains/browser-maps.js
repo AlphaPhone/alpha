@@ -1400,7 +1400,7 @@ function renderMaps(S, ctx) {
               leading: icon(p.saved ? "pin" : "maps", "ico-sm"),
               trailing: p.outsideCoverage ? `<span class="mw-badge warn">Outside</span>` : icon("chevronRight", "ico-sm"),
               act: "maps-select-place",
-              attrs: { "data-id": p.id, ...ui.native(title && index < 60 && `Open result in position ${index + 1}`) },
+              attrs: { "data-id": p.id, ...ui.native(title && `Open result in position ${index + 1}`) },
               id: `maps-res-${p.id}`,
             })),
           });
@@ -1569,7 +1569,7 @@ function renderMaps(S, ctx) {
           ${["Peek", "Half", "Full"].map((h) => `<button type="button" style="font-size:var(--text-2xs);padding:0.15rem 0.4rem;border-radius:999px;background:${M.sheetHeight === h ? "var(--foreground)" : "var(--secondary)"};color:${M.sheetHeight === h ? "var(--background)" : "var(--muted-foreground)"};font-weight:600" data-act="maps-set-sheet" data-height="${h}" data-proto-id="maps-sheet-h-${h.toLowerCase()}">${h}</button>`).join("")}
         </div>
       </div>
-      <div class="mw-maps-sheet-body" data-proto-id="maps-sheet-body">
+      <div class="mw-maps-sheet-body" ${title && M.mode === "Search" ? 'data-keep-scroll="1" data-proto-id="maps-results-body"' : 'data-proto-id="maps-sheet-body"'}>
         ${sheetContent}
       </div>
     </section>`;

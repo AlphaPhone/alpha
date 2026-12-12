@@ -364,6 +364,7 @@ class PhotosLogicTest {
         val caller = Any()
         val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
         var drawField = true
+        var position = 1
         var drawViewer = true
         var drawPosition = true
         var playing = true
@@ -415,9 +416,9 @@ class PhotosLogicTest {
                         button(CLEAR_SEARCH_LABEL)
                     }
                     if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
-                        targets.add(PhotoTarget.Album(1, "camera"))
+                        state.albums.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Album(position, it.bucketId)) }
                     } else {
-                        state.visibleItems.firstOrNull()?.let { targets.add(PhotoTarget.Item(1, it.uriString)) }
+                        state.visibleItems.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Item(position, it.uriString)) }
                     }
                 }
             }
@@ -536,6 +537,18 @@ class PhotosLogicTest {
         drawViewer = true
         assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
         assertNull(store.uiState.value.activeViewerUri)
+        store.replaceItems((1L..61L).map { id ->
+            sampleItems.first().copy(id = id, uriString = "content://media/external/images/media/$id", bucketId = "day-$id", dateTakenMs = 100L - id)
+        })
+        position = 61
+        assertEquals(true, press("Open item in position 61"))
+        assertEquals(61L, store.uiState.value.activeViewerItem?.id)
+        assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
+        assertEquals(true, press("Albums"))
+        assertEquals(true, press("Open album in position 61"))
+        assertEquals("day-61", store.uiState.value.selectedAlbumId)
+        assertEquals(true, press(PHOTOS_BACK_ALBUM_LABEL))
+        assertEquals(true, press("Library"))
         store.setPickMode(true)
         assertNull(actions.offer(caller, draw()))
         store.setPickMode(false)
