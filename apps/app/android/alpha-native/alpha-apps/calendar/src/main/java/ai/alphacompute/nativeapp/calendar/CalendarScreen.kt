@@ -500,7 +500,7 @@ fun CalendarScreen(
                 }
 
                 when (activeView) {
-                    CalendarViewMode.DAY -> OgCalendarTimelineView(
+                    CalendarViewMode.DAY, CalendarViewMode.MONTH -> OgCalendarTimelineView(
                         palette = palette,
                         navigation = navigation,
                         nowMinutes = nowMinutes,
@@ -526,17 +526,6 @@ fun CalendarScreen(
                             navigation, CalendarPanel.Closed, CalendarViewMode.DAY.label,
                         ),
                         onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
-                    )
-                    CalendarViewMode.MONTH -> OgCalendarTimelineView(
-                        palette = palette,
-                        nowMinutes = nowMinutes,
-                        selectedDate = uiState.selectedDate,
-                        today = today,
-                        events = selectedDayEvents,
-                        readNotice = readNotice,
-                        zone = zone,
-                        onOpenEvent = onOpenEvent,
-                        onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
                     )
                 }
             }
