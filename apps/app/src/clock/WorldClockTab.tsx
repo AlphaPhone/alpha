@@ -237,6 +237,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
                     key={entry.id}
                     ref={(button) => bindResult(button, result, enabled)}
                     data-alpha-thin-row=""
+                    data-screen-fully-visible=""
                     data-alpha-thin-control={standalone && enabled ? "clock-world" : undefined}
                     data-screen-label={`Add city in result position ${index + 1}`}
                     data-consequence="none"

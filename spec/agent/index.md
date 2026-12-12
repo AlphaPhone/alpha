@@ -69,6 +69,14 @@ An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
 unavailable when this turn carries none.
 
+When the owner names an available app to open on Home, or asks to
+press a visible control or fill a field unambiguously, the planner
+can require the corresponding offered tool for that request. A search
+field can be named by its purpose only when exactly one matches on a
+complete screen. The phone still checks the proposed action against the
+current view and asks for review where required. Saying a change was
+made never counts as performing it.
+
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
