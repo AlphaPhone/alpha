@@ -593,9 +593,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       const posted = stream();
       if (posted !== undefined) turn = turnOf(posted);
       if (one.setup.telegram === "chat-list") {
-        expect(answeredOr(posted?.asked ?? "")).toMatchObject({ metadata: { screen: { view: "telegram", controls: expect.arrayContaining([
+        const request = answeredOr(posted?.asked ?? "");
+        expect(request).toHaveProperty("metadata.screen.view", "telegram");
+        expect(request).toHaveProperty("metadata.screen.controls", expect.arrayContaining([
           expect.objectContaining({ label: "New chat" }), expect.objectContaining({ label: "Search Telegram" }),
-        ]) } } });
+        ]));
         expect(posted?.asked).not.toContain("Private fixture chat");
       }
     }
