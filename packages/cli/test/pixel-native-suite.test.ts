@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,8 @@ import {
   PIXEL_NATIVE_PLATFORM_MODULES,
   PIXEL_NATIVE_SUITE_ENTRIES,
   SYSTEMUI_SECURE_CAMERA_OVERLAY_REL,
+  applyLauncherForegroundPatch,
+  applyNativeSuitePatches,
   applyVerifiedSourcePatch,
   checkPlatformModule,
   parseSuiteChecksums,
@@ -50,7 +52,7 @@ function makeTemp(prefix: string): string {
   return dir;
 }
 
-function makeZipApk(targetPath: string, entries: Readonly<Record<string, string>>): string {
+function makeZipApk(targetPath: string, entries: Readonly<Record<string, string | Buffer>>): string {
   const stage = makeTemp("alpha-apk-zip-");
   for (const [relative, body] of Object.entries(entries)) {
     const file = path.join(stage, relative);
@@ -65,15 +67,19 @@ describe("presigned split apps in Pixel target files", () => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const core = sha("headless");
   const admission = [`${core}  ${HEADLESS_CORE_APK_NAME}`];
+  const launcher = "SYSTEM_EXT/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+  const controlApk = (mode: string) => execFileSync("python3", [
+    path.join(repoRoot, "packages/cli/test/fakes/launcher_controls_apk.py"), mode,
+  ]);
   const entries: Record<string, string> = { "PRODUCT/priv-app/AlphaPhone/AlphaPhone.apk": "headless" };
   for (const { moduleName, signedAsset } of PIXEL_NATIVE_SUITE_ENTRIES) {
     admission.push(`${sha(moduleName)}  ${signedAsset}`);
     const dir = ["AlphaOsSettings", "AlphaOverlay"].includes(moduleName) ? "SYSTEM_EXT/priv-app" : "PRODUCT/app";
     entries[`${dir}/${moduleName}/${moduleName}.apk`] = moduleName;
   }
-  function verify(files: Record<string, string>, sums = admission.join("\n")) {
+  function verify(files: Record<string, string | Buffer>, sums = admission.join("\n"), home: Buffer | null = controlApk("multidex")) {
     const archive = path.join(makeTemp("alpha-target-files-"), "target-files.zip");
-    makeZipApk(archive, files);
+    makeZipApk(archive, home == null ? files : { ...files, [launcher]: home });
     verifyPixelNativeApks(repoRoot, archive, sums, core, { PATH: process.env.PATH });
   }
 
@@ -92,6 +98,25 @@ describe("presigned split apps in Pixel target files", () => {
     expect(() => verify({ ...entries, [name]: "different" })).toThrow(/digest mismatch/);
     expect(() => verify({ ...entries, [other]: "AlphaMessages" })).toThrow(/misplaced/);
     expect(() => verify({ ...missing, [other]: "AlphaMessages" })).toThrow(/misplaced/);
+  });
+
+  it("requires one native launcher with defined callbacks and both signed control surfaces across DEX files", () => {
+    const misplaced = "PRODUCT/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+    const good = controlApk("multidex");
+    const sums = admission.join("\n");
+    expect(() => verify(entries, sums, null)).toThrow(/Missing suite APKs/);
+    expect(() => verify({ ...entries, [misplaced]: good }, sums, good)).toThrow(/misplaced/);
+  });
+
+  it.each([
+    ["references-only", /foreground controls/],
+    ["duplicate", /foreground controls/],
+    ["missing-label", /foreground controls/],
+    ["wrong-signature", /direct-action callbacks/],
+    ["non-public", /direct-action implementation/],
+    ["corrupt", /DEX checksum/],
+  ] as const)("rejects %s launcher DEX", (mode, error) => {
+    expect(() => verify(entries, admission.join("\n"), controlApk(mode))).toThrow(error);
   });
 });
 
@@ -262,6 +287,124 @@ async function runPixelReleaseCli(argv: readonly string[]): Promise<{ readonly c
   return { code, output: outputs.join("\n") };
 }
 
+describe("Launcher3 foreground action staging", () => {
+  const assets = "apps/app/aosp/launcher3/patches";
+  const project = "packages/apps/Launcher3";
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+  function fixture(withHomePriority = false) {
+    const repo = makeTemp("alpha-foreground-repo-");
+    const aosp = makeTemp("alpha-foreground-source-");
+    const source = path.join(aosp, project);
+    const target = path.join(source, "quickstep/AndroidManifest-launcher.xml");
+    const created = path.join(source, "AlphaForegroundActions.java");
+    for (const file of [`${assets}/apply.py`, "apps/app/aosp/branding/system-entry/portable_tools.py"]) {
+      cpSync(path.join(repoRoot, file), path.join(repo, file));
+    }
+    mkdirSync(path.dirname(target), { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null",
+      "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Launcher3 fixture");
+    const stock = "<manifest>\n  <application>\n    <intent-filter />\n  </application>\n</manifest>\n";
+    const priority = stock.replace("<intent-filter />", '<intent-filter android:priority="-1" />');
+    const patched = (input: string) => input.replace("<manifest>\n", "<manifest>\n  <queries />\n");
+    const before = withHomePriority ? priority : stock;
+    const after = patched(before);
+    const added = "class AlphaForegroundActions {}\n";
+    writeFileSync(target, before);
+    const patch = [
+      "diff --git a/quickstep/AndroidManifest-launcher.xml b/quickstep/AndroidManifest-launcher.xml",
+      "--- a/quickstep/AndroidManifest-launcher.xml", "+++ b/quickstep/AndroidManifest-launcher.xml", "@@ -1,2 +1,3 @@",
+      " <manifest>", "+  <queries />", "   <application>",
+      "diff --git a/AlphaForegroundActions.java b/AlphaForegroundActions.java",
+      "new file mode 100644", "--- /dev/null", "+++ b/AlphaForegroundActions.java", "@@ -0,0 +1 @@",
+      "+class AlphaForegroundActions {}", "",
+    ].join("\n");
+    const manifest = {
+      schema: 1, project, revision: git("rev-parse", "HEAD"), patch: "actions.patch", patchSha256: sha(patch),
+      files: [
+        {
+          path: "quickstep/AndroidManifest-launcher.xml", beforeSha256: sha(stock), afterSha256: sha(patched(stock)),
+          withHomePriority: { beforeSha256: sha(priority), afterSha256: sha(patched(priority)) },
+        },
+        { path: path.basename(created), beforeSha256: null, afterSha256: sha(added) },
+      ],
+    };
+    const save = () => writeFileSync(path.join(repo, assets, "manifest.json"), JSON.stringify(manifest));
+    save();
+    writeFileSync(path.join(repo, assets, manifest.patch), patch);
+    return { repo, aosp, target, created, before, after, added, manifest, save };
+  }
+
+  it("pins both the new source and the three patched Android 17 launcher files", () => {
+    const dir = path.join(repoRoot, assets);
+    const manifest = JSON.parse(readFileSync(path.join(dir, "manifest.json"), "utf8")) as {
+      project: string; patch: string; patchSha256: string; revision: string;
+      files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+    };
+    expect(manifest.project).toBe(project);
+    expect(manifest.revision).toBe("c612e6ece389f21c40f8cb9cd9a4b44239f00009");
+    const patch = readFileSync(path.join(dir, manifest.patch), "utf8");
+    expect(sha(patch)).toBe(manifest.patchSha256);
+    const files = manifest.files.map((file) => file.path).sort();
+    expect(files).toEqual([
+      "quickstep/AndroidManifest-launcher.xml",
+      "quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java",
+      "quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java",
+      "src/com/android/launcher3/popup/PopupContainer.kt",
+    ]);
+    expect([...patch.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((match) => match[1]).sort()).toEqual(files);
+    expect(manifest.files.filter((file) => file.beforeSha256 === null).map((file) => file.path)).toEqual([files[1]]);
+    const home = JSON.parse(readFileSync(path.join(repoRoot, "apps/app/aosp/branding/launcher-home-priority/manifest.json"), "utf8")) as {
+      revision: string; files: [{ path: string; beforeSha256: string; afterSha256: string }];
+    };
+    expect(home.revision).toBe(manifest.revision);
+    const [{ path: homePath, beforeSha256, afterSha256 }] = home.files;
+    expect(manifest.files.find((file) => file.path === homePath)).toMatchObject({
+      beforeSha256, withHomePriority: { beforeSha256: afterSha256, afterSha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    });
+    for (const file of manifest.files) expect(file.afterSha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it.each([false, true])("preserves the exact preimage variant on repeat staging with home priority %s", (priority) => {
+    const { repo, aosp, target, created, after, added } = fixture(priority);
+    expect(existsSync(created)).toBe(false);
+    expect(applyLauncherForegroundPatch(repo, aosp)).toBe("applied");
+    expect(readFileSync(target, "utf8")).toBe(after);
+    expect(readFileSync(created, "utf8")).toBe(added);
+    expect(applyLauncherForegroundPatch(repo, aosp)).toBe("already-applied");
+    rmSync(created);
+    expect(() => applyLauncherForegroundPatch(repo, aosp)).toThrow(/Partial application/);
+    expect(existsSync(created)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe(after);
+  });
+
+  it("refuses an unreviewed source, symlink, digest, target set or revision before native staging", () => {
+    const { repo, aosp, target, created, before, manifest, save } = fixture();
+    const apply = () => applyNativeSuitePatches(repo, aosp);
+    writeFileSync(created, "unreviewed");
+    expect(apply).toThrow(/Unreviewed source drift/);
+    rmSync(created);
+    symlinkSync(target, created);
+    expect(apply).toThrow(/Symlink in patch target/);
+    rmSync(created);
+    const digest = manifest.patchSha256;
+    manifest.patchSha256 = "0".repeat(64);
+    save();
+    expect(apply).toThrow(/Patch digest drift/);
+    manifest.patchSha256 = digest;
+    manifest.files.pop();
+    save();
+    expect(apply).toThrow(/Unexpected patch target path/);
+    manifest.revision = "0".repeat(40);
+    save();
+    expect(apply).toThrow(/Unexpected packages\/apps\/Launcher3 revision/);
+    expect(readFileSync(target, "utf8")).toBe(before);
+    expect(existsSync(created)).toBe(false);
+  });
+});
+
 describe("pixel-native-suite", () => {
   it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
@@ -278,6 +421,7 @@ describe("pixel-native-suite", () => {
     expect(result.nativeApkCount).toBe(21);
     expect(result.thinApkCount).toBe(0);
     expect(result.screenshotActionPatch).toBe("skipped");
+    expect(result.launcherForegroundPatch).toBe("skipped");
     expect(result.launcherNoBouncePatch).toBe("skipped");
     expect(result.launcherHotseatPatch).toBe("skipped");
     expect(result.firstKeyboardPatch).toBe("skipped");
@@ -378,6 +522,7 @@ describe("pixel-native-suite", () => {
     expect(stagedDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
 
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
+      readonly launcherForegroundPatch: string;
       readonly launcherNoBouncePatch: string;
       readonly launcherHotseatPatch: string;
       readonly launcherHiddenHandlePatch: string;
@@ -396,6 +541,7 @@ describe("pixel-native-suite", () => {
       };
     };
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
+    expect(suiteManifest.launcherForegroundPatch).toBe("skipped");
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
     expect(suiteManifest.launcherHiddenHandlePatch).toBe("skipped");
     expect(suiteManifest.firstKeyboardPatch).toBe("skipped");

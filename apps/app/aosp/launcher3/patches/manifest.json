@@ -9,6 +9,10 @@
       "path": "quickstep/AndroidManifest-launcher.xml",
       "beforeSha256": "8e8e019489fecb9f6f221e55e2a11e0d594edb873eb7698fb4e9b4dd95477ea5",
       "afterSha256": "bae1cdbc3d6cb4a07014e07fe8d805fc7efc3e51362e1802b291726be8cce8d6",
+      "withHomePriority": {
+        "beforeSha256": "e3e07df93fa9184b16dc1d08111660cb78b99b785bbe48ad45c26205a79c71e7",
+        "afterSha256": "d9f2e0c8adde61ebc7480711df63eebea3561e9a66b0ce78203f15c7e4d539d7"
+      },
       "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/quickstep/AndroidManifest-launcher.xml"
     },
     {

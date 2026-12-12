@@ -70,6 +70,7 @@ export interface PixelNativeSuiteStageResult {
   readonly nativeApkCount: number;
   readonly thinApkCount: number;
   readonly skippedThinIds: readonly string[];
+  readonly launcherForegroundPatch: "applied" | "already-applied" | "skipped";
   readonly screenshotActionPatch: "applied" | "already-applied" | "skipped";
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
   readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
@@ -1130,10 +1131,27 @@ export function checkPlatformModule(
   return { present, problems: [...missing.map((relative) => `${module} missing ${relative}`), ...binaries, ...content] };
 }
 
+/** Verify the pinned Launcher3 revision, changed paths and complete preimage or postimage. */
+export function applyLauncherForegroundPatch(repoRoot: string, aospRoot: string): "applied" | "already-applied" {
+  const verifier = path.join(repoRoot, "apps/app/aosp/launcher3/patches/apply.py");
+  const project = path.join(aospRoot, "packages/apps/Launcher3");
+  const output = execFileSync("python3", ["-I", "-B", verifier, project, "--apply"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const receipt: unknown = JSON.parse(output);
+  if (isRecord(receipt)) {
+    if (receipt.state === "APPLIED_SOURCE_ONLY" && receipt.mutated === true) return "applied";
+    if (receipt.state === "ALREADY_APPLIED_EXACTLY" && receipt.mutated === false) return "already-applied";
+  }
+  throw new Error("Launcher3 foreground action patch returned an invalid source receipt");
+}
+
 /** Apply the same digest-verified system patches to both native AOSP products. */
 export function applyNativeSuitePatches(repoRoot: string, aospRoot: string | undefined) {
   const patch = (manifest: string) => aospRoot === undefined ? "skipped" as const : applyVerifiedSourcePatch(repoRoot, aospRoot, manifest);
   return {
+    launcherForegroundPatch: aospRoot === undefined ? "skipped" as const : applyLauncherForegroundPatch(repoRoot, aospRoot),
     screenshotActionPatch: patch(SCREENSHOT_ACTION_MANIFEST),
     launcherNoBouncePatch: patch(LAUNCHER_NO_BOUNCE_MANIFEST),
     launcherHotseatPatch: patch(LAUNCHER_HOTSEAT_MANIFEST),
@@ -1186,7 +1204,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
-  const { screenshotActionPatch, launcherNoBouncePatch, launcherHotseatPatch, launcherHiddenHandlePatch, firstKeyboardPatch, nativeAppOpsPatch, provisionOobePatch, provisionPrivappPatch } = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
+  const patches = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
@@ -1256,14 +1274,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   const manifestBody = {
     schemaVersion: 1,
     signerSha256,
-    screenshotActionPatch,
-    launcherNoBouncePatch,
-    launcherHotseatPatch,
-    launcherHiddenHandlePatch,
-    firstKeyboardPatch,
-    nativeAppOpsPatch,
-    provisionOobePatch,
-    provisionPrivappPatch,
+    ...patches,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -1297,14 +1308,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     nativeApkCount: nativeSources.length,
     thinApkCount: thinSources.length,
     skippedThinIds: skippedIds,
-    screenshotActionPatch,
-    launcherNoBouncePatch,
-    launcherHotseatPatch,
-    launcherHiddenHandlePatch,
-    firstKeyboardPatch,
-    nativeAppOpsPatch,
-    provisionOobePatch,
-    provisionPrivappPatch,
+    ...patches,
     wallpaperSha256: wallpaper.sha256,
     suiteChecksums: readFileSync(path.join(options.suiteApksDir, "SHA256SUMS.txt"), "utf8"),
     suiteManifestFile: manifestFile,

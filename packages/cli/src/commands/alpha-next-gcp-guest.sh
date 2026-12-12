@@ -127,6 +127,8 @@ if [[ "$TARGET" == cuttlefish ]]; then
   cp "$(get_build_var HOST_OUT)/cvd-host_package.tar.gz" "$DIST_DIR/"
 fi
 set -u
+python3 /srv/alpha/apps/app/aosp/native-suite/verify_archived_apks.py --launcher-only \
+  "$ANDROID_PRODUCT_OUT/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
 apksigner=$(find /opt/alpha-android -name apksigner -type f)
 test -x "$apksigner"
 gms_expected=$(openssl x509 -in "$gms_key.x509.pem" -outform DER | sha256sum | cut -d' ' -f1)
