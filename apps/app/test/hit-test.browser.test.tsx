@@ -778,7 +778,7 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
-    const views = ["Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Workflows", "Settings", "Wallet", "Phone", "Messages"] as const;
+    const views = ["Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Drive", "Workflows", "Settings", "Wallet", "Phone", "Messages"] as const;
     const kept = views.map((view) => ({ tag: "Own" as const, view }));
     localStorage.setItem(savedKey, written(kept));
     const review = textReview(world.notes.owner, "portrait-add-files-old", { type: "screen_press", label: "Files" });

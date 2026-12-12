@@ -147,7 +147,7 @@ describe("Account story specifications", () => {
     expect(GoogleLinks.mayRead(listed, linkId)).toBe(true);
 
     const visiting = await runtime.runPromise(
-      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })),
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })),
     );
     expect(visiting.state.tab.open).toBe(true);
     const oldTab = visiting.state.tab.number;
@@ -252,7 +252,7 @@ describe("Account story specifications", () => {
     await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded");
 
     const first = await runtime.runPromise(
-      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, signIn, origin: "ByOwner", now: untimed })),
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })),
     );
     expect(first.state.tab.open).toBe(true);
     expect(first.state.tab.number).toBe(1);
@@ -267,7 +267,7 @@ describe("Account story specifications", () => {
     await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded");
 
     const second = await runtime.runPromise(
-      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: false, signIn, origin: "ByOwner", now: untimed })),
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })),
     );
     expect(second.state.tab.number).toBe(2);
     expect(Outside.overdue(second.state.tab, second.state.tab.at - 1, GoogleLinks.consentLimit)).toBe(true);
@@ -277,7 +277,7 @@ describe("Account story specifications", () => {
     expect(scene.openedExternalUrls.length).toBeGreaterThanOrEqual(1);
 
     const third = await runtime.runPromise(
-      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })),
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })),
     );
     const orphaned = await runtime.runPromise(GoogleLinks.Machine.use((m) => m.send({ type: "restart", signIn })));
     expect(orphaned.state.tab.open).toBe(false);
@@ -309,7 +309,7 @@ describe("Account story specifications", () => {
 
     expect(Outside.retire({ status: "Loading", ticket: staleTicket })).toEqual({ status: "Failed", ticket: staleTicket });
     expect(SignIn.canBegin(await runtime.runPromise(SignIn.Machine.use((m) => m.get())), "ByAgent")).toBe(false);
-    expect(GoogleLinks.canConnect(await runtime.runPromise(GoogleLinks.Machine.use((m) => m.get())), true, false, false, signIn, "ByAgent", scene.now)).toBe(false);
+    expect(GoogleLinks.canConnect(await runtime.runPromise(GoogleLinks.Machine.use((m) => m.get())), true, false, false, false, false, signIn, "ByAgent", scene.now)).toBe(false);
   });
 
   it('turns Cloud AI off on a current sign-in billing refusal and gates the funding sheet accordingly (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async () => {
