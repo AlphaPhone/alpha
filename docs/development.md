@@ -382,8 +382,10 @@ To check what a phone can download, run
 `pnpm cli ota verify-channel --kind all --download --json`. Compare the
 reported OS build and signing identity with the production release ledger.
 The versioned release stays a draft while the Pixel assets are outstanding.
-GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) opens the highest
-published launcher version with its signed Pixel downloads. Phones continue to use their stable channel URLs.
+GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) is the entry point for new Pixel installations.
+During the [Pixel installation hold](https://github.com/AlphaPhone/alpha/releases/tag/pixel-installation-notice-20261211), it serves a notice with no phone image.
+The publisher can replace the notice with a qualified signed bundle after verifying its protected enrollment.
+Installed phones continue to use their stable channel URLs.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
@@ -702,8 +704,13 @@ OTA at or above 2 GiB holds OS publication before any public OS upload or
 manifest change. The handset's general limit for the archive described by an OS
 update manifest is 12 GiB.
 
-Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
-directory. Set `VERSION` to the launcher version printed by the release.
+For a new Pixel installation, use a release that passed fleet updater enrollment.
+The v1427, v1431, v1435, v1440, v1487, v1497, v1508, v1518 and v1532 factory
+images all ship with the OS updater disabled. Keep those versions for historical
+recovery. A launcher update on one of those phones can leave its OS version unchanged.
+
+Open the qualified `alpha-v<version>` release on GitHub, or download its assets to
+an empty directory. Set `VERSION` to the launcher version printed by the release.
 
 ```sh
 release_dir=$(mktemp -d)
@@ -742,6 +749,17 @@ them in index order and checks the complete image. Each file is checked against 
     case "$name" in ''|.*|*/*) exit 1 ;; esac
     check_file "./$name" "$bytes" "$sha"
   done < "$rows"
+  if ! jq -e --slurpfile signed release-record.json '
+    .systemUpdater.packageName == "ai.eliza.systemupdater"
+    and (.systemUpdater.versionCode | type == "number" and . > 37)
+    and (.systemUpdater.certificateSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .systemUpdater.certificateSha256 == $signed[0].certificates.platform
+    and (.pixel.inputDefaultsTargetFilesSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .pixel.inputDefaultsTargetFilesSha256 == $signed[0].inputs.unsignedTargetFilesSha256
+  ' "$index" >/dev/null; then
+    echo "This archive lacks the system updater and input verification required for a new installation." >&2
+    exit 1
+  fi
   image=$(jq -er '.fastboot.name | select(test("^alpha-pixel10a-[A-Za-z0-9._-]+-fastboot[.]zip$"))' "$index")
   bytes=$(jq -er .fastboot.bytes "$index")
   digest=$(jq -er .fastboot.sha256 "$index")
