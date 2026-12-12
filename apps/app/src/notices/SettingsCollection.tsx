@@ -46,6 +46,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
   const refresh = { type: "policyRefresh" } as const;
   const apps = { type: "policyFindApps" } as const;
   const readHistory = { type: "policyReadHistory" } as const;
+  // spec/kit/review.md, "Story: Confirm what was shown"
   const confirm = { type: "policyConfirm" } as const;
   const cancel = { type: "policyCancel" } as const;
   const pick = (command: PolicyCommand, packageName = "") => ({ type: "policyChoose", command, packageName } as const);

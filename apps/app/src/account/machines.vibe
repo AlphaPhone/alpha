@@ -260,6 +260,7 @@ function carryBilling(fx: Billing.Effect): Job<Billing.Event, BillingPorts, []> 
   return match (fx) {
     when { tag: "ReadOffers", let check }: answer("read offers", readOffersAndInvoices(check), { type: "offersRead", ticket: check, ok: false });
     when { tag: "OpenCheckout", let visit, let tier }: run("open checkout", openCheckoutVisit(visit, tier));
+    // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
     when { tag: "OpenFunds", let visit }: run("open funds", openPortalVisit(visit));
     when { tag: "OpenInvoice", let visit }: run("open invoice", effect {
       try openPortalVisit(visit, try (try AccountShelf).invoiceUrl())

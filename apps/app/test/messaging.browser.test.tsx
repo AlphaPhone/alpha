@@ -14,10 +14,6 @@ const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "vi
 
 afterEach(closeAll);
 
-/**
- * Alpha with its default Home tiles, including Telegram and Slack
- * (spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles").
- */
 async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean; readonly world?: ReturnType<typeof scene> }) {
   if (options?.cleanDefaults) localStorage.removeItem(savedKey);
   else localStorage.setItem(savedKey, written(defaults));
@@ -125,6 +121,7 @@ describe("Messaging E2E", () => {
 
   // spec/app/home/tiles.md, "Story: Keep my apps on Home"; spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
   it("Home tiles and Privacy switches", async () => {
+    // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles"
     await openMessagingAlpha({ cleanDefaults: true });
 
     await expectFrontTiles();

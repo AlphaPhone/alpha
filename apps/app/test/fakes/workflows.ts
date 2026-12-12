@@ -224,6 +224,7 @@ export interface WorkflowsScene {
   beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
+  cancellationAttempts: number;
   readonly admissions: Array<{ submission: string; version: string }>;
   /** Each lifecycle change the agent applied, in order: what it did and the version it was asked on. */
   readonly changes: Array<{ operation: string; version: string }>;
@@ -267,7 +268,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  cancellationAttempts: 0, admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -405,6 +406,11 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST") return;
+      if (url.pathname === executionPath + "/cancel" && world.run && world.stage === "Running") {
+        world.cancellationAttempts += 1;
+        if (world.stopReply) return world.stopReply;
+        return Response.json({ execution: { ...execution(world), cancellationRequested: true } });
+      }
       const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
       if (taskHit !== null) {
         const id = decodeURIComponent(taskHit[1] ?? "");
@@ -487,7 +493,6 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ receipt });
         });
       }
-      if (url.pathname === `${executionPath}/cancel`) return world.stopReply;
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {
         return readJsonBody(request).then(async (body) => {
           if (world.stage !== "Waiting" || body.expectedVersionId !== record.versionId || body.requestDigest !== approvalDigest || typeof body.approved !== "boolean") {

@@ -760,6 +760,7 @@ public final class ReversibleProfileController {
      * Stage 4 (Restore): Idempotently restore ONLY values still attributable to {@code receiptId},
      * preserving any manual user edits made mid-profile.
      */
+    // spec/app/control/profile.md, "Story: Enforce reversible profile invariants"
     public RestoreResult restore(String receiptId) {
         if (receiptId == null || receiptId.trim().isEmpty()) {
             return new RestoreResult(false, "", "", false, Collections.emptyList(), Collections.emptyList());
