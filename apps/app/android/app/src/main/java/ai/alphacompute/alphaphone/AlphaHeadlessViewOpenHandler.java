@@ -710,6 +710,14 @@ public final class AlphaHeadlessViewOpenHandler {
         return null;
     }
 
+    /** Only the root app name, without subviews, navigation commands or aliases. */
+    public static boolean isAppName(String name) {
+        for (AppFamily family : APP_FAMILIES) {
+            if (family.appKey().equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
     /** Resolves the logical app key for {@code rawViewId}, or null if not an Alpha view alias. */
     public static String resolveAppKeyForView(String rawViewId) {
         ViewTarget target = resolveViewRoute(rawViewId);

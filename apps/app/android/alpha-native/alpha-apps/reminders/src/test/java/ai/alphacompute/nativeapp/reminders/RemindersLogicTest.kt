@@ -339,7 +339,10 @@ class RemindersLogicTest {
         val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
         val frames = RemindersScreenFrames()
-        val overview = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, REMINDERS_NEW_LIST_LABEL, ReminderSmartView.TODAY.label)
+        val overview = setOf(
+            REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, REMINDERS_NEW_LIST_LABEL, ReminderSmartView.TODAY.label,
+            DEFAULT_REMINDER_LIST_NAME,
+        )
         var visibleAfter = overview
         var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
         val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
@@ -357,6 +360,29 @@ class RemindersLogicTest {
         assertEquals("reminders-overview", offer().layer)
         assertFalse(offer().targets.any { it.label == REMINDERS_QUICK_ADD_LABEL || it.label == "Add quick reminder" })
         val originalLists = store.uiState.value.lists
+        val defaultList = originalLists.single()
+        val offscreen = offer().targets.single { it.label == DEFAULT_REMINDER_LIST_NAME }
+        rendered = requireNotNull(frames.capture(store.uiState.value, overview - DEFAULT_REMINDER_LIST_NAME, store.editorToday()))
+        assertEquals(false, actions.perform(assistant, rendered, offscreen.id, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == DEFAULT_REMINDER_LIST_NAME })
+        rendered = requireNotNull(frames.capture(store.uiState.value, overview, store.editorToday()))
+        val staleList = offer().targets.single { it.label == DEFAULT_REMINDER_LIST_NAME }
+        for (lists in listOf(
+            listOf(defaultList, defaultList.copy(id = "other", name = " reminders ", isDefault = false)),
+            listOf(defaultList.copy(name = "Private errands")),
+            listOf(defaultList.copy(isDefault = false)),
+        )) {
+            persistence.replaceAllLists(lists)
+            store.reloadLocal()
+            assertEquals(false, actions.perform(assistant, rendered, staleList.id, ScreenInput.Press))
+            rendered = requireNotNull(frames.capture(store.uiState.value, overview + "Private errands", store.editorToday()))
+            assertFalse(offer().targets.any { it.label == DEFAULT_REMINDER_LIST_NAME || it.label == "Private errands" })
+        }
+        persistence.replaceAllLists(originalLists)
+        store.reloadLocal()
+        rendered = requireNotNull(frames.capture(store.uiState.value, overview, store.editorToday()))
+        assertEquals(false, actions.perform(assistant, rendered, staleList.id, ScreenInput.Press))
+        assertEquals(ReminderNavView.Overview, store.uiState.value.navView)
         val newList = setOf(REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL)
         visibleAfter = newList + overview + "Create list"
         assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
@@ -386,10 +412,24 @@ class RemindersLogicTest {
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         assertEquals("reminders-search", offer().layer)
+        assertFalse(offer().targets.any { it.label == DEFAULT_REMINDER_LIST_NAME })
         assertEquals("espresso", store.uiState.value.searchQuery)
         assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
 
         val listControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_NEW_LABEL, REMINDERS_FILTERS_LABEL, REMINDERS_QUICK_ADD_LABEL)
+        visibleAfter = listControls - REMINDERS_BACK_LABEL
+        assertNull(press(DEFAULT_REMINDER_LIST_NAME))
+        rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        visibleAfter = listControls
+        assertEquals(true, press(DEFAULT_REMINDER_LIST_NAME))
+        assertEquals(ReminderNavView.CustomList(DEFAULT_REMINDER_LIST_ID), store.uiState.value.navView)
+        assertEquals(DEFAULT_REMINDER_LIST_ID, store.uiState.value.selectedListId)
+        assertEquals("reminders-list", offer().layer)
+        assertEquals(originalLists, store.uiState.value.lists)
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
         visibleAfter = listControls
         assertEquals(true, press(ReminderSmartView.TODAY.label))
         assertEquals("reminders-list", offer().layer)

@@ -80,7 +80,7 @@ object RemindersDbSchema {
 
     fun defaultList(nowMs: Long = System.currentTimeMillis()): ReminderList = ReminderList(
         id = DEFAULT_REMINDER_LIST_ID,
-        name = "Reminders",
+        name = DEFAULT_REMINDER_LIST_NAME,
         color = "blue",
         icon = "list",
         isDefault = true,

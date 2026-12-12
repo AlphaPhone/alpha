@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -14,6 +14,21 @@ const assistant = "ai.alphacompute.native.assistant";
 const clock = "com.android.deskclock";
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
+
+function packageDump(pkg: string, granted = true) {
+  return [
+    "Packages:",
+    `  Package [${pkg}] (abc):`,
+    "    requested permissions:",
+    "      android.permission.RECORD_AUDIO",
+    "      ai.alphacompute.permission.AGENT_IPC",
+    "    install permissions:",
+    ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
+    "    User 0: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=true",
+  ].join("\n");
+}
 
 test("a preview or non-emulator target never sends an ADB command", async () => {
   const adb = vi.fn(() => "");
@@ -96,7 +111,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
     if (command === "shell dumpsys activity activities") return "topResumedActivity=ActivityRecord{42 u0 " + host + "/.Activity t1}";
-    if (command.startsWith("shell dumpsys package")) return "android.permission.RECORD_AUDIO: granted=true";
+    if (command.startsWith("shell dumpsys package")) return packageDump(args[3]);
     if (command.startsWith("shell dumpsys activity service")) {
       if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
@@ -310,6 +325,25 @@ test.each([
   if (recorder === "unverified") expect(fixture.restored()).toBe(true);
 });
 
+test.each([
+  ["an unreadable package dump", "", "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["an undeclared permission", packageDump(assistant).replace("      ai.alphacompute.permission.AGENT_IPC\n", ""), "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["a grant only in a hidden copy", [
+    packageDump(assistant, false),
+    "        ai.alphacompute.permission.AGENT_IPC: granted=true",
+    packageDump(assistant).replace("Packages:", "Hidden system packages:"),
+  ].join("\n"), "Missing ai.alphacompute.permission.AGENT_IPC install grant for "],
+])("voice is blocked before Talk when Assistant has %s", async (_, dump, reason) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${assistant}` ? dump : read(...args);
+  expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "blocked", detail: reason + assistant,
+  }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
+});
+
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
   const fixture = lab(false, false);
   const stages = await rejectedRun(fixture);
@@ -370,6 +404,14 @@ test('voice requires a current recorder and a visible stop control (spec/app/voi
 });
 
 test('screen replies exclude old messages and unreadable prompts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const state = overlayState("mode=SHEET sheet=[0,729][1080,2993] composer=[163,1369][896,1454]");
+  if (!state) throw new Error("missing sheet");
+  expect(transcriptFrame(state)).toEqual({ left: 0, top: 729, right: 1080, bottom: 1369 });
+  for (const dump of ["", "composer=[163,729][896,800]", "composer=[0,2600][1090,2700]", "composer=[0,3000][990,3085]"]) {
+    const unstable = overlayState("mode=SHEET sheet=[0,729][1080,2993] " + dump);
+    if (!unstable) throw new Error("missing sheet");
+    expect(transcriptFrame(unstable)).toBeUndefined();
+  }
   const prompt = "What is on my screen?";
   expect(replyAfterPrompt("Files\nMessage Alpha", prompt)).toBe("");
   expect(replyAfterPrompt([prompt, "Files", prompt, "Clock", "Message Alpha"].join("\n"), prompt)).toBe("Clock");

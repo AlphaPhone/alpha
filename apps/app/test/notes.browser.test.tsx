@@ -1,9 +1,10 @@
+import { Effect } from "effect";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { screenPanelCommand, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { closeAll, coverLifted, later, only, openOver, until } from "./alpha.tsx";
 import { developedRecording, note } from "./fakes/notes.ts";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
@@ -223,6 +224,51 @@ async function pressNamed(label: string) {
   const outcome = host.alphaThinScreen?.perform(id);
   await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
 }
+
+// spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+it('Shows discard only in the new editor through autosave (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+  const { world, alpha, asking, close } = await openLauncherNotes("discard-new", { type: "screen_press", label: "More" });
+  const discard = () => {
+    const command = screenPanelCommand("Discard this note", "notes");
+    const screen = screenShown("notes", 1, false, true, false);
+    if (!command || !screen) throw new Error("Missing Notes command or screen");
+    expect(command.failure).not.toMatch(/delete/iu);
+    return () => asking.runPromise(command.open(screen, Effect.succeed(true)));
+  };
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const choice = page.getByRole("menuitem", { name: "Delete", exact: true });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  await expect.element(title).toBeVisible();
+  const first = title.element();
+  const stale = discard();
+  await title.fill("test");
+  await later(alpha, 1_000);
+  await expect.poll(() => world.notes.notes.filter((row) => row.title === "test")).toHaveLength(1);
+  await expect.element(more).toBeEnabled();
+  expect(title.element()).toBe(first);
+  expect(await stale()).toBe(false);
+  const revision = world.notes.revision;
+  const opened = discard()();
+  await expect.element(choice).toBeEnabled();
+  await later(alpha, 150);
+  expect(await opened).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(choice).not.toBeInTheDocument();
+  const priorVisit = discard();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Open test", exact: true }).click();
+  await expect.element(title).toHaveValue("test");
+  expect(title.element()).not.toBe(first);
+  expect(await priorVisit()).toBe(false);
+  expect(await discard()()).toBe(false);
+  await expect.element(choice).not.toBeInTheDocument();
+  await more.click();
+  await expect.element(choice).toBeEnabled();
+  expect(choice.element().hasAttribute("data-note-delete")).toBe(false);
+  expect(world.notes.revision).toBe(revision);
+  await close();
+});
 
 it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note")', async () => {
   const title = "Launcher share test";

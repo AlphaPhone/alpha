@@ -229,6 +229,7 @@ data class RemindersUiState(
 )
 
 const val DEFAULT_REMINDER_LIST_ID = "default"
+internal const val DEFAULT_REMINDER_LIST_NAME = "Reminders"
 
 object ReminderTimeMath {
     private val supportedYears = 1970..9999

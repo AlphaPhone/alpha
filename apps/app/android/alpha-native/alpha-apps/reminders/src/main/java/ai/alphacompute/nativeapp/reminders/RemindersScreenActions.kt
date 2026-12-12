@@ -95,6 +95,10 @@ internal class RemindersScreenFrames {
     }
 }
 
+internal fun RemindersUiState.defaultListControl(): ReminderList? = lists.singleOrNull {
+    it.id == DEFAULT_REMINDER_LIST_ID || it.isDefault || it.name.trim().equals(DEFAULT_REMINDER_LIST_NAME, ignoreCase = true)
+}?.takeIf { it.id == DEFAULT_REMINDER_LIST_ID && it.isDefault && it.name == DEFAULT_REMINDER_LIST_NAME }
+
 internal fun RemindersStore.remindersScreenSurface(
     frame: RemindersScreenFrame,
     confirm: suspend ((RemindersScreenFrame) -> Boolean) -> Boolean?,
@@ -248,6 +252,17 @@ internal fun RemindersStore.remindersScreenSurface(
                     val opened = uiState.value.listDraft ?: return@button false
                     confirm {
                         it.state.listDraft === opened && REMINDERS_LIST_NAME_LABEL in it.visibleControls
+                    }
+                }
+                state.defaultListControl()?.let { list ->
+                    button(DEFAULT_REMINDER_LIST_NAME) {
+                        if (!sourceCurrent() || uiState.value !== state) return@button false
+                        openCustomList(list.id)
+                        confirm {
+                            it.state.navView == ReminderNavView.CustomList(list.id) && it.state.selectedListId == list.id &&
+                                it.state.defaultListControl() === list && it.state.editorDraft == null && it.state.listDraft == null &&
+                                !it.state.sortMenuOpen && it.state.searchQuery.isBlank() && REMINDERS_BACK_LABEL in it.visibleControls
+                        }
                     }
                 }
                 for (view in ReminderSmartView.entries) {

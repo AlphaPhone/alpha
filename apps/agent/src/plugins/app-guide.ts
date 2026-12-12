@@ -9,7 +9,16 @@ export interface AlphaAppGuideSection {
   readonly content: string;
 }
 
-export const homeTileInstructions = "To edit Home, long press an empty spot on Home. Tap Add to Home to add an app, drag a tile onto another to move it, or tap its Remove button to take it off Home. Tap Done to finish.";
+export function homeTileInstructions(request = ""): string {
+  const edit = /^(put|add|move|remove) (?:the )?([\p{L}\p{N} ]+?)(?: tile)?(?: to (?:the )?(first|last) (?:spot|place|position))? (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request);
+  const verb = edit?.[1]?.toLowerCase();
+  const tile = edit && ALPHA_APP_GUIDE_SECTIONS.find((section) => section.title.toLowerCase() === edit[2]?.toLowerCase())?.title;
+  const spot = edit?.[3]?.toLowerCase();
+  const add = tile && (verb === "put" || verb === "add") ? "choose " + tile : "add an app";
+  const move = tile && verb === "move" ? "the " + tile + " tile onto the " + (spot ?? "desired") + " spot" : "a tile onto another to move it";
+  const remove = tile && verb === "remove" ? "Remove " + tile + " to take it off Home" : "its Remove button to take it off Home";
+  return "To edit Home, long press an empty spot on Home. Tap Add to Home to " + add + ", drag " + move + ", or tap " + remove + ". Tap Done to finish.";
+}
 
 export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
@@ -568,7 +577,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "long press",
       "add to home"
     ],
-    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. ${homeTileInstructions} In Apps, long press an app for Add to Home.`
+    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
   }
 ];
 

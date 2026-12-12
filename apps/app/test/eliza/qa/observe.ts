@@ -1,3 +1,4 @@
+import { readTurnContext } from "@elizaos/agent";
 import type { Exchange } from "../forward.ts";
 
 /** One frame of a reply stream, as eliza's agent writes it (`.eliza/packages/agent/src/client/reply-frame.schema.vibe`), read loosely: the lever reports what it sees. */
@@ -72,6 +73,12 @@ function jsonOr(text: string): unknown {
 
 /** The body of `exchange` as JSON, or undefined where it is not. */
 export const answeredJson = (exchange: Exchange): unknown => jsonOr(exchange.answered);
+
+/** The screen the agent could read from the posted turn. */
+export function postedScreen(exchange: Exchange) {
+  const body = jsonOr(exchange.asked);
+  return readTurnContext({ content: { metadata: isRecord(body) ? body.metadata : undefined } }).screen;
+}
 
 /** A device operation's receipt as the phone handed it back, with the type of the operation it answers. */
 export interface Receipt { readonly operation: string; readonly outcome: string; readonly status?: string; readonly code?: string }

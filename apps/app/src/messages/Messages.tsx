@@ -1405,6 +1405,9 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined}
+      data-messages-return={state.front && editable && handoff === undefined && textSave === undefined
+        ? `${fresh.visit}:${fresh.revision}:${queryRevision}` : undefined}
+      data-recipient-picker={fresh.picking ? "open" : "closed"}
       data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}
       data-alpha-thin-ready={thinPicker ? loadedContacts : undefined}>
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
