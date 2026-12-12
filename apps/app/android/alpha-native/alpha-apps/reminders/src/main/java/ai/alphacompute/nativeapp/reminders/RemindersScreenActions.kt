@@ -69,6 +69,8 @@ internal fun ReminderEditorPage.fixedChoices(): List<ReminderEditorChoice> = whe
 
 internal enum class RemindersCover { FILTERS, OWNER }
 
+internal fun completedFilterLabel(showCompleted: Boolean) = if (showCompleted) "Hide completed" else "Show completed"
+
 internal val reminderPriorityOptions = mapOf(
     ReminderPriority.NONE to "All priorities",
     ReminderPriority.HIGH to "High priority",
@@ -207,19 +209,30 @@ internal fun RemindersStore.remindersScreenSurface(
             "reminders-editor-${state.editorPage.name.lowercase()}"
         }
     } else if (state.sortMenuOpen) {
-        for (sort in ReminderSortKey.entries) {
-            button(sort.label) {
-                val ascending = if (state.sortKey == sort) !state.sortAscending else sort.defaultAscending
-                setSortKey(sort)
-                confirm { sameList(it.state) && !it.state.sortMenuOpen && it.state.sortKey == sort &&
-                    it.state.sortAscending == ascending && REMINDERS_FILTERS_LABEL in it.visibleControls }
+        val closed = state.copy(sortMenuOpen = false)
+        fun choice(label: String, selected: Boolean, expected: RemindersUiState, change: () -> Unit) {
+            if (label !in frame.visibleControls) return
+            if (selected) {
+                controls += ScreenControl.SelectedOption(label)
+                return
+            }
+            controls += ScreenControl.Button(label) {
+                if (!sourceCurrent() || uiState.value !== state) return@Button false
+                change()
+                confirm { it.state == expected && REMINDERS_FILTERS_LABEL in it.visibleControls }
             }
         }
+        for (sort in ReminderSortKey.entries) {
+            choice(sort.label, state.sortKey == sort, closed.copy(sortKey = sort, sortAscending = sort.defaultAscending)) {
+                setSortKey(sort)
+            }
+        }
+        if (state.navView is ReminderNavView.CustomList || state.navView == ReminderNavView.Smart(ReminderSmartView.ALL)) {
+            choice(completedFilterLabel(state.showCompleted), false, closed.copy(showCompleted = !state.showCompleted), ::toggleShowCompleted)
+        }
         for ((priority, label) in reminderPriorityOptions) {
-            button(label) {
+            choice(label, state.priorityFilter == priority, closed.copy(priorityFilter = priority)) {
                 setPriorityFilter(priority)
-                confirm { sameList(it.state) && !it.state.sortMenuOpen && it.state.priorityFilter == priority &&
-                    REMINDERS_FILTERS_LABEL in it.visibleControls }
             }
         }
         "reminders-filters"
