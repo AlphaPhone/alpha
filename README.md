@@ -333,7 +333,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
-| `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
+| `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |

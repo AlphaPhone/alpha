@@ -691,6 +691,12 @@ export function initialBlocker(app: LiveApp, ui: LiveWindow) {
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
     return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
   }
+  if (app === "Files" && ui.has("Choose what Files can open") && ui.has("Allow all files access") && !ui.has("Files tools")) {
+    return "Files is on the access screen. Start from the categories view on an empty test device with all-files access.";
+  }
+  if (app === "Maps" && mapWith("Dark map")(ui)) {
+    return "Maps is using the light style. Start on the dark map with empty search so the final step restores the initial style.";
+  }
   if (app === "Calendar" && ui.has("Open month picker") && ui.has("New event") && !ui.has("Save")
     && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui)) {
     return "Calendar reports an incomplete read. The visible timeline could not be verified as empty.";
