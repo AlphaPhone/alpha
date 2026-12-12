@@ -36,7 +36,7 @@ import notes from "../src/notes/index.tsx";
 import { enter } from "../src/notes/notes.vibe";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { Recovery } from "../src/notes/voiceDeletion.vibe";
-import { agentAt } from "../src/platform/agent.vibe";
+import { Agent, agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
 import { iosAgentFor } from "../src/platform/iosAgent.vibe";
 import { IosElizaAgentHost } from "../src/platform/iosAgentRuntime.ts";
@@ -569,7 +569,9 @@ describe("Notes", () => {
     await until(reopened.alpha, reopened.runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
   });
 
-  it.each(["gifts", "sync"] as const)("Recovers the interrupted pin for %s only, with no replay", async (id) => {
+  it.each([
+    ["gifts", "ready"], ["sync", "ready"], ["gifts", "reconnect"], ["sync", "serving"],
+  ] as const)("Recovers the interrupted pin for %s only, with no replay (%s)", async (id, recovery) => {
     // spec/app/notes/index.md, "Story: Come back after a restart"; spec/app/notes/voice.md, "Story: Come back to a voice note after a restart"
     const world = { ...scene(), phone: true };
     world.now = Date.now();
@@ -603,9 +605,24 @@ describe("Notes", () => {
     expect(kept).not.toMatch(/Design sync|Gift ideas|Book a review|Priya/);
     const read = Promise.withResolvers<void>();
     world.notes.stateGate = read.promise;
+    if (recovery !== "ready") world.notes.authMeFailures = 100;
     const { alpha, close } = await open(world, only("home", "view:Notes", "notice"));
     const runtime = notes.runtime(alpha);
     try {
+      if (recovery !== "ready") {
+        // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+        await rendered(() => expect(world.notes.authMeFailures).toBeLessThan(100));
+        await control("Reconnect");
+        expect(listed()).toEqual([]);
+        expect(document.body.textContent).not.toContain("unconfirmed");
+        delete world.notes.authMeFailures;
+        if (recovery === "reconnect") await press("Reconnect");
+        else {
+          const { life } = runtime.runSync(Agent);
+          await runtime.runPromise(life.stop());
+          await runtime.runPromise(life.start());
+        }
+      }
       await until(alpha, runtime, List, (s) => s.read.status === "Loading");
       expect(listed()).toEqual([]);
       expect(document.body.textContent).not.toContain("unconfirmed");
@@ -632,6 +649,24 @@ describe("Notes", () => {
     expect((await runtime.runPromise(List.use((m) => m.get()))).wrote).toBe(0);
     await close();
     expect(world.notes.updateRequests).toEqual([id]);
+  });
+
+  it('Rechecks a running resident and rejects late rows from the previous owner (spec/app/notes/index.md, "Story: Another owner never sees my notes")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openLoadedNotes(world);
+    const previous = world.notes.owner;
+    const delayed = { notes: world.notes.notes, revision: world.notes.revision + 10 };
+    world.notes.owner = "owner-after-restart";
+    world.notes.notes = [];
+    const { life } = runtime.runSync(Agent);
+    await runtime.runPromise(life.stop());
+    await runtime.runPromise(life.start());
+    await until(alpha, runtime, List, (s) => s.owner === numberOf("owner", world.notes.owner) && s.read.status === "Loaded");
+    const content = runtime.runSync(NoteContent);
+    const rejected = await runtime.runPromise(Effect.exit(content.publish(previous, delayed)));
+    expect(rejected._tag).toBe("Failure");
+    expect(content.snapshot().collection).toMatchObject({ owner: world.notes.owner, rows: [] });
+    expect(listed()).toEqual([]);
   });
 
   it('Leaves folder names in the vault and does not recover an erased list (spec/app/notes/index.md, "Story: Come back after a restart")', async () => {
