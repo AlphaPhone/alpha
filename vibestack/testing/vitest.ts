@@ -106,7 +106,7 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
         const filtered = alternate || cli.lastFailed || cli.dir || config.allowOnly || config.watch || config.standalone || config.filters?.length || config._cliFilters?.length || vitestCtx.filenamePattern?.length
           || config.testNamePattern || config.related?.length || config.changed || config.cliExclude?.length || config.tagsFilter?.length;
         if (underSpecCheck && (otherProject || filtered || shard)) throw new Error("check needs the full Node suite. Remove filters and sharding from the test script and rerun check.");
-        if (underSpecCheck || cli.config || filtered || (shard && !activeShard)) return;
+        if (underSpecCheck || filtered || (shard && !activeShard)) return;
         fingerprint = withCheckMemo(() => testInputs(root, selected));
       },
       onTestRunStart(specifications) {
