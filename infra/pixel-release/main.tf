@@ -62,6 +62,14 @@ locals {
   owner_id        = "361904485"
   workflow_ref    = "AlphaPhone/alpha/.github/workflows/release-pixel.yml@refs/heads/main"
   signer_commit   = regex("uses: AlphaPhone/alpha/[.]github/workflows/pixel-sign[.]yml@([0-9a-f]{40})\\s", file("${path.module}/../../.github/workflows/pixel-compute.yml"))[0]
+  last_legacy_run = {
+    pixel   = 50
+    host    = 27
+    publish = 9
+    pilot   = 14
+  }
+  pilot_workflow = "AlphaPhone/alpha/.github/workflows/release-os-ota-signing.yml@refs/heads/main"
+  pilot_cutoff   = "(assertion.workflow_ref != '${local.pilot_workflow}' || int(assertion.run_number) > ${local.last_legacy_run.pilot})"
   dispatchers = {
     build = google_service_account.dispatch.member
     sign  = google_service_account.sign_dispatch.member
@@ -226,6 +234,25 @@ resource "google_compute_firewall" "iap_ssh" {
   allow {
     protocol = "tcp"
     ports    = ["22"]
+  }
+}
+
+data "google_iam_workload_identity_pool_provider" "app_release" {
+  project                            = local.project
+  workload_identity_pool_id          = "alpha-github-release"
+  workload_identity_pool_provider_id = "github"
+}
+
+locals {
+  app_release_condition = data.google_iam_workload_identity_pool_provider.app_release.attribute_condition
+}
+
+output "legacy_pilot_cutoff" {
+  description = "Reviewed change to the app release provider, which is administered separately from the Pixel pool."
+  value = {
+    provider = data.google_iam_workload_identity_pool_provider.app_release.name
+    current  = local.app_release_condition
+    required = endswith(local.app_release_condition, " && ${local.pilot_cutoff}") ? local.app_release_condition : "(${local.app_release_condition}) && ${local.pilot_cutoff}"
   }
 }
 

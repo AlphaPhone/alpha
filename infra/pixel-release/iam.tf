@@ -107,6 +107,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
+    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
     "assertion.event_name == 'workflow_dispatch'",
   ])
 
@@ -139,6 +140,7 @@ resource "google_iam_workload_identity_pool_provider" "signer" {
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.environment == 'release'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
+    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
     "assertion.job_workflow_ref == 'AlphaPhone/alpha/.github/workflows/pixel-sign.yml@${local.signer_commit}'",
     "assertion.job_workflow_sha == '${local.signer_commit}'",
   ])
@@ -267,7 +269,7 @@ resource "google_iam_workload_identity_pool_provider" "host" {
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
-    "(assertion.workflow_ref == '${local.host_workflow}' || (assertion.workflow_ref == '${local.workflow_ref}' && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
+    "((assertion.workflow_ref == '${local.host_workflow}' && int(assertion.run_number) > ${local.last_legacy_run.host}) || (assertion.workflow_ref == '${local.workflow_ref}' && int(assertion.run_number) > ${local.last_legacy_run.pixel} && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
     "assertion.event_name in ['push', 'workflow_dispatch']",
   ])
 
@@ -464,6 +466,7 @@ resource "google_iam_workload_identity_pool_provider" "publisher" {
     "assertion.environment == 'release'",
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.workflow_ref == 'AlphaPhone/alpha/.github/workflows/release-os-ota-publish.yml@refs/heads/main'",
+    "int(assertion.run_number) > ${local.last_legacy_run.publish}",
   ])
 
   oidc {
