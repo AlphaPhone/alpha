@@ -163,6 +163,7 @@ internal fun MessagesScreen(
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
             draft = draft,
+            recipientError = uiState.lastSendError,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
@@ -1096,6 +1097,7 @@ private fun MessageComposerBar(
 @Composable
 private fun NewChatDialog(
     draft: NewChatDraft,
+    recipientError: String?,
     mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
@@ -1128,6 +1130,7 @@ private fun NewChatDialog(
         text = {
             val layout = layoutOf(LocalView.current)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (recipientError != null) Text(recipientError, color = MaterialTheme.colorScheme.error)
                 for (field in NewChatField.entries) {
                     val multiline = field == NewChatField.MESSAGE
                     OutlinedTextField(

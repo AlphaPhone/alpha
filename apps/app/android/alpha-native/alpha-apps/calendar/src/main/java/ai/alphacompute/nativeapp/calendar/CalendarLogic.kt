@@ -1024,7 +1024,7 @@ class CalendarStore(
     }
 
     fun openEditEventDraft(eventId: String): Long? {
-        val event = _uiState.value.events.firstOrNull { it.id == eventId } ?: return null
+        val event = _uiState.value.events.firstOrNull { it.id == eventId && it.editable } ?: return null
         val zone = zoneProvider()
         val visit = nextDraftVisit++
         val startDate: LocalDate
@@ -1165,7 +1165,8 @@ class CalendarStore(
 
     fun selectDraftCalendar(visit: Long, calendar: CalendarAccount): Boolean {
         val current = _uiState.value.draft ?: return false
-        if (current.visit != visit || !calendar.writable) return false
+        if (current.visit != visit || current.isEditing || !calendar.writable) return false
+        if (_uiState.value.writableCalendars.none { it.selectionKey == calendar.selectionKey }) return false
         updateScreen {
             it.copy(
                 draft = current.copy(
@@ -1174,6 +1175,7 @@ class CalendarStore(
                     targetGrantId = calendar.grantId,
                     targetAccountName = calendar.accountName,
                     targetCalendarKey = calendar.selectionKey,
+                    errorMessage = null,
                 ),
             )
         }
@@ -1200,7 +1202,14 @@ class CalendarStore(
         val zone = zoneProvider()
         val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(current, zone)
         val editing = current.editingEvent
-        val selectedAccount = resolveDraftCalendarAccount(current, _uiState.value.calendars)
+        val calendars = _uiState.value.calendars
+        val selectedAccount = resolveDraftCalendarAccount(current, calendars)
+        val localDefault = current.targetSource == CalendarSource.DEVICE &&
+            (current.targetCalendarId == null || current.targetCalendarId == "local-primary")
+        if (!localDefault && selectedAccount?.writable != true) {
+            updateScreen { it.copy(draft = current.copy(errorMessage = "The selected calendar is unavailable or read-only.")) }
+            return null
+        }
         val calId = selectedAccount?.id ?: current.targetCalendarId ?: "local-primary"
         val resolvedSource = selectedAccount?.source ?: current.targetSource
         val resolvedGrantId = selectedAccount?.grantId ?: current.targetGrantId ?: editing?.grantId
@@ -1208,6 +1217,18 @@ class CalendarStore(
 
         val isRemoteBacked = editing?.backedByLifeOps
             ?: (resolvedSource == CalendarSource.AGENT || resolvedSource == CalendarSource.GOOGLE_CLOUD)
+        if (isRemoteBacked) {
+            val wireId = CalendarSyncJsonParser.normalizeLifeOpsCalendarId(calId) ?: "primary"
+            val destinations = calendars.count {
+                it.source != CalendarSource.DEVICE &&
+                    (CalendarSyncJsonParser.normalizeLifeOpsCalendarId(it.id) ?: "primary") == wireId &&
+                    (resolvedGrantId.isNullOrBlank() || resolvedGrantId == it.grantId)
+            }
+            if (destinations != 1) {
+                updateScreen { it.copy(draft = current.copy(errorMessage = "Choose a calendar with a unique account.")) }
+                return null
+            }
+        }
         val localUid = UUID.randomUUID().toString()
         val candidate = CalendarEvent(
             id = editing?.id ?: "local-ev-$localUid",
@@ -1238,6 +1259,7 @@ class CalendarStore(
             }
             if (remoteSaved == null) {
                 updateScreen {
+                    if (it.draft != current) return@updateScreen it
                     it.copy(
                         draft = current.copy(
                             errorMessage = if (editing != null) {
@@ -1269,6 +1291,10 @@ class CalendarStore(
             }
         }
 
+        if (persistedEvent == null && !localDefault) {
+            updateScreen { it.copy(draft = current.copy(errorMessage = "Could not save to the selected calendar.")) }
+            return null
+        }
         val finalEvent = persistedEvent ?: candidate
         if (!isRemoteBacked && resolvedSource == CalendarSource.DEVICE) {
             val perms = systemProvider.permissionsSnapshot()
@@ -1294,6 +1320,7 @@ class CalendarStore(
 
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         updateScreen { state ->
+            if (state.draft != current) return@updateScreen state.copy(events = merged)
             state.copy(
                 events = merged,
                 selectedDate = current.startDate,
@@ -1366,9 +1393,7 @@ class CalendarStore(
     ): CalendarDraft? {
         if (draft == null || calendars.isEmpty()) return draft
         val explicitKey = draft.targetCalendarKey?.takeIf { it.isNotBlank() }
-        if (explicitKey != null && calendars.any { it.selectionKey == explicitKey }) {
-            return draft
-        }
+        if (explicitKey != null) return draft
         val matched = resolveDraftCalendarAccount(draft, calendars)
             ?: draft.editingEvent?.let { findCalendarAccountForEvent(it, calendars) }
         if (matched != null) {
@@ -1402,11 +1427,12 @@ class CalendarStore(
     ): CalendarAccount? {
         val explicitKey = draft.targetCalendarKey?.takeIf { it.isNotBlank() }
         if (explicitKey != null) {
-            calendars.firstOrNull { it.selectionKey == explicitKey }?.let { return it }
+            return calendars.singleOrNull { it.selectionKey == explicitKey }
         }
         val targetId = draft.targetCalendarId ?: return null
         val sameSourceAndId = calendars.filter { it.id == targetId && it.source == draft.targetSource }
         if (sameSourceAndId.isEmpty()) return null
+        if (draft.isEditing) return sameSourceAndId.singleOrNull { it.grantId == draft.editingEvent?.grantId }
         val expectedGrant = draft.targetGrantId?.trim()?.takeIf { it.isNotEmpty() }
         if (expectedGrant != null) {
             return sameSourceAndId.firstOrNull { it.grantId?.trim() == expectedGrant }
@@ -1424,18 +1450,7 @@ class CalendarStore(
     ): CalendarAccount? {
         val sameSourceAndId = calendars.filter { it.id == event.calendarId && it.source == event.source }
         if (sameSourceAndId.isEmpty()) return null
-        val eventGrant = event.grantId?.trim()?.takeIf { it.isNotEmpty() }
-        if (eventGrant != null) {
-            sameSourceAndId.firstOrNull { it.grantId?.trim() == eventGrant }?.let { return it }
-        }
-        val calName = event.calendarName.trim()
-        if (calName.isNotEmpty()) {
-            sameSourceAndId.firstOrNull {
-                it.displayName.trim().equals(calName, ignoreCase = true) ||
-                    it.accountName.trim().equals(calName, ignoreCase = true)
-            }?.let { return it }
-        }
-        return sameSourceAndId.singleOrNull()
+        return sameSourceAndId.singleOrNull { it.grantId == event.grantId }
     }
 
     private fun replaceOrAppend(

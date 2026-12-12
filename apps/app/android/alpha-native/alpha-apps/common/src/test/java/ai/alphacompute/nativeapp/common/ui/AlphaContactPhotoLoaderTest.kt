@@ -22,6 +22,8 @@ class AlphaContactPhotoLoaderTest {
         assertEquals("4155550142", ContactPhotoLookupKeys.canonicalPhoneKey("+1 (415) 555-0142"))
         assertEquals("4155550142", ContactPhotoLookupKeys.canonicalPhoneKey("415-555-0142"))
         assertEquals("88421", ContactPhotoLookupKeys.canonicalPhoneKey("88421"))
+        assertNotEquals(ContactPhotoLookupKeys.canonicalPhoneKey("+44 415 555 0142"),
+            ContactPhotoLookupKeys.canonicalPhoneKey("+1 415 555 0142"))
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("12"))
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("   "))
 
