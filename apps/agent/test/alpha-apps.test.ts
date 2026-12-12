@@ -2335,7 +2335,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
-        expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Today") }] });
+        expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(absent).toHaveProperty("messages.0.content", expect.stringContaining("Today"));
         expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
         expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
         expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
@@ -2353,10 +2354,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',
         });
-        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("World” tab selected") }] });
-        expect(await ask("What am I looking at?", picker)).toMatchObject({
-          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Add city") }],
-        });
+        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(activeTab).toHaveProperty("messages.0.content", expect.stringContaining("World” tab selected"));
+        const currentView = await ask("What am I looking at?", picker);
+        expect(currentView).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(currentView).toHaveProperty("messages.0.content", expect.stringContaining("Add city"));
         const views = { name: "VIEWS", parameters: { type: "object", required: ["cue", "view"], properties: {
           cue: { type: "string" }, view: { type: "string" }, note: { type: "string" },
         } } };

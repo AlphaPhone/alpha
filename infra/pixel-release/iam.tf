@@ -57,7 +57,7 @@ locals {
   bridge_files         = join(" || ", [for file in local.bridge_leaves : "resource.name.endsWith('/${file}')"])
   bridge_sources       = { for release in local.bridge_registry.sources : release.targetFiles.sha256 => release.targetFiles }
   field_bridge_pairs = { for pair in flatten([for target in local.bridge_registry.fieldTargets : [
-    for source in target.sources : { source = local.bridge_sources[source].sha256, target = target.targetFiles.sha256 }
+    for source in target.sources : { source = local.bridge_sources[source].sha256, target = target.targetFiles.sha256, publication = target.publication }
   ]]) : "${pair.source}/${pair.target}" => pair }
   bridge_pairs = merge(local.field_bridge_pairs, { historical = {
     source = local.bridge_sources[local.bridge_registry.retainedPair.source].sha256
@@ -494,8 +494,19 @@ resource "google_storage_bucket_iam_member" "sign_read_bridge" {
 
   condition {
     title       = "alpha_pixel_sign_read_field_bridge_${substr(sha256(each.key), 0, 16)}"
-    description = "Read the signed incremental and its two receipts for the reviewed field release pair."
-    expression  = local.bridge_outputs[each.key]
+    description = "Read this field incremental, its two receipts and its three pinned stable publication records."
+    expression = join(" || ", [local.bridge_outputs[each.key], format("resource.type == 'storage.googleapis.com/Object' && (%s)", join(" || ", [
+      for kind, ref in each.value.publication : "resource.name == '${local.object_path}/${ref.object}'"
+    ]))])
+  }
+
+  lifecycle {
+    precondition {
+      condition = toset(keys(each.value.publication)) == toset(["parent", "next", "published"]) && alltrue([
+        for kind, ref in each.value.publication : ref.bucket == data.google_storage_bucket.artifacts.name && can(regex("^pixel-stable-publications/v1/${kind}/([0-9a-f]{64}|genesis)\\.json$", ref.object)) && can(regex("^[1-9][0-9]*$", ref.generation)) && can(regex("^[0-9a-f]{64}$", ref.sha256))
+      ])
+      error_message = "The field signer reads only pinned parent, next and published records from the production publication ledger."
+    }
   }
 }
 

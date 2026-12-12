@@ -1,0 +1,78 @@
+{
+  "key": "alpha/app/notes/index@1",
+  "spec": "spec/app/notes/index.md",
+  "shape": "78aa72234c479280",
+  "sealed": {
+    "shape": "78aa72234c479280",
+    "state": "deda876cd8e982ed"
+  },
+  "state": {
+    "owner": 1,
+    "asked": 1,
+    "read": {
+      "status": "Idle",
+      "ticket": 1
+    },
+    "version": 2,
+    "rows": [],
+    "folders": [],
+    "shelf": 1,
+    "filter": 0,
+    "retired": [],
+    "again": false,
+    "storage": true,
+    "writing": {
+      "id": 1,
+      "outcome": "Unknown"
+    },
+    "change": {
+      "op": "Pin",
+      "note": 1,
+      "base": 2,
+      "folder": 0,
+      "name": "",
+      "kind": "Text",
+      "origin": "Written",
+      "source": {
+        "tie": "NoLink",
+        "id": 0,
+        "mark": 0
+      }
+    },
+    "wrote": 1,
+    "fromProposal": false,
+    "proposal": {
+      "op": "Pin",
+      "note": 0,
+      "base": 0,
+      "folder": 0,
+      "name": "",
+      "kind": "Text",
+      "origin": "Written",
+      "source": {
+        "tie": "NoLink",
+        "id": 0,
+        "mark": 0
+      }
+    },
+    "proposed": false,
+    "declined": false,
+    "review": {
+      "showing": false,
+      "revision": 0,
+      "shown": 0
+    },
+    "agentTurn": 0,
+    "selection": "NoSelection",
+    "selected": [],
+    "selectionTurn": 0,
+    "selectionResult": "NotReported",
+    "removed": 0
+  },
+  "kept": [
+    "writing.id",
+    "writing.outcome",
+    "change.note",
+    "wrote"
+  ]
+}

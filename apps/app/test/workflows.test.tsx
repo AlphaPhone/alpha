@@ -369,11 +369,11 @@ describe("Workflows", () => {
     world.workflows.stopReply = Promise.resolve(Response.json({}, { status: 409 }));
     await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
-    expect(world.workflows.stops.length).toBe(1);
+    expect(world.workflows.stops).toHaveLength(1);
     delete world.workflows.stopReply;
     await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Confirmed");
-    expect(world.workflows.stops.length).toBe(2);
+    expect(world.workflows.stops).toHaveLength(2);
     expect(button("Stop run")).toBeUndefined();
   });
 

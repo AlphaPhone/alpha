@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -561,6 +562,7 @@ public final class AlphaLocalLlmTest {
         try {
             AlphaLocalChatTemplate.ParsedCompletion cancelled = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
             assertEquals("", cancelled.text());
+            assertSame(completedTurn, host.lastGenerationMetrics());
             assertEquals(1, openStreams.get());
             assertEquals(1, resetStreams.get());
             assertEquals(0, closeStreams.get());
@@ -572,9 +574,9 @@ public final class AlphaLocalLlmTest {
         try {
             AlphaLocalChatTemplate.ParsedCompletion interrupted = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
             assertEquals("", interrupted.text());
-            assertEquals(completedTurn, host.lastGenerationMetrics());
+            assertSame(completedTurn, host.lastGenerationMetrics());
             assertEquals(1, openStreams.get());
-            assertEquals(1, resetStreams.get());
+            assertEquals(2, resetStreams.get()); // The interrupt came from the second reset.
             assertEquals(0, closeStreams.get());
         } finally {
             assertTrue(Thread.interrupted());
@@ -585,7 +587,7 @@ public final class AlphaLocalLlmTest {
         assertEquals("Turn 3 ok", fallback.text());
         assertTrue(host.lastGenerationMetrics().coldLoad());
         assertEquals(2, openStreams.get());
-        assertEquals(2, resetStreams.get());
+        assertEquals(3, resetStreams.get());
         assertEquals(1, closeStreams.get());
 
         allowReset.set(true);

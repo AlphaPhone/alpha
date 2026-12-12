@@ -207,6 +207,7 @@ public final class AlphaLocalInferenceHost {
         final String requestId;
         final long startedNs = System.nanoTime();
         final long budgetNs;
+        GenerationMetrics metrics;
 
         TextTurn(boolean cancellable) {
             this(cancellable, null, 0L);
@@ -736,12 +737,14 @@ public final class AlphaLocalInferenceHost {
             long loadMs = Math.max(0L, (loadEndNs - loadStartNs) / 1_000_000L);
             long generateStartNs = loadEndNs;
             try {
-                boolean prefillCompleted = prefillPromptLocked(stream, promptTokens, reusedPrefixTokens, mtpActive, turn);
+                if (!prefillPromptLocked(stream, promptTokens, reusedPrefixTokens, mtpActive, turn) || turn.stopped()) {
+                    return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
+                }
                 StringBuilder accumulated = new StringBuilder();
                 int emittedOffset = 0;
                 int produced = 0;
                 int maxStopLen = maxLength(stops);
-                while (prefillCompleted && produced < tokenCap && !turn.stopped()) {
+                while (produced < tokenCap && !turn.stopped()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
                     if (stepJson == null || stepJson.isEmpty() || (turn.requestId != null && turn.stopped())) break;
@@ -770,15 +773,18 @@ public final class AlphaLocalInferenceHost {
                     }
                     if (done || nout <= 0) break;
                 }
-                if (prefillCompleted && deltaConsumer != null && accumulated.length() > emittedOffset
+                if (deltaConsumer != null && accumulated.length() > emittedOffset
                     && !turn.stopped()) {
                     deltaConsumer.onDelta(accumulated.substring(emittedOffset));
+                }
+                if (turn.stopped()) {
+                    return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);
                 }
                 long generateEndNs = System.nanoTime();
                 long generateMs = Math.max(1L, (generateEndNs - generateStartNs) / 1_000_000L);
                 long totalLatencyMs = Math.max(generateMs, (generateEndNs - turnStartNs) / 1_000_000L);
                 double tokensPerSecond = produced > 0 ? (produced * 1000.0d) / generateMs : 0.0d;
-                lastGenerationMetrics = new GenerationMetrics(
+                turn.metrics = new GenerationMetrics(
                     loadMs,
                     generateMs,
                     totalLatencyMs,
@@ -789,6 +795,7 @@ public final class AlphaLocalInferenceHost {
                     mtpActive,
                     reusedPrefixTokens
                 );
+                lastGenerationMetrics = turn.metrics;
                 return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);
             } catch (JSONException malformedStep) {
                 closeStreamLocked();
@@ -1224,7 +1231,8 @@ public final class AlphaLocalInferenceHost {
                 .put("id", id)
                 .put("ok", true)
                 .put("modelId", modelId);
-            GenerationMetrics metrics = lastGenerationMetrics;
+            // Another client may already have acquired the stream after generate returned.
+            GenerationMetrics metrics = turn.metrics;
             if (metrics != null) {
                 reply.put("loadMs", metrics.loadMs())
                     .put("generateMs", metrics.generateMs())

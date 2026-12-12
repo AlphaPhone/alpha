@@ -8,9 +8,8 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
-import { completedPublication, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
 const repo = "AlphaPhone/alpha";
 const bucket = "alpha-aosp-lab-20261024-private-apks";
@@ -374,7 +373,8 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
-async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sign }: PixelPublication, input: ReturnType<typeof pixelBundleInputs>) {
+export async function stageVerifiedPolicyRecord(dir: string, root: string, publication: PixelPublication, input = bundleInputs(publication), readObject = getObject) {
+  const { build, sign } = publication;
   if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
   const proof = record(sign.finalImagePolicy);
   const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
@@ -382,7 +382,7 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
       proof.otaSha256 !== input.ota.sha256 || proof.releaseRecordSha256 !== input.signedRecord.sha256) {
     throw new Error("Final Pixel policy verification names different signed outputs");
   }
-  await getObject(input.signedRecord, dir);
+  await readObject(input.signedRecord, dir);
   const data = await json(path.join(dir, input.signedRecord.name));
   const checked = string(build.inputDefaultsTargetFilesSha256, sha, "keyboard and gesture input defaults evidence");
   const built = stored(build.targetFiles, pixelObjectPrefix("release", input.id, input.attempt, input.buildAttempt) + "/build/target-files.zip", "target-files.zip");
@@ -396,7 +396,7 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
   string(enrollment.qualificationSha256, sha, "fleet enrollment approval digest");
   const applied = stored(enrollment.receipt, path.posix.join(path.posix.dirname(built.object), "enrollment.json"), "enrollment.json");
   if (applied.bytes > 65536) throw new Error("Oversized Pixel fleet enrollment receipt");
-  await getObject(applied, dir);
+  await readObject(applied, dir);
   const written = await json(path.join(dir, applied.name));
   const channel = await json(path.join(root, "apps/app/aosp/pixel10a-ota-channel.json"));
   const cert = string(channel.otaCertificateSha256, sha, "fleet OTA certificate");

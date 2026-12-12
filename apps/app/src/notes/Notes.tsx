@@ -1313,6 +1313,7 @@ function VoiceNote(props: NoteDetailProps) {
   };
   const canPin = current && note !== undefined && voice.can(pin, "Owner");
   const pinWrite = state.part === "Pin" || state.part === "Unpin";
+  const applies = state.writtenNote === state.note && collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
   const canRecognize = device.canTranscribe && (native() || browserReady);
   const canTranscribe = canRecognize && audio && current && state.added === 0 && voice.can(transcribe, "Phone");
   const canRetry = canRecognize && audio && current && voice.can(retry, "Owner");
@@ -1447,8 +1448,8 @@ function VoiceNote(props: NoteDetailProps) {
       {canShowReview && <Button ref={(button) => voiceScreen().bindTranscriptReview(button)} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
         data-screen-press-receipt={openReview ? "" : undefined} data-screen-observe-only={openReview ? undefined : ""}
         className="mt-4" variant="secondary" onClick={(event) => voiceScreen().showTranscriptReview(event.currentTarget)}>Review transcript</Button>}
-      {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
-      {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
+      {applies && state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
+      {applies && state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
       {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
       {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
       <Sheet open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
@@ -1915,6 +1916,10 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const startSelection = { type: "beginSelection", covered: draftWaiting } as const;
   const reviewSelection = { type: "reviewSelection", available: bin.state !== undefined && Trash.ready(bin.state) } as const;
   const closeSelection = () => list.send({ type: "back" }, From.owner);
+  const knownOwner = collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
+  const ownChange = knownOwner && state.wrote === state.owner;
+  const unknownVoice = knownOwner && voice.state?.owner === state.owner && !voice.state.showing
+    && voice.state.writtenNote > 0 && voice.state.writing.outcome === "Unknown";
   const selectionNotice = state.selectionResult === "UnknownSelection" ? "Deletion unconfirmed"
     : state.selectionResult === "RefusedSelection" ? "Some notes not deleted" : undefined;
   const folder = state.folders.find((item) => item.id === state.filter);
@@ -2038,8 +2043,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           {editor.can(reopen, "Owner") && <Button size="sm" onClick={() => void editor.send(reopen, From.owner)}>Reopen</Button>}
           {editor.can({ type: "discardDraft" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(writer.discard())}>Discard</Button>}
         </div>}
-        {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mb-2">Change unconfirmed</Alert>}
-        {state.writing.outcome === "Refused" && <Alert variant="warn" className="mb-2">Couldn't update</Alert>}
+        {unknownVoice && <Alert variant="warn" className="mb-2">Voice note change unconfirmed</Alert>}
+        {ownChange && state.writing.outcome === "Unknown" && <Alert variant="warn" className="mb-2">Change unconfirmed</Alert>}
+        {ownChange && state.writing.outcome === "Refused" && <Alert variant="warn" className="mb-2">Couldn't update</Alert>}
       </div>
       <ListedNotes
         runtime={runtime}
