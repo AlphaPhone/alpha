@@ -75,12 +75,12 @@ jobs:
           PIXEL_RELEASE_IMAGE_ID: ${{ vars.PIXEL_SIGNER_IMAGE_ID }}
         run: bash .github/actions/pixel-vm/signer.sh
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
+        if: env.PIXEL_LEGACY_OTA == 'none'
         with:
           name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
           path: ${{ runner.temp }}/build
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
+        if: env.PIXEL_LEGACY_OTA == 'none'
         with:
           name: pixel-delivery-${{ inputs.attempt }}
           path: ${{ runner.temp }}/delivery
@@ -90,7 +90,7 @@ jobs:
           name: pixel-suite-${{ inputs.attempt }}
           path: ${{ runner.temp }}/suite
       - name: Verify the build used the admitted image and launcher
-        if: env.PIXEL_LEGACY_OTA != 'original-v1508-v1532'
+        if: env.PIXEL_LEGACY_OTA == 'none'
         env:
           GH_TOKEN: ${{ github.token }}
           OS_CI_RUN: ${{ inputs.os_ci_run }}
@@ -119,24 +119,24 @@ jobs:
       - run: bash "$VM" create
       - run: bash "$VM" connect
       - run: |
-          if [[ "$PIXEL_LEGACY_OTA" == original-v1508-v1532 ]]; then bash "$VM" prepare
+          if [[ "$PIXEL_LEGACY_OTA" != none ]]; then bash "$VM" prepare
           else bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"; fi
       - name: Send the enrolled keys through the authenticated signer session
         env:
-          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 || '' }}
-          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD || '' }}
+          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') && secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 || '' }}
+          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') && secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD || '' }}
           ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
           ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
           ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
-          ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 || '' }}
-          ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 || '' }}
-          ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ github.event.inputs.legacy_ota != 'original-v1508-v1532' && secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE || '' }}
+          ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') && secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 || '' }}
+          ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') && secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 || '' }}
+          ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') && secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE || '' }}
         run: |
           set -euo pipefail
           set +x
           ulimit -c 0
           names=(ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
-          if [[ "$PIXEL_LEGACY_OTA" != original-v1508-v1532 ]]; then
+          if [[ "$PIXEL_LEGACY_OTA" == none ]]; then
             names+=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_MODULE_KEYS_PART1_B64 ALPHA_OS_MODULE_KEYS_PART2_B64 ALPHA_OS_MODULE_KEYS_PASSPHRASE)
           fi
           node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
@@ -146,8 +146,8 @@ jobs:
           jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA and .attempt == env.PIXEL_ATTEMPT and .signAttempt == env.GITHUB_RUN_ATTEMPT and .signerCommit == $pins[0].toolCommit and .sdkCommit == $pins[0].productSdk and .signerImageId == $pins[0].signerImageId and .builderImageId == $pins[0].builderImageId' "$RUNNER_TEMP/sign-receipt.json"
           jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '(.privateBridgeSelection // "none") == ($pins[0].privateBridgeSelection // "none")' "$RUNNER_TEMP/sign-receipt.json"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if [[ "$PIXEL_LEGACY_OTA" == original-v1508-v1532 ]]; then
-            jq -e '.schema == "alpha-pixel-historical-signing/v1" and (.privateBridges | length == 1) and (has("ota") or has("targetFiles") or has("image") or has("builderImageId") | not)' "$RUNNER_TEMP/sign-receipt.json"
+          if [[ "$PIXEL_LEGACY_OTA" != none ]]; then
+            jq -e '((env.PIXEL_LEGACY_OTA == "original-v1508-v1532" and .schema == "alpha-pixel-historical-signing/v1" and (.privateBridges | length == 1)) or (env.PIXEL_LEGACY_OTA == "field" and .schema == "alpha-pixel-field-signing/v1" and (.privateBridges | length > 0))) and (has("ota") or has("targetFiles") or has("image") or has("builderImageId") | not)' "$RUNNER_TEMP/sign-receipt.json"
             exit 0
           fi
           jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"

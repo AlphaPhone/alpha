@@ -68,7 +68,7 @@ const USAGE = [
   "pnpm release readback --serial SERIAL --record NEW_FILE [--unattended] [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
-  "pnpm release pixel-sign-historical --work DIR < PROTECTED_OTA_KEY_STREAM",
+  "pnpm release pixel-sign-retained --work DIR --selection original-v1508-v1532|field < PROTECTED_OTA_KEY_STREAM",
   "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
@@ -1338,24 +1338,38 @@ const commands = {
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
-  "pixel-sign-historical": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["work"], ["signal-ready"]));
-    const [work = ""] = yield* attempt(() => found.need("work"));
+  "pixel-sign-retained": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
+    const found = yield* attempt(() => flags(argv, ["work", "selection"], ["signal-ready"]));
+    const [work = "", selection = ""] = yield* attempt(() => found.need("work", "selection"));
     const factory = join("/srv/factory", pixelChannel.recovery.stockFactoryImage.filename);
     const scratch = "/dev/shm";
     for (const name of CUSTODY_SECRETS) delete process.env[name];
     yield* attempt(() => requirePixelSigningHost(scratch));
-    const pair = reviewedBridgeSources.retainedPair;
-    const archived = (digest: string) => {
-      const release = reviewedBridgeSources.sources.find(item => item.targetFiles.sha256 === digest);
-      if (!release) return refuse("the historical pair is absent from reviewed releases");
-      const stem = join(work, `previous-${digest}`);
-      return { targets: { file: stem + ".zip", sha256: digest }, record: { file: stem + ".json", sha256: release.record.sha256 },
-        ota: { file: stem + "-full.zip", sha256: release.ota.sha256 } };
+    const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+    const artifact = Schema.Struct({ sha256: digest });
+    const archived = Schema.Struct({ targetFiles: artifact, record: artifact, ota: artifact });
+    const release = (row: typeof archived.Type) => {
+      const stem = join(work, `previous-${row.targetFiles.sha256}`);
+      return { targets: { file: stem + ".zip", sha256: row.targetFiles.sha256 }, record: { file: stem + ".json", sha256: row.record.sha256 },
+        ota: { file: stem + "-full.zip", sha256: row.ota.sha256 } };
     };
-    const source = archived(pair.source);
-    const target = archived(pair.target);
-    for (const release of [source, target]) yield* admitPixelTargetFiles(release.targets.file);
+    const source = (sha: string) => {
+      const row = reviewedBridgeSources.sources.find(item => item.targetFiles.sha256 === sha);
+      if (!row) return refuse("the retained source is absent from reviewed releases");
+      return release(row);
+    };
+    const reviewed = yield* attempt(() => {
+      if (selection === "field") {
+        const policy = Schema.decodeUnknownSync(Schema.Tuple([Schema.Struct({ ...archived.fields, sources: Schema.Array(digest), unsignedTarget: artifact })]))(reviewedBridgeSources.fieldTargets);
+        const [target] = policy;
+        if (!target.sources.length || new Set(target.sources).size !== target.sources.length) return refuse("the field target requires distinct approved source releases");
+        return target.sources.map(sha => ({ source: source(sha), target: release(target), unsignedTarget: target.unsignedTarget.sha256 }));
+      }
+      if (selection !== "original-v1508-v1532") return refuse("unknown retained source selection");
+      const pair = reviewedBridgeSources.retainedPair;
+      return [{ source: source(pair.source), target: source(pair.target), unsignedTarget: pair.unsignedTarget.sha256 }];
+    });
+    for (const pair of reviewed) for (const entry of [pair.source, pair.target]) yield* admitPixelTargetFiles(entry.targets.file);
     const tools = yield* attempt(() => {
       const archive = "/srv/releasetools/otatools.zip";
       const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
@@ -1363,15 +1377,20 @@ const commands = {
       return unpackTools(archive, join(work, "tools"));
     });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
-    const signed = yield* Effect.tryPromise({ try: () => withOsUpdateKey(
-      pixelSigningSecrets(0, undefined, CUSTODY_SECRETS.slice(0, 3)), scratch, async ({ directory, certificateSha256 }) => ({
-        packaged: await Effect.runPromise(packageRetainedIncremental({
-          source, target, unsignedTarget: { file: join(work, `previous-${pair.unsignedTarget.sha256}-unsigned.zip`), sha256: pair.unsignedTarget.sha256 },
-          channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"), out: join(work, "signed"),
-        }).pipe(Effect.provide(NodeServices.layer))), certificateSha256,
-      })), catch: refused });
-    if (wholeFileSigner(signed.packaged.ota, work) !== signed.certificateSha256) return yield* new ReleaseRefused({ message: "the historical OTA lacks the enrolled whole-file signature" });
-    return signed.packaged;
+    return yield* Effect.tryPromise({ try: () => withOsUpdateKey(
+      pixelSigningSecrets(0, undefined, CUSTODY_SECRETS.slice(0, 3)), scratch, async ({ directory, certificateSha256 }) => {
+        const packages = [];
+        for (const { source, target, unsignedTarget } of reviewed) {
+          const packaged = await Effect.runPromise(packageRetainedIncremental({
+            source, target, unsignedTarget: { file: join(work, `previous-${unsignedTarget}-unsigned.zip`), sha256: unsignedTarget },
+            channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"),
+            out: join(work, `incremental-${source.targets.sha256}-${target.targets.sha256}`),
+          }).pipe(Effect.provide(NodeServices.layer)));
+          if (wholeFileSigner(packaged.ota, work) !== certificateSha256) return refuse("the retained OTA lacks the enrolled whole-file signature");
+          packages.push(packaged);
+        }
+        return packages;
+      }), catch: refused });
   }),
   "pixel-resolve": (argv: readonly string[], _port: ChannelPort) => resolvePixelCandidate(argv),
   "os-plan": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
