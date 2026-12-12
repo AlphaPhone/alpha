@@ -155,15 +155,17 @@ public final class AlphaVoiceNoiseGateTest {
     }
 
     @Test
-    public void screenAttachmentRequiresTheSameClearWindowBeforeAndAfterCapture() throws JSONException {
+    public void screenAttachmentRequiresTheSameClearWindowThroughoutCapture() throws JSONException {
         var captured = new java.util.concurrent.atomic.AtomicInteger();
         var window = new java.util.concurrent.atomic.AtomicInteger(8);
         var source = new AlphaOverlayChatClient.ScreenSnapshot("sample.browser", "Browser", null, false, false, "", 1, 7);
         var client = new AlphaOverlayChatClient(app, new RecordingListener(), null,
             () -> new AlphaAccessibilityService.CapturedObservation(1, source.packageName, "", null,
                 AlphaControlPolicy.ScreenProtection.ScreenClear, 1, window.get(), List.of()),
-            () -> {
+            (packageName, windowId) -> {
                 captured.incrementAndGet();
+                assertEquals(source.packageName, packageName);
+                assertEquals(source.primaryWindowId, windowId);
                 window.incrementAndGet();
                 return new byte[] { 1, 2, 3, 4 };
             });
@@ -187,7 +189,7 @@ public final class AlphaVoiceNoiseGateTest {
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null,
             () -> new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.browser", "", null,
                 AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 1, List.of()),
-            () -> { throw new AssertionError("No implicit capture for an owned app"); });
+            (packageName, windowId) -> { throw new AssertionError("No implicit capture for an owned app"); });
         try {
             String browserContext = new JSONObject()
                 .put("packageName", "ai.alphacompute.native.browser")

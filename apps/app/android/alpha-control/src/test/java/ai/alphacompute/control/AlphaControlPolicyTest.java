@@ -104,6 +104,15 @@ public final class AlphaControlPolicyTest {
             "".equals(AlphaAccessibilityService.resolveNextActivity("com.android.vending", "org.mozilla.firefox", "PurchaseActivity", null)),
             "package transition without class name must clear stale activeActivity"
         );
+        String clock = "com.google.android.deskclock";
+        String activity = AlphaAccessibilityService.resolveNextActivity(
+            "com.android.vending", clock, "PurchaseActivity", "android.widget.FrameLayout"
+        );
+        check(activity.isEmpty(), "a widget in the new package cannot name the activity or inherit the old one");
+        activity = AlphaAccessibilityService.resolveNextActivity(clock, clock, activity, "android.view.View");
+        check(activity.isEmpty(), "a second widget must keep the activity unknown");
+        activity = AlphaAccessibilityService.resolveNextActivity(clock, clock, activity, "com.android.deskclock.DeskClock");
+        check("com.android.deskclock.DeskClock".equals(activity), "the first concrete activity supplies the missing name");
         check(
             "HomeActivity".equals(AlphaAccessibilityService.resolveNextActivity("org.mozilla.firefox", "org.mozilla.firefox", "HomeActivity", null)),
             "same-package event without class name preserves activeActivity"
