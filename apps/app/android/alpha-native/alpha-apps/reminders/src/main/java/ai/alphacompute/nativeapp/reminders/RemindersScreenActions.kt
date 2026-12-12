@@ -36,6 +36,32 @@ internal fun ReminderEditorDraft.withTime(on: Boolean, today: String) = if (on) 
     copy(dueMinute = null)
 }
 
+internal data class AlertChoice(val minutes: Int?, val label: String)
+
+internal val reminderAlertChoices = listOf(
+    AlertChoice(null, "No alert"),
+    AlertChoice(0, "At due time"),
+    AlertChoice(5, "5 minutes before"),
+    AlertChoice(15, "15 minutes before"),
+    AlertChoice(30, "30 minutes before"),
+    AlertChoice(60, "1 hour before"),
+)
+
+internal class ReminderEditorChoice(val label: String, val applyTo: (ReminderEditorDraft) -> ReminderEditorDraft)
+
+internal fun ReminderEditorPage.fixedChoices(): List<ReminderEditorChoice> = when (this) {
+    ReminderEditorPage.REPEAT -> ReminderRecurrence.entries.map { recurrence ->
+        ReminderEditorChoice(recurrence.ogLabel) { it.copy(recurrence = recurrence) }
+    }
+    ReminderEditorPage.ALERT -> reminderAlertChoices.map { alert ->
+        ReminderEditorChoice(alert.label) { it.copy(alertMinutes = alert.minutes) }
+    }
+    ReminderEditorPage.PRIORITY -> ReminderPriority.entries.map { priority ->
+        ReminderEditorChoice(priority.label) { it.copy(priority = priority) }
+    }
+    ReminderEditorPage.LIST, ReminderEditorPage.FORM -> emptyList()
+}
+
 internal enum class RemindersCover { FILTERS, OWNER }
 
 internal val reminderPriorityOptions = mapOf(
@@ -135,6 +161,20 @@ internal fun RemindersStore.remindersScreenSurface(
             button(REMINDERS_BACK_LABEL) {
                 setEditorPage(ReminderEditorPage.FORM)
                 confirm { sameDraft(it.state) && it.state.editorPage == ReminderEditorPage.FORM && REMINDERS_BACK_LABEL in it.visibleControls }
+            }
+            if (draft.dueDate != null || state.editorPage == ReminderEditorPage.PRIORITY) {
+                for (choice in state.editorPage.fixedChoices()) {
+                    button(choice.label) {
+                        if (uiState.value !== state) return@button false
+                        val expected = choice.applyTo(draft)
+                        updateEditorDraft(choice.applyTo)
+                        setEditorPage(ReminderEditorPage.FORM)
+                        confirm {
+                            it.state.editorDraft == expected && it.state.editorPage == ReminderEditorPage.FORM &&
+                                REMINDERS_BACK_LABEL in it.visibleControls
+                        }
+                    }
+                }
             }
             "reminders-editor-${state.editorPage.name.lowercase()}"
         }

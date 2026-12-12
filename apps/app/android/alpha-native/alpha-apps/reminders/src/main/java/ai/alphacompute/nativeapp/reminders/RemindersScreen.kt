@@ -186,22 +186,11 @@ private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark
     )
 }
 
-private data class AlertChoice(val minutes: Int?, val label: String)
-
-private val OG_ALERT_CHOICES = listOf(
-    AlertChoice(null, "No alert"),
-    AlertChoice(0, "At due time"),
-    AlertChoice(5, "5 minutes before"),
-    AlertChoice(15, "15 minutes before"),
-    AlertChoice(30, "30 minutes before"),
-    AlertChoice(60, "1 hour before"),
-)
-
 private val OG_LIST_COLORS = listOf("accent", "blue", "green", "amber", "rose", "violet")
 private val OG_LIST_ICONS = listOf("list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt")
 
 private fun alertLabelFor(minutes: Int?): String =
-    OG_ALERT_CHOICES.firstOrNull { it.minutes == minutes }?.label
+    reminderAlertChoices.firstOrNull { it.minutes == minutes }?.label
         ?: if (minutes == null) "No alert" else "$minutes minutes before"
 
 private fun listColorBadge(colorKey: String, isDefault: Boolean, palette: OgRemindersPalette): Pair<Color, Color> {
@@ -1902,96 +1891,35 @@ private fun ReminderEditorFullPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .onGloballyPositioned(onViewportPlaced)
                     .verticalScroll(rememberScrollState())
                     .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = DockClearanceBottom),
             ) {
                 OgListGroup(palette = palette) {
-                    when (subPage) {
-                        ReminderEditorPage.REPEAT -> {
-                            ReminderRecurrence.entries.forEachIndexed { idx, rec ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 18.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.border,
-                                    )
-                                }
-                                ChoiceOptionRow(
-                                    label = rec.ogLabel,
-                                    selected = draft.recurrence == rec,
-                                    palette = palette,
-                                    onClick = {
-                                        onUpdateDraft { it.copy(recurrence = rec) }
-                                        onSetEditorPage(ReminderEditorPage.FORM)
-                                    },
-                                )
-                            }
+                    val choices = if (subPage == ReminderEditorPage.LIST) {
+                        lists.map { list -> ReminderEditorChoice(list.name) { it.copy(listId = list.id) } }
+                    } else {
+                        subPage.fixedChoices()
+                    }
+                    choices.forEachIndexed { index, choice ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 18.dp),
+                                thickness = 0.5.dp,
+                                color = palette.border,
+                            )
                         }
-
-                        ReminderEditorPage.ALERT -> {
-                            OG_ALERT_CHOICES.forEachIndexed { idx, choice ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 18.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.border,
-                                    )
-                                }
-                                ChoiceOptionRow(
-                                    label = choice.label,
-                                    selected = draft.alertMinutes == choice.minutes,
-                                    palette = palette,
-                                    onClick = {
-                                        onUpdateDraft { it.copy(alertMinutes = choice.minutes) }
-                                        onSetEditorPage(ReminderEditorPage.FORM)
-                                    },
-                                )
-                            }
-                        }
-
-                        ReminderEditorPage.LIST -> {
-                            lists.forEachIndexed { idx, list ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 18.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.border,
-                                    )
-                                }
-                                ChoiceOptionRow(
-                                    label = list.name,
-                                    selected = draft.listId == list.id,
-                                    palette = palette,
-                                    onClick = {
-                                        onUpdateDraft { it.copy(listId = list.id) }
-                                        onSetEditorPage(ReminderEditorPage.FORM)
-                                    },
-                                )
-                            }
-                        }
-
-                        ReminderEditorPage.PRIORITY -> {
-                            ReminderPriority.entries.forEachIndexed { idx, prio ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 18.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.border,
-                                    )
-                                }
-                                ChoiceOptionRow(
-                                    label = prio.label,
-                                    selected = draft.priority == prio,
-                                    palette = palette,
-                                    onClick = {
-                                        onUpdateDraft { it.copy(priority = prio) }
-                                        onSetEditorPage(ReminderEditorPage.FORM)
-                                    },
-                                )
-                            }
-                        }
-
-                        ReminderEditorPage.FORM -> Unit
+                        ChoiceOptionRow(
+                            label = choice.label,
+                            selected = choice.applyTo(draft) == draft,
+                            palette = palette,
+                            modifier = if (subPage == ReminderEditorPage.LIST) Modifier
+                                else Modifier.onRemindersControlPlaced(choice.label, onControlPlaced),
+                            onClick = {
+                                onUpdateDraft(choice.applyTo)
+                                onSetEditorPage(ReminderEditorPage.FORM)
+                            },
+                        )
                     }
                 }
             }
@@ -2531,10 +2459,11 @@ private fun ChoiceOptionRow(
     label: String,
     selected: Boolean,
     palette: OgRemindersPalette,
+    modifier: Modifier,
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
             .clickable(role = Role.RadioButton, onClick = onClick)
