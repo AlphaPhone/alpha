@@ -102,13 +102,15 @@ function messagingDrafts() {
 function screen(prompt: string) {
   const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
   const unavailable = composerUnavailable();
-  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled')].filter(shown);
+  const enabled = (control: HTMLInputElement | HTMLButtonElement) => shown(control) && !control.disabled
+    && !control.closest('fieldset[disabled], [aria-disabled="true"]');
+  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]')].filter(enabled);
   const city = cities.length === 1 ? cities[0] : undefined;
   const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
-  const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
+  const result = picker?.querySelector<HTMLButtonElement>('button[data-screen-label="Add city in result position 1"]');
   const title = picker?.querySelector("h2");
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
-    : prompt.includes(city.value) && result && shown(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
+    : prompt.includes(city.value) && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
     ...(unavailable === undefined ? {} : { unavailable }),
     ...(citySearch === undefined ? {} : { citySearch }),

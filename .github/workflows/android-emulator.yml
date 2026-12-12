@@ -169,6 +169,7 @@ jobs:
             adb install -r apps/app/artifacts/launcher-debug.apk
             adb install -r apps/app/artifacts/instrumentation/launcher-androidTest.apk
             adb shell cmd role add-role-holder --user 0 android.app.role.HOME ai.alphacompute.alphaphone || true
+            adb shell pm grant --user 0 ai.alphacompute.alphaphone android.permission.RECORD_AUDIO
             bash -o pipefail -c 'adb shell am instrument -w -e clearPackageData true ai.alphacompute.alphaphone.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee test-results/android-instrumentation/run.log'
             grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' test-results/android-instrumentation/run.log
       - uses: actions/upload-artifact@v5
