@@ -1762,6 +1762,14 @@ tools, field contents or previous screen. It checks the selection before
 showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
 
+When the owner's whole request names one offered button, tab or field,
+the planner can limit the proposal to that control and the exact text
+the owner supplied. It can resolve a role such as “the Keypad tab” or
+“the search field” only from a complete description with one matching
+control of that role. Masked contact values stay masked in the proposal.
+The phone still checks the current view, any required review and the
+outcome before it reports a change.
+
 ```quint
 pure def localScreenFactAllowed(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
   sameTurn and clear and toolFree and index > 0 and index <= count

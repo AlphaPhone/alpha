@@ -159,6 +159,11 @@ data class BrowserUiState(
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
 
+    val canStepFind: Boolean
+        get() = findState.active && findState.query.isNotBlank() && findState.numberOfMatches > 1 &&
+            findState.activeMatchOrdinal in 1..findState.numberOfMatches &&
+            findState.resultSequence != null && findState.resultSequence == activeTab?.lastCommand?.seq
+
     val normalTabs: List<BrowserTab>
         get() = tabs.filterNot { it.isPrivate }
 
@@ -971,7 +976,7 @@ class BrowserStore(
 
     fun findNext(forward: Boolean) {
         val find = _uiState.value.findState
-        if (!find.active || find.numberOfMatches <= 0) return
+        if (!_uiState.value.canStepFind) return
         dispatchActiveCommand(BrowserNavAction.FindNext(forward), find)
     }
 

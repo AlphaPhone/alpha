@@ -180,8 +180,15 @@ describe("Alpha Phone Google Drive app", () => {
 
     await press("Open navigation drawer");
     await waitState("drawerOpen", getD, (d) => d.drawerOpen);
+    const drawer = driveScreen();
+    const drawerVisit = screenVisit(drawer, "Press Storage");
+    const storage = { type: "screen_press", label: "Storage" } as const;
+    expect(screenRunNow(storage, false, drawerVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Search in Drive" }, false, drawerVisit)).toBe("ControlNotRun");
+    expect(JSON.stringify(drawer?.description)).not.toContain("GB");
     await clickByText("Storage");
     await waitState("StorageView", getD, (d) => d.drawerView === "StorageView" && d.listing.status === "Loaded");
+    expect(screenRunNow(storage, false, drawerVisit)).toBe("ControlNotRun");
     await afterDraw(() => expect(document.body.textContent).toContain("of 15 GB"));
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "SettingsView" }, From.owner)));

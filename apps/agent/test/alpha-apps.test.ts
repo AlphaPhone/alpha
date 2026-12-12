@@ -2273,6 +2273,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
+        expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
+        expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
+        expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "New note" }),
+        );
+        expect(await ask("Set the name to Alex", phoneDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Name", value: "Alex" }));
+        expect(await ask("Set the name to Alex then send", phoneDraft)).toMatchObject(inference);
+        expect(await ask("Type " + phone + " into the phone field", phoneDraft)).toMatchObject(proposal(phoneFill));
         const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true });
         expect(masked).toMatchObject(hostedFill("Phone", phoneReference));
         expect(JSON.stringify(masked)).not.toContain(phone);
