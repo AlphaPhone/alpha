@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -78,15 +77,15 @@ val AlphaBrandBlue: Color = Color(0xFF0000FF)
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 @Composable
-fun Modifier.draftImePadding(visit: Any): Modifier {
+fun rememberOwnerIme(visit: Any): WindowInsets {
     val lastBottom = remember(visit) { mutableIntStateOf(0) }
     if (!LocalWindowInfo.current.isWindowFocused) {
-        return windowInsetsPadding(WindowInsets(bottom = lastBottom.intValue))
+        return WindowInsets(bottom = lastBottom.intValue)
     }
     val ime = WindowInsets.ime
     val bottom = ime.getBottom(LocalDensity.current)
     SideEffect { lastBottom.intValue = bottom }
-    return windowInsetsPadding(ime)
+    return ime
 }
 
 // spec/app/account/session.md, "Story: Hold the account signed in"

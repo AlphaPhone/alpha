@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
-import ai.alphacompute.nativeapp.common.ui.draftImePadding
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -530,7 +530,7 @@ private fun ContactsDirectoryScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
+                .windowInsetsPadding(rememberOwnerIme(placements))
                 .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DIRECTORY)),
         ) {
             val showSearchRow = uiState.dataSource != ContactsDataSource.PERMISSION_REQUIRED || uiState.contacts.isNotEmpty()
@@ -1441,7 +1441,7 @@ private fun ContactEditorScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .draftImePadding(draft.visit),
+                .windowInsetsPadding(rememberOwnerIme(draft.visit)),
         ) {
             Row(
                 modifier = Modifier
