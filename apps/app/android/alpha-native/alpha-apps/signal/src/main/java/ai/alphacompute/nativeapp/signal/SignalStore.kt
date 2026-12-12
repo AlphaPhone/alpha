@@ -2025,33 +2025,12 @@ object SignalContextBuilder {
         if (!state.canOfferScreen()) {
             return ForegroundContextSnapshot(view = "signal", route = "/signal", screen = "private", sensitive = true)
         }
-        val active = state.activeChat
-        if (active != null) {
-            return ForegroundContextSnapshot(
-                view = "signal",
-                route = "/signal/chat/${active.id}",
-                screen = "conversation",
-                focusedEntityId = active.id,
-                summary = active.title,
-                sensitive = false,
-                metadata = mapOf(
-                    "type" to active.type,
-                    "messageCount" to state.messages.size.toString(),
-                    "redacted" to "false",
-                ),
-            )
-        }
-        val unread = state.chats.sumOf { it.unreadCount }
+        val conversation = state.activeChatId != null
         return ForegroundContextSnapshot(
             view = "signal",
-            route = "/signal",
-            screen = "chats",
-            summary = "${state.chats.size} chats, $unread unread",
-            sensitive = state.containsCredentials,
-            metadata = mapOf(
-                "chatCount" to state.chats.size.toString(),
-                "unreadCount" to unread.toString(),
-            ),
+            route = if (conversation) "/signal/chat" else "/signal",
+            screen = if (conversation) "conversation" else "chats",
+            summary = if (conversation) "Signal conversation" else "Signal chats",
         )
     }
 }

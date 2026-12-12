@@ -791,8 +791,12 @@ class SlackAppTest {
             return actions.perform(assistant, frame(), id, input)
         }
         assertNull(offer())
+        assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
         probe.draftOpen = false
         store.refreshAll()
+        val listContext = SlackContextBuilder.fromState(store.uiState.value)
+        assertEquals("Slack conversations", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
         val direct = requireNotNull(offer()).targets.single { it.label == "Direct" }
         clipped = setOf("Direct")
         assertEquals(false, actions.perform(assistant, frame(), direct.id, ScreenInput.Press))
@@ -866,7 +870,13 @@ class SlackAppTest {
 
         val ctx = SlackContextBuilder.fromState(store.uiState.value)
         assertFalse(ctx.sensitive)
-        assertEquals("C1", ctx.focusedEntityId)
+        assertEquals("Slack conversation", ctx.summary)
+        assertEquals("/slack/channel", ctx.route)
+        assertNull(ctx.focusedEntityId)
+        assertTrue(ctx.metadata.isEmpty())
+        val wire = ctx.toBoundedSnapshotJson()
+        assertFalse(wire.contains("C1"))
+        assertFalse(wire.contains(requireNotNull(store.uiState.value.activeAccount).teamName))
         assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
         val mountedDraft = requireNotNull(offer()).targets.single()
         clipped = setOf(SLACK_MESSAGE_FIELD_LABEL)
@@ -963,6 +973,10 @@ class SlackAppTest {
         store.openThread("1700000002.000100")
         assertEquals(false, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
         assertEquals("slack-thread", offer()?.layer)
+        val threadContext = SlackContextBuilder.fromState(store.uiState.value)
+        assertEquals("Slack thread", threadContext.summary)
+        assertNull(threadContext.focusedEntityId)
+        assertTrue(threadContext.metadata.isEmpty())
         assertEquals(true, act("Message", ScreenInput.Fill("Thread draft")))
         assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
         store.updateComposer("")

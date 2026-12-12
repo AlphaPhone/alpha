@@ -1609,8 +1609,7 @@ object SlackContextBuilder {
                 sensitive = true,
             )
         }
-        val account = state.activeAccount
-        if (account == null || state.isOAuthInProgress) {
+        if (state.activeAccount == null || state.isOAuthInProgress) {
             return ForegroundContextSnapshot(
                 view = "slack",
                 route = "/slack/auth",
@@ -1619,39 +1618,18 @@ object SlackContextBuilder {
                 sensitive = true,
             )
         }
-        val conv = state.activeConversation
         if (!state.canOfferScreen()) {
             return ForegroundContextSnapshot(view = "slack", route = "/slack", screen = "private", sensitive = true)
         }
-        if (conv != null) {
-            val activeMsgs = if (state.activeThreadTs != null) state.threadReplies else state.messages
-            return ForegroundContextSnapshot(
-                view = "slack",
-                route = "/slack/channel/${conv.id}",
-                screen = if (state.activeThreadTs != null) "thread" else "conversation",
-                focusedEntityId = conv.id,
-                summary = "${account.teamName} ${SlackTextFormatter.formatTitle(conv, state.directory, account)}",
-                sensitive = false,
-                metadata = mapOf(
-                    "workspace" to account.teamName,
-                    "kind" to conv.kind,
-                    "messageCount" to activeMsgs.size.toString(),
-                    "redacted" to "false",
-                ),
-            )
+        if (state.activeChannelId == null) {
+            return ForegroundContextSnapshot(view = "slack", route = "/slack", screen = "channels", summary = "Slack conversations")
         }
-        val unread = state.conversations.sumOf { it.unread }
+        val thread = state.activeThreadTs != null
         return ForegroundContextSnapshot(
             view = "slack",
-            route = "/slack",
-            screen = "channels",
-            summary = "${account.teamName}: ${state.conversations.size} conversations, $unread unread",
-            sensitive = false,
-            metadata = mapOf(
-                "workspace" to account.teamName,
-                "conversationCount" to state.conversations.size.toString(),
-                "unreadCount" to unread.toString(),
-            ),
+            route = "/slack/channel",
+            screen = if (thread) "thread" else "conversation",
+            summary = if (thread) "Slack thread" else "Slack conversation",
         )
     }
 }
