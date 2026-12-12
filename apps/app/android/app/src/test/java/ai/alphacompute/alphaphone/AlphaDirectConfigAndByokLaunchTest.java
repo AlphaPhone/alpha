@@ -181,6 +181,11 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             publishDirectLaunch(runner, epoch);
             var session = AlphaAgentService.servingSession(app);
             assertNotNull(session);
+            var chat = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, android.net.Uri.parse("alpha://telegram/chats/user:2"));
+            assertTrue(AlphaCorePluginDispatch.scopeAgentOpen(app, chat, session));
+            var notice = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, android.net.Uri.parse("alpha://telegram/notice/user:2"));
+            assertFalse(AlphaCorePluginDispatch.scopeAgentOpen(app, notice, session));
+            assertFalse(notice.hasExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE));
             var reads = new java.util.concurrent.atomic.AtomicInteger();
             beforeDecrypt = () -> {
                 if (reads.incrementAndGet() == 1) throw new SecurityException("Transient read failure");

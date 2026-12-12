@@ -86,9 +86,10 @@ class TelegramApiClient(
             is AgentHttpResult.Success -> {
                 val malformed = TelegramApiResult.Error("Malformed chats response.")
                 val json = res.json ?: return malformed
+                val peers = mutableSetOf<String>()
                 val chats = json.arrayOrNull("chats")?.items?.map { row ->
                     if (row !is JsonObject) return malformed
-                    parseChat(row) ?: return malformed
+                    parseChat(row)?.takeIf { peers.add(it.chat) } ?: return malformed
                 } ?: return malformed
                 val unread = json.intOrNull("unread") ?: chats.sumOf { it.unread }
                 val mentions = json.intOrNull("mentions") ?: chats.sumOf { it.mentions }

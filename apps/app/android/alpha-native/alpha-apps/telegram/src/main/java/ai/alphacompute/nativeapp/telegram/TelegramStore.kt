@@ -413,23 +413,28 @@ class TelegramStore(
             state.composerText.isEmpty() && state.pendingMedia == null && state.editingMessage == null && state.replyingToMessage == null
     }
 
-    internal suspend fun openNotice(chat: String?): Boolean {
-        if (!canFollowNotice()) return false
-        val account = accountRevision
-        val visit = chatVisit
-        val search = _uiState.value.searchEdit
+    internal suspend fun openNotice(chat: String?, current: () -> Boolean): Boolean {
+        if (!current() || !canFollowNotice()) return false
+        val before = composerVisit()
+        val search = uiState.value.searchEdit
         val listed = refreshData(isBackgroundPoll = false, refreshOpenChat = false)
-        val current = _uiState.value
-        if (account != accountRevision || visit != chatVisit || current.searchEdit !== search || !canFollowNotice()) return false
-        if (!listed || !current.isSignedIn || chat == null || current.chats.singleOrNull { it.chat == chat } == null) {
+        val state = uiState.value
+        if (!current() || composerVisit() != before || state.searchEdit !== search || !canFollowNotice()) return false
+        val target = composerVisit(chatVisit + 1)
+        fun stillOpen() = current() && target == composerVisit() && canFollowNotice()
+        if (!listed || !state.isSignedIn || chat == null || state.chats.singleOrNull { it.chat == chat } == null) {
             closeChat()
-            return listed && account == accountRevision && chatVisit == visit + 1 && canFollowNotice()
+            return listed && stillOpen()
         }
-        openChat(chat)
-        if (account != accountRevision || chatVisit != visit + 1 || !canFollowNotice()) return false
-        if (uiState.value.loadedChatId == chat) return true
-        closeChat()
-        return false
+        openChat(chat, markAsRead = false)
+        if (!stillOpen()) return false
+        if (uiState.value.loadedChatId != chat) {
+            closeChat()
+            return false
+        }
+        markReadOnRefresh = true
+        markLoadedChatRead(chat)
+        return stillOpen() && uiState.value.loadedChatId == chat
     }
 
     suspend fun openChat(chatId: String, prefillDraft: String? = null, markAsRead: Boolean = true) {
@@ -1556,20 +1561,7 @@ class TelegramStore(
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
-                val newestId = messages.maxOfOrNull { it.id } ?: 0L
-                if (markAsRead && presence.isResumed && newestId > 0L) {
-                    val list = listRequest
-                    val marked = api.markRead(chatId, newestId)
-                    if (marked !is TelegramApiResult.Ok || visit != chatVisit || request != historyRequest || list != listRequest) return
-                    _uiState.update { state ->
-                        if (state.openedFromChat !== opened || !state.isSignedIn) return@update state
-                        state.copy(
-                            chats = state.chats.map { row ->
-                                if (row.chat == chatId) row.copy(unread = marked.value, mentions = minOf(marked.value, row.mentions)) else row
-                            },
-                        )
-                    }
-                }
+                if (markAsRead) markLoadedChatRead(chatId)
             }
             is TelegramApiResult.Error -> _uiState.update {
                 if (it.activeChatId == chatId) it.copy(loadingMessages = false, loadedChatId = null, errorBanner = res.message) else it
@@ -1580,6 +1572,23 @@ class TelegramStore(
             TelegramApiResult.NotOffered -> _uiState.update {
                 if (it.activeChatId == chatId) it.copy(loadingMessages = false, loadedChatId = null, notOffered = true) else it
             }
+        }
+    }
+
+    private suspend fun markLoadedChatRead(chatId: String) {
+        val state = uiState.value
+        if (!presence.isResumed || state.loadedChatId != chatId || state.activeChatId != chatId) return
+        val newestId = state.messages.maxOfOrNull { it.id } ?: return
+        val visit = chatVisit
+        val request = historyRequest
+        val list = listRequest
+        val marked = api.markRead(chatId, newestId)
+        if (marked !is TelegramApiResult.Ok || visit != chatVisit || request != historyRequest || list != listRequest) return
+        _uiState.update { latest ->
+            if (latest.openedFromChat !== state.openedFromChat || !latest.isSignedIn) return@update latest
+            latest.copy(chats = latest.chats.map { row ->
+                if (row.chat == chatId) row.copy(unread = marked.value, mentions = minOf(marked.value, row.mentions)) else row
+            })
         }
     }
 
@@ -1741,7 +1750,7 @@ object TelegramAgentOpenHandler {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                 return false
             }
-            val opened = store.openNotice(chat)
+            val opened = store.openNotice(chat, current)
             if (opened) verified.reply(true, """{"view":"telegram"}""", null)
             else verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return opened
