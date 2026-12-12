@@ -763,7 +763,8 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, unknown>) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages)) return;
-  const request = ownerPrefix(asRecord(params.messages.at(-1)));
+  const latest = asRecord(params.messages.at(-1));
+  const request = ownerPrefix(latest);
   const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1];
   if (!opening && !exactScreenRequest(request)) return;
   const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
@@ -776,14 +777,18 @@ async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, 
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return;
-  const narrowed = { ...properties };
+  const narrowed: Record<string, unknown> = { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } };
+  let instruction: string;
   if (opening) {
     if (!turn.completedActionNavigation || turn.ownerText !== request || screen.view !== "home" || screen.layer !== undefined
       || asRecord(properties.view).type !== "string") return;
     const id = opening.toLowerCase();
     const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
     if (!names?.includes(id) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(id))) return;
+    if (Array.isArray(schema.required) && schema.required.includes("note")) return;
+    delete narrowed.note;
     narrowed.view = { ...asRecord(properties.view), enum: [id] };
+    instruction = "Open the requested view with VIEWS using the view id from the schema.";
   } else {
     const command = authenticatedScreenCommand(request, turn, screen);
     if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } }, command.type)) return;
@@ -800,9 +805,16 @@ async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, 
     narrowed.operation = { ...operation, anyOf: [{ ...branch, properties: {
       ...fields, label: { ...asRecord(fields.label), enum: [command.label] },
     } }] };
+    instruction = command.type === "screen_fill"
+      ? "Call PROPOSE_DEVICE_ACTION with screen_fill and copy the person's requested text exactly into value."
+      : "Call PROPOSE_DEVICE_ACTION with screen_press for the named control.";
   }
+  const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+  params.messages = [...params.messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
   params.toolChoice = "required";
+  const budget = 256 + Buffer.byteLength(JSON.stringify(request));
+  if (params.maxTokens === undefined || (typeof params.maxTokens === "number" && params.maxTokens > budget)) params.maxTokens = budget;
 }
 
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
