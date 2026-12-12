@@ -54,6 +54,8 @@ class TelegramAppTest {
         var readReceipt = """{"chat":"user:2","unread":0,"readUpTo":20}"""
         var sendReceipt: String? = null
         var statusOverride: String? = null
+        var chatsPage: String? = null
+        var historyPage: String? = null
         var trouble = "Fine"
         var passwordRequired = true
         var qrUrl: String? = null
@@ -155,7 +157,7 @@ class TelegramAppTest {
                 "/api/telegram/account/chats" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """
+                    chatsPage ?: """
                     {
                       "chats": [
                         {
@@ -203,7 +205,7 @@ class TelegramAppTest {
                 "/api/telegram/account/history" -> {
                     onHistory()
                     val chat = frame.path.substringAfter("chat=").substringBefore('&')
-                    val json = if (chat == "user%3A777000" || chat == "user:777000") {
+                    val json = historyPage ?: if (chat == "user%3A777000" || chat == "user:777000") {
                         """{"messages":[{"id":99,"chat":"user:777000","date":1700000300,"text":"Login code: 55119","out":false}]}"""
                     } else {
                         """{"messages":[{"id":20,"chat":"user:2","date":1700000200,"text":"Dinner at 7?","out":false,"fromName":"Alex Rivera"},{"id":19,"chat":"user:2","date":1700000100,"text":"Hey!","out":true}]}"""
@@ -539,6 +541,87 @@ class TelegramAppTest {
         assertTrue(store.signOut())
         assertFalse(store.uiState.value.isSignedIn)
         assertTrue(store.uiState.value.chats.isEmpty())
+    }
+
+    private suspend fun notice(store: TelegramStore, chat: String? = null): Boolean {
+        val replies = mutableListOf<Boolean>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://telegram/notice" + (chat?.let { "/$it" } ?: ""),
+            claimId = "notice", ticket = 1, nonce = "notice", payload = null,
+            replySink = AgentOpenReplySink { _, opened, _, _ -> replies += opened },
+        )
+        val opened = TelegramAgentOpenHandler.apply(store, verified)
+        assertEquals(opened, replies.single())
+        return opened
+    }
+
+    // spec/app/telegram/index.md, "Story: Open Telegram from its notice"
+    @Test
+    fun telegramNoticeOnlyReadsAListedChatAndProposalOpensTheListWithoutApproving() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "notice")))
+        assertTrue(notice(store, "user:2"))
+        assertEquals("user:2", store.uiState.value.loadedChatId)
+        assertEquals(listOf("user:2@20"), probe.readCalls)
+        probe.proposalPending = true
+        store.refreshStatusAndData(refreshOpenChat = false)
+        assertTrue(notice(store))
+        assertNull(store.uiState.value.activeChatId)
+        assertNotNull(store.uiState.value.pendingProposal)
+        assertFalse(probe.proposalApproved || probe.proposalDeclined)
+        assertTrue(notice(store, "user:42"))
+        assertNull(store.uiState.value.activeChatId)
+        assertFalse("user:42" in probe.frontCalls)
+        assertEquals(1, probe.requestTimeouts.count { it.first.endsWith("/history") })
+        assertEquals(listOf("user:2@20"), probe.readCalls)
+    }
+
+    // spec/app/telegram/index.md, "Story: Open Telegram from its notice"
+    @Test
+    fun telegramNoticeRechecksTheListAndRejectsStaleHistoryAndUnsentDraftReplacement() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "missing")))
+        assertTrue(notice(store, "user:2"))
+        store.updateComposer("leave unsent")
+        assertFalse(notice(store))
+        assertEquals("leave unsent", store.uiState.value.composerText)
+        store.updateComposer("")
+        probe.chatsPage = """{"chats":[]}"""
+        assertTrue(notice(store, "user:2"))
+        assertNull(store.uiState.value.activeChatId)
+        probe.chatsPage = null
+        probe.historyPage = """{"messages":[{"id":33,"chat":"user:3","date":30,"text":"unrelated","out":false}]}"""
+        assertFalse(notice(store, "user:2"))
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertEquals(listOf("user:2@20"), probe.readCalls)
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
+    // spec/app/telegram/index.md, "Story: Open Telegram from its notice"
+    @Test
+    fun suspendedTelegramNoticeCannotFollowAnAccountSwitchOrClosedVisit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "switch")))
+        store.refreshStatusAndData()
+        val pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.chatsGate = pending
+        val first = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { notice(store, "user:2") }
+        probe.chatsGate = null
+        probe.userId++
+        store.refreshStatusAndData()
+        pending.complete(Unit)
+        assertFalse(first.await())
+        assertNull(store.uiState.value.activeChatId)
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val second = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { notice(store, "user:2") }
+        assertEquals("user:2", store.uiState.value.activeChatId)
+        store.closeChat()
+        history.complete(Unit)
+        assertFalse(second.await())
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(probe.readCalls.isEmpty())
     }
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"

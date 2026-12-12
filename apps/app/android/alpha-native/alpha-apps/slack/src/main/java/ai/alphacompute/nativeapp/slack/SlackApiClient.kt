@@ -112,19 +112,7 @@ class SlackApiClient(
     suspend fun getHistory(accountId: String, channelId: String): SlackApiResult<List<SlackMessage>> {
         val encAcc = UrlQueryCodec.encodeComponent(accountId)
         val encCh = UrlQueryCodec.encodeComponent(channelId)
-        return when (val res = agent.get("$ROOT/accounts/$encAcc/conversations/$encCh/history")) {
-            is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed history response.")
-                val messages = json.arrayOrNull("messages")
-                    ?.objects()
-                    ?.mapNotNull(::parseMessage)
-                    .orEmpty()
-                    .sortedBy { it.ts.toDoubleOrNull() ?: 0.0 }
-                SlackApiResult.Ok(messages)
-            }
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return readMessages(agent.get("$ROOT/accounts/$encAcc/conversations/$encCh/history"))
     }
 
     suspend fun getReplies(accountId: String, channelId: String, threadTs: String): SlackApiResult<List<SlackMessage>> {
@@ -134,9 +122,13 @@ class SlackApiClient(
             "$ROOT/accounts/$encAcc/conversations/$encCh/replies",
             listOf("thread" to threadTs),
         )
-        return when (val res = agent.get(path)) {
+        return readMessages(agent.get(path), threadTs)
+    }
+
+    private fun readMessages(res: AgentHttpResult, threadTs: String? = null): SlackApiResult<List<SlackMessage>> {
+        return when (res) {
             is AgentHttpResult.Success -> {
-                val malformed = SlackApiResult.Error("Malformed thread replies response.")
+                val malformed = SlackApiResult.Error(if (threadTs == null) "Malformed history response." else "Malformed thread replies response.")
                 val rows = res.json?.arrayOrNull("messages")?.items ?: return malformed
                 val seen = mutableSetOf<String>()
                 val messages = rows.map { row ->
@@ -148,7 +140,7 @@ class SlackApiClient(
                         row.doubleOrNull("replyCount") != message.replyCount.toDouble() ||
                         row.arrayOrNull("reactions")?.items?.size != message.reactions.size
                     ) return malformed
-                    if (message.ts != threadTs || "threadTs" in row.fields) {
+                    if (threadTs != null && (message.ts != threadTs || "threadTs" in row.fields)) {
                         if (row.stringOrNull("threadTs") != threadTs) return malformed
                     }
                     message
