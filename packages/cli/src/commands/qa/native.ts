@@ -137,11 +137,6 @@ function* windowNodes(xml: string) {
   }
 }
 
-/** The texts and descriptions of every node uiautomator sees in the focused window, with their centres. */
-export function uiNodes(xml: string): readonly { readonly label: string; readonly pkg: string; readonly x: number; readonly y: number }[] {
-  return [...windowNodes(xml)].filter((node) => node.label !== "").map(({ label, pkg, x, y }) => ({ label, pkg, x, y }));
-}
-
 const centre = (frame: Frame) => ({ x: Math.round((frame.left + frame.right) / 2), y: Math.round((frame.top + frame.bottom) / 2) });
 const widthDp = (phone: NativePhone, frame: Frame) => (frame.right - frame.left) / phone.density;
 const heightDp = (phone: NativePhone, frame: Frame) => (frame.bottom - frame.top) / phone.density;
