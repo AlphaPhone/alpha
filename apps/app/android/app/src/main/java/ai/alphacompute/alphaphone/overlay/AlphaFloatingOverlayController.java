@@ -952,6 +952,7 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         keyguardHidden = isDeviceLocked();
+        if (!keyguardHidden && accessibilityHost != null) accessibilityHost.refreshOverlayForeground();
         if (rootView == null && !keyguardHidden) ensureWindowAttached();
         else applyVisibilityState();
     }
@@ -1937,6 +1938,11 @@ public final class AlphaFloatingOverlayController implements
         String currentPkg = service.currentForegroundPackage();
         String currentAct = service.currentForegroundActivity();
         mainHandler.post(() -> {
+            if (service != AlphaAccessibilityService.live()) return;
+            if (accessibilityHost != null && accessibilityHost != service) {
+                foregroundConfirmed = false;
+                if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) detachForHostChange();
+            }
             accessibilityHost = service;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && mode != Mode.SHEET) {
                 detachWindow();
@@ -9898,8 +9904,8 @@ public final class AlphaFloatingOverlayController implements
         if (keyguardPollTask != null) return;
         keyguardPollTask = () -> {
             keyguardPollTask = null;
-            if (rootView != null) applyVisibilityState();
-            else if (!isDeviceLocked()) restoreAwakeSurface();
+            if (!isDeviceLocked()) restoreAwakeSurface();
+            else if (rootView != null) applyVisibilityState();
         };
         mainHandler.postDelayed(keyguardPollTask, KEYGUARD_POLL_MS);
     }
