@@ -1047,7 +1047,9 @@ effect function turnReviews(
 ): PendingReviewSnapshot!! {
   if (!effectiveTold) return emptyPendingReviews
   const seen = board.snapshot()
-  return try capturePendingReviews({ seen: { ...seen, media: keptReviews(seen.media, conversation) }, conversation, conversationId, revision, sensitive })
+  // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"
+  const media = keptReviews(seen.media, conversation).filter((card) => card.reviewRequest === undefined || card.reviewRequest === board.lastSentId)
+  return try capturePendingReviews({ seen: { ...seen, media }, conversation, conversationId, revision, sensitive })
 }
 
 function dropUnkeptReviews(board: Board, conversation: number): void {
