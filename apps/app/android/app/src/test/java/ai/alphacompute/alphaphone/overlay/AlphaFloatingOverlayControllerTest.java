@@ -1147,6 +1147,22 @@ public final class AlphaFloatingOverlayControllerTest {
         var draft = "phone-new-contact";
         var add = nativeAction("phone", keypad, "button", "Add to contacts");
         var save = nativeAction("phone", recents, "button", "Save");
+        var allCalls = nativeAction("phone", recents, "selected", "All calls");
+        var missed = nativeAction("phone", recents, "button", "Missed");
+        var selectedMissed = nativeAction("phone", recents, "selected", "Missed");
+        var allButton = nativeAction("phone", recents, "button", "All calls");
+        var openKeypad = nativeAction("phone", recents, "button", "Keypad");
+        var filtered = AlphaNativeScreen.Offer.parse(phone, List.of(openKeypad, allCalls, missed), 1);
+        assertNotNull(filtered);
+        assertTrue(filtered.summary().contains("Keypad, All calls (selected), Missed"));
+        assertTrue(AlphaNativeScreen.Offer.parse(phone, List.of(allButton, selectedMissed), 1)
+            .summary().contains("All calls, Missed (selected)"));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allCalls, selectedMissed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allButton, missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allCalls, missed, missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", keypad, "selected", "All calls")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(allCalls, missed), 1));
         var tabs = List.of("Recents", "Contacts", "Keypad", "Voicemail");
         for (String layer : List.of(recents, "phone-contacts", keypad, "phone-voicemail")) {
             var navigation = tabs.stream().map(label -> nativeAction("phone", layer, "button", label)).toList();

@@ -49,6 +49,14 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await action("askAccess").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("askAccess").count()).toBe(0);
+  await phone.locator('[data-act="ph-set-tab"][data-tab="Albums"]').click();
+  await phone.getByRole("button", { name: "Photos tools" }).click();
+  await phone.locator('[data-act="ph-toggle-search"]').click();
+  await phone.getByRole("searchbox", { name: "Search photos and albums" }).fill("Nonexistent Album");
+  await phone.getByText("No matches", { exact: true }).waitFor();
+  expect(await phone.getByText("Recently deleted", { exact: true }).count()).toBe(0);
+  await phone.getByRole("button", { name: "Clear search" }).click();
+  await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
