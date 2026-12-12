@@ -24,6 +24,7 @@ internal const val RESET_STOPWATCH_LABEL = "Reset"
 internal const val ADD_CITY_LABEL = "Add city"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
+private const val CLOCK_CONTROL_LIMIT = 16
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -78,7 +79,7 @@ internal enum class AlarmDraftUnit(val label: String) {
 internal sealed interface ClockScreenPage {
     val layer: String
 
-    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?) : ClockScreenPage {
+    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?, val cities: List<WorldCityRecord>) : ClockScreenPage {
         override val layer: String = "clock-${tab.name.lowercase()}"
     }
 
@@ -90,22 +91,54 @@ internal sealed interface ClockScreenPage {
         override val layer: String = "clock-new-timer"
     }
 
-    data class CityPicker(val visit: Long, val query: String, val pinnedIds: List<String>) : ClockScreenPage {
+    data class CityPicker(
+        val visit: Long,
+        val revision: Long,
+        val query: String,
+        val pinned: List<WorldCityRecord>,
+    ) : ClockScreenPage {
         override val layer: String = "clock-add-city"
+
+        fun results(): List<CityResult> = WorldClockCatalog.search(query).mapIndexed { index, city ->
+            CityResult(this, index + 1, city)
+        }
     }
 }
+
+// spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+internal data class CityResult(val picker: ClockScreenPage.CityPicker, val position: Int, val city: WorldClockCatalog.CitySpec) {
+    val label: String get() = "Add city in result position $position"
+    val pinned: Boolean get() = picker.pinned.containsCity(city.city, city.timeZoneId)
+    val enabled: Boolean get() = !pinned && picker.pinned.size < MAX_WORLD_CITIES
+}
+
+internal val WorldCityRecord.cardKey: String get() = "world-card:$id"
+
+internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
+    if (uiState.value.screenPage() != result.picker || !result.enabled) return null
+    val city = WorldClockCatalog.search(result.picker.query).getOrNull(result.position - 1) ?: return null
+    if (city != result.city) return null
+    return addWorldCity(city.city, city.region, city.timeZoneId)
+}
+
+internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
+    get() = cityPickerVisit?.takeIf { selectedTab == ClockTab.WORLD }?.let {
+        ClockScreenPage.CityPicker(it, screenRevision, citySearchQuery, worldCities)
+    }
 
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
     alarmDraft != null -> if (alarmDraft.isEditing && alarms.none { it == alarmDraft.original }) null
         else ClockScreenPage.Alarm(alarmDraft)
-    cityPickerVisit != null -> ClockScreenPage.CityPicker(cityPickerVisit, citySearchQuery, worldCities.map { it.id })
+    cityPickerVisit != null -> cityPicker
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
     )
-    else -> ClockScreenPage.Overview(selectedTab, stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let {
-        if (it.isRunning) it.copy(currentElapsedMs = 0) else it
-    })
+    else -> ClockScreenPage.Overview(
+        selectedTab,
+        stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let { if (it.isRunning) it.copy(currentElapsedMs = 0) else it },
+        if (selectedTab == ClockTab.WORLD) worldCities else emptyList(),
+    )
 }
 
 @ConsistentCopyVisibility
@@ -213,11 +246,28 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
         }
-        is ClockScreenPage.CityPicker -> listOfNotNull(
-            field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } },
-            button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() },
-            button(CLOSE_CITY_PICKER_LABEL) { changeAndConfirm(uiState.value.selectedTab.label) { closeAddCitySheet() } },
-        )
+        is ClockScreenPage.CityPicker -> buildList {
+            field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } }?.let(::add)
+            button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() }?.let(::add)
+            button(CLOSE_CITY_PICKER_LABEL) { changeAndConfirm(ClockTab.WORLD.label) { closeAddCitySheet() } }?.let(::add)
+            if (SEARCH_CITY_LABEL !in frame.mounts) return@buildList
+            val world = frame.mounts[ClockTab.WORLD.label] ?: return@buildList
+            for (result in page.results()) {
+                if (size >= CLOCK_CONTROL_LIMIT) break
+                if (!result.enabled) continue
+                button(result.label) {
+                    if (frames.current(uiState.value) !== frame) return@button false
+                    val added = selectCity(result) ?: return@button false
+                    val after = uiState.value
+                    if (after.selectedTab != ClockTab.WORLD || after.showAddCitySheet || after.citySearchQuery.isNotEmpty() ||
+                        after.worldCities != page.pinned + added
+                    ) return@button null
+                    frames.confirm(frame, after, added.cardKey) { uiState.value }?.takeIf {
+                        frames.current(uiState.value)?.mounts?.get(ClockTab.WORLD.label) === world
+                    }
+                }?.let(::add)
+            }
+        }
         is ClockScreenPage.Overview -> buildList {
             for (tab in ClockTab.entries) {
                 button(tab.label) { changeAndConfirm(tab.label) { selectTab(tab) } }?.let(::add)

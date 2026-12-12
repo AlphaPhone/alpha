@@ -428,6 +428,39 @@ class RemindersLogicTest {
         assertEquals(DEFAULT_REMINDER_LIST_ID, store.uiState.value.selectedListId)
         assertEquals("reminders-list", offer().layer)
         assertEquals(originalLists, store.uiState.value.lists)
+        val originalList = store.uiState.value
+        val menu = setOf("Due date", "Priority", "All priorities", "High priority", "Clear completed")
+        visibleAfter = menu + "Show completed"
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        val choices = offer().targets
+        assertEquals(setOf("Due date", "All priorities"), choices.filter { it.role == "selected" }.map { it.label }.toSet())
+        assertEquals(setOf("Priority", "High priority", "Show completed"), choices.filter { it.role == "button" }.map { it.label }.toSet())
+        for (row in choices.filter { it.role == "selected" }) {
+            assertEquals(false, actions.perform(assistant, rendered, row.id, ScreenInput.Press))
+        }
+        val show = choices.single { it.label == "Show completed" }
+        visibleAfter = listControls
+        assertEquals(true, press("Show completed"))
+        assertEquals(originalList.copy(showCompleted = true), store.uiState.value)
+        visibleAfter = menu + "Hide completed"
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        assertEquals(false, actions.perform(assistant, rendered, show.id, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == "Show completed" })
+        visibleAfter = listControls
+        assertEquals(true, press("Hide completed"))
+        assertEquals(originalList, store.uiState.value)
+        visibleAfter = menu
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        assertFalse(offer().targets.any { it.label == "Show completed" })
+        visibleAfter = listControls
+        assertEquals(true, press("High priority"))
+        assertEquals(originalList.copy(priorityFilter = ReminderPriority.HIGH), store.uiState.value)
+        visibleAfter = menu
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        assertEquals("selected", offer().targets.single { it.label == "High priority" }.role)
+        visibleAfter = listControls
+        assertEquals(true, press("All priorities"))
+        assertEquals(originalList, store.uiState.value)
         visibleAfter = overview
         assertEquals(true, press(REMINDERS_BACK_LABEL))
         visibleAfter = listControls

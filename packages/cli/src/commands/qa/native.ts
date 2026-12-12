@@ -695,7 +695,8 @@ const draftEditors = {
   "Start chat": { app: "Messages", receipt: /^Done\.$/ },
 } as const;
 type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
-type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
+type UnlinkedApp = "Signal" | "Slack" | "Telegram";
+type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
 
@@ -719,6 +720,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   return parseLiveWindow(xml, pkg, expected);
 }
+
+const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
 export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
@@ -777,7 +780,17 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  return { labels, has, disabled, exposes, button, field, fields, review };
+  const dates = pkg === nativePackage("Calendar") ? controls.flatMap(({ attrs, description, parent }) => {
+    const day = /^(\w+, \w+ \d{1,2}, \d{4})(, today)?(?:, has events)?$/u.exec(description);
+    const node = attrs.includes('clickable="true"') ? attrs : parent;
+    if (!day || !node?.includes('clickable="true"') || !node.includes('package="' + pkg + '"') || node.includes('enabled="false"')) return [];
+    const instant = Date.parse(day[1] + " UTC");
+    if (!Number.isFinite(instant) || fullDate.format(instant) !== day[1]) return [];
+    const iso = new Date(instant).toISOString().slice(0, 10);
+    return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
+  }) : [];
+  const selectedDates = dates.filter((date) => date.selected);
+  return { labels, has, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -787,7 +800,8 @@ const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
 type Matches = (ui: LiveWindow) => boolean;
 type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly review?: DraftReview };
-type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveStep[] };
+type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
+type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveInstruction[] };
 
 const clockSteps = [
   { prompt: "What controls are visible", after: alarms, reply: /^Alarms\s+Visible controls include (?=.*World)(?=.*Timers)(?=.*Stopwatch)(?=.*New alarm)/ },
@@ -796,6 +810,8 @@ const clockSteps = [
   { prompt: "Which panel is open and which fields are on it", after: cityPicker,
     reply: /^(?=[\s\S]*Add city is open in Clock\.)(?=[\s\S]*Field [“"]Search cities[”"]\.)/u },
   { prompt: "Fill Search cities with London", after: london, reply: /^Done\.$/ },
+  { prompt: "What controls are available", after: london,
+    reply: /^Add city\s+Visible controls include (?=.*Search cities)(?=.*\bAdd city in result position 1\b)(?!.*London)/u },
 ] as const;
 
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
@@ -828,9 +844,10 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
     previousBlocker = blocker;
     consecutive = !blocker && ui && matches(ui) ? consecutive + 1 : 0;
     reason = !ui ? "No usable app hierarchy" : consecutive === 0 ? "Unexpected app controls" : "App controls did not settle";
-    return consecutive === 2 ? true : undefined;
+    return consecutive === 2 ? ui : undefined;
   }, phone.replyMs);
   if (!confirmed) throw new Error(reason + " " + stage);
+  return confirmed;
 }
 
 const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
@@ -876,14 +893,16 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   let before = initial;
   let screenshot: string | undefined;
-  for (const step of steps) {
-    const { prompt, privateDraft } = step;
+  for (const instruction of steps) {
     const navigation = await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode");
     if (navigation.trim() !== "2") return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
-    await confirmWindow(phone, app, before, "before " + prompt, step === steps[0]);
+    const visible = await confirmWindow(phone, app, before, typeof instruction === "function" ? "before selecting a control"
+      : "before " + instruction.prompt, instruction === steps[0]);
+    const step = typeof instruction === "function" ? instruction(visible) : instruction;
+    const { prompt, privateDraft } = step;
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
@@ -956,8 +975,14 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
   return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
 };
 
+const returnToToday: LiveStep = {
+  prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
+};
+
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
+  && has("All clear") && !has("New list") && field?.text === "";
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
@@ -999,6 +1024,8 @@ const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Al
 const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
+const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("Done")
+  && ui.has("Refresh workflows") && !ui.disabled("Refresh workflows");
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
@@ -1010,14 +1037,14 @@ const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera"
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
-const unlinked = {
+const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
   Slack: ({ has, fields }) => fields.length === 0 && has("Connect Slack") && has("Connect workspace"),
   Telegram: ({ has, fields }) => has("Sign in to Telegram") && has("Telegram sign-in is not set up on this phone.")
     && has("Phone number") && fields.length === 1 && fields[0]?.text === "",
-} satisfies Record<string, Matches>;
+};
 
-function withheldSetup(app: keyof typeof unlinked): LiveJourney {
+function withheldSetup(app: UnlinkedApp): LiveJourney {
   const initial = unlinked[app];
   return {
     id: "live-" + app.toLowerCase() + "-unlinked", app, initial,
@@ -1068,13 +1095,14 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-workflows-filters", app: "Workflows",
-    criterion: "Ask Alpha opens Workflow filters, identifies Search routines, fills it and clears the search in place",
+    criterion: "Ask Alpha opens Workflow filters, fills Search routines, clears it and refreshes with the sheet still open",
     initial: ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0,
     steps: [
       { prompt: "Press Filter workflows", reply: /^Done\.$/, after: workflowFilters("") },
       { prompt: "What controls are visible", reply: /^Workflow filters\s+Visible controls include .*Search routines/u, after: workflowFilters("") },
       { prompt: "Fill Search routines with Morning", reply: /^Done\.$/, after: workflowFilters("Morning") },
-      { prompt: "Press Clear search", reply: /^Done\.$/, after: workflowFilters("") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: refreshableFilters },
+      { prompt: "Press Refresh workflows", reply: /^Done\.$/, after: refreshableFilters },
     ],
   },
   {
@@ -1132,7 +1160,61 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
+  {
+    id: "live-clock-pin", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha presses the first London result on an empty test clock and verifies the new World card",
+    steps: [...clockSteps, {
+      prompt: "Press Add city in result position 1", reply: /^Done\.$/,
+      after: ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
+        && !has("Close add city") && !has("Clear search") && has("London")
+        && labels.filter((label) => label.endsWith(" options")).join() === "London options",
+    }],
+  },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  {
+    id: "live-calendar-month", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha selects another date in the current month, verifies the day on the timeline and returns to Today",
+    steps: [
+      { prompt: "Press Open month picker", reply: /^Done\.$/,
+        after: ({ has, selectedDate }) => has("Close month picker") && has("Schedule") && selectedDate?.today === true },
+      ({ selectedDate: current }) => {
+        if (!current?.today) throw new LivePrerequisite("Start the month picker on Today.");
+        const target = current.day === 1 ? 2 : 1;
+        return {
+          prompt: "Press Choose day " + target, reply: /^Done\.$/,
+          after: ({ has, selectedDate }) => has("Open month picker") && has("Today") && has("New event") && !has("Close month picker")
+            && selectedDate?.day === target && selectedDate.month === current.month && !selectedDate.today,
+        };
+      },
+      returnToToday,
+    ],
+  },
+  {
+    id: "live-reminders-list", app: "Reminders",
+    criterion: "Ask Alpha names and opens the visible default list, then reads the list controls without adding a reminder",
+    initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
+      { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
+      { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
+    ],
+  },
+  {
+    id: "live-calendar-week", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha chooses a visible week date and returns to Today without opening an event",
+    steps: [
+      ({ dates, selectedDate }) => {
+        const target = dates.find((date) => !date.selected && !date.today && date.month === selectedDate?.month);
+        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another day of this month in the week strip.");
+        return {
+          prompt: "Press Choose date " + target.iso, reply: /^Done\.$/,
+          after: ({ has, selectedDate: current }) => has("Open month picker") && has("Today") && has("New event")
+            && current?.iso === target.iso && !current.today,
+        };
+      },
+      returnToToday,
+    ],
+  },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
   draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
     ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),

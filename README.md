@@ -342,7 +342,8 @@ pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
 
 The driver types only in Ask Alpha. It checks the reply about Alarms,
 the transitions to World and Add city, the panel and field the model
-identifies, and the separate London field and result. It stops before
+identifies, and the separate London field and result. It checks that
+Ask Alpha can identify the first result by position and stops before
 selecting the city. The resident can answer explicit control listings
 and handle literal commands locally without model generation.
 
@@ -373,14 +374,18 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
+| `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
+| `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
+| `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
+| `live-reminders-list` | Empty overview with the default Reminders row visible | Ask Alpha opens Reminders and identifies Sort and filter and the empty quick entry field |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
-| `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
+| `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |

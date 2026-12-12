@@ -29,6 +29,9 @@ import android.service.voice.VoiceInteractionSession.ActivityId;
 import android.util.Base64;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -106,15 +109,18 @@ final class AlphaNativeScreen {
     private static final String BROWSER_FIND = "browser-find";
     private static final Set<Control> FIND_CONTROLS = Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"));
     private static final Set<Control> FIND_WITH_STEPS = withButtons(FIND_CONTROLS, "Previous match", "Next match");
-    private static final ComponentName NATIVE_CALENDAR = new ComponentName("ai.alphacompute.native.calendar",
+    private static final String CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
+    private static final ComponentName NATIVE_CALENDAR = new ComponentName(CALENDAR_PACKAGE,
         "ai.alphacompute.nativeapp.calendar.CalendarActivity");
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
     private static final String CALENDAR_EDIT_EVENT = "calendar-edit-event";
+    private static final String CALENDAR_DATE = "Choose date ";
     private static final Control CALENDAR_MONTH_PICKER = new Control("button", "Open month picker");
     private static final Control CALENDAR_TODAY = new Control("button", "Today");
     private static final Control CALENDAR_ADD = new Control("button", "New event");
     private static final Control CALENDAR_CANCEL = new Control("button", "Cancel");
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
+    private static final Set<Control> CALENDAR_MONTH = calendarMonth();
     private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes")),
         "Earlier start", "Later start", "Shorter duration", "Longer duration", "All day");
@@ -123,6 +129,7 @@ final class AlphaNativeScreen {
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
     private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
     private static final Control CLOCK_CANCEL = new Control("button", "Cancel");
+    private static final Control SEARCH_CITIES = new Control("field", "Search cities");
     private static final Set<Control> CLOCK_TABS = Set.of(new Control("button", "Alarms"), new Control("button", "Timers"),
         new Control("button", "Stopwatch"), new Control("button", "World"));
     private static final Set<Control> CLOCK_ALARM_DRAFT = withButtons(Set.of(CLOCK_CANCEL, new Control("field", "Alarm label")),
@@ -145,6 +152,10 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
     private static final String REMINDERS_LIST = "reminders-list";
+    private static final String REMINDERS_FILTERS = "reminders-filters";
+    private static final Set<String> REMINDER_SORTS = Set.of("Due date", "Priority", "Title", "Created");
+    private static final Set<String> REMINDER_PRIORITIES = Set.of("All priorities", "High priority", "Medium priority", "Low priority");
+    private static final Set<Control> REMINDER_COMPLETION = Set.of(new Control("button", "Show completed"), new Control("button", "Hide completed"));
     private static final String REMINDERS_NEW_LIST = "reminders-new-list";
     private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
@@ -404,11 +415,9 @@ final class AlphaNativeScreen {
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         BROWSER,
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
-            "calendar-day", CALENDAR_OVERVIEW,
+            "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry"),
             "calendar-agenda", CALENDAR_OVERVIEW,
-            "calendar-month", Set.of(new Control("button", "Close month picker"), CALENDAR_TODAY,
-                new Control("button", "Day"), new Control("button", "Schedule"), new Control("button", "Previous"),
-                new Control("button", "Next"), new Control("button", "Search events")),
+            "calendar-month", CALENDAR_MONTH,
             "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
@@ -425,7 +434,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
                 new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
-            "clock-add-city", Set.of(new Control("field", "Search cities"), CLEAR_SEARCH, new Control("button", "Close add city")))),
+            "clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city")))),
         new App(NATIVE_CONTACTS, "Contacts", Map.of(
             "contacts-permission", Set.of(new Control("heading", "Contacts off")),
             CONTACTS_LIST, CONTACTS_DIRECTORY,
@@ -441,9 +450,7 @@ final class AlphaNativeScreen {
             Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
             Map.entry("reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"))),
             Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
-            Map.entry("reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
-                new Control("button", "Title"), new Control("button", "Created"), new Control("button", "All priorities"),
-                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority"))),
+            Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
@@ -513,7 +520,7 @@ final class AlphaNativeScreen {
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
             "workflows-list", withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
-            WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Done"),
+            WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
@@ -542,6 +549,12 @@ final class AlphaNativeScreen {
     }
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
+
+    private static Set<Control> calendarMonth() {
+        var days = new HashSet<Control>();
+        for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
+        return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
+    }
 
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
@@ -591,8 +604,11 @@ final class AlphaNativeScreen {
             && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean opensNativeRow(App app, String layer, Control control) {
+    private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_CLOCK.equals(app.activity())) {
+            return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
+        }
         if (NATIVE_FILES.equals(app.activity())) {
             return ("files-library".equals(layer) || "files-filter".equals(layer))
                 && FILES_FOLDER_POSITION.matcher(control.label()).matches();
@@ -734,6 +750,7 @@ final class AlphaNativeScreen {
             if (app == null) return null;
             int controlLimit = switch (app.activity().getPackageName()) {
                 case NATIVE_NOTES -> NATIVE_NOTES_CONTROL_LIMIT;
+                case CALENDAR_PACKAGE -> CALENDAR_MONTH.size();
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
                 default -> 16;
             };
@@ -746,8 +763,11 @@ final class AlphaNativeScreen {
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
+            Set<Set<String>> selectedReminderGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
+            boolean cityResult = false;
+            LocalDate calendarWeek = null;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -772,12 +792,18 @@ final class AlphaNativeScreen {
                 if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
                     || FILES_FOLDER_DRAFT.equals(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
-                if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
-                    && extras.get("label") instanceof String label
-                    && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label))) {
+                if (!(extras.get("label") instanceof String label)) return null;
+                boolean reminderChoice = NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)
+                    && (REMINDER_SORTS.contains(label) || REMINDER_PRIORITIES.contains(label));
+                boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
+                    && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
+                if (reminderChoice || workflowChoice) {
                     boolean selected = "selected".equals(extras.get("role"));
                     if (extras.size() != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
-                    if (WORKFLOW_STATUS.contains(label)) {
+                    if (reminderChoice) {
+                        var group = REMINDER_SORTS.contains(label) ? REMINDER_SORTS : REMINDER_PRIORITIES;
+                        if (selected && !selectedReminderGroups.add(group)) return null;
+                    } else if (WORKFLOW_STATUS.contains(label)) {
                         if (selected && workflowStatusSelected) return null;
                         workflowStatusSelected |= selected;
                         workflowStatusVisible = true;
@@ -790,16 +816,30 @@ final class AlphaNativeScreen {
                         selected ? "selected" : null)) != null) return null;
                     continue;
                 }
-                Control control = Control.parse(extras.get("role"), extras.get("label"));
+                Control control = Control.parse(extras.get("role"), label);
                 if (control == null || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
                     continue;
                 }
+                boolean weekDate = NATIVE_CALENDAR.equals(activity) && control.label().startsWith(CALENDAR_DATE);
+                if (weekDate) {
+                    if (!"calendar-day".equals(place) || !"button".equals(control.role())) return null;
+                    try {
+                        LocalDate day = LocalDate.parse(control.label().substring(CALENDAR_DATE.length()));
+                        if (day.getYear() < 1 || day.getYear() > 9999 || !control.label().equals(CALENDAR_DATE + day)) return null;
+                        LocalDate week = day.with(DayOfWeek.MONDAY);
+                        if (calendarWeek != null && !week.equals(calendarWeek)) return null;
+                        calendarWeek = week;
+                    } catch (DateTimeParseException invalid) {
+                        return null;
+                    }
+                }
                 var recent = RecentPosition.parse(app, place, control);
-                boolean position = recent != null || opensNativeContactPosition(app, place, control)
-                    || opensNativeRow(app, place, control);
+                boolean position = weekDate || recent != null || opensNativeContactPosition(app, place, control)
+                    || targetsNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (recent != null) {
                     if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
@@ -811,6 +851,8 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
+            if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
+            if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
@@ -939,7 +981,7 @@ final class AlphaNativeScreen {
                 case "reminders-overview", REMINDERS_LIST -> "Reminders";
                 case REMINDERS_NEW_LIST -> "New list";
                 case "reminders-search" -> "Search reminders";
-                case "reminders-filters" -> "Sort and filter";
+                case REMINDERS_FILTERS -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
                 case REMINDERS_EDIT_EDITOR -> "Edit reminder";
                 case "reminders-editor-list" -> "List";

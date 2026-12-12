@@ -12,6 +12,7 @@ const core = "ai.alphacompute.alphaphone";
 const settings = "ai.alphacompute.os.settings";
 const assistant = "ai.alphacompute.native.assistant";
 const clock = "com.android.deskclock";
+const stock = { clock, gallery: "com.android.gallery3d", calendar: "com.android.calendar" };
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
 
@@ -98,7 +99,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command === "shell am get-current-user") return "0";
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
-      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, "com.android.gallery3d", "com.android.calendar"]
+      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, stock.gallery, stock.calendar]
         .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
         .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
@@ -161,14 +162,6 @@ async function rejectedRun(fixture: ReturnType<typeof lab>) {
   return stages;
 }
 
-async function allHosts(fixture: ReturnType<typeof lab>) {
-  const result = await exercise(fixture, "all");
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  const covered = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
-  expect(covered.hosts).toHaveLength(23);
-  return covered;
-}
-
 test("the lab restores both initial consent states after explicit capture, activity switches and voice Stop", async () => {
   for (const initial of [true, false]) {
     const fixture = lab(initial, true);
@@ -217,33 +210,34 @@ test("a failed screen assertion survives a separate failure to clean up the shee
   expect(fixture.actions).not.toContain("50");
 });
 
-test("all hosts cover every native launcher plus three Android activities with repeat opens", async () => {
-  const fixture = lab(true, true);
-  const { hosts, entries } = await allHosts(fixture);
-  expect(hosts).toContain("com.android.gallery3d");
-  expect(hosts).toContain("com.android.calendar");
-  expect(hosts).toContain("ai.alphacompute.native.signal");
-  expect(hosts).not.toContain("ai.alphacompute.os.overlay");
-  expect(entries.map(entry => entry.restored)).toEqual([2, 2, ...Array<number>(21).fill(1)]);
-  expect(fixture.restored()).toBe(true);
-});
-
-test("Google API emulators exercise the installed external apps and keep both Clock repetitions", async () => {
+test.each([
+  { title: "all hosts cover every native launcher plus three Android activities with repeat opens", ...stock },
+  {
+    title: "Google API emulators exercise the installed external apps and keep both Clock repetitions",
+    clock: "com.google.android.deskclock",
+    gallery: "com.google.android.apps.photos",
+    calendar: "com.google.android.calendar",
+  },
+])("$title", async installed => {
   const fixture = lab(true, true);
   const read = fixture.adb;
   fixture.adb = (...args) => {
     const reply = read(...args);
     return args.join(" ").startsWith("shell cmd package query-activities")
-      ? reply.replace(clock, "com.google.android.deskclock")
-        .replace("com.android.calendar", "com.google.android.calendar")
-        .replace("com.android.gallery3d", "com.google.android.apps.photos")
+      ? reply.replace(clock, installed.clock).replace(stock.calendar, installed.calendar).replace(stock.gallery, installed.gallery)
       : reply;
   };
-  const { hosts, entries } = await allHosts(fixture);
-  expect(hosts).toContain("com.google.android.calendar");
-  expect(hosts).toContain("com.google.android.apps.photos");
-  expect(hosts[0]).toBe("com.google.android.deskclock");
+  const result = await exercise(fixture, "all");
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
+  expect(hosts).toHaveLength(23);
+  expect(hosts).toContain(installed.calendar);
+  expect(hosts).toContain(installed.gallery);
+  expect(hosts).toContain("ai.alphacompute.native.signal");
+  expect(hosts).not.toContain("ai.alphacompute.os.overlay");
+  expect(hosts[0]).toBe(installed.clock);
   expect(entries[0].restored).toBe(2);
+  expect(entries.map(entry => entry.restored)).toEqual([2, 2, ...Array<number>(21).fill(1)]);
   expect(fixture.restored()).toBe(true);
 });
 
@@ -365,10 +359,12 @@ function liveUi(pkg: string, nodes: string, review?: { title: string; detail: st
   return parsed;
 }
 
-function liveStep(id: string, index = -1) {
+function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
   const step = liveJourneys.find((entry) => entry.id === "live-" + id)?.steps.at(index);
   if (!step) throw new Error("Missing live step");
-  return step;
+  if (typeof step !== "function") return step;
+  if (!ui) throw new Error("Missing current app window");
+  return step(ui);
 }
 
 const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
@@ -525,6 +521,30 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const warning = liveNode("Some events may be missing.");
   const emptyTimeline = liveUi(calendar, today + warning + liveNode("Retry") + warning);
   expect(day?.initial(emptyTimeline)).toBe(true);
+  const selected = (date: string) => '<node bounds="[1,2][20,34]" clickable="true" checked="true">'
+    + liveNode("", 'content-desc="' + date + '"') + "</node>";
+  const picker = liveUi(calendar, liveNode("Close month picker") + liveNode("Schedule") + selected("Tuesday, December 1, 2026, today"));
+  expect(liveUi("ai.alphacompute.native.clock", selected("Tuesday, December 1, 2026, today")).selectedDate).toBeUndefined();
+  expect(liveStep("calendar-month", 0).after(picker)).toBe(true);
+  const pick = liveStep("calendar-month", 1, picker);
+  expect(pick.prompt).toBe("Press Choose day 2");
+  const timeline = (date: string) => liveUi(calendar, header + liveNode("Today") + selected(date));
+  expect(pick.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, today, has events"))).toBe(false);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  expect(pick.after(timeline("Tuesday, December 2, 2025, has events"))).toBe(false);
+  expect(pick.after(timeline("Tuesday, December 1, 2026, today"))).toBe(false);
+  expect(pick.after(timeline("Monday, November 2, 2026"))).toBe(false);
+  expect(pick.after(picker)).toBe(false);
+  const strip = liveUi(calendar, header + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"'));
+  const choose = liveStep("calendar-week", 0, strip);
+  expect(choose.prompt).toBe("Press Choose date 2026-12-02");
+  expect(choose.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
   expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
   expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
   expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);
@@ -547,6 +567,21 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+
+  const list = liveStep("reminders-list");
+  const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
+    liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);
+  expect(list.after(reminders(""))).toBe(true);
+  expect(list.after(reminders("unsent"))).toBe(false);
+  expect(list.after(reminders("", liveNode("New list")))).toBe(false);
+  expect(list.reply.test("Reminders\n\nVisible controls include Today, Scheduled, Reminders.")).toBe(false);
+  const refresh = liveStep("workflows-filters");
+  const filters = (enabled: boolean, query = "") => liveUi("ai.alphacompute.native.workflows",
+    ["Close filters", "Filter workflows", "Type", "Status", "Done"].map((name) => liveNode(name)).join("")
+      + liveField("Search routines", query) + liveNode("Refresh workflows", `clickable="true" enabled="${enabled}"`, "Button"));
+  expect(refresh.after(filters(true))).toBe(true);
+  expect(refresh.after(filters(false))).toBe(false);
+  expect(refresh.after(filters(true, "Morning"))).toBe(false);
 });
 
 test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
@@ -588,6 +623,16 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
+  const result = liveStep("clock-city");
+  const city = liveStep("clock-pin");
+  const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
+  const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
+  expect(result.after(picker)).toBe(true);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);
+  expect(city.after(picker)).toBe(false);
+  expect(city.after(current(liveNode("Paris options")))).toBe(false);
+  expect(city.after(current(liveNode("London options")))).toBe(true);
   const clockReply = stableReply(step);
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");

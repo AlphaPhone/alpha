@@ -296,7 +296,8 @@ data class CalendarUiState(
     val viewMode: CalendarViewMode = CalendarViewMode.DAY,
     val panel: CalendarPanel = CalendarPanel.Closed,
     val selectedDate: LocalDate = LocalDate.now(),
-    val visibleMonth: YearMonth = YearMonth.now(),
+    val today: LocalDate = selectedDate,
+    val visibleMonth: YearMonth = YearMonth.from(selectedDate),
     val calendars: List<CalendarAccount> = emptyList(),
     val events: List<CalendarEvent> = emptyList(),
     val selectedEventId: String? = null,
@@ -307,6 +308,7 @@ data class CalendarUiState(
     val syncStatus: CalendarSyncStatus = CalendarSyncStatus(),
     val statusBanner: String? = null,
     val screenRevision: Long = 0L,
+    internal val navigationRevision: Long = 0L,
 ) {
     val selectedEvent: CalendarEvent?
         get() = selectedEventId?.let { id -> events.firstOrNull { it.id == id } }
@@ -446,13 +448,6 @@ object CalendarDateMath {
         return "$start - $end"
     }
 
-    fun buildMonthGrid(month: YearMonth): List<LocalDate> {
-        val firstOfMonth = month.atDay(1)
-        val leadingDays = firstOfMonth.dayOfWeek.value % 7
-        val gridStart = firstOfMonth.minusDays(leadingDays.toLong())
-        return (0 until 42).map { offset -> gridStart.plusDays(offset.toLong()) }
-    }
-
     fun buildMonthGridMondayFirst(month: YearMonth): List<LocalDate> {
         val firstOfMonth = month.atDay(1)
         val leadingDays = firstOfMonth.dayOfWeek.value - 1
@@ -517,7 +512,7 @@ object CalendarDateMath {
         zone: ZoneId,
     ): Set<LocalDate> {
         val result = HashSet<LocalDate>()
-        val days = buildMonthGrid(month)
+        val days = buildMonthGridMondayFirst(month)
         for (day in days) {
             if (events.any { eventOccursOnDate(it, day, zone) }) {
                 result += day
@@ -755,13 +750,7 @@ class CalendarStore(
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
 ) {
-    private val initialDate = todayProvider()
-    private val _uiState = MutableStateFlow(
-        CalendarUiState(
-            selectedDate = initialDate,
-            visibleMonth = YearMonth.from(initialDate),
-        ),
-    )
+    private val _uiState = MutableStateFlow(CalendarUiState(selectedDate = todayProvider()))
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
     private var deviceEventsCache: List<CalendarEvent> = emptyList()
@@ -787,7 +776,7 @@ class CalendarStore(
         remoteSyncClient = client
         remoteCalendarsCache = emptyList()
         remoteEventsCache = emptyList()
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.REFRESH) { state ->
             state.copy(
                 calendars = deviceCalendarsCache,
                 events = deviceEventsCache,
@@ -801,10 +790,35 @@ class CalendarStore(
         }
     }
 
-    private inline fun updateScreen(change: (CalendarUiState) -> CalendarUiState) {
+    private enum class ScreenUpdate { CHANGE, REFRESH, FEED }
+
+    private inline fun updateScreen(kind: ScreenUpdate = ScreenUpdate.CHANGE, change: (CalendarUiState) -> CalendarUiState) {
         _uiState.update { current ->
             val next = change(current)
-            if (next == current) current else next.copy(screenRevision = current.screenRevision + 1)
+            if (next == current && kind != ScreenUpdate.REFRESH) current else next.copy(
+                screenRevision = current.screenRevision + 1,
+                navigationRevision = if (kind == ScreenUpdate.FEED) current.navigationRevision else current.screenRevision + 1,
+            )
+        }
+    }
+
+    internal val phoneOnly: Boolean get() = remoteSyncClient === NoOpCalendarRemoteSyncClient
+
+    internal fun canReadCalendar(state: CalendarUiState): Boolean =
+        state.permissions.readCalendar == systemProvider.permissionsSnapshot().readCalendar &&
+            (state.permissions.readCalendar || (!phoneOnly && (state.syncStatus.agentConnected || state.syncStatus.cloudConnected)))
+
+    internal suspend fun refreshCalendar(): CalendarUiState? {
+        val before = uiState.value
+        refreshLocalCalendar()
+        val local = uiState.value
+        if (phoneOnly) return local
+        val fresh = syncRemoteSources() ?: return null
+        val status = fresh.syncStatus
+        return fresh.takeIf {
+            it.navigationRevision == local.navigationRevision && (status.agentConnected || status.cloudConnected) &&
+                (!before.syncStatus.agentConnected || status.agentConnected) &&
+                (!before.syncStatus.cloudConnected || status.cloudConnected)
         }
     }
 
@@ -826,7 +840,7 @@ class CalendarStore(
         val visible = if (perms.readCalendar) provider.orEmpty().take(limit) else emptyList()
         deviceEventsCache = CalendarDateMath.mergeEvents(visible, local.orEmpty())
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.REFRESH) { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
                 combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
             }?.id
@@ -852,12 +866,12 @@ class CalendarStore(
         }
     }
 
-    suspend fun syncRemoteSources() {
+    suspend fun syncRemoteSources(): CalendarUiState? {
         val request = ++remoteRequest
         val month = _uiState.value.visibleMonth
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-        updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
+        updateScreen(ScreenUpdate.FEED) { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
         val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
         } catch (e: CancellationException) {
@@ -866,10 +880,10 @@ class CalendarStore(
         } catch (_: Exception) {
             CalendarRemoteSnapshot(incomplete = true)
         }
-        if (request != remoteRequest) return
+        if (request != remoteRequest) return null
         if (month != _uiState.value.visibleMonth || zone != zoneProvider()) {
             invalidateSnapshot()
-            return
+            return null
         }
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
@@ -877,7 +891,7 @@ class CalendarStore(
         remoteEventsCache = CalendarDateMath.distinctRemoteIds(result.events)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.FEED) { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
                 combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
             }?.id
@@ -902,6 +916,7 @@ class CalendarStore(
                 ),
             )
         }
+        return uiState.value
     }
 
     fun selectViewMode(mode: CalendarViewMode) {
@@ -938,6 +953,25 @@ class CalendarStore(
 
     internal fun today(): LocalDate = todayProvider()
 
+    // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
+    /** Returns true when a change of civil day needs a fresh feed for the new anchor. */
+    internal fun refreshDate(forceRead: Boolean = false): Boolean {
+        val date = today()
+        val before = uiState.value
+        val changed = date != before.today
+        val follow = changed && (before.selectedDate == before.today || before.viewMode == CalendarViewMode.AGENDA)
+        if (follow) invalidateSnapshot()
+        if (changed) {
+            updateScreen { state ->
+                if (follow) {
+                    state.copy(today = date, selectedDate = date, visibleMonth = YearMonth.from(date))
+                } else state.copy(today = date)
+            }
+        }
+        if (follow || forceRead) refreshLocalCalendar()
+        return follow
+    }
+
     fun openMonthPicker() {
         updateScreen { it.copy(panel = CalendarPanel.Month) }
     }
@@ -959,7 +993,7 @@ class CalendarStore(
 
     fun chooseMonthDay(date: LocalDate) {
         selectDate(date)
-        closeCalendarPanel()
+        selectViewMode(CalendarViewMode.DAY)
     }
 
     fun shiftMonthPicker(delta: Int) {

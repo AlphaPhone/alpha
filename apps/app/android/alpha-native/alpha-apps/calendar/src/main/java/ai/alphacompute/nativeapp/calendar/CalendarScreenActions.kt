@@ -3,9 +3,12 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import java.time.LocalDate
+import java.time.YearMonth
 
 internal const val NEW_EVENT_LABEL = "New event"
 internal const val TODAY_LABEL = "Today"
+internal const val REFRESH_CALENDAR_LABEL = "Refresh"
+internal const val RETRY_CALENDAR_LABEL = "Retry"
 internal const val PREV_PERIOD_LABEL = "Previous"
 internal const val NEXT_PERIOD_LABEL = "Next"
 internal const val OPEN_MONTH_PICKER_LABEL = "Open month picker"
@@ -21,6 +24,7 @@ class CalendarScreenFrame(
     val state: CalendarUiState,
     val today: LocalDate,
     val visibleDraftControls: Set<CalendarDraftControl>,
+    val visibleNavigation: Set<String> = emptySet(),
 )
 
 internal fun CalendarStore.calendarScreenSurface(
@@ -90,9 +94,29 @@ internal fun CalendarStore.calendarScreenSurface(
 
     fun isLanding(current: CalendarUiState): Boolean = current.draft == null && current.selectedEvent == null
     fun onPanel(expected: CalendarPanel): (CalendarUiState) -> Boolean = { isLanding(it) && it.panel == expected }
+    val month = state.panel == CalendarPanel.Month
+    val day = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
+    val read = when {
+        month -> REFRESH_CALENDAR_LABEL
+        day && phoneOnly && state.syncStatus.deviceIncomplete && !state.syncStatus.incomplete -> RETRY_CALENDAR_LABEL
+        else -> null
+    }
 
     val controls = buildList {
-        if (state.panel == CalendarPanel.Month) {
+        if (read != null && read in frame.visibleNavigation && !state.syncStatus.isSyncing && canReadCalendar(state)) {
+            add(ScreenControl.Button(read) {
+                if (uiState.value !== state || !canReadCalendar(state)) return@Button false
+                val fresh = refreshCalendar() ?: return@Button null
+                if (fresh === state || fresh.syncStatus.readNotice != null || !canReadCalendar(fresh) ||
+                    fresh.permissions.readCalendar != state.permissions.readCalendar || !stillOnPage(state)
+                ) return@Button null
+                confirm {
+                    it.state === fresh && RETRY_CALENDAR_LABEL !in it.visibleNavigation &&
+                        (if (month) read in it.visibleNavigation else state.selectedDate.toString() in it.visibleNavigation)
+                }
+            })
+        }
+        if (month) {
             add(ScreenControl.Button(CLOSE_MONTH_PICKER_LABEL) {
                 closeCalendarPanel()
                 confirmState(onPanel(CalendarPanel.Closed))
@@ -125,7 +149,28 @@ internal fun CalendarStore.calendarScreenSurface(
                 confirmState { it.draft?.let { current -> current.visit == visit && !current.isEditing } == true }
             })
         }
-        if (state.panel == CalendarPanel.Month || state.selectedDate != frame.today) {
+        val dates = when {
+            month -> (1..state.visibleMonth.lengthOfMonth()).map(state.visibleMonth::atDay)
+            day -> CalendarDateMath.buildWeekDays(state.selectedDate)
+            else -> emptyList()
+        }
+        for (date in dates) {
+            if (date.toString() !in frame.visibleNavigation || date == state.selectedDate || !CalendarDateMath.supports(date)) continue
+            val label = if (month) "Choose day ${date.dayOfMonth}" else "Choose date $date"
+            add(ScreenControl.Button(label) {
+                if (uiState.value !== state) return@Button false
+                if (month) chooseMonthDay(date) else selectDate(date)
+                val selected = uiState.value
+                confirm { rendered ->
+                    val current = rendered.state
+                    isLanding(current) && current.panel == CalendarPanel.Closed && current.viewMode == CalendarViewMode.DAY &&
+                        current.selectedDate == date && current.visibleMonth == YearMonth.from(date) &&
+                        current.navigationRevision == selected.navigationRevision && current.screenRevision > state.screenRevision &&
+                        date.toString() in rendered.visibleNavigation
+                }
+            })
+        }
+        if (month || state.selectedDate != frame.today) {
             add(ScreenControl.Button(TODAY_LABEL) {
                 val expected = today()
                 val expectedPanel = if (state.panel == CalendarPanel.Month) CalendarPanel.Closed else state.panel

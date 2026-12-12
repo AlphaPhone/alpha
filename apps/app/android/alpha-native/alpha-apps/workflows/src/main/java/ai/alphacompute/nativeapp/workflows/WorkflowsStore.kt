@@ -88,12 +88,15 @@ class WorkflowsStore(
         _uiState.update { it.copy(statusNotice = null) }
     }
 
-    suspend fun refreshAll(): Boolean {
+    suspend fun refreshAll(fromFilters: WorkflowsUiState? = null): Boolean {
+        if (fromFilters != null && (_uiState.value !== fromFilters || !fromFilters.showsFilters ||
+                fromFilters.isLoading || !agentClient.isLive)) return false
         val request = ++listRequest
         ++detailRequest
         _uiState.update {
             it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, routineReview = null, isLoadingDetail = false)
         }
+        val loading = _uiState.value
         val payload = try {
             agentClient.fetchAll()
         } catch (e: CancellationException) {
@@ -104,6 +107,10 @@ class WorkflowsStore(
         }
         if (request != listRequest) return false
         val previous = _uiState.value
+        if (fromFilters != null && previous !== loading) {
+            _uiState.update { it.copy(isLoading = false) }
+            return false
+        }
         val combined = AutomationKind.entries.flatMap { kind ->
             payload?.routines?.get(kind) ?: previous.routines.filter { it.kind == kind }
         }

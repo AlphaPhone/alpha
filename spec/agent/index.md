@@ -1861,6 +1861,13 @@ tools, field contents or previous screen. It checks the selection before
 showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
 
+When the owner asks for field names or for a panel and its fields, only
+fields compete for space below the heading. A long list of result buttons
+cannot crowd out a search field. A question about buttons and fields
+together can include both. A request for available fields excludes
+disabled fields. Before showing a local selection, the phone checks the
+whole description again, including controls left out of the question.
+
 When the owner's whole request names one offered button, tab or field,
 the planner can limit the proposal to that control and the exact text
 the owner supplied. It can resolve a role such as “the Keypad tab” or

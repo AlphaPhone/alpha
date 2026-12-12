@@ -1,6 +1,9 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
@@ -211,6 +214,7 @@ class ClockLogicTest {
         assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
     }
 
+    // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
     @Test
     fun worldClockSearchAddRemoveAndOffsetsWorkAcrossZones() {
         val fixedEpoch = LocalDateTime.of(2026, 12, 8, 18, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -232,6 +236,88 @@ class ClockLogicTest {
         assertNull(store.addWorldCity("Tokyo", "Japan", "Asia/Tokyo"))
         assertTrue(store.removeWorldCity(added.id))
         assertTrue(store.uiState.value.worldCities.isEmpty())
+        val cities = WorldClockCatalog.allCities.filterNot { it == tokyoMatch }.take(24)
+        for (city in cities) requireNotNull(store.addWorldCity(city.city, city.region, city.timeZoneId))
+        assertNull(store.addWorldCity(tokyoMatch.city, tokyoMatch.region, tokyoMatch.timeZoneId))
+        assertEquals(cities.map { it.city }, store.uiState.value.worldCities.map { it.city })
+    }
+
+    // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+    @Test
+    fun cityTapExpiresWhenTheQueryOrPinsChangeAndReturn() {
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(persistence)
+        store.selectTab(ClockTab.WORLD)
+        store.openAddCitySheet()
+        store.updateCitySearch("India")
+        fun firstRow() = requireNotNull(store.uiState.value.cityPicker).results().first()
+        val beforeSearch = firstRow()
+        store.updateCitySearch("Japan")
+        store.updateCitySearch("India")
+        assertNull(store.selectCity(beforeSearch))
+        val beforePin = firstRow()
+        persistence.upsertWorldCity(WorldCityRecord("remote", "Tokyo", "Japan", "Asia/Tokyo"))
+        store.reloadFromPersistence()
+        persistence.deleteWorldCity("remote")
+        store.reloadFromPersistence()
+        assertNull(store.selectCity(beforePin))
+        assertTrue(persistence.loadWorldCities().isEmpty())
+        val added = requireNotNull(store.selectCity(firstRow()))
+        assertEquals("Mumbai", added.city)
+        assertEquals(listOf(added), persistence.loadWorldCities())
+    }
+
+    // spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
+    @Test
+    fun cityOverflowPreservesBothListsAndSyncsAlarmsUntilThereIsRoom() = runTest {
+        var remoteCount = MAX_WORLD_CITIES + 1
+        val pushed = mutableListOf<String>()
+        val probe = object : BinderBrokerProbe {
+            override val isConnected = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = true
+            override fun unbind() = Unit
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val cities = (1..remoteCount).joinToString(",") { n ->
+                    """{"id":"remote-$n","city":"City $n","timeZone":"UTC"}"""
+                }
+                val body = when (frame.method) {
+                    "GET" -> """{"version":1,"alarms":[{"id":"remote","hour":6,"minute":0,"enabled":false}],"timers":[],"world":[$cities]}"""
+                    "PUT" -> {
+                        val patch = requireNotNull(frame.bodyJson)
+                        pushed += patch
+                        if ("\"world\"" in patch) patch else patch.dropLast(1) + ""","world":[$cities]}"""
+                    }
+                    else -> error(frame.method)
+                }
+                return BrokerResponseFrame(frame.callId, 200, body)
+            }
+        }
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(persistence, agentClient = ClockAgentClient(probe))
+        val local = requireNotNull(store.addWorldCity("Tokyo", "Japan", "Asia/Tokyo"))
+        val alarm = requireNotNull(store.saveAlarmDraft(store.openNewAlarmDraft()))
+        assertFalse(store.syncWithAgent())
+        assertTrue(store.uiState.value.statusBanner.orEmpty().contains("World Clock"))
+        assertEquals(listOf(local), persistence.loadWorldCities())
+        assertEquals(setOf(alarm.id, "remote"), store.uiState.value.alarms.map { it.id }.toSet())
+        assertTrue(pushed.single().contains(alarm.id))
+        assertFalse(pushed.single().contains("\"world\""))
+
+        store.clearStatusBanner()
+        remoteCount = MAX_WORLD_CITIES
+        assertFalse(store.syncWithAgent())
+        assertNull(store.uiState.value.statusBanner)
+        assertEquals(listOf(local), store.uiState.value.worldCities)
+        assertEquals(listOf(local), persistence.loadWorldCities())
+        assertEquals(1, pushed.size)
+
+        remoteCount = MAX_WORLD_CITIES - 1
+        assertTrue(store.syncWithAgent())
+        val merged = persistence.loadWorldCities()
+        assertEquals((1..remoteCount).map { "remote-$it" } + local.id, merged.map { it.id })
+        assertEquals(merged, store.uiState.value.worldCities)
+        assertEquals(2, pushed.size)
+        assertEquals(merged.map { it.id }, requireNotNull(ClockJsonCodec.parseSnapshot(pushed.last())).world.map { it.id })
     }
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
@@ -441,6 +527,56 @@ class ClockLogicTest {
         rendered(tabs + ADD_CITY_LABEL)
         assertEquals(true, closeCitySearch.await())
         assertEquals(emptyList<WorldCityRecord>(), store.uiState.value.worldCities)
+
+        // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+        val firstCity = "Add city in result position 1"
+        val secondCity = "Add city in result position 2"
+        val results = tabs + cityControls + CLEAR_SEARCH_LABEL + firstCity + secondCity
+        suspend fun findIndia() {
+            val picker = request(ADD_CITY_LABEL)
+            rendered(tabs + cityControls)
+            assertEquals(true, picker.await())
+            val find = request(SEARCH_CITY_LABEL, ScreenInput.Fill("India"))
+            rendered(results - SEARCH_CITY_LABEL)
+            assertFalse(offer().targets.any { it.label == firstCity || it.label == secondCity })
+            rendered(results)
+            assertEquals(true, find.await())
+        }
+        findIndia()
+        val oldQuery = offer().targets.single { it.label == firstCity }.id
+        store.updateCitySearch("Japan")
+        store.updateCitySearch("India")
+        rendered(results)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), oldQuery, ScreenInput.Press))
+        val oldPins = offer().targets.single { it.label == firstCity }.id
+        persistence.upsertWorldCity(WorldCityRecord("remote", "Tokyo", "Japan", "Asia/Tokyo"))
+        store.reloadFromPersistence()
+        persistence.deleteWorldCity("remote")
+        store.reloadFromPersistence()
+        rendered(results)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), oldPins, ScreenInput.Press))
+        val oldRow = offer().targets.single { it.label == firstCity }.id
+        mounts = mounts + (firstCity to Any())
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), oldRow, ScreenInput.Press))
+        assertTrue(store.uiState.value.worldCities.isEmpty())
+        rendered(results)
+        val addMumbai = request(firstCity)
+        val mumbai = store.uiState.value.worldCities.single()
+        rendered(tabs + ADD_CITY_LABEL + "world-card:another")
+        testScheduler.runCurrent()
+        assertFalse(addMumbai.isCompleted)
+        rendered(tabs + ADD_CITY_LABEL + mumbai.cardKey)
+        assertEquals(true, addMumbai.await())
+        assertEquals("Mumbai", mumbai.city)
+        assertFalse(store.uiState.value.showAddCitySheet)
+        assertEquals("", store.uiState.value.citySearchQuery)
+        findIndia()
+        assertFalse(offer().targets.any { it.label == firstCity })
+        val addBengaluru = request(secondCity)
+        val bengaluru = store.uiState.value.worldCities.last()
+        rendered(tabs + ADD_CITY_LABEL + mumbai.cardKey + bengaluru.cardKey)
+        assertEquals(true, addBengaluru.await())
+        assertEquals(listOf("Mumbai", "Bengaluru"), persistence.loadWorldCities().map { it.city })
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openTimer = VerifiedAgentOpen(
