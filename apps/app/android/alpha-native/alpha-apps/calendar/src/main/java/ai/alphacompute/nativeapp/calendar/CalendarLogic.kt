@@ -447,13 +447,6 @@ object CalendarDateMath {
         return "$start - $end"
     }
 
-    fun buildMonthGrid(month: YearMonth): List<LocalDate> {
-        val firstOfMonth = month.atDay(1)
-        val leadingDays = firstOfMonth.dayOfWeek.value % 7
-        val gridStart = firstOfMonth.minusDays(leadingDays.toLong())
-        return (0 until 42).map { offset -> gridStart.plusDays(offset.toLong()) }
-    }
-
     fun buildMonthGridMondayFirst(month: YearMonth): List<LocalDate> {
         val firstOfMonth = month.atDay(1)
         val leadingDays = firstOfMonth.dayOfWeek.value - 1
@@ -518,7 +511,7 @@ object CalendarDateMath {
         zone: ZoneId,
     ): Set<LocalDate> {
         val result = HashSet<LocalDate>()
-        val days = buildMonthGrid(month)
+        val days = buildMonthGridMondayFirst(month)
         for (day in days) {
             if (events.any { eventOccursOnDate(it, day, zone) }) {
                 result += day

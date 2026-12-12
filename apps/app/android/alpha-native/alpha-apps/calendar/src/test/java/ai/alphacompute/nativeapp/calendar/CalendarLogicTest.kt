@@ -166,9 +166,9 @@ class CalendarLogicTest {
     @Test
     fun monthGridAndDateQueriesHandleAllDayAndTimedEvents() {
         val month = YearMonth.of(2026, 12)
-        val grid = CalendarDateMath.buildMonthGrid(month)
+        val grid = CalendarDateMath.buildMonthGridMondayFirst(month)
         assertEquals(42, grid.size)
-        assertEquals(LocalDate.of(2026, 11, 29), grid.first())
+        assertEquals(LocalDate.of(2026, 11, 30), grid.first())
 
         val allDayStart = LocalDate.of(2026, 12, 8).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         val allDayEnd = LocalDate.of(2026, 12, 9).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -204,6 +204,31 @@ class CalendarLogicTest {
         assertEquals(listOf("Launch Day", "Design Review"), dec8Events.map { it.title })
         assertTrue(CalendarDateMath.eventsOnDate(events, LocalDate.of(2026, 12, 9), utc).isEmpty())
         assertEquals(setOf(LocalDate.of(2026, 12, 8)), CalendarDateMath.datesWithEventsInMonth(events, month, utc))
+    }
+
+    // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
+    @Test
+    fun eventMarkerStaysOnSaturdayWhenTheNextMonthStartsOnSunday() {
+        val saturday = LocalDate.of(2026, 10, 31)
+        val sunday = saturday.plusDays(1)
+        val event = CalendarEvent(
+            id = "october-event",
+            eventId = "1",
+            calendarId = "1",
+            calendarName = "Personal",
+            source = CalendarSource.DEVICE,
+            title = "Appointment",
+            startEpochMs = saturday.atStartOfDay(utc).toInstant().toEpochMilli(),
+            endEpochMs = sunday.atStartOfDay(utc).toInstant().toEpochMilli(),
+            isAllDay = true,
+        )
+
+        assertTrue(saturday in CalendarDateMath.buildWeekDays(sunday))
+        for (selected in listOf(saturday, sunday)) {
+            val marked = CalendarDateMath.datesWithEventsInMonth(listOf(event), YearMonth.from(selected), utc)
+            assertEquals(setOf(saturday), marked)
+            assertTrue(calendarDateLabel(saturday, sunday, saturday in marked).endsWith(", has events"))
+        }
     }
 
     @Test
