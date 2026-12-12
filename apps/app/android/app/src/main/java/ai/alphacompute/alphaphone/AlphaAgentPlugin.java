@@ -57,8 +57,10 @@ public final class AlphaAgentPlugin extends AgentPlugin {
       return;
     }
     var policy = AgentService.channel().policy();
+    long epoch = policy.servingEpoch();
+    boolean verified = AlphaAgentService.verifyInference(epoch, method, path);
     synchronized (policy) {
-      if (AlphaAgentService.admitsInference(policy.servingEpoch(), method, path)) {
+      if (verified && epoch == policy.servingEpoch() && AlphaAgentService.admitsInference(epoch, method, path)) {
         send.run();
         return;
       }

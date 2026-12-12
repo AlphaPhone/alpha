@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
@@ -42,15 +43,19 @@ internal class TelegramScreenFrameCache {
     }
 }
 
+internal fun TelegramUiState.needsSecureWindow(): Boolean =
+    !isSignedIn || checkingIdentity || authBusy || signOutConfirmOpen || pendingDeleteMessage != null ||
+        pendingProposal != null || editProfileOpen || forwardingMessage != null || savingProfile ||
+        (newChatDialogOpen && OtpRedactionGuard.containsCredential(newChatUsername)) ||
+        if (activeChatId == null) OtpRedactionGuard.containsCredential(searchQuery)
+        else loadingMessages || loadedChatId != activeChatId || activeChat?.let { TelegramStore.isChatSensitive(it, messages) } != false ||
+            OtpRedactionGuard.containsCredential(composerText) ||
+            (inChatSearchOpen && OtpRedactionGuard.containsCredential(inChatSearchQuery))
+
 internal fun TelegramUiState.canOfferScreen(): Boolean =
-    isSignedIn && !checkingIdentity && !notOffered && !unreachable && !authBusy && !signOutConfirmOpen && pendingProposal == null &&
-        !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
-        profileTargetChat == null && !editProfileOpen && !savingProfile && !pinningMessage &&
-        forwardingMessage == null && forwardingToChatId == null &&
-        editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia &&
-        (activeChatId == null || activeChat?.let {
-            !loadingMessages && loadedChatId == it.chat && !TelegramStore.isChatSensitive(it, messages)
-        } == true)
+    !needsSecureWindow() && !notOffered && !unreachable && !photoViewerOpen && actionTarget == null &&
+        mutatingMessageId == null && profileTargetChat == null && !pinningMessage && forwardingToChatId == null &&
+        editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia
 
 internal fun TelegramStore.telegramScreenSurface(
     frame: TelegramScreenFrame,

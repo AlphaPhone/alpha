@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.chatkit.CircularAvatarImage
 import ai.alphacompute.nativeapp.chatkit.CountBadgePill
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
+import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
@@ -125,6 +126,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.launch
 
 @Composable
@@ -314,6 +317,7 @@ internal fun TelegramScreen(
 
     if (uiState.pendingDeleteMessage != null) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = onDismissDeleteMessage,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Delete message?") },
@@ -375,6 +379,7 @@ internal fun TelegramScreen(
 
     if (uiState.signOutConfirmOpen) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { onSignOutConfirmChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Disconnect Telegram?") },
@@ -1065,8 +1070,8 @@ private fun TelegramChatsListScreen(
                             photoVersion = matchedChat?.photoVersion ?: hit.fromPhotoVersion,
                         )
                         ChatListRow(
-                            title = title,
-                            preview = hit.previewText,
+                            title = title.telegramListLabel(),
+                            preview = hit.telegramListPreview(),
                             timeLabel = ChatTimeFormatter.formatListTimestamp(hit.epochMs),
                             unreadCount = 0,
                             avatarBitmap = hitAvatar,
@@ -1104,6 +1109,16 @@ private fun TelegramChatsListScreen(
     }
 }
 
+internal fun String.telegramListLabel(): String =
+    if (OtpRedactionGuard.containsCredential(this)) "Private" else this
+
+internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String {
+    val body = previewText
+    return if (chat != rowChat || OtpRedactionGuard.looksLikeSensitiveThread(chat, listOf(body))) {
+        "Private message"
+    } else body
+}
+
 @Composable
 private fun TelegramChatRow(
     chat: TelegramChat,
@@ -1112,6 +1127,7 @@ private fun TelegramChatRow(
     onClick: () -> Unit,
 ) {
     val last = chat.lastMessage
+    val title = chat.title.telegramListLabel()
     val isUnread = chat.unread > 0
     val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
     val receipt = TelegramReceiptResolver.resolveForChatList(chat)
@@ -1119,10 +1135,10 @@ private fun TelegramChatRow(
     val senderPrefix = when {
         last == null -> null
         last.out -> "You"
-        chat.isGroupChat && !last.fromName.isNullOrBlank() -> last.fromName
+        chat.isGroupChat && !last.fromName.isNullOrBlank() -> last.fromName.telegramListLabel()
         else -> null
     }
-    val previewBody = last?.previewText?.takeIf { it.isNotBlank() } ?: "No messages yet"
+    val previewBody = last?.telegramListPreview(chat.chat)?.takeIf { it.isNotBlank() } ?: "No messages yet"
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1136,7 +1152,7 @@ private fun TelegramChatRow(
                 TelegramSavedMessagesBadge(size = 46.dp, iconSize = 21.dp)
             } else {
                 CircularAvatarImage(
-                    name = chat.title,
+                    name = title,
                     avatarBitmap = avatarBitmap,
                     size = 46.dp,
                 )
@@ -1174,7 +1190,7 @@ private fun TelegramChatRow(
                             )
                         }
                         Text(
-                            text = chat.title,
+                            text = title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,

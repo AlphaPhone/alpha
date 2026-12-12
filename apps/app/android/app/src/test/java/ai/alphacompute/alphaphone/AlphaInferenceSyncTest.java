@@ -118,6 +118,15 @@ public final class AlphaInferenceSyncTest {
     assertTrue(AlphaAgentService.isInferenceTurn("POST", messages + "/stream?client=assistant"));
     assertTrue(AlphaAgentService.isInferenceTurn("POST", "/api/chat"));
     assertTrue(AlphaAgentService.isInferenceTurn("POST", "/api/chat?stream=true"));
+    for (String path : new String[] {"/api/messages/reply-draft", "/api/workflow/phone/generate",
+        "/api/client-devices/proposals/test-123/read-completion"}) {
+      assertTrue(AlphaAgentService.isInferenceTurn("POST", path));
+      assertTrue(AlphaAgentService.isInferenceTurn("POST", path + "?from=app"));
+      assertFalse(AlphaAgentService.isInferenceTurn("POST", path + "/decision"));
+      assertFalse(AlphaAgentService.isInferenceTurn("GET", path));
+    }
+    assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/client-devices/proposals/x/receipt"));
+    assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/client-devices/proposals/x/y/read-completion"));
     assertFalse(AlphaAgentService.isInferenceTurn("GET", messages));
     assertFalse(AlphaAgentService.isInferenceTurn("POST", messages + "/abort"));
     assertFalse(AlphaAgentService.isInferenceTurn("GET", "/api/agent/status"));

@@ -280,7 +280,12 @@ that a control worked.
 ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
 ```
 
-On a disposable API 36 emulator, install matching Core and Clock APKs.
+On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
+from the same Android foundation Core run, signed with one lab key.
+Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
+`alpha-native-companion-debug` artifacts. Core needs the signed Settings
+provider to read the See screen preference. Finish Alpha's welcome setup
+on the disposable emulator before invoking Ask Alpha.
 Select Core as the assistant, enable See screen, and start a fresh chat
 with an on-device model ready. Select gesture navigation and enable the
 on-screen keyboard even when the emulator has a hardware keyboard. Leave

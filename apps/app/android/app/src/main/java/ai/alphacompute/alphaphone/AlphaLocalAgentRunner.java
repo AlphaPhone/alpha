@@ -117,10 +117,11 @@ public final class AlphaLocalAgentRunner {
   private ScheduledFuture<?> restartTask;
   private Map<String, String> lastEnvironment = Map.of();
   private AgentConfig.GoogleConsent lastConsent;
-  private AlphaDirectConfigStore.LlmConfig lastDirectLlm;
+  private volatile AlphaDirectConfigStore.LlmConfig lastDirectLlm;
   private Map<String, String> lastSecretEnv = Map.of();
   private volatile String activeMode = "local";
   private volatile long activeDirectLlmVersion;
+  private volatile long servingDirectEpoch;
   private volatile long activeDirectVoiceUpdatedAtMs;
   private int restartAttempt;
   private volatile AlphaAgentCredentials.Owner activeOwner;
@@ -189,6 +190,35 @@ public final class AlphaLocalAgentRunner {
   /** Returns the active launch mode ({@code own-key} or {@code local}) owned by this runner. */
   public String activeLaunchMode() {
     return activeMode;
+  }
+
+  boolean matchesDirect(AlphaDirectConfigStore.LlmConfig selected) {
+    return selected != null && selected.equals(lastDirectLlm) && selected.version() == activeDirectLlmVersion;
+  }
+
+  static AlphaLocalAgentRunner directLaunch(long epoch) {
+    var runner = instance;
+    return runner != null && epoch > 0 && runner.servingDirectEpoch == epoch
+        ? runner : null;
+  }
+
+  boolean currentDirect(long epoch) {
+    var launched = lastDirectLlm;
+    return matchesDirect(launched) && AlphaDirectConfigStore.matchesCachedLlm(launched)
+        && status.epoch() == epoch && status.phase() == Phase.RUNNING;
+  }
+
+  boolean verifyDirect(long epoch) {
+    var launched = lastDirectLlm;
+    if (!matchesDirect(launched) || status.epoch() != epoch || status.phase() != Phase.RUNNING) return false;
+    var check = AlphaDirectConfigStore.checkLlm(appContext, launched);
+    if (check == AlphaDirectConfigStore.LlmCheck.UNREADABLE) {
+      if (directLaunch(epoch) == this && AlphaDirectConfigStore.verifyLlm(appContext, launched)) notifyObservers();
+      return false;
+    }
+    if (check != AlphaDirectConfigStore.LlmCheck.MATCH) return false;
+    var session = AlphaAgentService.servingSession(appContext);
+    return session != null && session.epoch() == epoch;
   }
 
   /** Returns the BYOK credential version currently configured for this runner, or 0 for local mode. */
@@ -414,6 +444,10 @@ public final class AlphaLocalAgentRunner {
       return;
     }
 
+    if (directLlm != null && !AlphaDirectConfigStore.verifyLlm(appContext, directLlm)) {
+      failLocked(epoch, "config", "The AI provider key changed or is unavailable. Check your key in Settings.");
+      return;
+    }
     AgentConfig config;
     Map<String, String> processEnvironment;
     try {
@@ -513,6 +547,10 @@ public final class AlphaLocalAgentRunner {
         failLocked(epoch, "owner", "Resident owner changed before launch");
         return;
       }
+      if (directLlm != null && !AlphaDirectConfigStore.matchesCachedLlm(directLlm)) {
+        failLocked(epoch, "config", "The AI provider key changed before launch.");
+        return;
+      }
       Process spawned = builder.start();
       try (OutputStream stdin = spawned.getOutputStream()) {
         byte[] frame = LaunchFrame.first(token, epoch, credential, null).encode();
@@ -597,7 +635,12 @@ public final class AlphaLocalAgentRunner {
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
       AgentChannel channel = AgentService.channel();
+      if ("own-key".equals(activeMode) && !AlphaDirectConfigStore.matchesCachedLlm(lastDirectLlm)) {
+        failLocked(epoch, "config", "The AI provider key changed during launch.");
+        return false;
+      }
       if (handoffEpoch > 0L) channel.retire(handoffEpoch);
+      servingDirectEpoch = "own-key".equals(activeMode) ? epoch : 0L;
       if (!channel.open(epoch, token, socketPath)) {
         failLocked(epoch, "channel", "Could not open local agent channel for epoch " + epoch);
         return false;

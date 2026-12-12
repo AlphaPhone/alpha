@@ -2004,8 +2004,10 @@ public final class AlphaFloatingOverlayController implements
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
-                changeUnderlyingScreen(effectivePkg, blockedTarget, hasPackage && !shouldHide
-                    && !keyguardHidden && !assistantHidden && !recentsOrSysUi);
+                boolean eligible = hasPackage && !shouldHide && !keyguardHidden && !assistantHidden && !recentsOrSysUi;
+                boolean repeated = eligible && blockedTarget && !changed && !cleanAct.isEmpty()
+                    && cleanAct.equals(previousActivity);
+                changeUnderlyingScreen(effectivePkg, blockedTarget, eligible, repeated);
             }
             if (recentsOrSysUi) {
                 cancelPendingPlacementSettle();
@@ -2079,11 +2081,32 @@ public final class AlphaFloatingOverlayController implements
             && screen.browserPage != null && screen.browserPage.publication() > 0);
     }
 
-    private void changeUnderlyingScreen(String pkg, boolean blocked, boolean eligible) {
+    /** An IME window can change while a command is being composed over a signed app. Never follow the draft elsewhere. */
+    private boolean deferSignedControls(String pkg) {
+        var visit = coreAssistVisit;
+        Object presentation = sheetPresentation;
+        if (visit == null || presentation == null || !composerBusy()) return false;
+        var component = new ComponentName(pkg, foregroundActivity);
+        if (!AlphaNativeScreen.requiresAppControls(component)) return false;
+        boolean composing = !turnInFlight && ((inputField != null && inputField.length() > 0)
+            || voiceListening || voicePaused || voiceTranscribing);
+        long generation = interactionGeneration.get();
+        BooleanSupplier permitted = currentAssistConsent(visit);
+        return visit.deferControlCheck(component, composing, () -> permitted.getAsBoolean()
+            && sheetPresentation == presentation && generation == interactionGeneration.get()
+            && pkg.equals(foregroundPackage) && component.getClassName().equals(foregroundActivity)
+            && isRootVisible() && !sheetDismissing && !keyguardHidden && !isDeviceLocked() && !isSensitiveHidden()
+            && !assistantForegroundHidden && !systemOverlayHidden && !controlActive
+            && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
+            && quotedMessageText.isEmpty() && editingMessageId.isEmpty() && pendingLease == null && pendingScreenReview == null);
+    }
+
+    private void changeUnderlyingScreen(String pkg, boolean blocked, boolean eligible, boolean repeated) {
         var previous = capturedScreen;
         var visit = coreAssistVisit;
         boolean admitted = visit != null && visit.hasAdmittedOwnedApp();
-        boolean canRefresh = visit == null || visit.retireUnderlyingScreen();
+        boolean deferred = repeated && deferSignedControls(pkg);
+        boolean canRefresh = !deferred && (visit == null || visit.retireUnderlyingScreen());
         Object presentation = sheetPresentation;
         boolean follow = presentation != null && seeScreenEnabled && !composerBusy() && canRefresh
             && !controlActive && !keyguardHidden && !isSensitiveHidden()

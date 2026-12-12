@@ -15,6 +15,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,7 +49,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private val frameCache = TelegramScreenFrameCache()
     private var renderedState: TelegramUiState? = null
     private val mountedState = MutableStateFlow<TelegramScreenFrame?>(null)
-    private var screenForeground = false
+    private var screenForeground by mutableStateOf(false)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingImportVisit: Long? = null
@@ -131,6 +132,12 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val connectionState by agentClient.connectionState.collectAsState()
             val contextSnapshot = remember(uiState) { TelegramContextBuilder.fromState(uiState) }
+            SideEffect {
+                if (uiState.needsSecureWindow()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else if (store === residentStore && activeSession === agentClient.ownerSession.value) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
 
@@ -174,6 +181,12 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
             }
 
+            LaunchedEffect(isActivityResumed, screenForeground, uiState) {
+                if (screenForeground && isActivityResumed && !uiState.checkingIdentity && store === residentStore &&
+                    activeSession != null && activeSession === agentClient.ownerSession.value && uiState === store.uiState.value
+                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
+            }
+
             if (uiState.checkingIdentity) {
                 androidx.compose.material3.TextButton(
                     enabled = !uiState.loadingStatus,
@@ -182,14 +195,6 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     androidx.compose.material3.Text(if (uiState.loadingStatus) "Checking Telegram account…" else "Reconnect Telegram")
                 }
                 return@AlphaCommsTheme
-            }
-
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && store === residentStore &&
-                    activeSession != null && activeSession === agentClient.ownerSession.value
-                ) {
-                    contextPublisher.publish(contextSnapshot)
-                }
             }
 
             BackHandler(enabled = uiState.activeChatId != null) {
@@ -353,6 +358,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenForeground = topResumed
+        if (!topResumed) contextPublisher.clear()
         currentScreen()
     }
 

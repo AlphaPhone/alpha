@@ -544,6 +544,9 @@ class TelegramApiClient(
         chat: TelegramChat,
         messages: List<TelegramMessage>,
     ): ReplyDraftResult {
+        if (TelegramStore.isChatSensitive(chat, messages)) {
+            return ReplyDraftResult.Failed("A reply draft is unavailable for this conversation.")
+        }
         val turns = messages.map { msg ->
             ReplyDraftTurn(
                 direction = if (msg.out) "out" else "in",

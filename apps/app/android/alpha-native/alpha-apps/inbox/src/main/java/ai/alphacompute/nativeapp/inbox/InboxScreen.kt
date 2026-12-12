@@ -127,6 +127,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -1657,6 +1659,7 @@ private fun LinkReviewDialog(
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         modifier = Modifier.mailTarget("Open link?", InboxGroup.REVIEW),
         onDismissRequest = onDismiss,
         title = { Text("Open link?") },
@@ -1962,6 +1965,7 @@ private fun InboxComposeView(
 ) {
     if (pendingReplacement != null) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = onDismissPendingDraft,
             title = { Text("Replace unsaved draft?") },
             text = {

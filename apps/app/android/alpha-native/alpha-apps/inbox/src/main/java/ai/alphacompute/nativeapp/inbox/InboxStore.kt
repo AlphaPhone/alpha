@@ -1187,7 +1187,10 @@ class InboxStore(
 }
 
 object InboxContextBuilder {
-    fun fromState(state: InboxUiState): ForegroundContextSnapshot {
+    fun fromState(state: InboxUiState, covered: Boolean = false): ForegroundContextSnapshot {
+        if (covered || state.hasPrivatePrompt) {
+            return ForegroundContextSnapshot(view = "inbox", route = "/inbox", screen = "private", sensitive = true)
+        }
         val draft = state.composeDraft
         if (draft != null) {
             return ForegroundContextSnapshot(

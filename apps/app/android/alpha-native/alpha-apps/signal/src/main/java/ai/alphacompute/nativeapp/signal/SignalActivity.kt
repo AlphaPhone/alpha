@@ -130,6 +130,9 @@ internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBr
         return current.store === store && current.session === client.ownerSession.value
     }
 
+    fun ownsScreen(store: SignalStore, screen: SignalUiState): Boolean =
+        resumed && isCurrent(store) && store.uiState.value === screen && !screen.checkingIdentity
+
     fun submit(store: SignalStore, action: suspend SignalStore.() -> Unit) {
         val current = active.value ?: return
         if (!isCurrent(store)) return
@@ -260,7 +263,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val mounts = SignalScreenMounts(::publishScreen)
     private val frameCache = SignalScreenFrameCache(mounts)
-    private var screenForeground = false
+    private var screenForeground by mutableStateOf(false)
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private val voiceMedia by lazy { AndroidChatVoiceMedia(application) }
@@ -390,6 +393,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             }
 
             if (uiState.checkingIdentity) {
+                SideEffect { contextPublisher.clear() }
                 androidx.compose.material3.TextButton(
                     enabled = !uiState.loadingStatus,
                     onClick = { sessions.submit(store) { refreshStatusAndData() } },
@@ -422,9 +426,10 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     if (currentVoice === voice) currentVoice = null
                 }
             }
-            LaunchedEffect(isActivityResumed, contextSnapshot, reviewingVoice) {
-                if (reviewingVoice) contextPublisher.clear()
-                else if (isActivityResumed) contextPublisher.publish(contextSnapshot)
+            LaunchedEffect(isActivityResumed, screenForeground, uiState, reviewingVoice) {
+                if (screenForeground && !reviewingVoice && voice.stage == null && sessions.ownsScreen(store, uiState)) {
+                    contextPublisher.publish(contextSnapshot)
+                } else contextPublisher.clear()
             }
             if (reviewingVoice) SignalVoiceDialog(voice)
 
@@ -627,6 +632,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenForeground = topResumed
+        if (!topResumed) contextPublisher.clear()
         publishScreen()
     }
 

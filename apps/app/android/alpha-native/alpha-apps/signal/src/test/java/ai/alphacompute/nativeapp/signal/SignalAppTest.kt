@@ -1076,13 +1076,17 @@ class SignalAppTest {
         val store = original.store
         store.refreshStatusAndData()
         store.openChat("aci:maya")
+        val first = store.uiState.value
+        assertTrue(sessions.ownsScreen(store, first))
         store.updateComposer("First draft")
+        assertFalse(sessions.ownsScreen(store, first))
         fake.sendGate = CompletableDeferred()
         sessions.submit(store) { sendMessage() }
         testScheduler.runCurrent()
         assertTrue(store.uiState.value.sendingMessage)
         store.updateComposer("Next draft")
         sessions.setResumed(false)
+        assertFalse(sessions.ownsScreen(store, store.uiState.value))
         sessions.setResumed(true)
         fake.sendGate!!.complete(Unit)
         testScheduler.runCurrent()
@@ -1093,6 +1097,7 @@ class SignalAppTest {
 
         sessions.pendingImportVisit = store.chatVisit
         identity.value = null
+        assertFalse(sessions.ownsScreen(store, store.uiState.value))
         assertFalse(sessions.isCurrent(store))
         sessions.submit(store) { sendMessage() }
         testScheduler.runCurrent()

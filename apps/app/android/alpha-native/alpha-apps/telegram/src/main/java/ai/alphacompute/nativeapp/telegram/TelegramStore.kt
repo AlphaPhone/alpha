@@ -1567,10 +1567,9 @@ class TelegramStore(
             )
 
         fun isChatSensitive(chat: TelegramChat, messages: List<TelegramMessage>): Boolean =
-            OtpRedactionGuard.looksLikeSensitiveThread(
-                chatId = chat.chat,
-                recentBodies = messages.filterNot { it.out }.map { it.text },
-            )
+            OtpRedactionGuard.containsCredential(chat.title) || OtpRedactionGuard.containsCredential(chat.lastMessage?.previewText) ||
+                messages.any { it.chat != chat.chat } ||
+                OtpRedactionGuard.looksLikeSensitiveThread(chat.chat, messages.map { it.previewText })
     }
 }
 

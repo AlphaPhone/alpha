@@ -701,6 +701,7 @@ public final class AlphaAgentBrokerService extends Service {
         // A streaming head cannot be retracted once the UI has seen a successful status.
         if (signalWipe != null && stream != null) return FailCode.ROUTE_REFUSED;
         var turn = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
+        if (!AlphaAgentService.verifyInference(handle.session.epoch(), method, path)) return FailCode.NOT_READY;
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
         if (!handle.attach(openMapsNavigationRelay(handle, method, path, requestHeaders))) return FailCode.BROKEN;
         AgentChannel.Listener listener = unary != null

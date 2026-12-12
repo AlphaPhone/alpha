@@ -54,6 +54,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -93,12 +94,21 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private final AutoCloseable callStateWatch;
     private final ContentObserver preferencesObserver;
     private volatile boolean closed;
+    private final Map<String, Runnable> checkingProvider = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Object statusRead = new Object();
+    private volatile ScreenDispatch checkedScreen;
     private volatile ScreenAttachment screenAttachment;
     private volatile AlphaCoreScreenTurn coreScreenTurn;
     private volatile AlphaCoreScreenTurn stoppingCoreScreen;
     private boolean coreScreenReady;
 
     private record ScreenAttachment(AlphaVoiceInteractionSession session) {}
+
+    record ScreenDispatch(BooleanSupplier attached, BooleanSupplier hasLease) {
+        boolean current() {
+            return attached.getAsBoolean() && hasLease.getAsBoolean();
+        }
+    }
 
     private AlphaOverlayCapacitorBridge(
         Context context,
@@ -421,6 +431,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     }
 
     void onSessionShow(AlphaVoiceInteractionSession session) {
+        checkedScreen = null;
         screenAttachment = new ScreenAttachment(session);
         speechHost.onOverlayShow();
     }
@@ -428,6 +439,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     void onSessionHide(AlphaVoiceInteractionSession session) {
         ScreenAttachment attachment = screenAttachment;
         if (attachment == null || attachment.session() != session) return;
+        checkedScreen = null;
         screenAttachment = null;
         speechHost.onOverlayHide();
     }
@@ -438,6 +450,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             return;
         }
         stopCoreScreen();
+        checkedScreen = null;
         screenAttachment = new ScreenAttachment(session);
         coreScreenTurn = turn;
         Handler main = new Handler(Looper.getMainLooper());
@@ -467,6 +480,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     @Override public void close() {
         stopCoreScreen();
         closed = true;
+        checkingProvider.clear();
+        checkedScreen = null;
         screenAttachment = null;
         AgentService.channel().abandon(owner);
         speechHost.close();
@@ -621,8 +636,12 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         switch (method) {
             case "current" -> {
                 ScreenAttachment attachment = screenAttachment;
-                boolean live = enrollmentAdmitted(attachment) && (!options.has("lease")
-                    || attachment.session().nativeScreen().hasLease(options.optString("lease")));
+                String lease = options.optString("lease");
+                ScreenDispatch check = new ScreenDispatch(
+                    () -> turn == coreScreenTurn && enrollmentAdmitted(attachment),
+                    () -> attachment.session().nativeScreen().hasLease(lease));
+                boolean live = options.has("lease") ? check.current() : enrollmentAdmitted(attachment);
+                checkedScreen = live && options.has("lease") ? check : null;
                 resolveCall(callId, jsonObject("current", live));
             }
             case "prepare" -> {
@@ -688,15 +707,16 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private void handleAgent(String callId, String method, JSONObject options) {
         switch (method) {
-            case "getStatus" -> resolveCall(callId, AlphaAgentService.status(appContext));
+            case "getStatus" -> resolveAgentStatus(callId);
             case "start" -> runAgentLifecycle(callId, () -> AlphaAgentService.startAgent(appContext));
             case "stop" -> runAgentLifecycle(callId, () -> AlphaAgentService.stopAgent(appContext));
             case "restart" -> runAgentLifecycle(callId, () -> AlphaAgentService.restartAgent(appContext));
-            case "request" -> handleAgentRequest(callId, options);
-            case "requestStream" -> handleAgentStream(callId, options);
+            case "request", "requestStream" -> submitAgentRequest(callId, method, options);
             case "abort", "unsubscribeEvents" -> {
                 String id = options.optString("id", "");
-                boolean aborted = AgentService.channel().abort(owner, id);
+                Runnable waiting = checkingProvider.remove(id);
+                if (waiting != null) waiting.run();
+                boolean aborted = waiting != null || AgentService.channel().abort(owner, id);
                 resolveCall(callId, jsonObject("aborted", aborted));
             }
             case "subscribeEvents" -> handleAgentSubscribe(callId, options);
@@ -726,21 +746,72 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         }
     }
 
+    private void resolveAgentStatus(String callId) {
+        var turn = coreScreenTurn;
+        runWorker(callId, () -> {
+            JSONObject status;
+            synchronized (statusRead) {
+                if (closed) return;
+                status = AlphaAgentService.status(appContext);
+            }
+            if (turn != coreScreenTurn || (turn != null && turn.result.isDone())) {
+                rejectCall(callId, "NotReady", "NotReady");
+            } else {
+                resolveCall(callId, status);
+            }
+        });
+    }
+
     private void runAgentLifecycle(String callId, Runnable action) {
         try {
             action.run();
-            resolveCall(callId, AlphaAgentService.status(appContext));
+            resolveAgentStatus(callId);
         } catch (IllegalStateException refused) {
             rejectCall(callId, "Broken", refused.getMessage());
         }
     }
 
-    private void handleAgentRequest(String callId, JSONObject options) {
+    private void submitAgentRequest(String callId, String operation, JSONObject options) {
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(AgentService.channel());
+        String method = options.optString("method");
+        String path = options.optString("path");
+        Runnable send = () -> {
+            if ("requestStream".equals(operation)) handleAgentStream(callId, options, origin);
+            else handleAgentRequest(callId, options, origin);
+        };
+        if (!AlphaAgentService.requiresInferenceCheck(origin.epoch(), method, path)) {
+            send.run();
+            return;
+        }
+        var screen = coreScreenTurn;
+        var attached = screenAttachment;
+        var checked = checkedScreen;
+        String id = options.optString("id", callId);
+        Runnable abort = () -> rejectCall(callId, "Aborted", "Aborted");
+        if (checkingProvider.putIfAbsent(id, abort) != null) {
+            rejectCall(callId, "IdInUse", "IdInUse");
+            return;
+        }
+        runWorker(callId, () -> {
+            boolean verified = AlphaAgentService.verifyInference(origin.epoch(), method, path);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (!checkingProvider.remove(id, abort) || closed) return;
+                var session = verified ? AlphaAgentService.servingSession(appContext) : null;
+                if (session == null || session.epoch() != origin.epoch() || !origin.current() || screen != coreScreenTurn
+                    || attached != screenAttachment || checked != checkedScreen
+                    || (BuildConfig.ALPHA_CORE_HEADLESS && !coreScreenPluginAllowed("ElizaAgent", operation, options))) {
+                    rejectCall(callId, "NotReady", "NotReady");
+                    return;
+                }
+                send.run();
+            });
+        });
+    }
+
+    private void handleAgentRequest(String callId, JSONObject options, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AgentChannel channel = AgentService.channel();
-        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
@@ -779,11 +850,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         }
     }
 
-    private void handleAgentStream(String callId, JSONObject options) {
+    private void handleAgentStream(String callId, JSONObject options, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {
         String id = options.optString("id", "");
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AgentChannel channel = AgentService.channel();
-        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
@@ -1008,6 +1077,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         boolean streamed,
         AgentChannel.Listener listener
     ) {
+        var checked = checkedScreen;
+        if (BuildConfig.ALPHA_CORE_HEADLESS && AlphaAgentService.isInferenceTurn(prepared.method(), prepared.path())
+            && (checked == null || !checked.current())) return FailCode.NOT_READY;
         synchronized (origin.channel().policy()) {
             if (!origin.current()
                 || !AlphaAgentService.admitsInference(origin.epoch(), prepared.method(), prepared.path())) {
