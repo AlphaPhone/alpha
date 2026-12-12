@@ -4854,7 +4854,7 @@ describe("Browser hit-test", () => {
     await actThin("Play");
     await expect.element(pause).toBeEnabled();
     expect(player.paused).toBe(false);
-    expect(player.currentTime).toBeGreaterThan(heardPosition);
+    await expect.poll(() => player.currentTime).toBeGreaterThan(heardPosition);
 
     const stalePause = thinOffer()?.controls.find(({ label }) => label === "Pause")?.id ?? "";
     expect(stalePause).not.toBe("");

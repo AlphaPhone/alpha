@@ -522,15 +522,36 @@ class AssistantStore(
         return newThreadId
     }
 
-    private fun speak(text: String, finished: () -> Unit) {
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
+    private fun speak(text: String, finished: () -> Unit = {}) {
         val request = Playback.Playing()
         playback = request
-        fun settle() {
+        var dispatching = true
+        var inlineResult: Boolean? = null
+        fun settle(played: Boolean) {
             if (playback !== request) return
-            playback = Playback.Idle
-            if (voiceAllowed()) finished() else retireVoice()
+            if (dispatching) {
+                if (inlineResult == null) inlineResult = played
+                return
+            }
+            if (!stopSpeech()) return
+            when {
+                !voiceAllowed() -> retireVoice()
+                played -> finished()
+                else -> {
+                    retireVoice()
+                    _uiState.update { it.copy(lastError = "Alpha couldn’t read the reply aloud.") }
+                }
+            }
         }
-        speechOutput.speak(request.id, text, ::settle, ::settle)
+        try {
+            speechOutput.speak(request.id, text, { settle(true) }, { settle(false) })
+        } catch (_: Exception) {
+            inlineResult = false
+        } finally {
+            dispatching = false
+        }
+        inlineResult?.let(::settle)
     }
 
     /** Retire callbacks before stopping the engine. An uncertain stop keeps the microphone closed. */
@@ -571,7 +592,7 @@ class AssistantStore(
         val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
         if (spoken.isEmpty() || !stopSpeech()) return
         _uiState.update { it.copy(readingAloudTurnId = turnId) }
-        speak(spoken) { _uiState.update { it.copy(readingAloudTurnId = null) } }
+        speak(spoken)
     }
 
     fun stopReadAloud() {
