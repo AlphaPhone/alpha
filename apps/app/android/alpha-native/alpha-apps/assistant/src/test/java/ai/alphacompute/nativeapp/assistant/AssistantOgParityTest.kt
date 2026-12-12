@@ -31,6 +31,7 @@ class AssistantOgParityTest {
     private class FakeSpeechOutput : AssistantSpeechOutput {
         val spoken = mutableListOf<Pair<String, String>>()
         var stopCalls = 0
+        var onDispatch: () -> Unit = {}
         var confirmStop: () -> Boolean = { true }
         var releaseCalls = 0
         var lastOnDone: (() -> Unit)? = null
@@ -45,6 +46,7 @@ class AssistantOgParityTest {
             spoken += utteranceId to text
             lastOnDone = onDone
             lastOnError = onError
+            onDispatch()
         }
 
         override fun stop(): Boolean {
@@ -422,6 +424,81 @@ class AssistantOgParityTest {
         store.openVoiceSheet()
         assertFalse(store.uiState.value.isVoiceSheetOpen)
         assertEquals(2, voice.beginCalls)
+    }
+
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun aFailedReadingRetiresBeforeAnInlineCallbackAndCanReplayOnlyAfterConfirmedStop() = runTest {
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), speechOutput = speech)
+        store.submitPrompt("Read this")
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        val failed = requireNotNull(speech.lastOnError)
+        val done = requireNotNull(speech.lastOnDone)
+        speech.confirmStop = { done(); failed(); true }
+        failed()
+        assertEquals(1, speech.stopCalls)
+        assertNull(store.uiState.value.readingAloudTurnId)
+        assertNotNull(store.uiState.value.lastError)
+        store.toggleReadAloud(turn)
+        failed()
+        done()
+        assertEquals(turn, store.uiState.value.readingAloudTurnId)
+        assertEquals(1, speech.stopCalls)
+        requireNotNull(speech.lastOnDone)()
+        assertEquals(2, speech.stopCalls)
+        assertNull(store.uiState.value.readingAloudTurnId)
+    }
+
+    @Test
+    fun terminalCallbacksCannotReleaseTheMicrophoneOrHandoffWhenStopIsUnconfirmed() = runTest {
+        for (success in listOf(true, false)) {
+            val speech = FakeSpeechOutput()
+            val voice = LevelFakeVoiceBridge()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet()
+            store.submitPrompt("Hello", fromVoice = true)
+            var handedOver = 0
+            assertNotNull(store.handOffVoice { handedOver++ })
+            speech.confirmStop = {
+                speech.lastOnDone?.invoke()
+                if (success) false else error("Audio service unavailable")
+            }
+            requireNotNull(if (success) speech.lastOnDone else speech.lastOnError)()
+            speech.lastOnDone?.invoke()
+            speech.lastOnError?.invoke()
+            store.openVoiceSheet()
+            assertEquals(0, handedOver)
+            assertEquals(1, voice.beginCalls)
+            assertEquals(1, speech.stopCalls)
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertEquals("Speech could not be stopped. Restart Alpha.", store.uiState.value.lastError)
+        }
+    }
+
+    @Test
+    fun inlineFailureOrThrowAfterDoneRequiresANewOwnerRequestEvenAfterConfirmedStop() = runTest {
+        for (throwAfterDone in listOf(true, false)) {
+            val speech = FakeSpeechOutput()
+            val voice = LevelFakeVoiceBridge()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet()
+            speech.onDispatch = {
+                if (throwAfterDone) {
+                    requireNotNull(speech.lastOnDone)()
+                    error("Audio dispatch failed")
+                }
+                requireNotNull(speech.lastOnError)()
+            }
+            store.submitPrompt("Hello", fromVoice = true)
+            assertEquals(1, speech.stopCalls)
+            assertEquals(1, voice.beginCalls)
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertNotNull(store.uiState.value.lastError)
+            store.openVoiceSheet()
+            assertEquals(2, voice.beginCalls)
+        }
     }
 
     @Test

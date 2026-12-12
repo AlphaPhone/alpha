@@ -234,8 +234,13 @@ function handoffScope(capture: PhotoHandoff | undefined): { readonly secure: boo
   return { secure, only: secure ? rawOnly : [] }
 }
 
-/** Populate the catalog's album map from the phone's library without mutating Library state. */
-effect function loadNativeAlbums(client: PhotosClient, withCovers: boolean): (number[] | undefined)!!Catalog {
+/** Album reads stay private to their ticket until it can still answer. */
+interface AlbumRead {
+  readonly cards: readonly ListedAlbum[]
+  readonly trashCount: number
+}
+
+effect function loadNativeAlbums(client: PhotosClient, withCovers: boolean): (AlbumRead | undefined)!!Catalog {
   const [shelves, totals] = try.all [
     effect { return tryPromise(() => client.albums()) catch () => undefined },
     effect { return tryPromise(() => client.summary()) catch () => undefined },
@@ -256,11 +261,10 @@ effect function loadNativeAlbums(client: PhotosClient, withCovers: boolean): (nu
     title: owned.name, target: `custom:${owned.id}`, owned, count: owned.count,
     cover: owned.memberIds[0] === undefined ? undefined : covers?.get(owned.memberIds[0]),
   }))
-  return try cache.shelves([...tiles, ...custom], totals?.trash ?? (try cache.displayed()).trashCount)
+  return { cards: [...tiles, ...custom], trashCount: totals?.trash ?? (try cache.displayed()).trashCount }
 }
 
-/** Populate the catalog's album map from the browser library. */
-effect function loadBrowserAlbums(live: readonly BrowserCapture[], allCount: number): (number[] | undefined)!!(PhotosPort | Catalog) {
+effect function loadBrowserAlbums(live: readonly BrowserCapture[], allCount: number): (AlbumRead | undefined)!!PhotosPort {
   const { browser } = try PhotosPort
   if (Option.isNone(browser)) return undefined
   const local = browser.value
@@ -275,12 +279,13 @@ effect function loadBrowserAlbums(live: readonly BrowserCapture[], allCount: num
     const rows = live.filter((item) => members.has(item.id))
     return { title: album.name, target: `custom:${album.id}`, owned: album, count: rows.length, cover: rows[0]?.thumbnail }
   })
-  return try (try Catalog).shelves([...defaults, ...personal], Math.max(0, allCount - live.length))
+  return { cards: [...defaults, ...personal], trashCount: Math.max(0, allCount - live.length) }
 }
 
-effect function listedAlbums(ticket: number, albums: number[] | undefined): Library.Event!!(Catalog | Library.Machine) {
+effect function listedAlbums(ticket: number, read: AlbumRead | undefined): Library.Event!!(Catalog | Library.Machine) {
   const fail = failedList(ticket)
-  if (albums === undefined || !Library.canListed(try (try Library.Machine).get(), ticket, "Phone")) return fail
+  if (read === undefined || !Library.canListed(try (try Library.Machine).get(), ticket, "Phone")) return fail
+  const albums = try (try Catalog).shelves(read.cards, read.trashCount)
   return { ...fail, ok: true, rows: albums, made: try madeOf(albums), revision: try (try Catalog).revision() }
 }
 
@@ -298,7 +303,9 @@ effect function fetched(request: Fetch): Library.Event!!(PhotosPort | Catalog | 
   }
   let album = request.album === 0 ? undefined : (try cache.displayed()).albums.get(request.album)
   if (request.album !== 0 && album === undefined && Option.isSome(phone)) {
-    try loadNativeAlbums(phone.value, false)
+    const read = try loadNativeAlbums(phone.value, false)
+    if (read === undefined || !Library.canListed(try machine.get(), request.ticket, "Phone")) return fail
+    try cache.shelves(read.cards, read.trashCount)
     album = (try cache.displayed()).albums.get(request.album)
   }
   if (request.album !== 0 && album === undefined) return fail
@@ -375,7 +382,9 @@ effect function fetchedBrowser(request: Fetch): Library.Event!!(PhotosPort | Cat
   }
   let album = request.album === 0 ? undefined : (try cache.displayed()).albums.get(request.album)
   if (request.album !== 0 && album === undefined) {
-    try loadBrowserAlbums(live, all.length)
+    const read = try loadBrowserAlbums(live, all.length)
+    if (read === undefined || !Library.canListed(try machine.get(), request.ticket, "Phone")) return fail
+    try cache.shelves(read.cards, read.trashCount)
     album = (try cache.displayed()).albums.get(request.album)
   }
   if (request.album !== 0 && album === undefined) return fail
@@ -507,22 +516,26 @@ effect function cameraAlbums(photo: number, ticket: number): void!!(PhotosPort |
     const viewer = try (try Viewer.Machine).get()
     if (viewer.open !== photo || !Viewer.shown(viewer)) return
   }
-  let choices: number[] | undefined
+  let read: AlbumRead | undefined
   if (Option.isSome(phone)) {
-    choices = try loadNativeAlbums(phone.value, false)
+    read = try loadNativeAlbums(phone.value, false)
   } else if (Option.isSome(browser)) {
     const all = tryPromise(() => browser.value.rows()) catch () => undefined
     if (all !== undefined) {
       const live = all.filter((item) => item.trashedAt === undefined).sort((a, b) => b.created - a.created)
-      choices = try loadBrowserAlbums(live, all.length)
+      read = try loadBrowserAlbums(live, all.length)
     }
   }
-  if (choices === undefined) return
   if (photo > 0) {
     const viewer = try (try Viewer.Machine).get()
     if (viewer.open !== photo || !Viewer.shown(viewer)) return
   }
   if (!Library.canCameraAlbumsLoaded(try machine.get(), photo, ticket, "Phone")) return
+  if (read === undefined) {
+    try ignore(machine.send({ type: "cameraAlbumsFailed", photo, ticket }, From.phone))
+    return
+  }
+  const choices = try (try Catalog).shelves(read.cards, read.trashCount)
   try ignore(machine.send({ type: "cameraAlbumsLoaded", photo, ticket, choices, made: try madeOf(choices) }, From.phone))
 }
 

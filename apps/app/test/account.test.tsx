@@ -596,6 +596,23 @@ describe("Account", () => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
   };
 
+  it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
+    const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await reviewAndChoosePro(runtime, signIn);
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_1"]));
+    const open = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.notice === (confirmCheckoutStatus === "completed" ? "PlanActive" : "CheckoutExpired"));
+    const settled = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    expect(settled.visit.open).toBe(false);
+    expect(settled.pending).toBe(false);
+    expect(Billing.canReturned(settled, open.visit.number, signIn, open.checkout.session, untimed)).toBe(false);
+    expect(scene.openedExternalUrls).toHaveLength(1);
+  });
+
   it('keeps the second sign-in’s checkout usable when the first confirmation arrives late (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const held = Promise.withResolvers<void>();
     const { scene, runtime } = await bootFreeAccount({ checkoutStatus: "embedded", confirmCheckoutStatus: "completed", holdConfirmation: held.promise });

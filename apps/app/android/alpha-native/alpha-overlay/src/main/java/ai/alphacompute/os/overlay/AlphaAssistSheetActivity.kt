@@ -74,7 +74,10 @@ internal class ReadAloudPlayback {
     var current: Request? = null
         private set
 
-    fun begin(turn: Int, text: String) = Request(turn, text, "read-${++sequence}").also { current = it }
+    fun begin(turn: Int, text: String): Request {
+        check(!latched && current == null)
+        return Request(turn, text, "read-${++sequence}").also { current = it }
+    }
 
     fun retire() {
         current = null
@@ -83,14 +86,16 @@ internal class ReadAloudPlayback {
     fun interruptAudio(stop: () -> Boolean): Boolean {
         if (current == null) return !latched
         retire()
-        latched = !runCatching(stop).getOrDefault(false)
+        latched = true
+        if (runCatching(stop).getOrDefault(false)) latched = false
         return !latched
     }
 
-    fun finish(id: String?): Boolean {
-        if (id == null || current?.id != id) return false
-        retire()
-        return true
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
+    /** Null means stale. A matching callback must still confirm that its audio has stopped. */
+    fun finish(id: String?, stop: () -> Boolean): Boolean? {
+        if (id == null || current?.id != id) return null
+        return interruptAudio(stop)
     }
 }
 
@@ -784,21 +789,19 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                             object : UtteranceProgressListener() {
                                 override fun onStart(utteranceId: String?) = Unit
 
-                                override fun onDone(utteranceId: String?) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onDone(utteranceId: String?) = ended(utteranceId, false)
 
-                                override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onStop(utteranceId: String?, interrupted: Boolean) = ended(utteranceId, false)
 
                                 @Suppress("OVERRIDE_DEPRECATION")
-                                override fun onError(utteranceId: String?) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onError(utteranceId: String?) = ended(utteranceId, true)
 
-                                override fun onError(utteranceId: String?, errorCode: Int) {
-                                    clearReadAloudIfMatching(utteranceId)
+                                override fun onError(utteranceId: String?, errorCode: Int) = ended(utteranceId, true)
+
+                                private fun ended(id: String?, failed: Boolean) {
+                                    mainHandler.post {
+                                        if (!isDestroyed && !isFinishing && ttsEngine === activeEngine) finishReading(id, failed)
+                                    }
                                 }
                             },
                         )
@@ -826,25 +829,30 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val result = runCatching {
             engine.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.id)
         }.getOrDefault(TextToSpeech.ERROR)
-        if (result == TextToSpeech.ERROR && playback.current === request) stopReadAloud()
+        if (result != TextToSpeech.SUCCESS) finishReading(request.id, failed = true)
     }
 
-    private fun clearReadAloudIfMatching(utteranceId: String?) {
-        runOnUiThread {
-            if (isDestroyed || isFinishing) return@runOnUiThread
-            if (playback.finish(utteranceId)) {
-                sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
-            }
-        }
+    private fun stopReader(): Boolean = !ttsReady || ttsEngine?.stop() == TextToSpeech.SUCCESS
+
+    private fun finishReading(id: String?, failed: Boolean) {
+        val confirmed = playback.finish(id, ::stopReader) ?: return
+        reportReadingEnd(confirmed, failed)
     }
 
     private fun stopReadAloud(): Boolean {
-        val stopped = playback.interruptAudio { !ttsReady || ttsEngine?.stop() == TextToSpeech.SUCCESS }
+        val confirmed = playback.interruptAudio(::stopReader)
+        reportReadingEnd(confirmed, failed = false)
+        return confirmed
+    }
+
+    private fun reportReadingEnd(confirmed: Boolean, failed: Boolean) {
         sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
-        if (!stopped) {
-            sheetState = sheetState.copy(statusMessage = "Speech could not be stopped. Restart Alpha.")
+        val issue = when {
+            !confirmed -> "Speech could not be stopped. Restart Alpha."
+            failed -> "Alpha couldn’t read the reply aloud."
+            else -> return
         }
-        return stopped
+        sheetState = sheetState.copy(statusMessage = issue)
     }
 
     private fun handleInterruptSpeakingAndListen() {

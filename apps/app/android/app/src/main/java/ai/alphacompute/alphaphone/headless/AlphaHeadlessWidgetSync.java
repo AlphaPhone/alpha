@@ -643,8 +643,12 @@ public final class AlphaHeadlessWidgetSync {
         try {
             JSONObject root = new JSONObject(rawSearchJson.trim());
             JSONArray messages = root.getJSONArray("messages");
-            boolean more = !root.isNull("nextPageToken");
-            if (more && (!(root.opt("nextPageToken") instanceof String token) || token.isBlank())) return null;
+            if (root.has("state") && !"complete".equals(root.opt("state")) && !"partial".equals(root.opt("state"))) return null;
+            if (root.has("truncated") && !(root.opt("truncated") instanceof Boolean)) return null;
+            for (String field : List.of("nextPageToken", "cursor", "nextCursor")) {
+                if (!root.isNull(field) && (!(root.opt(field) instanceof String token) || token.isBlank())) return null;
+            }
+            boolean more = !completePage(root);
             int unreadCount = 0;
             String latestSubject = "";
             String latestSender = "";
@@ -668,11 +672,14 @@ public final class AlphaHeadlessWidgetSync {
 
     private static boolean isUnreadCloudMessage(JSONObject msg) throws JSONException {
         if (msg.opt("isUnread") instanceof Boolean unread) return unread;
+        if (msg.has("isUnread")) throw new JSONException("Invalid read state");
         JSONArray labels = msg.getJSONArray("labels");
+        boolean unread = false;
         for (int i = 0; i < labels.length(); i++) {
-            if ("UNREAD".equalsIgnoreCase(labels.optString(i, ""))) return true;
+            if (!(labels.opt(i) instanceof String label) || label.isBlank()) throw new JSONException("Invalid mail label");
+            if ("UNREAD".equalsIgnoreCase(label)) unread = true;
         }
-        return false;
+        return unread;
     }
 
     static String formatSenderDisplay(String rawFrom) {

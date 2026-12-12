@@ -12,6 +12,11 @@ import java.util.regex.Pattern;
 
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
+    public static final int DOCK_NAV_MIN_DP = 24;
+    public static final int DOCK_BOTTOM_MARGIN_DP = 8;
+    public static final int DOCK_SHADOW_BOTTOM_DP = 10;
+    public static final int DOCK_RING_DP = 2;
+    public static final int DOCK_BAR_HEIGHT_DP = 58;
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
     public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";

@@ -696,6 +696,18 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     }
   }
   expect(messages.after(dialog(compose))).toBe(true);
+  const compact = (number: string, recipient: string, firstLabel = "Phone number") => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("", 'content-desc="Cancel"') + compose
+    + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
+  const before = liveStep("messages-draft", 0);
+  expect(before.after(compact("", ""))).toBe(true);
+  expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
+  expect(messages.after(compact("", "Alex"))).toBe(true);
+  expect(messages.after(compact("Alex", ""))).toBe(false);
+  expect(messages.after(compact("", "Alex", "Recipient"))).toBe(false);
+  expect(messages.after(compact("", "Alex", ""))).toBe(false);
+  expect(messages.after(liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + liveField("", "Alex") + liveField("") + liveField("")))).toBe(false);
   expect(messages.after(dialog(container(true, caption)))).toBe(false);
   expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
   expect(messages.after(dialog(container(false, container(true, caption))))).toBe(false);
@@ -902,6 +914,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(lengthPicker.after(durations("10m"))).toBe(true);
   expect(lengthPicker.after(durations("15m"))).toBe(false);
   expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
+  const pkg = "ai.alphacompute.native.files";
+  const rows = [1, 2, 3].map((index) => '<node clickable="true" bounds="[0,' + (index - 1) * 60 + '][200,' + index * 60 + ']">'
+    + liveNode("Row 0" + index) + "</node>").join("");
+  const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + rows)
+    .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+  const bar = { top: 120, bottom: 198, left: 10, right: 190 };
+  const list = parseLiveWindow(tree, pkg, undefined, bar);
+  const atBar = liveStep("files-clearance", 0, list);
+  const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
+  expect(atBar.reply.test(clear + ".")).toBe(true);
+  expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
+  expect(parseLiveWindow(tree, pkg)?.lastVisibleFolder).toBeUndefined();
   const folders = liveStep("files-scroll", 0);
   const shown = "Files\nVisible controls include Parent folder, Open folder in position 61.";
   expect(folders.reply.test(shown)).toBe(true);

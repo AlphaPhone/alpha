@@ -569,7 +569,7 @@ lemma ChangedShape(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, dec
 {
   app__photos__changes_answered_ensures(s.job, attempt, done, stale, declined, known);
   var r := app__photos__changes_answered(s.job, attempt, done, stale, declined, known);
-  var res := if (known && s.job.change.Trash? && (s.cameraItem in done)) then clearCameraVisit(s) else s;
+  var res := if (known && !declined && s.job.change.Trash? && (s.cameraItem in done)) then clearCameraVisit(s) else s;
   var t := res.(job := r);
   if !s.visible || s.locked {
     assert s.cameraAlbum == 0;
