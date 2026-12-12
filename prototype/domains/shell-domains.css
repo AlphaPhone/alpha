@@ -1042,6 +1042,10 @@
   justify-content: flex-end;
 }
 
+.phone-main:has(.modal-sheet, .dialog-box, .apps-drawer-layer) > :is(.asst-sheet-scrim, .asst-typing-scrim) {
+  z-index: var(--z-alert);
+}
+
 .asst-sheet-scrim.full {
   background: var(--background);
 }
@@ -1237,6 +1241,11 @@
   padding: 0.125rem 0.25rem;
   border-radius: var(--radius-md);
   color: var(--foreground);
+}
+
+[data-screen-reply] .asst-bubble {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .asst-bubble.selected {

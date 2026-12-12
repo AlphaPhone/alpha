@@ -232,7 +232,8 @@ export function nativeScreenShown(offer: NativeScreenOffer, view: string, revisi
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
     const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
-    const selected = (offer.layer === "settings-os-themes" || switches) && control.role === "option" && value === "selected"
+    const filters = view === "workflows" && offer.layer === "workflows-filters"
+    const selected = (offer.layer === "settings-os-themes" || switches || filters) && control.role === "option" && value === "selected"
     const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
     const walletTab = offer.layer === walletSectionsLayer && control.role === "tab" && value === "selected"
     const repeat = workflowRepeatValue(view, offer.layer, seen)

@@ -140,6 +140,7 @@ data class ScheduledReminderTask(
 )
 
 data class ReminderEditorDraft(
+    val visit: Long,
     val editingItemId: String? = null,
     val title: String = "",
     val notes: String = "",
@@ -152,6 +153,14 @@ data class ReminderEditorDraft(
     val flagged: Boolean = false,
     val subtasks: List<ReminderSubtask> = emptyList(),
 )
+
+enum class ReminderEditorPage(val title: String) {
+    FORM(""),
+    REPEAT("Repeat"),
+    ALERT("Alert"),
+    LIST("List"),
+    PRIORITY("Priority"),
+}
 
 data class RemindersTabCounts(
     val today: Int = 0,
@@ -195,6 +204,8 @@ data class RemindersUiState(
     val searchQuery: String = "",
     val quickTitle: String = "",
     val editorDraft: ReminderEditorDraft? = null,
+    val editorPage: ReminderEditorPage = ReminderEditorPage.FORM,
+    val sortMenuOpen: Boolean = false,
     val isSyncing: Boolean = false,
     val agentLive: Boolean = false,
     val lastSyncedAtMs: Long? = null,

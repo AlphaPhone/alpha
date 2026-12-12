@@ -27,6 +27,8 @@ class DrawnSearchPill<State : Any> internal constructor(
     internal val foreground: SearchForegroundVisit,
     private val frames: SearchPillFrames<State>,
 ) {
+    val clearVisible: Boolean get() = drawing.clearVisible
+
     fun fillField(label: String, states: StateFlow<State>, replace: (State, String) -> State?): ScreenControl.Field =
         ScreenControl.Field(label) { value -> frames.replace(this, states, replace, value) }
 

@@ -1857,10 +1857,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     ] as const satisfies readonly ScreenControl[];
     const emitted: unknown[] = [];
     let inferred = 0;
+    const selections: Record<string, unknown>[] = [];
+    let selection: (() => Record<string, unknown>) | undefined;
     await withLocalUdsServer(
       "alpha-local-uds-owner-screen-",
-      ({ id }) => {
+      (request) => {
+        const { id } = request;
         inferred += 1;
+        if (selection !== undefined) {
+          selections.push(request);
+          return { id, ok: true, finishReason: "stop", ...selection() };
+        }
         return { id, ok: true, text: "Local inference.", finishReason: "stop" };
       },
       async ({ dir, sock }) => {
@@ -1877,7 +1884,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows";
+            readonly maxTokens?: number;
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -1909,7 +1917,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
               content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
             }];
             const turn = {
-              messages, tools: options.tools ?? [proposalTool],
+              messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
@@ -2189,6 +2197,43 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, withoutReadback: true })).toMatchObject(inference);
         expect(await ask(`${question} and close it`, menu)).toMatchObject(inference);
+
+        const city = { view: "clock", reading: { layer: "clock-add-city", text: "Add city" }, displayed: [
+          { role: "field", label: "Search cities", value: "London" }, { role: "button", label: "Close add city" },
+        ] } as const;
+        const fields = "Which panel is open and which fields are on it?";
+        const before = emitted.length;
+        selection = () => ({ text: "1,2" });
+        expect(await ask(fields, { ...city, maxTokens: 12 })).toMatchObject({
+          text: "[answer] Add city is open in Clock. Field “Search cities”.", toolCalls: [], finishReason: "stop",
+        });
+        expect(selections[0]).toMatchObject({ op: "generate", maxTokens: 12 });
+        expect(selections[0]).not.toHaveProperty("tools");
+        const prompt = JSON.stringify(selections[0].messages);
+        expect(prompt).toContain(fields);
+        expect(prompt).toContain("Search cities");
+        expect(prompt).not.toMatch(/London|Unlisted|PROPOSE_DEVICE_ACTION/u);
+        selection = () => ({ text: "3,4" });
+        expect(await ask("List the visible fields", { ...clockDraft, maxTokens: 4096 })).toMatchObject({
+          text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
+        });
+        expect(selections[1]).toMatchObject({ maxTokens: 32 });
+        expect(JSON.stringify(selections[1].messages)).not.toMatch(/08:25|Private Clock label/u);
+        expect(await ask(fields, { ...city, signed: false })).toMatchObject(unavailable);
+        expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
+        expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(selections).toHaveLength(2);
+        for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
+          { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
+          selection = () => rejected;
+          expect(await ask(fields, city)).toMatchObject(unavailable);
+        }
+        selection = () => {
+          stored.clear();
+          return { text: "1,2" };
+        };
+        expect(await ask(fields, city)).toMatchObject(unavailable);
+        expect(emitted).toHaveLength(before);
       },
     );
   });
