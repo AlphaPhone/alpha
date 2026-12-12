@@ -10,6 +10,7 @@ import { useStore } from "../runtime/ui.tsx";
 import {
   SignalDesk,
   type SignalShown,
+  accountSessionKey,
   isSignalShownSensitive,
   knownSignalChatOf,
 } from "./desk.vibe";
@@ -118,8 +119,9 @@ function SignalScreenSheets({
         loading={shown.safetyLoading}
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
         onVerify={() => {
-          if (activeChat !== undefined) {
-            runDesk((target) => target.verifySafetyNumber(activeChat.chat));
+          const displayed = shown.safetyNumber;
+          if (activeChat !== undefined && displayed?.chat === activeChat.chat) {
+            runDesk((target) => target.verifySafetyNumber(displayed));
           }
         }}
       />
@@ -178,11 +180,18 @@ function SignalScreenSheets({
 export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
   const desk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
   const shown: SignalShown = useStore(desk.shown);
+  return <SignalSessionScreen key={accountSessionKey(shown.status)} runtime={runtime} onBack={onBack} desk={desk} shown={shown} />;
+}
+
+function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps & {
+  readonly desk: SignalDesk.Shape;
+  readonly shown: SignalShown;
+}) {
   const { toast, copy } = useCopyToast(runtime);
 
   const [sheet, setSheet] = useState<ActiveSheet>("none");
   const [alphaOpen, setAlphaOpen] = useState(false);
-  const [composerDraft, setComposerDraft] = useState("");
+  const [draft, setDraft] = useState({ chat: "", text: "" });
 
   const runDesk = useCallback(
     (work: (target: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => {
@@ -214,7 +223,7 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
   );
 
   const openChat = useCallback((chat: SignalChat, initialDraft = "") => {
-    setComposerDraft(initialDraft);
+    setDraft({ chat: chat.chat, text: initialDraft });
     runDesk((target) => target.chat({
       type: "openChat",
       opening: {
@@ -273,7 +282,7 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
     if (targetChat === undefined) return;
     setAlphaOpen(false);
     if (activeChat?.chat === targetChat.chat) {
-      setComposerDraft(pending.text);
+      setDraft({ chat: targetChat.chat, text: pending.text });
     } else {
       openChat(targetChat, pending.text);
     }
@@ -355,8 +364,8 @@ export function SignalScreen({ runtime, onBack }: SignalScreenProps) {
           shown={shown}
           chat={activeChat}
           canLoadOlder={desk.chatCan({ type: "loadOlder" })}
-          composerDraft={composerDraft}
-          onComposerDraftChange={setComposerDraft}
+          composerDraft={draft.chat === activeChat.chat ? draft.text : ""}
+          onComposerDraftChange={(text) => setDraft({ chat: activeChat.chat, text })}
           onCloseChat={() => runDesk((target) => target.chat({ type: "closeChat" }))}
           onOpenInfo={() => openSheet("chat-info")}
           onOpenSafety={() => openSheet("safety-number")}

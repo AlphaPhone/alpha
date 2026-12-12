@@ -1,6 +1,8 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.os.settings.SettingsProviderReader
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
+import ai.alphacompute.os.settings.settingsReader
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
@@ -19,16 +21,16 @@ class AlphaOobeStatusProvider : ContentProvider() {
     ): Cursor? {
         if (!matchesStatusPath(uri.path)) return null
         val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        val columns = readableProjection(reader, projection) ?: return null
         val systemAdapter = AndroidOobeSystemAdapter(ctx)
-        val columns = resolveProjection(projection)
         if (!systemAdapter.isUserUnlocked()) {
             return buildStatusCursor(columns = columns, oobeCompleted = true, configured = true)
         }
         val prefs = AndroidOobePreferences(ctx)
         val oobeCompleted = prefs.isOobeCompleted()
-        val configured = oobeCompleted ||
-            prefs.isDeviceConfiguredFlag() ||
-            AlphaByokKeyStore.hasConfiguredKeysFile(ctx)
+        val configured = AlphaOobeContract.COLUMN_CONFIGURED in columns &&
+            (oobeCompleted || prefs.isDeviceConfiguredFlag() || AlphaByokKeyStore.hasConfiguredKeysFile(ctx))
         return buildStatusCursor(columns = columns, oobeCompleted = oobeCompleted, configured = configured)
     }
 
@@ -55,6 +57,20 @@ class AlphaOobeStatusProvider : ContentProvider() {
     companion object {
         fun matchesStatusPath(path: String?): Boolean =
             path == AlphaOobeContract.PATH_STATUS || path == "status"
+
+        internal fun readableProjection(
+            reader: SettingsProviderReader,
+            projection: Array<out String>?,
+        ): Array<String>? = when (reader) {
+            SettingsProviderReader.THEME_CLIENT, SettingsProviderReader.OVERLAY -> null
+            SettingsProviderReader.PROVISION -> {
+                val completed = AlphaOobeContract.COLUMN_OOBE_COMPLETED
+                if (projection.isNullOrEmpty()) arrayOf(completed)
+                else resolveProjection(projection).takeIf { columns -> columns.all { it == completed } }
+            }
+            SettingsProviderReader.CORE, SettingsProviderReader.SETTINGS, SettingsProviderReader.ASSISTANT ->
+                resolveProjection(projection)
+        }
 
         fun resolveProjection(projection: Array<out String>?): Array<String> =
             if (projection.isNullOrEmpty()) {

@@ -16,6 +16,9 @@ import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.SettingsSwitchRow
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,11 +54,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+
+internal fun PhoneUseState.controlSummary(): String = when {
+    accessibilityActive && controlBridgeV2Connected -> "Accessibility enabled and control bridge connected"
+    accessibilityActive -> "Accessibility enabled"
+    controlBridgeV2Connected -> "Control bridge connected"
+    else -> "Open Android accessibility settings to check Alpha access"
+}
 
 private const val CONTROL_TIER = "tier_group"
 private const val EXECUTION_DISPLAY = "surface_group"
@@ -91,6 +102,7 @@ internal fun PhoneUseScreen(
     previewVisit: SettingsProfilePreviewVisit,
     current: () -> Boolean,
 ) {
+    val context = LocalContext.current
     val currentState by rememberUpdatedState(state)
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
         val expected = onPreviewProfile(preset.id, true)
@@ -142,18 +154,8 @@ internal fun PhoneUseScreen(
                 item {
                     SettingsActionRow(
                         title = "Control status",
-                        summary = if (state.controlBridgeV2Connected) {
-                            "Background control ready"
-                        } else {
-                            "Standard screen control active"
-                        },
+                        summary = state.controlSummary(),
                         leadingIcon = Icons.Rounded.Layers,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.controlBridgeV2Connected) "Connected" else "Ready",
-                                tone = StatusTone.Active,
-                            )
-                        },
                     )
                 }
                 item {
@@ -177,11 +179,30 @@ internal fun PhoneUseScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.ACCESSIBILITY_FALLBACK,
-                        summary = "Inspect the screen when direct app actions are unavailable",
+                        summary = if (state.controlBridgeV2Connected) {
+                            "Inspect the screen when direct app actions are unavailable"
+                        } else {
+                            "Manage this access in Android settings"
+                        },
                         leadingIcon = Icons.Rounded.AccessibilityNew,
                         checked = state.accessibilityActive,
+                        enabled = state.controlBridgeV2Connected,
                         onCheckedChange = onAccessibilityToggle,
-                        titleModifier = choices.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive),
+                        titleModifier = if (state.controlBridgeV2Connected) {
+                            choices.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive)
+                        } else Modifier,
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Android accessibility settings",
+                        showChevron = true,
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                .onFailure {
+                                    Toast.makeText(context, "Could not open Android accessibility settings.", Toast.LENGTH_SHORT).show()
+                                }
+                        },
                     )
                 }
             }

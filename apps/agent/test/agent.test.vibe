@@ -154,14 +154,19 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/alpha-control/receipt", stream: false, maxBodyBytes: 65536 },
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
+      { method: "POST", path: "/api/alpha-runtime/drive-review", stream: false, maxBodyBytes: 1024 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
-    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/alpha-runtime/drive-review", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
     const namedControl = { method: "POST", target: "/api/alpha-control/named", streamed: false, body: encoder.encode(JSON.stringify({
       phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
     })) }
     const nativeGate = defineRoutes(native)
+    const driveReview = { ...namedControl, target: "/api/alpha-runtime/drive-review" }
+    expect([gate.admit(driveReview).tag, nativeGate.admit(driveReview).tag,
+      nativeGate.admit({ ...driveReview, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     expect([gate.admit(namedControl).tag, nativeGate.admit(namedControl).tag,
       nativeGate.admit({ ...namedControl, body: encoder.encode(JSON.stringify({ padding: "x".repeat(32769 - emptyBody) })) }).tag])
       .toEqual(["RouteRefused", "Admitted", "TooLarge"])
@@ -208,6 +213,31 @@ describe("Build the pack only from the pinned eliza", () => {
 })
 
 describe("Run Alpha's agent on the phone", () => {
+  it.live("keeps own-key native scope bound to the device or the signed-in owner", () => scoped(effect {
+    const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
+    for (const signedIn of [false, true]) {
+      try scoped(effect {
+        const state = try Effect.try(() => run.place(signedIn ? "owner-key" : "device-key"))
+        const launch = try promise(() => launchFor(run.cloud, run.key, state, {
+          model: { backend: "own-key", ownKeyBaseUrl: run.cloud.api, ownKeySmall: "small", ownKeyLarge: "large" },
+          environment: { ALPHA_AI_MODE: "own-key", ALPHA_LLM_MODE: "own-key", ALPHA_VOICE_MODE: "cloud" },
+          ...(!signedIn ? { account: undefined } : {}),
+        }))
+        const agent = try acquireRelease(
+          Effect.try(() => startPhoneAgent(launch, state, run.cloud, run.key)),
+          (running) => promise(() => running.stop()),
+        )
+        try promise(() => ready(agent))
+        const scope = try promise(() => call(agent, "GET", "/api/alpha-runtime/scope"))
+        const speech = try promise(() => call(agent, "GET", "/api/alpha-speech/scope"))
+        try Effect.try(() => expect([scope.status, speech.status]).toEqual([200, 503]))
+        const identity = try Schema.decodeUnknownEffect(Schema.fromJsonString(ResidentScope))(scope.body)
+        try Effect.try(() => expect([identity.userId, identity.organizationId]).toEqual(signedIn
+          ? [run.key.accountId, run.key.organizationId] : ["local", "device"]))
+      })
+    }
+  }), 240_000)
+
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
   // spec/agent/index.md, "The agent keeps its memory across restarts, without embeddings"
   // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
@@ -291,13 +321,14 @@ describe("Run Alpha's agent on the phone", () => {
       try Effect.try(() => expect({ created: created.status, notes: read.result.state?.notes.map(({ title, body }) => body === "" ? title : `${title}\n${body}`) })
         .toEqual({ created: 200, notes: ["Heron food on Thursday"] }))
       const shown: Record<string, number> = {}
-      for (const id of ["notes", "browser", ...launchViews.map((view) => view.id)]) {
+      const guiViews = ["back", "notes", "browser", ...launchViews.map((view) => view.id)]
+      for (const id of guiViews) {
         const prepared = try promise(() => call(first, "POST", `/api/views/${id}/navigate`, {
           clientId: `journey-${id}`, delivery: "completed-action", prepareOnly: true, viewType: "gui", completedActionHandoffId: `open-${id}`,
         }))
         shown[id] = prepared.status
       }
-      try Effect.try(() => expect(shown).toEqual(Object.fromEntries(["notes", "browser", ...launchViews.map((view) => view.id)].map((id) => [id, 200]))))
+      try Effect.try(() => expect(shown).toEqual(Object.fromEntries(guiViews.map((id) => [id, 200]))))
       // spec/agent/index.md, "Only the phone's native channel can verify that a reviewed recording was erased"
       const audioId = "retained-voice-at-home"
       const captured = try promise(() => call(first, "POST", "/api/notes/interact", {

@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 internal const val SIGNAL_SEARCH_LABEL = "Search Signal"
 internal const val SIGNAL_BACK_LABEL = "Back to chats"
 internal const val SIGNAL_MESSAGE_FIELD_LABEL = "Signal message"
-internal const val SIGNAL_CAPTION_FIELD_LABEL = "Add a caption (optional)"
+internal const val SIGNAL_CAPTION_FIELD_LABEL = "Add a caption to send"
 internal const val SIGNAL_CHAT_SEARCH_BUTTON = "Search in chat"
 internal const val SIGNAL_CHAT_SEARCH_FIELD = "Search messages in chat"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
@@ -70,17 +70,16 @@ internal class SignalScreenFrameCache(private val mounts: SignalScreenMounts) {
 }
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
-    isLinked && !notOffered && !unreachable && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
+    isLinked && !checkingIdentity && !containsCredentials && !notOffered && !unreachable && !syncingFromPhone && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
         overlay == null && !settingsOpen && !safetyBusy && safetyNumberSheet == null &&
         !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
         editingMessage == null && replyingToMessage == null &&
         (activeChatId == null || (!loadingMessages && loadedHistoryChatId == activeChatId &&
-            activeChat?.let { !it.blocked && !it.isSafetyChanged && !it.isPendingRequest } == true &&
-            !SignalStore.isSensitiveThread(activeChatId, messages)))
+            activeChat?.let { !it.blocked && !it.isSafetyChanged && !it.isPendingRequest } == true))
 
 internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: SignalScreenFrameCache): ScreenSurface? {
     val state = frame.state
-    if (!state.canOfferScreen()) return null
+    if (uiState.value !== state || !state.canOfferScreen()) return null
     suspend fun drawn(
         mounted: (SignalScreenFrame) -> Boolean = { true },
         matches: (SignalUiState) -> Boolean,
@@ -93,6 +92,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
 
     val active = state.activeChat
     suspend fun search(value: String): Boolean? {
+        if (uiState.value !== state) return false
         if (active == null) {
             updateSearchQuery(value)
             if (!runSearch()) return null
@@ -112,14 +112,16 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
             if (frame.search.clearVisible) add(ScreenControl.Button(CLEAR_SEARCH_LABEL) { search("") })
         }
         if (active != null) {
-            if (SIGNAL_BACK_LABEL in frame.visible) {
+            if (SIGNAL_BACK_LABEL in frame.visible && canReplaceConversation(allowUntouchedPrefill = true)) {
                 add(ScreenControl.Button(SIGNAL_BACK_LABEL) {
+                    if (uiState.value !== state || !canReplaceConversation(allowUntouchedPrefill = true)) return@Button false
                     closeChat()
                     drawn({ it.search != null || SignalChatFilter.ALL.label in it.visible }) { it.activeChatId == null }
                 })
             }
             if (SIGNAL_CHAT_SEARCH_BUTTON in frame.visible) {
                 add(ScreenControl.Button(SIGNAL_CHAT_SEARCH_BUTTON) {
+                    if (uiState.value !== state) return@Button false
                     setInChatSearchOpen(!state.inChatSearchOpen)
                     drawn({ (it.search != null) == !state.inChatSearchOpen }) {
                         it.activeChatId == active.id && it.chatVisit === state.chatVisit && it.inChatSearchOpen != state.inChatSearchOpen
@@ -127,8 +129,9 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                 })
             }
             val composer = if (state.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else SIGNAL_CAPTION_FIELD_LABEL
-            if (composer in frame.visible && !state.sendingMessage && !state.draftingReply) {
+            if (active.canWrite && composer in frame.visible && !state.sendingMessage && !state.draftingReply) {
                 add(ScreenControl.Field(composer, multiline = true) { value ->
+                    if (uiState.value !== state) return@Field false
                     updateComposer(value)
                     drawn({ composer in it.visible }) {
                         it.activeChatId == active.id && it.chatVisit === state.chatVisit && !it.sendingMessage &&
@@ -140,6 +143,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
             for (filter in SignalChatFilter.railFilters(state.requestCount)) {
                 if (filter == state.filter || filter.label !in frame.visible) continue
                 add(ScreenControl.Button(filter.label) {
+                    if (uiState.value !== state) return@Button false
                     if (!setFilter(filter)) null else drawn({ filter.label in it.visible }) {
                         it.activeChatId == null && it.filter == filter && it.searchEdit === state.searchEdit &&
                             !it.loadingChats && it.errorBanner == null

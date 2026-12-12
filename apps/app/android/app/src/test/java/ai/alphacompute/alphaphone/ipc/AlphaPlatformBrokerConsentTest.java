@@ -6,23 +6,39 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
+import ai.alphacompute.alphaphone.AlphaAgentServiceLocalHandoffTest.TestSlots;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaCloudCallback;
+import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
+import ai.eliza.plugins.signin.CloudRequests;
+import ai.eliza.plugins.signin.CredentialPolicy;
+import ai.eliza.plugins.signin.DeviceCredentialStore;
+import ai.eliza.plugins.signin.DeviceCustody;
 import android.Manifest;
 import android.app.Application;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.ParcelFileDescriptor;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -33,6 +49,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowSettings;
 
 /**
@@ -60,7 +77,8 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
-    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    @Config(shadows = {UnavailableVoiceBundle.class, TestSlots.class},
+        instrumentedPackages = {"ai.eliza.voice", "ai.eliza.plugins.securestore.nativeonly"})
     public void brokerKeepGoogleConsentPersistsThroughAlphaAgentServiceInLocalMode() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -74,6 +92,56 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(prefs.getBoolean("google-gmail-changes", false));
         assertFalse(prefs.getBoolean("google-calendar-edits", true));
         assertTrue("Broker consent update in local mode must keep local runner active", runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void googleConsentCallsRequireALiveBrokerAndItsOwnAndroidUser() throws Exception {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var core = new PackageInfo();
+        core.packageName = AlphaIpcContract.CORE_PACKAGE;
+        core.applicationInfo = new ApplicationInfo();
+        core.applicationInfo.packageName = core.packageName;
+        core.signatures = new Signature[] {new Signature(new byte[] {1, 2, 3})};
+        core.signingInfo = new SigningInfo();
+        Shadows.shadowOf(core.signingInfo).setSignatures(core.signatures);
+        packages.installPackage(core);
+        int local = 12001;
+        int otherUser = 112001;
+        packages.setPackagesForUid(local, core.packageName);
+        packages.setPackagesForUid(otherUser, core.packageName);
+        var host = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var broker = IAlphaPlatformBroker.Stub.asInterface(host.onBind(new Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER)));
+        var custody = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            ShadowBinder.setCallingUid(local);
+            assertTrue(broker.setAgentGoogleConsent(true, false));
+            ShadowBinder.setCallingUid(otherUser);
+            assertFalse(broker.setAgentGoogleConsent(false, true));
+            assertTrue(AlphaAgentService.kept(app).gmailChanges());
+            ShadowBinder.setCallingUid(local);
+            var credential = activate(new CloudRequests.Custody(custody, null, null), "owner");
+            assertTrue(broker.setAgentGoogleConsentForAccount(credential, true, false, true));
+            var before = AlphaAgentService.kept(app);
+            ShadowBinder.setCallingUid(otherUser);
+            assertGoogleConsentRefused(broker, credential);
+            ShadowBinder.setCallingUid(local);
+            host.onDestroy();
+            assertGoogleConsentRefused(broker, credential);
+            assertEquals(before, AlphaAgentService.kept(app));
+        } finally {
+            ShadowBinder.reset();
+            custody.signOut();
+        }
+    }
+
+    private static void assertGoogleConsentRefused(IAlphaPlatformBroker broker, String credential) throws Exception {
+        assertFalse(broker.setAgentGoogleConsentForAccount(credential, false, true, false));
+        var args = new JSONObject().put("gmailChanges", false).put("calendarEdits", false)
+            .put("driveChanges", false).put("expectedCredentialId", credential);
+        var response = new JSONObject(broker.corePluginCall("AlphaDevice", "setAgentGoogleConsent", args.toString()));
+        assertFalse(response.getBoolean("ok"));
+        assertEquals("UNAUTHORIZED", response.getString("error"));
     }
 
     @Test
@@ -131,6 +199,201 @@ public final class AlphaPlatformBrokerConsentTest {
             AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "setMode", "{\"mode\":\"cloud\"}")
         );
         assertTrue(restoreCloud.getBoolean("ok"));
+    }
+
+    private static CloudRequests.Custody emptyCloud() {
+        DeviceCredentialStore.Slots slots = new DeviceCredentialStore.Slots() {
+            private final Map<String, String> values = new HashMap<>();
+            @Override public String read(String slot) { return values.get(slot); }
+            @Override public void write(String slot, String value) { values.put(slot, value); }
+            @Override public void remove(String slot) { values.remove(slot); }
+        };
+        return new CloudRequests.Custody(new DeviceCredentialStore(slots,
+            DeviceCredentialStore.authorityDigest("https://cloud.alphaphone.dev"), System::currentTimeMillis), null, null);
+    }
+
+    private static String activate(CloudRequests.Custody cloud, String user) {
+        var store = cloud.credentials();
+        int attempt = store.beginSignIn();
+        String id = "cred-" + attempt;
+        long expires = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30);
+        var token = new DeviceCredentialStore.Token(id, "synthetic-" + id, new CredentialPolicy.Account(user, "org"), expires);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
+        return id;
+    }
+
+    private static final class CloudReply extends IAlphaCloudCallback.Stub {
+        int calls;
+        String failure;
+        byte[] body;
+        @Override public void onError(String id, String code, String message) {
+            calls++;
+            failure = code;
+        }
+        @Override public void onResponse(String id, int status, String headers, byte[] bytes, ParcelFileDescriptor fd) {
+            calls++;
+            body = bytes;
+        }
+        void assertRejected() {
+            assertEquals(1, calls);
+            assertEquals("sign-in-required", failure);
+            assertNull(body);
+        }
+    }
+
+    private static CloudRequests.Answered reply(String text) {
+        return new CloudRequests.Answered(200, null, "text/plain", null, null, text.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    @Test
+    public void drivePinsResidentAndCredentialWhileUsingTheRightGoogleAuthorization() {
+        var cloud = emptyCloud();
+        String owner = ai.eliza.os.agent.AgentDirectories.accountDigest("first", "org");
+        var serving = new AlphaAgentService.Session(17, owner);
+        String reference = "resident:17:" + owner;
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, reference, cloud.credentials().state().custody()));
+        String id = activate(cloud, "first");
+        var active = cloud.credentials().state().custody();
+        assertEquals(id, DriveCloudRequest.credential(serving, reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(null, reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, null, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(18, owner), reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(17, "other"), "resident:17:other", active));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.MAIL, id));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, id));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, null));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.MAIL, id));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.PUBLIC, id));
+    }
+
+    @Test
+    public void driveRestrictsQueriesAndWritesToTheReviewedShapes() throws Exception {
+        String google = "/api/v1/eliza/google/";
+        String files = google + "drive/files";
+        String json = "{\"content-type\":\"application/json\"}";
+        JSONObject scope = new JSONObject().put("side", "owner");
+        assertNull(DriveCloudRequest.checkedBody("GET", google + "accounts", scope.toString(), "{}", null));
+        scope.put("grantId", "grant");
+        assertNull(DriveCloudRequest.checkedBody("GET", google + "status", scope.toString(), "{}", null));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("GET", files, scope.toString(), "{}", null));
+        scope.put("expectedAccountId", "subject");
+        assertNull(DriveCloudRequest.checkedBody("GET", files + "/root", scope.toString(), "{}", null));
+        scope.put("pageSize", "50");
+        assertNull(DriveCloudRequest.checkedBody("GET", files, scope.toString(), "{}", null));
+        scope.remove("pageSize");
+        scope.put("previewKind", "pdf");
+        assertNull(DriveCloudRequest.checkedBody("GET", files + "/file_1/content", scope.toString(), "{}", null));
+        scope.remove("previewKind");
+        for (String path : new String[] {files + "/id/download", files + "/id/permissions", files + "/id%2Fpart", google + "disconnect"}) {
+            assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("GET", path, scope.toString(), "{}", null));
+        }
+        scope.put("trashed", true);
+        byte[] trash = scope.toString().getBytes(StandardCharsets.UTF_8);
+        assertTrue(new JSONObject(new String(DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", json, trash),
+            StandardCharsets.UTF_8)).getBoolean("trashed"));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("DELETE", files + "/file", "{}", json, trash));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", "{}", trash));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{\"permanent\":true}", json, trash));
+        scope.put("name", "folder");
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)));
+        scope.remove("trashed");
+        scope.put("mimeType", "application/vnd.google-apps.folder").put("parents", new org.json.JSONArray().put("root"));
+        assertTrue(DriveCloudRequest.checkedBody("POST", files, "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)).length > 0);
+        scope.put("side", "agent");
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("POST", files, "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    public void cloudAdmissionPinsKeyAndFreshSessionWithoutApplyingADeviceKeyToMailOrOrdinarySessions() {
+        var cloud = emptyCloud();
+        String id = activate(cloud, "first");
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, false), permit.binding(CloudRequestPolicy.Auth.KEY_OR_SESSION));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, true), permit.binding(CloudRequestPolicy.Auth.FRESH_SESSION));
+        for (var auth : new CloudRequestPolicy.Auth[] {CloudRequestPolicy.Auth.MAIL, CloudRequestPolicy.Auth.SESSION, CloudRequestPolicy.Auth.PUBLIC}) {
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), permit.binding(auth));
+        }
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, "stale", null));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, "stale"));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, "other", id));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> false, id, null));
+    }
+
+    @Test
+    public void signedOutPublicCallWorksButCannotAcquireANewOwnerWhileQueued() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        assertNull(permit.binding(CloudRequestPolicy.Auth.PUBLIC).credentialId());
+        assertThrows(SecurityException.class, () -> permit.binding(CloudRequestPolicy.Auth.KEY_OR_SESSION));
+        var ok = new CloudReply();
+        broker.executeCloud("plans", "GET", "/api/v1/subscriptions/plans", null, null, permit, ok, body -> reply("public"));
+        assertEquals(1, ok.calls);
+        assertArrayEquals("public".getBytes(StandardCharsets.UTF_8), ok.body);
+
+        activate(cloud, "new");
+        var changed = new CloudReply();
+        broker.executeCloud("plans", "GET", "/api/v1/subscriptions/plans", null, null, permit, changed, body -> {
+            throw new AssertionError("Queued request dispatched under a new account");
+        });
+        changed.assertRejected();
+    }
+
+    @Test
+    public void queuedCloudMutationIsRejectedAfterAccountSwitchOrReturnToSameUser() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        activate(cloud, "first");
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        for (String user : new String[] {"second", "first"}) {
+            cloud.credentials().signOut();
+            activate(cloud, user);
+            var changed = new CloudReply();
+            broker.executeCloud("calendar", "POST", "/api/v1/eliza/google/calendar/events",
+                new byte[] {1}, null, permit, changed, body -> {
+                    throw new AssertionError("An earlier owner's mutation was dispatched");
+                });
+            changed.assertRejected();
+        }
+    }
+
+    @Test
+    public void cloudCallerLossDuringUnpackOrBeforeResponsePreventsDispatchOrDelivery() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        activate(cloud, "first");
+        int[] checks = {0};
+        var expiring = new AlphaPlatformBrokerService.CloudScope(cloud, () -> ++checks[0] <= 2, null, null);
+        var changed = new CloudReply();
+        broker.executeCloud("maps", "POST", "/api/v1/maps/routes", new byte[] {1}, null, expiring, changed, body -> {
+            throw new AssertionError("Caller retired while the body was unpacked");
+        });
+        changed.assertRejected();
+
+        boolean[] live = {true};
+        var active = new AlphaPlatformBrokerService.CloudScope(cloud, () -> live[0], null, null);
+        var retired = new CloudReply();
+        broker.executeCloud("maps", "POST", "/api/v1/maps/routes", new byte[] {2}, null, active, retired, body -> {
+            assertArrayEquals(new byte[] {2}, body);
+            live[0] = false;
+            return reply("private");
+        });
+        retired.assertRejected();
+    }
+
+    @Test
+    public void lateCloudAnswerCannotReturnAcrossSignOutOrReplacement() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, activate(cloud, "first"));
+        var result = new CloudReply();
+        broker.executeCloud("portal", "POST", "/api/v1/subscriptions/portal", null, null, permit, result, body -> {
+            cloud.credentials().signOut();
+            activate(cloud, "second");
+            return reply("private");
+        });
+        result.assertRejected();
     }
 
     @Test
@@ -222,6 +485,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void diagnosticsFactsJsonIncludesPersistedAgentGoogleConsentAndEnrichTurnInjectsAskBeforeActing() throws Exception {
         AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
         JSONObject initialFacts = new JSONObject(broker.buildDiagnosticsFactsJson());
@@ -229,6 +493,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertFalse(initialConsent.getBoolean("saved"));
         assertFalse(initialConsent.getBoolean("gmailChanges"));
         assertFalse(initialConsent.getBoolean("calendarEdits"));
+        assertFalse(initialConsent.getBoolean("driveChanges"));
 
         assertTrue(broker.keepGoogleConsent(false, true));
         JSONObject updatedFacts = new JSONObject(broker.buildDiagnosticsFactsJson());
@@ -236,6 +501,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(updatedConsent.getBoolean("saved"));
         assertFalse(updatedConsent.getBoolean("gmailChanges"));
         assertTrue(updatedConsent.getBoolean("calendarEdits"));
+        assertFalse(updatedConsent.getBoolean("driveChanges"));
 
         AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_PREFERENCES);
         assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));

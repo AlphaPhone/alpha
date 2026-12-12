@@ -13,6 +13,7 @@ import { endPlace } from "../../gen/app__phone__comms.ts";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import { isCommsView } from "../shell/views.tsx";
 import { hangupButton } from "./icons.ts";
+import { From } from "../runtime/index.vibe";
 import { shallow } from "../runtime/ui.tsx";
 
 export interface CallStripProps {
@@ -47,22 +48,38 @@ function said(words: BarWords): string {
 
 /**
  * The bar over every view while a call is live: what the call screen says, Return on the bar itself and End beside it;
- * an ended call's bar holds its place a moment and takes no taps, and a ringing call is Android's alone.
+ * an ended call's bar holds its place a moment and takes no taps. Android owns the incoming alert.
  * @model spec/app/phone/call.md
  */
 export function CallStrip({ runtime, stage = false }: CallStripProps) {
   const { state, can, send } = useMachine(runtime);
   const shell = useShell(runtime, placeOf, shallow).state;
-  const comms = useComms(runtime).state;
+  const stageCalls = useComms(runtime);
+  const comms = stageCalls.state;
   if (!state || !shell) return null;
   const communications = isCommsView(shell.view);
   if (communications && shell.assistant === "Full") return null;
   const open = shell.assistant === "Sheet";
   const atStage = communications && (open || comms?.emergency === true);
   if (stage !== atStage) return null;
+  const call = shownCall(state.calls);
+  // spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"
+  if (stage && open && state.trusted && state.shown && call.phase === "Ringing") {
+    const choose = (accept: boolean) => ({ type: "ringChosen", ring: call.id, accept } as const);
+    if (!stageCalls.can(choose(true), "Owner")) return null;
+    return (
+      <div role="group" aria-label="Incoming call" data-screen-withheld=""
+        className="mx-3 flex shrink-0 flex-wrap items-center gap-2 rounded-2xl bg-card p-3 text-card-foreground">
+        <span className="flex-1 font-semibold">Incoming call</span>
+        <Button variant="outline" data-story='spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"' data-quint="ringChosen" className="min-h-12"
+          onClick={() => void stageCalls.send(choose(false), From.owner)}>Decline</Button>
+        <Button data-story='spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"' data-quint="ringChosen" className="min-h-12"
+          onClick={() => void stageCalls.send(choose(true), From.owner)}>Answer</Button>
+      </div>
+    );
+  }
   const phase = barDrawn(state);
   if (phase === "NoBar") return null;
-  const call = shownCall(state.calls);
   const words = said(barWords(state));
   const ended = phase === "EndedBar";
   const back = { type: "returnAsked", callId: call.id } as const;

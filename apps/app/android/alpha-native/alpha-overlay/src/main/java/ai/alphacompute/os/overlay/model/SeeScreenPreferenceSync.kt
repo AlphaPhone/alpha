@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay.model
 
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
@@ -10,12 +11,12 @@ import java.util.Locale
 
 /**
  * Live read-only synchronization for the Alpha OS Settings "See screen" privacy toggle exposed
- * via `content://ai.alphacompute.os.settings.theme/active` (`see_screen_enabled`, default true).
+ * via `content://ai.alphacompute.os.settings.theme/active` (`see_screen_enabled`, unavailable means withheld).
  */
 object SeeScreenPreferenceSync {
     const val URI_STRING: String = AlphaThemeContract.ACTIVE_THEME_URI_STRING
     const val COLUMN_SEE_SCREEN_ENABLED: String = "see_screen_enabled"
-    const val DEFAULT_ENABLED: Boolean = true
+    const val DEFAULT_ENABLED: Boolean = false
 
     val CONTENT_URI: Uri?
         get() = runCatching { Uri.parse(URI_STRING) }.getOrNull()
@@ -26,7 +27,7 @@ object SeeScreenPreferenceSync {
     ): Boolean = when (rawValue) {
         null -> fallback
         is Boolean -> rawValue
-        is Number -> rawValue.toInt() != 0
+        is Number -> rawValue.toDouble() == 1.0
         is String -> when (rawValue.trim().lowercase(Locale.ROOT)) {
             "0", "false", "off", "no" -> false
             "1", "true", "on", "yes" -> true
@@ -42,6 +43,11 @@ object SeeScreenPreferenceSync {
         val uri = CONTENT_URI ?: return fallback
         val resolver = context.applicationContext?.contentResolver ?: context.contentResolver
         return runCatching {
+            val packages = context.packageManager
+            val provider = packages.resolveContentProvider(AlphaThemeContract.AUTHORITY, 0)
+            if (provider?.packageName != AlphaThemeContract.SETTINGS_PACKAGE ||
+                packages.checkSignatures(context.packageName, provider.packageName) != PackageManager.SIGNATURE_MATCH
+            ) return false
             resolver.query(
                 uri,
                 null,
@@ -56,7 +62,7 @@ object SeeScreenPreferenceSync {
                 if (rawString != null) {
                     parseSeeScreenEnabled(rawString, fallback)
                 } else {
-                    val rawInt = runCatching { cursor.getInt(colIdx) }.getOrNull()
+                    val rawInt = runCatching { cursor.getLong(colIdx) }.getOrNull()
                     parseSeeScreenEnabled(rawInt, fallback)
                 }
             } ?: fallback

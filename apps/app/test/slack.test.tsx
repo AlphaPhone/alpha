@@ -97,7 +97,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await drawn(() => world.slack.resumeConsent?.());
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts.map((account) => account.teamName)).toEqual(["Acme"]);
-    // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+    // spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Slack));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 1, rows: [{ title: "#design", detail: "1 mentioned you" }], current: true }));
     expect(waiting.snapshot().get("Slack")).toBe("2 unread");

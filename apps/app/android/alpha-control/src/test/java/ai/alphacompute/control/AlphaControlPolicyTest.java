@@ -20,13 +20,40 @@ public final class AlphaControlPolicyTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    @Test
+    public void delayedLockStopsObservationAndControlWhileStillAllowingCleanup() {
+        check(!AlphaAccessibilityService.interactiveOwner(null), "missing device state is protected");
+        for (String operation : List.of("capture_screen", "app_launch_package", "ui_read_tree", "tap", "profile_apply")) {
+            check(!AlphaUiControlExecutor.allowsScreenState(operation, false), "must refuse " + operation);
+            check(AlphaUiControlExecutor.allowsScreenState(operation, true), "can check other gates for " + operation);
+        }
+        check(AlphaUiControlExecutor.allowsScreenState("virtual_display_release", false), "can release");
+        check(AlphaUiControlExecutor.allowsScreenState("profile_restore", false), "can restore");
+        check(AlphaControlPolicy.isBlockedTarget("com.android.phone", "com.android.phone.EmergencyDialer"), "emergency dialer");
+        check(AlphaControlPolicy.isBlockedTarget("com.example.phone", ".emergency.EmergencyInfo"), "OEM emergency info");
+        check(AlphaControlPolicy.isSystemSecurityOverlayPackage("com.android.emergency"), "emergency dialog");
+        check(!AlphaControlPolicy.isBlockedTarget("com.android.dialer", ".DialtactsActivity"), "ordinary dialer");
+    }
+
+    @Test
+    public void captureCannotFollowAnAppSwitchOrWindowReplacement() {
+        var clear = new AlphaAccessibilityService.CapturedObservation(3, "reader", "Book", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
+        var locked = new AlphaAccessibilityService.CapturedObservation(4, "reader", "Book", null,
+            AlphaControlPolicy.ScreenProtection.ScreenLocked, 1, 4, List.of());
+        check(AlphaUiControlExecutor.matchesCaptureWindow(clear, "reader", 4), "same window can publish");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(clear, "other", 4), "changed package");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(clear, "reader", 5), "same app changed windows");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(locked, "reader", 4), "locked before publish");
+    }
+
     /** Verify blocked packages, Play Store billing activities, HTTPS URLs, screen protection, and keycode allowlists. */
     @Test
     public void testPolicyRules() {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
-        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
+        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.calendar", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
             check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
         }
         check(AlphaControlPolicy.isBlockedTarget("proton.android.pass", null), "password managers must be blocked");
@@ -303,7 +330,7 @@ public final class AlphaControlPolicyTest {
                 new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8))
             ),
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 startupObserved.countDown();
                 return 1;
             },
@@ -339,7 +366,7 @@ public final class AlphaControlPolicyTest {
             null,
             clickTransport,
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 pushCount.incrementAndGet();
                 readbacks.add(readback);
                 return nextSnap.incrementAndGet();
@@ -372,7 +399,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("refused", "NODE_CLICK_FAILED", null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 refusedPushCount.incrementAndGet();
                 return 99;
             },
@@ -420,7 +447,7 @@ public final class AlphaControlPolicyTest {
                     default -> new AlphaUiControlExecutor.StepOutcome("done", null, null, 11);
                 };
             },
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 throw new AssertionError("a named target must not fall back to an unrelated screen observation");
             },
             () -> true,
@@ -455,6 +482,7 @@ public final class AlphaControlPolicyTest {
         CountDownLatch workerBlocked = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);
         CountDownLatch interruptPosted = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
         AlphaUiControlExecutor interruptExecutor = new AlphaUiControlExecutor(
             null,
             (method, path, body) -> {
@@ -471,11 +499,12 @@ public final class AlphaControlPolicyTest {
                 }
                 if ("POST".equals(method) && "/api/alpha-control/interrupt".equals(path)) {
                     interruptPosted.countDown();
+                    if (new String(body, StandardCharsets.UTF_8).contains("screen_locked")) locked.countDown();
                 }
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             null,
-            (includeNonInteractive, maxNodes, shot, readback) -> 0,
+            (includeNonInteractive, maxNodes, readback) -> 0,
             () -> true,
             0L
         );
@@ -484,6 +513,8 @@ public final class AlphaControlPolicyTest {
             check(workerBlocked.await(2, TimeUnit.SECONDS), "poll worker entered blocked transport request");
             interruptExecutor.onPhysicalPreemption("org.mozilla.firefox");
             check(interruptPosted.await(500, TimeUnit.MILLISECONDS), "interrupt must fire immediately on dedicated thread while poll worker is blocked");
+            AlphaAccessibilityService.interruptForScreenOff();
+            check(locked.await(1, TimeUnit.SECONDS), "screen-off must interrupt while worker is blocked");
         } finally {
             releaseWorker.countDown();
             interruptExecutor.stop();
@@ -513,7 +544,7 @@ public final class AlphaControlPolicyTest {
                 );
             },
             null,
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 connectedPush.countDown();
                 return 1;
             },
@@ -702,6 +733,24 @@ public final class AlphaControlPolicyTest {
             "org.mozilla.firefox".equals(fallbackTracked.packageName) && ".HomeActivity".equals(fallbackTracked.activityName),
             "missing window list falls back to tracked foreground package and activity"
         );
+    }
+
+    @Test
+    public void splitOverlayKeepsHostAndOnlyItsWindowCanContributeContent() {
+        String host = "org.mozilla.firefox";
+        String sheet = "ai.alphacompute.os.overlay";
+        var target = AlphaAccessibilityService.resolveLiveForegroundTarget(null, sheet, host, ".Browser");
+        check(host.equals(target.packageName) && ".Browser".equals(target.activityName), "split overlay preserves the host");
+        check(!AlphaAccessibilityService.acceptsRoot(sheet, sheet, ""), "never read the assistant as the host");
+        check(!AlphaAccessibilityService.acceptsRoot("org.example.mail", host, ""), "another app cannot supply browser nodes");
+        check(!AlphaAccessibilityService.acceptsRoot("", "", ""), "untargeted observations have no contents");
+        check(!AlphaAccessibilityService.acceptsRoot("com.android.settings", "com.android.settings", ""), "blocked target");
+        check(AlphaAccessibilityService.acceptsRoot(host, host, ".Browser"), "host content stays available");
+        var uri = new AlphaAccessibilityService.AssistWebUri(host, "https://example.org", 100);
+        check(uri.forObservation(host, 100) != null, "fresh assist URL");
+        check(uri.forObservation(host, 99) == null, "future timestamp");
+        check(uri.forObservation(host, 5101) == null, "expired assist URL");
+        check(uri.forObservation("org.example.mail", 101) == null, "wrong package");
     }
 
     @Test

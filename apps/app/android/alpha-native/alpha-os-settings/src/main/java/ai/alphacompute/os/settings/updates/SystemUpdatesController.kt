@@ -3,12 +3,9 @@ package ai.alphacompute.os.settings.updates
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import java.net.URI
 import java.text.DateFormat
@@ -107,16 +104,9 @@ enum class UpdateCheckStatus {
     FAILED,
 }
 
-enum class RebootOutcome {
-    REBOOT_INITIATED,
-    OPENED_SYSTEM_UPDATE,
-    MANUAL_RESTART_REQUIRED,
-}
-
 interface SystemUpdatesDeviceAdapter {
     fun readLocalBuildInfo(): LocalDeviceBuildInfo
     fun openAndroidSystemUpdateSettings(): Boolean
-    fun performReboot(reason: String): RebootOutcome
 }
 
 class AndroidSystemUpdatesDeviceAdapter(
@@ -128,14 +118,7 @@ class AndroidSystemUpdatesDeviceAdapter(
         val pkgInfo = runCatching {
             appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         }.getOrNull()
-        val versionCode = pkgInfo?.let {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                it.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                it.versionCode.toLong()
-            }
-        } ?: 0L
+        val versionCode = pkgInfo?.longVersionCode ?: 0L
         return LocalDeviceBuildInfo(
             settingsVersionName = pkgInfo?.versionName ?: "1.0.0",
             settingsVersionCode = versionCode,
@@ -156,23 +139,6 @@ class AndroidSystemUpdatesDeviceAdapter(
         val fallback = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { appContext.startActivity(fallback); true }.getOrDefault(false)
-    }
-
-    override fun performReboot(reason: String): RebootOutcome {
-        val hasRebootPermission = runCatching {
-            appContext.checkSelfPermission(Manifest.permission.REBOOT) == PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
-        if (hasRebootPermission) {
-            val power = appContext.getSystemService(PowerManager::class.java)
-            if (power != null && runCatching { power.reboot(reason); true }.getOrDefault(false)) {
-                return RebootOutcome.REBOOT_INITIATED
-            }
-        }
-        return if (openAndroidSystemUpdateSettings()) {
-            RebootOutcome.OPENED_SYSTEM_UPDATE
-        } else {
-            RebootOutcome.MANUAL_RESTART_REQUIRED
-        }
     }
 }
 
@@ -618,14 +584,12 @@ class SystemUpdatesController(
     }
 
     fun confirmReboot() {
+        if (!_state.value.rebootDialogVisible) return
         _state.update { it.copy(rebootDialogVisible = false) }
-        val outcome = deviceAdapter.performReboot("alpha_ota_update")
-        val message = when (outcome) {
-            RebootOutcome.REBOOT_INITIATED -> "Restarting device to apply updates."
-            RebootOutcome.OPENED_SYSTEM_UPDATE ->
-                "Direct reboot requires system privilege. Opened Android System Update to finish restarting."
-            RebootOutcome.MANUAL_RESTART_REQUIRED ->
-                "Hold Power + Volume Up and choose Restart to finish applying updates."
+        val message = if (deviceAdapter.openAndroidSystemUpdateSettings()) {
+            "Opened Android settings. Choose Restart there if an update is ready."
+        } else {
+            "Hold Power + Volume Up and choose Restart to finish applying updates."
         }
         _state.update { it.copy(statusMessage = message, errorMessage = null) }
     }

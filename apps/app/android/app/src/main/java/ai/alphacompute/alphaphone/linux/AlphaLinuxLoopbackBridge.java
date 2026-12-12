@@ -506,7 +506,14 @@ public final class AlphaLinuxLoopbackBridge {
         if (path.contains("..")) {
             return HttpResponse.error(400, "Bad Request", "BAD_REQUEST", "Invalid path");
         }
-        return route(method, path, bodyBytes, activePort);
+        // Body reads and Android capability calls can outlive the grant.
+        if (!isAuthorized(headers.get("authorization"))) return retired();
+        HttpResponse result = route(method, path, bodyBytes, activePort);
+        return isAuthorized(headers.get("authorization")) ? result : retired();
+    }
+
+    private static HttpResponse retired() {
+        return HttpResponse.error(401, "Unauthorized", "UNAUTHORIZED", "Linux bridge grant ended");
     }
 
     private HttpResponse route(String method, String path, byte[] bodyBytes, int activePort) {

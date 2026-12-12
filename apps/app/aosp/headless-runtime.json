@@ -1,0 +1,6 @@
+{
+  "resident": "libeliza_node.so",
+  "voiceJni": "libparadeevoicejni.so",
+  "inference": "libelizainference.so",
+  "sharedRuntime": "libc++_shared.so"
+}

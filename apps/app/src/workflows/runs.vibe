@@ -1,16 +1,16 @@
 // spec/app/workflows/runs.md, "Story: See how a workflow ran"; spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/runs.md, "Story: Stop a run"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { type WorkflowRun, WorkflowAdmissionRejected, WorkflowHttpError, WorkflowResponseInvalid } from "@elizaos/plugin-workflow-client"
+import { type WorkflowRun, workflowClient, WorkflowAdmissionRejected, WorkflowHttpError, WorkflowResponseInvalid } from "@elizaos/plugin-workflow-client"
 import * as Model from "../../gen/app__workflows__runs.effect.vibe"
 import type { Effect as Out, Event } from "../../gen/app__workflows__runs.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
 import * as Sheet from "../../gen/app__workflows__sheet.effect.vibe"
-import type { Agent } from "../platform/index.vibe"
+import { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { type Job, answer, applying, following, reacting, started, together } from "../runtime/index.vibe"
-import { WorkflowsApi } from "./api.vibe"
+import { checkedWorkflowRequest, WorkflowsApi } from "./api.vibe"
 import { DefinitionWords } from "./lifecycle.vibe"
 import { Rows, onAgentSync } from "./list.vibe"
 import { statusOf } from "./history.vibe"
@@ -30,7 +30,7 @@ const references = Layer.sync(RunRefs, () => {
   const records = new Map<number, Anchored>()
   return {
     number: (owner: string, run: WorkflowRun) => sync(() => {
-      const key = `${owner}/${run.id}`
+      const key = JSON.stringify([owner, run.workflowId, run.id])
       const number = ids.get(key) ?? ids.size + 1
       ids.set(key, number)
       records.set(number, { owner, run })
@@ -141,10 +141,21 @@ effect function check(ticket: number, id: number): Event!!Needs {
 effect function stop(id: number, runId: number): Event!!Needs {
   const found = try (try RunRefs).read(runId)
   if (found === undefined || (ownerAt() catch () => "") !== found.owner) return { type: "stopAnswered", id, taken: false }
-  const { workflow } = try WorkflowsApi
+  const agent = try Agent
+  const { request } = try WorkflowsApi
+  const workflow = workflowClient(checkedWorkflowRequest(request, effect {
+    const owner = Effect.provideService(ownerAt(), Agent, agent) catch () => ""
+    return owner === found.owner
+  }))
   const receipt = (workflow.cancel(found.run.id, found.run.workflowId) catch () => undefined)
-  if (receipt !== undefined) try refreshHistory(false)
-  return { type: "stopAnswered", id, taken: receipt !== undefined }
+  if (receipt === undefined || receipt.versionId !== found.run.versionId || (ownerAt() catch () => "") !== found.owner) {
+    return { type: "stopAnswered", id, taken: false }
+  }
+  const machine = try Model.Machine
+  const state = try machine.get()
+  if (state.latest.id === runId && Model.canReadLatest(state)) try ignore(machine.send({ type: "readLatest" }))
+  const status = statusOf(receipt)
+  return { type: "stopAnswered", id, taken: status === "Stopped" || status === "Running" }
 }
 
 function carry(fx: Out): Job<Event, Needs, []> {

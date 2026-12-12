@@ -6,14 +6,17 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
@@ -70,6 +73,26 @@ public final class AlphaHeadlessBridgeTest {
         JSONObject coarseLoc = AlphaHeadlessLocationProvider.readLocationJson(coarseEnv);
         assertNotNull(coarseLoc);
         assertEquals("coarse", coarseLoc.optString("precision"));
+    }
+
+    @Test
+    public void widgetsOnlyReadSourcesForPlacedProviders() {
+        var requested = new ArrayList<String>();
+        var sync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> {
+                requested.add(path);
+                return ok("{\"timers\":[]}");
+            },
+            path -> { throw new AssertionError("Unplaced Mail widget read the cloud"); },
+            () -> true,
+            () -> { throw new AssertionError("Unplaced Comms widget read messages"); },
+            System::currentTimeMillis
+        );
+        assertFalse(sync.syncOnce(provider -> false).clockUpdated());
+        assertTrue(requested.isEmpty());
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals(List.of("/api/alpha/clock"), requested);
     }
 
     @Test
@@ -134,6 +157,8 @@ public final class AlphaHeadlessBridgeTest {
         assertTrue(second.clockUpdated());
         assertFalse(second.dayUpdated());
         assertNull(prefs.getString("clock_active_summary", null));
+        sync.custodyChanged();
+        assertTrue(prefs.getAll().isEmpty());
     }
 
     @Test
@@ -179,6 +204,23 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals(2, prefs.getInt("mail_unread_count", 0));
         assertEquals("Pixel v1458 Ready", prefs.getString("mail_summary_subject", ""));
         assertEquals("Shaw", prefs.getString("mail_summary_sender", ""));
+
+        AtomicReference<AlphaHeadlessWidgetSync> switching = new AtomicReference<>();
+        switching.set(new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> ok("{\"items\":[{\"title\":\"Private reminder\"}]}"),
+            path -> {
+                if (path.contains("/google/accounts")) return new AlphaHeadlessWidgetSync.HttpReply(200, cloudAccounts);
+                switching.get().custodyChanged();
+                return new AlphaHeadlessWidgetSync.HttpReply(200, cloudGmail);
+            },
+            () -> true,
+            () -> 3,
+            () -> now
+        ));
+        var retired = switching.get().syncOnce();
+        assertEquals(new AlphaHeadlessWidgetSync.SyncReport(false, false, false, false, false), retired);
+        assertTrue(prefs.getAll().isEmpty());
 
         AlphaHeadlessWidgetSync emptyCloudSync = new AlphaHeadlessWidgetSync(
             app,

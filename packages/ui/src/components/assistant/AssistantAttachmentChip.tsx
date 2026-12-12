@@ -34,7 +34,9 @@ export function AssistantAttachmentChip({ attachment, onRemove, onPreview }: Ass
   return (
     <span className="inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-action border border-border bg-secondary text-secondary-foreground">
       {onPreview && attachment.kind === "image" ? (
-        <button type="button" aria-label={`Preview ${attachment.name}`} onClick={onPreview} className={cn(press, "transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent")}>{face}{label}</button>
+        <button type="button" aria-label={`Preview ${attachment.name}`} onClick={onPreview}
+          data-story='spec/app/assistant/attachments.md, "Story: See what I sent"' data-quint="preview"
+          className={cn(press, "transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent")}>{face}{label}</button>
       ) : (
         <span className={cn("flex min-h-10.5 min-w-0 items-center gap-1.5 py-1 pl-2.5", onRemove ? attachment.kind !== "file" && "pr-1" : "pr-2.5")}>{face}{label}</span>
       )}

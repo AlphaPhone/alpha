@@ -17,6 +17,7 @@
     "@elizaos/agent": "link:../../.eliza/packages/agent",
     "@elizaos/agent-host": "link:../../.eliza/packages/agent-host",
     "@elizaos/core": "link:../../.eliza/packages/core",
+    "@elizaos/plugin-calendar": "link:../../.eliza/packages/plugin-calendar",
     "@elizaos/plugin-calendar-client": "link:../../.eliza/packages/plugin-calendar-client",
     "@elizaos/plugin-drive": "link:../../.eliza/packages/plugin-drive",
     "@elizaos/plugin-notes": "link:../../.eliza/packages/plugin-notes",

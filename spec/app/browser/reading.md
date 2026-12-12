@@ -184,6 +184,12 @@ edited question and excerpt, into the same draft where the review began.
 If that draft changed during review, Alpha leaves the draft as the owner
 left it. Add to chat opens the draft and never sends a message.
 
+On the split phone the Browser shortcut also opens a draft. It omits the
+URL query and fragment. If connecting to the chat overlay takes time,
+the same page and account must still be active when the draft opens.
+Repeated taps share one request. Losing foreground access or a failed
+connection sends nothing and cannot open a later draft.
+
 ```quint
 pure def sendable(r: Reader): bool = r.excerpt == PageText and (r.purpose != Ask or r.question)
 

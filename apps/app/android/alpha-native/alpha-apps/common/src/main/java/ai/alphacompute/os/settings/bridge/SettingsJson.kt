@@ -107,17 +107,18 @@ object SettingsJson {
         fun isAtEnd(): Boolean = pos >= src.length
 
         fun skipWhitespace() {
-            while (pos < src.length && src[pos].isWhitespace()) {
+            while (pos < src.length && src[pos] in " \r\n\t") {
                 pos += 1
             }
         }
 
-        fun parseValue(): SettingsJsonValue? {
+        fun parseValue(depth: Int = 0): SettingsJsonValue? {
+            if (depth > 64) return null
             skipWhitespace()
             if (pos >= src.length) return null
             return when (src[pos]) {
-                '{' -> parseObj()
-                '[' -> parseArr()
+                '{' -> parseObj(depth + 1)
+                '[' -> parseArr(depth + 1)
                 '"' -> parseString()?.let { SettingsJsonValue.Str(it) }
                 't' -> parseLiteral("true", SettingsJsonValue.Bool(true))
                 'f' -> parseLiteral("false", SettingsJsonValue.Bool(false))
@@ -127,7 +128,7 @@ object SettingsJson {
             }
         }
 
-        private fun parseObj(): SettingsJsonValue.Obj? {
+        private fun parseObj(depth: Int): SettingsJsonValue.Obj? {
             pos += 1
             skipWhitespace()
             val map = LinkedHashMap<String, SettingsJsonValue>()
@@ -139,10 +140,11 @@ object SettingsJson {
                 skipWhitespace()
                 if (pos >= src.length || src[pos] != '"') return null
                 val key = parseString() ?: return null
+                if (key in map) return null
                 skipWhitespace()
                 if (pos >= src.length || src[pos] != ':') return null
                 pos += 1
-                val value = parseValue() ?: return null
+                val value = parseValue(depth) ?: return null
                 map[key] = value
                 skipWhitespace()
                 if (pos >= src.length) return null
@@ -158,7 +160,7 @@ object SettingsJson {
             return null
         }
 
-        private fun parseArr(): SettingsJsonValue.Arr? {
+        private fun parseArr(depth: Int): SettingsJsonValue.Arr? {
             pos += 1
             skipWhitespace()
             val items = mutableListOf<SettingsJsonValue>()
@@ -167,7 +169,7 @@ object SettingsJson {
                 return SettingsJsonValue.Arr(items)
             }
             while (pos < src.length) {
-                val value = parseValue() ?: return null
+                val value = parseValue(depth) ?: return null
                 items.add(value)
                 skipWhitespace()
                 if (pos >= src.length) return null
@@ -207,8 +209,9 @@ object SettingsJson {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (pos + 4 > src.length) return null
-                                val code = src.substring(pos, pos + 4).toIntOrNull(16) ?: return null
-                                sb.append(code.toChar())
+                                val hex = src.substring(pos, pos + 4)
+                                if (hex.any { it !in "0123456789ABCDEFabcdef" }) return null
+                                sb.append(hex.toInt(16).toChar())
                                 pos += 4
                             }
                             else -> return null

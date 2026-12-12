@@ -4,7 +4,20 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val calendarSource = rootProject.file("../../../../.eliza/packages/os/android/calendar/src/main/java")
+val guardSources = listOf(
+    "ai/eliza/plugins/calendar/CalendarEventGuard.java",
+    "ai/eliza/plugins/calendar/read/CalendarSourceIdentity.java",
+)
+val stagedGuards = layout.buildDirectory.dir("staged-src/calendar")
+val stageCalendarGuards by tasks.registering(Sync::class) {
+    from(calendarSource) { include(guardSources) }
+    into(stagedGuards)
+    guardSources.forEach { inputs.file(calendarSource.resolve(it)).withPathSensitivity(PathSensitivity.RELATIVE) }
+}
+
 android {
+    sourceSets.getByName("main").java.srcDir(stagedGuards)
     namespace = "ai.alphacompute.nativeapp.calendar"
     compileSdk = 36
 
@@ -32,6 +45,9 @@ android {
     }
 }
 
+tasks.named("preBuild") { dependsOn(stageCalendarGuards) }
+tasks.withType<JavaCompile>().configureEach { dependsOn(stageCalendarGuards) }
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -42,5 +58,6 @@ dependencies {
     implementation(project(":alpha-apps:common"))
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

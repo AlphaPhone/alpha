@@ -10,6 +10,8 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentSocketClient;
+import ai.eliza.os.agent.ChannelPolicy;
 import android.content.Intent;
 import android.provider.Settings;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +38,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final List<String> systemSettingsActions = new ArrayList<>();
         final Set<String> refusedSystemSettingsActions = new HashSet<>();
         final List<String> launchedPackages = new ArrayList<>();
+        boolean current = true;
+        boolean retireOnCollapse;
         boolean allowAgentOpen = true;
         Boolean callbackOutcome = Boolean.TRUE;
         AlphaHeadlessViewOpenHandler.ActionOpenReceipt nextReceipt;
@@ -49,6 +53,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         RecordingExecutor(Set<String> installedSigned) {
             this.installedSigned = installedSigned;
         }
+
+        @Override public boolean isCurrent() { return current; }
 
         @Override public boolean isSignedAlphaInstalled(String packageName) {
             return installedSigned.contains(packageName);
@@ -124,8 +130,25 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         }
 
         @Override public void collapseOverlay() {
+            if (retireOnCollapse) current = false;
             collapseCalls++;
         }
+    }
+
+    @Test public void driveUsesOnlyTheDriveHandoffAndNeverFallsBackToFiles() {
+        var policy = AlphaSuitePolicy.defaults();
+        String pkg = "ai.alphacompute.native.files";
+        var executor = new RecordingExecutor(Set.of(pkg));
+        assertEquals(1, AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "google drive").size());
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", "claim", false, null));
+        assertEquals(List.of(pkg), executor.agentOpenPackages);
+        assertEquals(List.of("alpha://drive/"), executor.agentOpenUris);
+        assertEquals(List.of("{\"view\":\"Drive\"}"), executor.agentOpenPayloads);
+        executor.callbackOutcome = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", "claim", false, null));
+        executor.allowAgentOpen = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", null, false, null));
+        assertTrue(executor.launchedPackages.isEmpty());
     }
 
     @Test public void resolvesAllAlphaAppsAndSubviewsToExpectedTargets() {
@@ -158,6 +181,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         expectedPackages.put("photos", "ai.alphacompute.native.photos");
         expectedPackages.put("photo-library", "ai.alphacompute.native.photos");
         expectedPackages.put("albums", "ai.alphacompute.native.photos");
+        expectedPackages.put("drive", "ai.alphacompute.native.files");
         expectedPackages.put("files", "ai.alphacompute.native.files");
         expectedPackages.put("downloads", "ai.alphacompute.native.files");
         expectedPackages.put("all-files", "ai.alphacompute.native.files");
@@ -1516,6 +1540,91 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertFalse(withoutAskJson.getJSONObject("metadata").has("askBeforeActing"));
     }
 
+    @Test public void delayedViewFramesAndClaimRequestsDoNotFollowAReusedChannel() throws Exception {
+        AgentChannel channel = new AgentChannel(new ChannelPolicy(), new AgentSocketClient(path -> {
+            throw new AssertionError("stale view reached replacement transport");
+        }, System::nanoTime));
+        assertFalse(new AlphaHeadlessViewOpenHandler.ViewOrigin(channel).current());
+        assertTrue(channel.open(1L, "owner-one", java.nio.file.Path.of("/tmp/owner-one.sock")));
+        var first = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        assertTrue(first.current());
+        AlphaHeadlessViewOpenHandler.recordLaunchedView("wallet", first);
+        assertEquals("wallet", AlphaHeadlessViewOpenHandler.currentLastLaunchedView());
+        assertTrue(channel.retire(1L));
+        assertFalse(first.current());
+        assertTrue(channel.open(2L, "owner-two", java.nio.file.Path.of("/tmp/owner-two.sock")));
+        try {
+            assertTrue(new AlphaHeadlessViewOpenHandler.ViewOrigin(channel).current());
+            assertFalse(first.current());
+            assertNull(AlphaHeadlessViewOpenHandler.currentLastLaunchedView());
+            assertNull(first.request("POST", "/api/views/interact-claim", new byte[0]).get());
+            assertNull(first.request("POST", "/api/views/interact-result", new byte[0]).get());
+        } finally {
+            AlphaHeadlessViewOpenHandler.clearLastLaunchedView();
+            channel.retire(2L);
+        }
+    }
+
+    @Test public void queuedViewAndClaimCannotCrossAnOwnerOrEpochChange() {
+        var policy = AlphaSuitePolicy.defaults();
+        for (String view : List.of("wallet", "contacts", "maps", "back")) {
+            var executor = new RecordingExecutor(Set.of("ai.alphacompute.native." + view));
+            var request = new AlphaHeadlessViewOpenHandler.PreparedView("request", "client", view, "gui", "alpha", null);
+            var routes = new ArrayList<String>();
+            AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> {
+                routes.add(path);
+                executor.current = false;
+                return CompletableFuture.completedFuture(new AgentChannel.Response(
+                    200, "{\"claimId\":\"claim\"}".getBytes(StandardCharsets.UTF_8)
+                ));
+            };
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(request, policy, executor, rpc));
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(request, policy, executor, rpc));
+            assertEquals(List.of("/api/views/interact-claim"), routes);
+            assertEquals(0, executor.homeCalls);
+            assertEquals(0, executor.collapseCalls);
+            assertTrue(executor.agentOpenPackages.isEmpty());
+            assertTrue(executor.launchedPackages.isEmpty());
+        }
+    }
+
+    @Test public void staleLaunchCannotFallBackToContactsOrHomeAndCannotSettleForTheNewOwner() {
+        for (String view : List.of("contacts", "wallet", "back")) {
+            var executor = new RecordingExecutor(Set.of("ai.alphacompute.native." + view));
+            executor.callbackOutcome = false;
+            executor.retireOnCollapse = true;
+            var request = new AlphaHeadlessViewOpenHandler.PreparedView("request", "client", view, "gui", "alpha", null);
+            var routes = new ArrayList<String>();
+            AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> {
+                routes.add(path);
+                return CompletableFuture.completedFuture(new AgentChannel.Response(
+                    200, "{\"claimId\":\"claim\"}".getBytes(StandardCharsets.UTF_8)
+                ));
+            };
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(request, AlphaSuitePolicy.defaults(), executor, rpc));
+            assertEquals(List.of("/api/views/interact-claim"), routes);
+            assertEquals(0, executor.homeCalls);
+            assertEquals(1, executor.collapseCalls);
+            assertTrue(executor.launchedPackages.isEmpty());
+        }
+    }
+
+    @Test public void claimedRootViewWithoutAReceiptCannotReportSuccessOrOpenAgain() {
+        var executor = new RecordingExecutor(Set.of("ai.alphacompute.native.contacts"));
+        executor.callbackOutcome = null;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(
+            AlphaSuitePolicy.defaults(), executor, "contacts", "claim", false, null
+        ));
+        assertEquals(1, executor.agentOpenPackages.size());
+        assertTrue(executor.launchedPackages.isEmpty());
+    }
+
+    @Test public void nativeBackMatchesTheResidentViewAliases() {
+        for (String alias : java.util.List.of("back", "go back", "previous", "previous screen", "Previous Screen")) {
+            assertEquals("back", AlphaHeadlessViewOpenHandler.resolveViewRoute(alias).canonicalViewId());
+        }
+    }
+
     @Test public void performBackWithRootFallbackReturnsHomeOnlyWhenRootStateIsUnchanged() {
         List<String> events = new ArrayList<>();
         final String[] pkg = { "ai.alphacompute.native.notes" };
@@ -1693,6 +1802,22 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         return new JSONObject()
             .put("action", "BROWSER_OPEN")
             .put("data", data);
+    }
+
+    @Test public void driveShowAdmitsOnlyPreparedRootBindingForCurrentRenderer() throws Exception {
+        String request = java.util.UUID.randomUUID().toString();
+        JSONObject result = viewsResult(request, "phone", "drive", null).put("action", "DRIVE_SHOW_DRIVE");
+        JSONArray results = new JSONArray().put(result);
+        JSONObject values = result.getJSONObject("data").getJSONObject("values");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        values.put("navigationPrepared", true).put("completedActionHandoffId", request);
+        assertNotNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "other", "turn"));
+        values.put("subview", "other");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        values.remove("subview");
+        values.getJSONObject("navigationBinding").put("viewId", "wallet");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {

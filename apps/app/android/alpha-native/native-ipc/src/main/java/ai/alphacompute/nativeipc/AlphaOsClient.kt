@@ -11,6 +11,7 @@ import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.playbridge.AlphaPlayBridge
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -18,8 +19,11 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +33,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.StateFlow
@@ -105,6 +113,9 @@ class AlphaOsClient(
     private val controlBridgeClient: AlphaControlBridgeClient? =
         context?.let { AlphaControlBridgeClient(it.applicationContext) }
 
+    private val accessibilityUpdates = Mutex()
+    private var releaseAccessibilityObserver: (() -> Unit)? = null
+
     private val virtualDisplaySessionManager = VirtualDisplaySessionManager(
         VirtualDisplaySessionManager.fromClient(controlBridgeClient),
         VirtualDisplaySessionManager.SessionListener { snapshot ->
@@ -125,6 +136,8 @@ class AlphaOsClient(
     private var platformBroker: IAlphaPlatformBroker? = null
     @Volatile
     private var platformServiceBound: Boolean = false
+    private val platformRecovery = BrokerReconnect(scope)
+    private val agentRecovery = BrokerReconnect(scope)
     private var playJob: Job? = null
     private var avfLaunchJob: Job? = null
     private var linuxBridgeJob: Job? = null
@@ -150,6 +163,7 @@ class AlphaOsClient(
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             platformBindTimeoutJob?.cancel()
             platformBindTimeoutJob = null
+            platformRecovery.cancel()
             val proxy = IAlphaPlatformBroker.Stub.asInterface(service)
             platformBroker = proxy
             if (proxy != null) {
@@ -172,21 +186,34 @@ class AlphaOsClient(
             platformBindTimeoutJob?.cancel()
             platformBindTimeoutJob = null
             platformBroker = null
-            applyLocalAiDisconnected("Alpha Core platform service disconnected.")
+            recoverPlatformConnection()
         }
 
         override fun onBindingDied(name: ComponentName?) {
             platformBindTimeoutJob?.cancel()
             platformBindTimeoutJob = null
             unbindPlatformBroker()
-            applyLocalAiDisconnected("Alpha Core platform connection ended. Tap Retry connection.")
+            recoverPlatformConnection()
         }
 
         override fun onNullBinding(name: ComponentName?) {
             platformBindTimeoutJob?.cancel()
             platformBindTimeoutJob = null
             unbindPlatformBroker()
+            platformRecovery.cancel()
             applyLocalAiDisconnected("Alpha Core declined platform broker binding.")
+        }
+    }
+
+    private fun recoverPlatformConnection() {
+        localAiJob?.cancel()
+        applyLocalAiDisconnected("Reconnecting to Alpha Core…")
+        val ctx = context?.applicationContext ?: return
+        platformRecovery.disconnected {
+            if (platformBroker == null) {
+                if (bindPlatformBroker(ctx)) schedulePlatformBindTimeout()
+                else applyLocalAiDisconnected("Alpha Core is unavailable. Tap Retry connection.")
+            }
         }
     }
 
@@ -198,6 +225,7 @@ class AlphaOsClient(
 
     private val agentConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            agentRecovery.cancel()
             val proxy = IAlphaAgentBroker.Stub.asInterface(service)
             agentBroker = proxy
             val statusJson = runCatching { proxy?.statusJson }.getOrNull()
@@ -227,18 +255,26 @@ class AlphaOsClient(
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            applyAgentDisconnected("Resident agent service disconnected.")
+            recoverAgentConnection()
         }
 
         override fun onBindingDied(name: ComponentName?) {
             unbindAgentBroker()
-            applyAgentDisconnected("Resident agent service binding ended.")
+            recoverAgentConnection()
         }
 
         override fun onNullBinding(name: ComponentName?) {
             unbindAgentBroker()
+            agentRecovery.cancel()
             applyAgentDisconnected("Alpha Core declined resident agent binding.")
         }
+    }
+
+    private fun recoverAgentConnection() {
+        linuxBridgeJob?.cancel()
+        applyAgentDisconnected("Resident agent service disconnected.")
+        val ctx = context?.applicationContext ?: return
+        agentRecovery.disconnected { if (agentBroker == null) bindAgentBroker(ctx) }
     }
 
     private fun applyAgentDisconnected(message: String) {
@@ -278,6 +314,8 @@ class AlphaOsClient(
     /** Begin non-blocking Binder and live Android OS runtime probes. */
     fun start() {
         val ctx = context?.applicationContext ?: return
+        if (releaseAccessibilityObserver == null) observeAccessibility(ctx)
+        refreshAccessibility()
         bindAgentBroker(ctx)
         if (!bindPlatformBroker(ctx)) {
             applyLocalAiDisconnected("Alpha Core is not connected. Start Alpha Core to manage local AI models.")
@@ -297,15 +335,7 @@ class AlphaOsClient(
             val appFunctions = discoverAppFunctions(appFunctionsBridge)
 
             // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
-            runCatching { playBridge?.audit() }?.getOrNull()?.let { audit ->
-                playStateMachine.syncFromAlphaPlayAudit(audit)
-            }
-
-            // Real PackageManager installed user apps for per-app notification toggles.
-            val installedApps = queryInstalledLauncherApps(ctx)
-            if (installedApps.isNotEmpty()) {
-                notificationEngine.updateInstalledApps(installedApps)
-            }
+            readPlayAudit()
 
             // Real ActivityManager RAM refresh.
             val liveRam = detectDeviceRamGb(ctx)
@@ -317,10 +347,6 @@ class AlphaOsClient(
 
             val refreshedThemes = activeThemeController.currentState()
             val refreshedAvf = probeAvfState()
-            val tierLabel = buildControlTierLabel(
-                appFunctionsReady = appFunctionsLive,
-                bridgeV2 = vdSupported,
-            )
 
             _state.update { current ->
                 current.copy(
@@ -335,12 +361,11 @@ class AlphaOsClient(
                         virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                         liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                         liveOsWritePermissionsGranted = hasWritePerms,
-                        controlTierLabel = tierLabel,
+                        controlTierLabel = buildControlTierLabel(appFunctionsLive, vdSupported, current.phoneUse.accessibilityActive),
                         discoveredFunctions = appFunctions,
                         currentSettingValues = liveSettings,
                     ),
                     notifications = notificationEngine.currentState(),
-                    sandboxedPlay = playStateMachine.currentState(),
                     themes = refreshedThemes,
                     avfTerminal = refreshedAvf,
                 )
@@ -350,6 +375,10 @@ class AlphaOsClient(
 
     /** Release Binder bindings and background jobs. */
     fun close() {
+        runCatching { releaseAccessibilityObserver?.invoke() }
+        releaseAccessibilityObserver = null
+        platformRecovery.cancel()
+        agentRecovery.cancel()
         playJob?.cancel()
         avfLaunchJob?.cancel()
         linuxBridgeJob?.cancel()
@@ -373,10 +402,57 @@ class AlphaOsClient(
         }
     }
 
-    fun setAccessibilityEnabled(enabled: Boolean) {
-        runCatching { controlBridgeClient?.setAlphaAccessibilityEnabled(enabled) }
-        _state.update { current ->
-            current.copy(phoneUse = current.phoneUse.copy(accessibilityActive = enabled))
+    fun setAccessibilityEnabled(enabled: Boolean) = refreshAccessibility(enabled)
+
+    private fun observeAccessibility(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val manager = ctx.getSystemService(AccessibilityManager::class.java)
+            val listener = AccessibilityManager.AccessibilityServicesStateChangeListener { refreshAccessibility() }
+            if (manager != null && runCatching { manager.addAccessibilityServicesStateChangeListener(listener) }.isSuccess) {
+                releaseAccessibilityObserver = { manager.removeAccessibilityServicesStateChangeListener(listener) }
+                return
+            }
+        }
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                scope.launch {
+                    delay(250)
+                    refreshAccessibility()
+                }
+            }
+        }
+        for (key in listOf(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, Settings.Secure.ACCESSIBILITY_ENABLED)) {
+            runCatching { ctx.contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, observer) }
+        }
+        releaseAccessibilityObserver = { ctx.contentResolver.unregisterContentObserver(observer) }
+    }
+
+    private fun refreshAccessibility(request: Boolean? = null) {
+        scope.launch {
+            accessibilityUpdates.withLock {
+                val enabled = withContext(ioDispatcher) {
+                    accessibilityAfter(request, ::isCoreAccessibilityEnabled) { desired ->
+                        controlBridgeClient?.setAlphaAccessibilityEnabled(desired) == true
+                    }
+                }
+                _state.update { current ->
+                    val phone = current.phoneUse
+                    current.copy(phoneUse = phone.copy(
+                        accessibilityActive = enabled,
+                        controlTierLabel = buildControlTierLabel(phone.appFunctionsAvailable, phone.virtualDisplaySupported, enabled),
+                    ))
+                }
+            }
+        }
+    }
+
+    private fun isCoreAccessibilityEnabled(): Boolean {
+        val ctx = context?.applicationContext ?: return false
+        val manager = ctx.getSystemService(AccessibilityManager::class.java) ?: return false
+        if (!manager.isEnabled || !AlphaIpcContract.hasSameSignatureAsCore(ctx)) return false
+        return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { service ->
+            val info = service.resolveInfo?.serviceInfo
+            isCoreAccessibilityService(info?.packageName, info?.name)
         }
     }
 
@@ -451,6 +527,16 @@ class AlphaOsClient(
 
     // ---- Notification Summaries ----
 
+    fun refreshNotificationApps(): Job = scope.launch {
+        publishNotificationApps(emptyList())
+        publishNotificationApps(withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() })
+    }
+
+    private fun publishNotificationApps(apps: List<InstalledAppDescriptor>) {
+        notificationEngine.updateInstalledApps(apps)
+        _state.update { it.copy(notifications = notificationEngine.currentState()) }
+    }
+
     fun setShadeSummariesEnabled(enabled: Boolean) {
         val next = notificationEngine.setShadeSummariesEnabled(enabled)
         _state.update { it.copy(notifications = next) }
@@ -474,122 +560,97 @@ class AlphaOsClient(
 
     // ---- Sandboxed Google Play ----
 
-    fun startSandboxedPlayInstall() {
-        val currentPlay = _state.value.sandboxedPlay
-        if (currentPlay.isBusy || currentPlay.isFullyInstalled) return
-        playJob?.cancel()
+    fun startSandboxedPlayInstall() = changeSandboxedPlay(install = true)
 
-        // On real Alpha ROM with GmsCompat + AlphaPlayInstallerService: fetch, verify, stage, and install.
-        if (playBridge != null && currentPlay.gmsCompatPresent && currentPlay.installerServiceReady && !currentPlay.usingStockRomPreview) {
-            playJob = scope.launch(ioDispatcher) {
-                var stagedRelease: SandboxedPlayDownloader.StagedPlayRelease? = null
+    fun uninstallSandboxedPlay() = changeSandboxedPlay(install = false)
+
+    private fun publishPlay(next: SandboxedPlayState) {
+        _state.update { it.copy(sandboxedPlay = next) }
+    }
+
+    @Synchronized
+    private fun changeSandboxedPlay(install: Boolean) {
+        val current = _state.value.sandboxedPlay
+        if (playJob?.isActive == true || current.isBusy || (install && current.isFullyInstalled)) return
+        if (playBridge == null && context == null) {
+            publishPlay(if (install) playStateMachine.beginInstall() else playStateMachine.beginUninstall())
+            playJob = scope.launch {
+                repeat(if (install) SandboxedPlayStateMachine.REQUIRED_INSTALL_ORDER.size else 1) {
+                    delay(playStepDelayMs)
+                    publishPlay(if (install) playStateMachine.advanceInstallStep() else playStateMachine.completeUninstall())
+                }
+            }
+            return
+        }
+
+        val bridge = playBridge
+        if (bridge == null || !current.supportsChanges) {
+            publishPlay(playStateMachine.onBridgePhase("failed", "The sandboxed Play installer is unavailable."))
+            return
+        }
+        if (!install && !current.hasInstalledComponents) return
+        publishPlay(if (install) playStateMachine.onBridgePhase("verifying") else playStateMachine.beginUninstall())
+        playJob = scope.launch(ioDispatcher) {
+            playOperations.withLock {
                 try {
-                    val manifestJson = if (playDownloader != null) {
-                        stagedRelease = playDownloader.fetchAndStage { progress ->
-                            val next = playStateMachine.onDownloadProgress(progress)
-                            _state.update { current -> current.copy(sandboxedPlay = next) }
-                        }
-                        stagedRelease.manifestJson
-                    } else {
-                        null
+                    val result = if (install) installPlay(bridge) else bridge.uninstallSuite()
+                    ensureActive()
+                    val audited = playStateMachine.syncFromAlphaPlayAudit(bridge.audit())
+                    if (!install && result.optString("failureCode") == "UNINSTALL_PENDING") {
+                        publishPlay(audited)
+                        return@withLock
                     }
-                    val result = runCatching {
-                        playBridge.installSuite(manifestJson) { phase, _, failureCode ->
-                            val next = playStateMachine.onBridgePhase(
-                                phase = phase,
-                                failureMessage = failureCode.takeIf { it.isNotBlank() },
-                            )
-                            _state.update { current -> current.copy(sandboxedPlay = next) }
+                    val failure = when {
+                        !result.optBoolean("ok") -> result.optString("failureMessage").ifBlank {
+                            result.optString("failureCode").ifBlank { "Sandboxed Play change failed." }
                         }
-                    }.getOrNull()
-                    val refreshedAudit = runCatching { playBridge.audit() }.getOrNull()
-                    if (refreshedAudit != null) {
-                        val synced = playStateMachine.syncFromAlphaPlayAudit(refreshedAudit)
-                        val failure = result?.optString("failureMessage", "")?.takeIf { it.isNotBlank() }
-                        _state.update { current ->
-                            current.copy(
-                                sandboxedPlay = if (failure != null && !result.optBoolean("ok", false)) {
-                                    synced.copy(
-                                        phase = PlayInstallPhase.FAILED,
-                                        progressDetail = null,
-                                        downloadProgressFraction = null,
-                                        failureMessage = failure,
-                                    )
-                                } else {
-                                    synced
-                                },
-                            )
-                        }
+                        !audited.supportsChanges || audited.phase == PlayInstallPhase.FAILED ->
+                            audited.failureMessage ?: "Could not verify sandboxed Play."
+                        install && !audited.isFullyInstalled -> "Could not verify the Google Play installation."
+                        !install && audited.hasInstalledComponents -> "Some Google Play components are still installed."
+                        else -> null
                     }
-                } catch (downloadError: SandboxedPlayDownloader.DownloadFailureException) {
-                    val failed = playStateMachine.onBridgePhase(
-                        phase = "failed",
-                        failureMessage = downloadError.message ?: downloadError.failureCode,
-                    )
-                    _state.update { current -> current.copy(sandboxedPlay = failed) }
+                    publishPlay(if (failure == null) audited else playStateMachine.onBridgePhase("failed", failure))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (unexpected: Exception) {
-                    val failed = playStateMachine.onBridgePhase(
-                        phase = "failed",
-                        failureMessage = unexpected.message ?: "Sandboxed Play download failed",
-                    )
-                    _state.update { current -> current.copy(sandboxedPlay = failed) }
-                } finally {
-                    stagedRelease?.cleanup()
+                } catch (error: Exception) {
+                    ensureActive()
+                    runCatching { bridge.audit() }.getOrNull()?.let(playStateMachine::syncFromAlphaPlayAudit)
+                        ?: playStateMachine.auditUnavailable()
+                    publishPlay(playStateMachine.onBridgePhase("failed", error.message ?: "Could not verify sandboxed Play."))
                 }
-            }
-            return
-        }
-
-        // Standalone stock Android / unit-test interactive sandbox progression.
-        val started = playStateMachine.beginInstall()
-        _state.update { it.copy(sandboxedPlay = started) }
-        if (started.phase == PlayInstallPhase.FAILED) return
-
-        playJob = scope.launch {
-            repeat(3) {
-                delay(playStepDelayMs)
-                val next = playStateMachine.advanceInstallStep()
-                _state.update { current -> current.copy(sandboxedPlay = next) }
             }
         }
     }
 
-    fun refreshSandboxedPlay(): Deferred<SandboxedPlayState?> = scope.async(ioDispatcher) {
-        val audit = runCatching { playBridge?.audit() }.getOrNull() ?: return@async null
-        val synced = playStateMachine.syncFromAlphaPlayAudit(audit)
-        _state.update { it.copy(sandboxedPlay = synced) }
-        synced
+    private suspend fun installPlay(bridge: AlphaPlayBridge): JSONObject {
+        val operation = currentCoroutineContext()
+        val staged = playDownloader?.fetchAndStage { progress ->
+            operation.ensureActive()
+            publishPlay(playStateMachine.onDownloadProgress(progress))
+        }
+        try {
+            operation.ensureActive()
+            return bridge.installSuite(staged?.manifestJson) { phase, _, _ ->
+                operation.ensureActive()
+                if (phase != "installed" && phase != "failed") publishPlay(playStateMachine.onBridgePhase(phase))
+            }
+        } finally {
+            staged?.cleanup()
+        }
     }
 
-    fun uninstallSandboxedPlay() {
-        val currentPlay = _state.value.sandboxedPlay
-        if (currentPlay.isBusy) return
-        playJob?.cancel()
+    fun refreshSandboxedPlay(): Deferred<SandboxedPlayState?> = scope.async(ioDispatcher) { readPlayAudit() }
 
-        if (playBridge != null && currentPlay.gmsCompatPresent && !currentPlay.usingStockRomPreview) {
-            val removing = playStateMachine.beginUninstall()
-            _state.update { it.copy(sandboxedPlay = removing) }
-            playJob = scope.launch(Dispatchers.IO) {
-                runCatching { playBridge.uninstallSuite() }
-                val audit = runCatching { playBridge.audit() }.getOrNull()
-                val next = if (audit != null) {
-                    playStateMachine.syncFromAlphaPlayAudit(audit)
-                } else {
-                    playStateMachine.completeUninstall()
-                }
-                _state.update { current -> current.copy(sandboxedPlay = next) }
-            }
-            return
-        }
-
-        val removing = playStateMachine.beginUninstall()
-        _state.update { it.copy(sandboxedPlay = removing) }
-        playJob = scope.launch {
-            delay(playStepDelayMs)
-            val clean = playStateMachine.completeUninstall()
-            _state.update { current -> current.copy(sandboxedPlay = clean) }
+    private suspend fun readPlayAudit(): SandboxedPlayState? = playOperations.withLock {
+        val bridge = playBridge ?: return@withLock null
+        val audit = runCatching { bridge.audit() }.getOrNull()
+        synchronized(this) {
+            if (playJob?.isActive == true) return@synchronized null
+            val next = if (audit != null) playStateMachine.syncFromAlphaPlayAudit(audit)
+                else playStateMachine.auditUnavailable()
+            publishPlay(next)
+            next.takeIf { audit != null }
         }
     }
 
@@ -1420,6 +1481,25 @@ class AlphaOsClient(
     }
 
     companion object {
+        internal fun isCoreAccessibilityService(packageName: String?, serviceName: String?): Boolean =
+            packageName == AlphaIpcContract.CORE_PACKAGE && serviceName == "ai.alphacompute.control.AlphaAccessibilityService"
+
+        internal suspend fun accessibilityAfter(
+            request: Boolean?,
+            read: () -> Boolean,
+            toggle: (Boolean) -> Boolean,
+        ): Boolean {
+            fun observed() = runCatching(read).getOrDefault(false)
+            if (request != null && runCatching { toggle(request) }.getOrDefault(false)) {
+                repeat(5) {
+                    if (observed() == request) return request
+                    delay(120)
+                }
+            }
+            return observed()
+        }
+
+        private val playOperations = Mutex()
         const val PLUGIN_LOCAL_LLM = "AlphaLocalLlm"
         private const val PLATFORM_BIND_TIMEOUT_MS = 4_000L
         const val CMD_LINUX_BRIDGE_STATUS = "linuxBridgeStatus"
@@ -1470,15 +1550,16 @@ class AlphaOsClient(
             ),
             phoneUse = PhoneUseState(
                 appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
-                accessibilityActive = true,
+                accessibilityActive = false,
                 controlBridgeV2Connected = false,
                 virtualDisplaySupported = false,
                 virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                 liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                 liveOsWritePermissionsGranted = ReversibleProfileManager.hasLiveOsWritePermissions(context),
                 controlTierLabel = buildControlTierLabel(
-                    appFunctionsReady = true,
+                    appFunctionsReady = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
                     bridgeV2 = false,
+                    accessibility = false,
                 ),
                 executionMode = savedExecutionMode,
                 discoveredFunctions = defaultDiscoveredAppFunctions(),
@@ -1543,23 +1624,15 @@ class AlphaOsClient(
         return runCatching {
             val pm = ctx.packageManager
             val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
-            val ownPkg = ctx.packageName
-            resolved.mapNotNull { info ->
+            val seen = mutableSetOf(ctx.packageName)
+            pm.queryIntentActivities(launcherIntent, 0).mapNotNull { info ->
                 val activityInfo = info.activityInfo ?: return@mapNotNull null
                 val pkg = activityInfo.packageName ?: return@mapNotNull null
-                if (pkg == ownPkg) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-                val isSystem = ((activityInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-                val category = if (isSystem) "System app" else "User app"
-                InstalledAppDescriptor(
-                    packageName = pkg,
-                    appName = label,
-                    categoryLabel = category,
-                )
+                if (!seen.add(pkg)) return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty().ifBlank { pkg }
+                val system = (activityInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0
+                InstalledAppDescriptor(pkg, label, if (system) "System app" else "User app")
             }
-                .distinctBy { it.packageName }
-                .take(24)
         }.getOrDefault(emptyList())
     }
 
@@ -1571,11 +1644,12 @@ class AlphaOsClient(
             VirtualDisplaySessionManager.SessionState.STOPPED -> "Stopped"
         }
 
-    private fun buildControlTierLabel(appFunctionsReady: Boolean, bridgeV2: Boolean): String = when {
-        appFunctionsReady && bridgeV2 -> "AppFunctions + Accessibility · Control Bridge v2 active"
-        appFunctionsReady -> "AppFunctions + Accessibility · Control Bridge v2 standby"
-        else -> "Accessibility Service · Tier 1"
-    }
+    private fun buildControlTierLabel(appFunctionsReady: Boolean, bridgeV2: Boolean, accessibility: Boolean): String =
+        listOfNotNull(
+            "AppFunctions".takeIf { appFunctionsReady },
+            "Accessibility".takeIf { accessibility },
+            "Control Bridge v2".takeIf { bridgeV2 },
+        ).joinToString(" · ").ifEmpty { "No screen control confirmed" }
 
     private fun detectDeviceRamGb(ctx: Context?): Double {
         if (ctx == null) return 8.0

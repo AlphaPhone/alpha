@@ -891,6 +891,28 @@ export const phone: AreaFlows = {
       },
     },
     {
+      id: "comms-ring",
+      title: "Answer or decline without losing the Ask Alpha draft",
+      stories: [ring],
+      async run(capture) {
+        const { page, shot } = capture;
+        await openPhone(capture);
+        await ask(page);
+        await page.getByRole("textbox", { name: "Ask Alpha" }).fill("Remind me to return this call");
+        await report(capture, [{ id: "first", state: "ringing", ago: null }]);
+        const card = page.getByRole("group", { name: "Incoming call" });
+        await card.waitFor();
+        await shot("the current ring above the draft");
+        await card.getByRole("button", { name: "Decline" }).click();
+        await card.waitFor({ state: "hidden" });
+        await shot("declined with the draft still open");
+        await report(capture, [{ id: "second", state: "ringing", ago: null }]);
+        await card.getByRole("button", { name: "Answer" }).click();
+        await page.getByRole("button", { name: "End call" }).waitFor();
+        await shot("answered with the draft still open");
+      },
+    },
+    {
       id: "comms-stage",
       title: "The stage above the conversation, and Back",
       stories: [stage],
@@ -1278,6 +1300,7 @@ export const phone: AreaFlows = {
       stories: [roles, details],
       phone: (world) => {
         world.telephony.dialer = false;
+        world.telephony.defaultSms = false;
       },
       async run(capture) {
         const { page, shot } = capture;
@@ -1287,15 +1310,15 @@ export const phone: AreaFlows = {
         await shot("another app handles calls, Alpha offered back");
         await row.click();
         await row.waitFor({ state: "hidden" });
-        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).nth(1).waitFor();
+        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).first().waitFor();
         await shot("Alpha handles calls again");
+        const sms = page.getByRole("button", { name: /Set as default SMS app/ });
+        await sms.click();
+        await sms.waitFor({ state: "hidden" });
+        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).nth(1).waitFor();
+        await shot("Alpha handles texts again");
       },
     },
   ],
-  unreachable: [
-    {
-      story: ring,
-      why: "No incoming card with Answer and Decline is ever drawn: src/phone/comms.vibe:61 feeds ringStarted/ringEnded into the Comms machine, but no screen reads its `ring` (src/phone/stage.tsx:1-9, src/phone/CommsBar.tsx and src/phone/CommsTarget.tsx have no ring card), and no Answer or Decline control exists anywhere in src/.",
-    },
-  ],
+  unreachable: [],
 };

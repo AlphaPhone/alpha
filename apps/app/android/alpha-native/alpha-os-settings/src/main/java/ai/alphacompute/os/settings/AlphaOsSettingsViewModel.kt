@@ -1,23 +1,24 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
-import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
+import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.GoogleDriveAccess
 import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
 import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
-import ai.alphacompute.os.settings.notifications.CrossAppNotificationsUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.AndroidOobePreferences
 import ai.alphacompute.os.settings.oobe.AndroidOobeSystemAdapter
@@ -142,7 +143,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
         onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
-    private val crossAppNotificationsController = CrossAppNotificationsController(
+    internal val crossAppNotificationsController = CrossAppNotificationsController(
         adapter = BridgeCrossAppNotificationsAdapter(appContext, platformBridge),
     )
     private val _seeScreenEnabled = MutableStateFlow(
@@ -158,7 +159,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
-    val crossAppNotificationsState: StateFlow<CrossAppNotificationsUiState> = crossAppNotificationsController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
     val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
     val askBeforeActingEnabled: StateFlow<Boolean> = _askBeforeActingEnabled.asStateFlow()
@@ -239,30 +239,26 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun restoreActiveProfile() = client.restoreActiveProfile()
 
-    fun setShadeSummariesEnabled(enabled: Boolean) = client.setShadeSummariesEnabled(enabled)
+    fun refreshNotificationApps() = client.refreshNotificationApps()
 
-    fun setSmartBundlesEnabled(enabled: Boolean) = client.setSmartBundlesEnabled(enabled)
-
-    fun setNotificationSummaryMode(mode: NotificationSummaryMode) = client.setNotificationSummaryMode(mode)
-
-    fun setAppNotificationSummarize(packageName: String, enabled: Boolean) =
-        client.setAppNotificationSummarize(packageName, enabled)
-
-    fun refreshCrossAppNotifications() = crossAppNotificationsController.refresh()
-
-    fun setCrossAppCollectionEnabled(enabled: Boolean) =
-        crossAppNotificationsController.setCollectionEnabled(enabled)
-
-    fun setCrossAppHistoryEnabled(enabled: Boolean) =
-        crossAppNotificationsController.setHistoryEnabled(enabled)
-
-    fun resumeCrossAppCollection() = crossAppNotificationsController.resumeCollection()
-
-    fun clearCrossAppNotificationHistory() = crossAppNotificationsController.clearHistory()
-
-    fun openNotificationAccessSettings() {
-        crossAppNotificationsController.openNotificationAccessSettings()
+    fun setShadeSummariesEnabled(enabled: Boolean) {
+        client.setShadeSummariesEnabled(enabled)
+        notifyDigestPolicyChanged()
     }
+
+    fun setSmartBundlesEnabled(enabled: Boolean) =
+        client.setSmartBundlesEnabled(enabled).also { if (it) notifyDigestPolicyChanged() }
+
+    fun setAppNotificationSummarize(packageName: String, enabled: Boolean) {
+        client.setAppNotificationSummarize(packageName, enabled)
+        notifyDigestPolicyChanged()
+    }
+
+    private fun notifyDigestPolicyChanged() {
+        runCatching { appContext.contentResolver.notifyChange(NotificationDigestPolicy.uri, null, 0) }
+    }
+
+    fun refreshSandboxedPlay() = client.refreshSandboxedPlay()
 
     fun startSandboxedPlayInstall() = client.startSandboxedPlayInstall()
 
@@ -339,7 +335,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
         }
         accountController.onActivityResumed()
-        crossAppNotificationsController.refresh()
     }
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
@@ -358,7 +353,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun verifyEmailSignInCode(code: String) = accountController.verifyEmailCode(code)
 
-    fun signOutAccount() = accountController.signOut()
+    fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
     fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
 
@@ -366,7 +361,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun openBillingInvoice(url: String) = accountController.openInvoice(url)
 
-    fun cancelSubscription() = accountController.cancelSubscription()
+    fun cancelSubscription(reviewed: AccountBillingUiState) = accountController.cancelSubscription(reviewed)
 
     fun keepSubscription() = accountController.keepSubscription()
 
@@ -391,12 +386,13 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         runCatching { appContext.startActivity(chooser) }
     }
 
-    fun connectGoogleAccount() = accountController.connectGoogleAccount()
+    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo) =
+        accountController.connectGoogleAccount(drive, reviewed)
 
     fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
 
-    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) =
-        accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits)
+    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
+        accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
 
     fun refreshSystemUpdates() = updatesController.refresh()
 

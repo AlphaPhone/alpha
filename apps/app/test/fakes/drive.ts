@@ -99,6 +99,7 @@ export interface DriveScene {
   readonly exportTooLargeIds: Set<string>;
   readonly abuseFlaggedIds: Set<string>;
   readonly failRevokePermissionIds: Set<string>;
+  uploadReceiptOffset?: number;
   readonly rateLimitOnceIds: Set<string>;
   readonly recordedRequests: Array<{ method: string; path: string; body?: unknown }>;
   readonly connectCapabilities: string[][];
@@ -415,7 +416,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
             resumableSessions.delete(token);
             return Response.json({ complete: true, uploadedBytes: sess.uploadedBytes, file: created });
           }
-          return Response.json({ complete: false, uploadedBytes: sess.uploadedBytes, file: null });
+          return Response.json({ complete: false, uploadedBytes: scene.uploadReceiptOffset ?? sess.uploadedBytes, file: null });
         }
 
         if (request.method === "DELETE" && sub === "/trash") {

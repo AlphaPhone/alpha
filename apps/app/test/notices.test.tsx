@@ -248,6 +248,16 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect([colState.previews, colState.kept]).toEqual([false, 20]);
 
     // spec/app/notices/collection.md, "Story: Act on another app's notification"
+    const shown = colState.listing.ticket;
+    const row: CollectionGen.Event = { type: "open", owned: true, secret: false };
+    expect(CollectionGen.step(colState, row, "Owner").out).toEqual([{ act: "Open", ticket: shown }]);
+    expect(CollectionGen.step(colState, { ...row, owned: false }, "Owner").out).toEqual([]);
+    expect(CollectionGen.step(colState, { ...row, secret: true }, "Owner").out).toEqual([]);
+    expect(CollectionGen.step(colState, row, "Agent").out).toEqual([]);
+    expect(CollectionGen.step(colState, { type: "dismiss", clearable: false }, "Owner").state).toEqual(colState);
+    const dismissed = CollectionGen.step(colState, { type: "dismiss", clearable: true }, "Owner");
+    expect(dismissed.out).toEqual([{ act: "Dismiss", ticket: shown }]);
+    expect(dismissed.state.rows).toBe(colState.rows - 1);
     expect(button("Open Message 1")).toBeUndefined();
     await press("Open Message 2");
     const shelf = runtime.runSync(ShadeShelf);
@@ -260,6 +270,9 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     // spec/app/notices/collection.md, "The phone says when it locks, and a locked phone shows no rows"
     await drawn(() => runtime.runPromise(setPhoneLocked(true)));
     await until(alpha, runtime, Collection, (c) => c.locked && c.rows === 0 && c.own === 0);
+    const locked = await runtime.runPromise(Effect.flatMap(Collection, (m) => m.get()));
+    expect(CollectionGen.step(locked, row, "Owner").out).toEqual([]);
+    expect(CollectionGen.step(locked, { type: "clearAll" }, "Owner").out).toEqual([]);
     await drawn(() => runtime.runPromise(setPhoneLocked(false)));
     await until(alpha, runtime, Collection, (c) => !c.locked && c.rows === 25);
 

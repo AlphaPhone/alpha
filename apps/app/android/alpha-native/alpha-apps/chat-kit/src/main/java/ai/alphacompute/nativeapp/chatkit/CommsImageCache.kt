@@ -32,19 +32,21 @@ import kotlinx.coroutines.ensureActive
 
 class CancellationSafeImageCache<T : Any>(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val maxBytes: Long = 8L * 1024 * 1024,
+    private val sizeOf: (T) -> Long = { image ->
+        if (image is ImageBitmap) image.width.toLong() * image.height * 4L else 1L
+    },
 ) {
     private sealed interface CacheEntry<out T : Any> {
-        data class Hit<T : Any>(val value: T) : CacheEntry<T>
+        data class Hit<T : Any>(val value: T, val bytes: Long) : CacheEntry<T>
         data object Miss : CacheEntry<Nothing>
     }
 
     private val lock = Any()
     private val generation = AtomicInteger()
 
-    private val cache = object : LinkedHashMap<String, CacheEntry<T>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<T>>?): Boolean =
-            size > maxEntries.coerceAtLeast(1)
-    }
+    private val cache = LinkedHashMap<String, CacheEntry<T>>(64, 0.75f, true)
+    private var usedBytes = 0L
 
     private val inFlight = HashMap<String, CompletableDeferred<T?>>()
 
@@ -56,31 +58,35 @@ class CancellationSafeImageCache<T : Any>(
         cache[key] === CacheEntry.Miss
     }
 
-    fun put(key: String, value: T) {
-        synchronized(lock) {
-            cache[key] = CacheEntry.Hit(value)
+    private fun storeLocked(key: String, value: T?) {
+        val bytes = value?.let(sizeOf)?.coerceAtLeast(1L) ?: 0L
+        if (bytes > maxBytes) return
+        val iterator = cache.values.iterator()
+        while (iterator.hasNext() && (cache.size >= maxEntries.coerceAtLeast(1) || usedBytes > maxBytes - bytes)) {
+            usedBytes -= (iterator.next() as? CacheEntry.Hit<T>)?.bytes ?: 0L
+            iterator.remove()
         }
-    }
-
-    fun invalidate(key: String) {
-        synchronized(lock) {
-            cache.remove(key)
-        }
+        cache[key] = if (value == null) CacheEntry.Miss else CacheEntry.Hit(value, bytes)
+        usedBytes += bytes
     }
 
     fun clear() {
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             generation.incrementAndGet()
             cache.clear()
+            usedBytes = 0L
+            inFlight.values.toList().also { inFlight.clear() }
         }
+        pending.forEach { it.complete(null) }
     }
 
     suspend fun getOrLoad(key: String, loader: suspend () -> T?): T? {
+        val startedGeneration = generation.get()
         while (true) {
-            val startedGeneration: Int
             val deferred: CompletableDeferred<T?>
             var owner = false
             synchronized(lock) {
+                if (generation.get() != startedGeneration) return null
                 when (val cached = cache[key]) {
                     is CacheEntry.Hit -> return cached.value
                     is CacheEntry.Miss -> return null
@@ -89,17 +95,15 @@ class CancellationSafeImageCache<T : Any>(
                 val existing = inFlight[key]
                 if (existing != null) {
                     deferred = existing
-                    startedGeneration = generation.get()
                 } else {
                     deferred = CompletableDeferred()
                     inFlight[key] = deferred
-                    startedGeneration = generation.get()
                     owner = true
                 }
             }
             if (!owner) {
                 try {
-                    return deferred.await()
+                    return deferred.await().takeIf { startedGeneration == generation.get() }
                 } catch (_: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     continue
@@ -113,7 +117,7 @@ class CancellationSafeImageCache<T : Any>(
                 completedNormally = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 result = null
                 completedNormally = true
             } finally {
@@ -121,9 +125,7 @@ class CancellationSafeImageCache<T : Any>(
                     val emitted = synchronized(lock) {
                         inFlight.remove(key, deferred)
                         val stillValid = generation.get() == startedGeneration
-                        if (stillValid) {
-                            cache[key] = if (result != null) CacheEntry.Hit(result) else CacheEntry.Miss
-                        }
+                        if (stillValid) storeLocked(key, result)
                         if (stillValid) result else null
                     }
                     deferred.complete(emitted)
@@ -330,7 +332,7 @@ fun decodeBoundedImageBitmap(
     minDimensionPx: Int = 1,
     preserveAlpha: Boolean = true,
 ): ImageBitmap? {
-    if (bytes.isEmpty()) return null
+    if (bytes.isEmpty() || maxDimensionPx < 1 || minDimensionPx !in 1..maxDimensionPx) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     try {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

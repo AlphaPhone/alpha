@@ -30,18 +30,17 @@ data class GoogleMailAccount(
             capabilities.contains("google.gmail.triage") ||
                 capabilities.contains("google.gmail.mailbox") ||
                 capabilities.contains("google.gmail.manage") ||
-                capabilities.contains("google.gmail.drafts") ||
-                capabilities.isEmpty()
+                capabilities.contains("google.gmail.drafts")
             )
 
     val canModify: Boolean
-        get() = connected && (
+        get() = canRead && (
             capabilities.contains("google.gmail.manage") ||
                 capabilities.contains("google.gmail.mailbox")
             )
 
     val canSend: Boolean
-        get() = connected && capabilities.contains("google.gmail.send")
+        get() = canRead && capabilities.contains("google.gmail.send")
 }
 
 data class MailAttachment(
@@ -127,7 +126,8 @@ data class ComposeDraft(
             ccText.isNotBlank() ||
             bccText.isNotBlank() ||
             subject.isNotBlank() ||
-            bodyText.isNotBlank()
+            bodyText.isNotBlank() ||
+            mode != ComposeMode.COMPOSE || draftId != null || replyMessageId != null || forwardAttachments != null
 }
 
 data class ForwardAttachments(
@@ -182,8 +182,11 @@ data class InboxUiState(
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
     /** Proposed replacement stays with the same sender until explicitly accepted or dismissed. */
-    val composeAccountId: String? = null,
+    val composeSender: GoogleMailAccount? = null,
 ) {
+    fun canLoadMessageImages(message: MailFullMessage): Boolean =
+        message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
+
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
         connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && messages.isEmpty()
@@ -191,10 +194,19 @@ data class InboxUiState(
         ?: messages.firstOrNull { it.id == selectedMessageId }
 
     val activeAccount: GoogleMailAccount?
-        get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()
+        get() = accounts.singleOrNull { it.connectionId == activeAccountId && it.canRead }
+
+    val senderChoices: List<GoogleMailAccount>
+        get() = if (composeSender == null) accounts else emptyList()
+
+    val composeAccountId: String?
+        get() = composeSender?.connectionId
 
     val composeAccount: GoogleMailAccount?
-        get() = activeAccount?.takeIf { it.connectionId == activeAccountId && it.connectionId == composeAccountId }
+        get() = activeAccount?.takeIf { account ->
+            account.connectionId == composeAccountId && account.email == composeSender?.email &&
+                account.linkedAt == composeSender?.linkedAt
+        }
 
     val unreadCount: Int
         get() = messages.count { it.isUnread }

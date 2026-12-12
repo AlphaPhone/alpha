@@ -5,7 +5,9 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -16,7 +18,10 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,9 +33,14 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -38,7 +48,37 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+internal class NotesTask : ViewModel() {
+    private data class Bookmark(
+        val owner: String?,
+        val epoch: Long?,
+        val noteId: String,
+        val publishesDetails: Boolean,
+    )
+
+    private var bookmark: Bookmark? = null
+    var preferAccount: Boolean? = null
+
+    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?) {
+        if (session == null && editor == null && bookmark?.owner != null) return
+        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails) }
+    }
+
+    fun restoreEditor(store: NotesStore, session: ResidentSession?) {
+        val pending = bookmark ?: return
+        if (session == null && pending.owner != null) return
+        bookmark = null
+        if (pending.owner != session?.ownerScope || pending.epoch != session?.epoch) return
+        store.reopenEditor(pending.noteId, pending.publishesDetails)
+    }
+
+    fun forgetEditor() {
+        bookmark = null
+    }
+}
+
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
+    private val task by viewModels<NotesTask>()
     private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
 
     private lateinit var transport: AlphaAgentTransport
@@ -47,7 +87,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var voiceRecorder: NotesVoiceRecorder
     private lateinit var voicePlayer: NotesVoicePlayer
     private lateinit var store: NotesStore
-    private var transportConnected = false
+    private lateinit var brokerProbe: AndroidBinderBrokerProbe
+    private lateinit var sessionScope: CoroutineScope
+    private var activeSession by mutableStateOf<ResidentSession?>(null)
+    private var preferAccount = false
     private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
@@ -85,155 +128,206 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+        brokerProbe = AndroidBinderBrokerProbe(applicationContext)
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
-        database = AlphaNotesDatabase(applicationContext)
-        voiceRecorder = NotesVoiceRecorder(applicationContext)
-        voicePlayer = NotesVoicePlayer()
-        store = NotesStore(
-            transport = transport,
-            persistence = SqliteNotesPersistence(database),
-            voiceTranscriber = BinderNotesVoiceTranscriber(probe = brokerProbe),
-            agentClient = NotesAgentClient(probe = brokerProbe),
-            onSyncEvent = ::handleSyncEvent,
-        )
-        store.setRecordAudioPermission(hasRecordAudioPermission())
-        ensureTransportConnected()
-        handleIncomingIntent(intent)
-
+        openStorage(null)
+        preferAccount = task.preferAccount ?: store.uiState.value.notes.isEmpty()
+        if (savedInstanceState == null) handleIncomingIntent(intent)
         lifecycleScope.launch {
-            transport.connectionState.collect { conn ->
-                val isLive = conn.mode == TransportMode.BINDER_LIVE
-                store.setAgentLive(isLive)
-                if (isLive) {
-                    store.syncWithAgent()
+            transport.ownerSession.collect { session ->
+                if (activeSession === session) return@collect
+                if (activeSession != null) openStorage(null)
+                if (session != null && preferAccount && store.uiState.value.editor == null) {
+                    openStorage(session)
                 }
             }
         }
-
         setContent {
-            AlphaAppTheme {
-                val uiState = store.uiState.collectAsState().value
-                val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
+            val session = activeSession
+            val available by transport.ownerSession.collectAsState()
+            if (session == null || session === available) {
+                key(store) { NotesContent(store, sessionScope, session, available) }
+            }
+        }
+    }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
+    private fun openStorage(session: ResidentSession?) {
+        if (session != null && session !== transport.ownerSession.value) return
+        if (::store.isInitialized) {
+            if (session === activeSession) return
+            closeStorage()
+        }
+        sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
+        database = AlphaNotesDatabase(applicationContext, session)
+        voiceRecorder = NotesVoiceRecorder(applicationContext, session)
+        voicePlayer = NotesVoicePlayer()
+        val probe = session?.let { brokerProbe.forSession(it) }
+        store = NotesStore(
+            transport = transport,
+            persistence = SqliteNotesPersistence(database),
+            voiceTranscriber = probe?.let { BinderNotesVoiceTranscriber(probe = it) } ?: NoOpNotesVoiceTranscriber,
+            agentClient = probe?.let { NotesAgentClient(probe = it) },
+            onSyncEvent = if (probe == null) null else ::handleSyncEvent,
+        )
+        activeSession = session
+        task.restoreEditor(store, session)
+        store.setRecordAudioPermission(hasRecordAudioPermission())
+        if (session != null && isActivityResumed) sessionScope.launch { store.syncWithAgent() }
+    }
+
+    private fun closeStorage() {
+        stopActiveRecordingIfAny()
+        pendingRecordNoteId = null
+        sessionScope.cancel()
+        pendingUpsertJobs.clear()
+        displayedNotes = null
+        placedControls.clear()
+        listViewport = null
+        listSnackbar = null
+        coverPlacements.clear()
+        currentScreen()
+        contextPublisher.clear()
+        voiceRecorder.release()
+        voicePlayer.release()
+        database.close()
+    }
+
+    @Composable
+    private fun NotesContent(
+        store: NotesStore,
+        sessionScope: CoroutineScope,
+        session: ResidentSession?,
+        available: ResidentSession?,
+    ) {
+        AlphaAppTheme {
+            val uiState = store.uiState.collectAsState().value
+            val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
+
+            LaunchedEffect(isActivityResumed, contextSnapshot) {
+                if (isActivityResumed && session != null && session === transport.ownerSession.value) {
+                    contextPublisher.publish(contextSnapshot)
+                }
+            }
+
+            LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                while (isActive && isActivityResumed && uiState.agentLive) {
+                    delay(10_000L)
+                    if (store.uiState.value.editor == null) {
+                        store.syncWithAgent()
                     }
                 }
+            }
 
-                LaunchedEffect(isActivityResumed, uiState.agentLive) {
-                    while (isActive && isActivityResumed && uiState.agentLive) {
-                        delay(10_000L)
-                        if (store.uiState.value.editor == null) {
-                            store.syncWithAgent()
-                        }
-                    }
+            LaunchedEffect(uiState.voiceRecording?.isRecording) {
+                while (isActive && uiState.voiceRecording?.isRecording == true) {
+                    store.updateVoiceRecordingMeter(
+                        elapsedMs = voiceRecorder.elapsedMs(),
+                        normalizedLevel = voiceRecorder.readNormalizedAmplitude(),
+                    )
+                    delay(60L)
                 }
+            }
 
-                LaunchedEffect(uiState.voiceRecording?.isRecording) {
-                    while (isActive && uiState.voiceRecording?.isRecording == true) {
-                        store.updateVoiceRecordingMeter(
-                            elapsedMs = voiceRecorder.elapsedMs(),
-                            normalizedLevel = voiceRecorder.readNormalizedAmplitude(),
-                        )
-                        delay(60L)
-                    }
+            LaunchedEffect(uiState.voicePlayback.clipId, uiState.voicePlayback.isPlaying) {
+                while (isActive && uiState.voicePlayback.isPlaying) {
+                    val polled = voicePlayer.pollState()
+                    store.updateVoicePlayback(polled)
+                    if (!polled.isPlaying) break
+                    delay(150L)
                 }
+            }
 
-                LaunchedEffect(uiState.voicePlayback.clipId, uiState.voicePlayback.isPlaying) {
-                    while (isActive && uiState.voicePlayback.isPlaying) {
-                        val polled = voicePlayer.pollState()
-                        store.updateVoicePlayback(polled)
-                        if (!polled.isPlaying) break
-                        delay(150L)
-                    }
-                }
+            BackHandler(enabled = uiState.editingNoteId != null) {
+                closeEditorSafely()
+            }
 
-                BackHandler(enabled = uiState.editingNoteId != null) {
-                    closeEditorSafely()
-                }
-
-                NotesScreen(
-                    uiState = uiState,
-                    onSearchChange = store::updateSearch,
-                    onSearchPillPlaced = { pill, visible ->
-                        screenFrames.searchPills.placed(pill, visible)
-                        currentScreen()
-                    },
-                    onListModeChange = { store.showListMode(it) },
-                    onListCoverChanged = { cover, mounted ->
-                        screenFrames.listCoverChanged(cover, mounted)
-                        currentScreen()
-                    },
-                    onToggleLayoutMode = { store.toggleLayoutMode() },
-                    onOpenNote = store::openNote,
-                    onCreateNote = { store.createNote() },
-                    onCreateVoiceNote = {
-                        val id = store.createNote()
-                        toggleVoiceRecording(id)
-                    },
-                    onCloseEditor = ::closeEditorSafely,
-                    onEditorMenuChange = store::setEditorMenuOpen,
-                    onControlPlaced = ::controlPlaced,
-                    onListPlaced = { coordinates ->
-                        listViewport = coordinates
-                        currentScreen()
-                    },
-                    onSnackbarPlaced = { coordinates ->
-                        listSnackbar = coordinates
-                        currentScreen()
-                    },
-                    onSavedCardPlaced = ::savedCardPlaced,
-                    onCoverChanged = ::coverChanged,
-                    onCoverControlPlaced = ::coverControlPlaced,
-                    onUpdateTitle = store::updateNoteTitle,
-                    onUpdateBody = store::updateNoteBody,
-                    onTogglePin = store::togglePin,
-                    onSetTint = store::setNoteTint,
-                    onToggleChecklistItem = store::toggleChecklistItem,
-                    onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
-                    onUpdateChecklistItemText = store::updateChecklistItemText,
-                    onRemoveChecklistItem = store::removeChecklistItem,
-                    onClearCompletedChecklist = store::clearCompletedChecklistItems,
-                    onAddToChecklist = store::addToChecklist,
-                    onDeleteNote = ::deleteNoteSafely,
-                    onUndoDelete = store::undoDelete,
-                    onDismissUndoDelete = store::dismissUndoDelete,
-                    onRestoreTrashedNote = { noteId, deletedAtIso ->
-                        lifecycleScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
-                    },
-                    onEraseTrashedNote = { noteId, deletedAtIso ->
-                        lifecycleScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
-                    },
-                    onEmptyTrash = {
-                        lifecycleScope.launch { store.emptyTrash() }
-                    },
-                    onAskAlpha = { visit ->
-                        lifecycleScope.launch { store.askAlphaAboutNote(visit) }
-                    },
-                    onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
-                    onAppendAlphaAnalysis = store::appendAnalysisToNote,
-                    onToggleVoiceRecording = ::toggleVoiceRecording,
-                    onCancelVoiceRecording = ::cancelVoiceRecording,
-                    onTogglePlayVoiceClip = ::togglePlayVoiceClip,
-                    onSeekVoiceClip = ::seekVoiceClip,
-                    onTranscribeVoiceClip = { noteId, clipId ->
-                        lifecycleScope.launch { store.transcribeVoiceClip(noteId, clipId) }
-                    },
-                    onDeleteVoiceClip = ::deleteVoiceClip,
-                    onDismissVoiceStatus = store::clearVoiceStatusMessage,
-                    onSelectFolder = store::selectFolder,
-                    onCreateFolder = store::createFolder,
-                    onRenameFolder = store::renameFolder,
-                    onDeleteFolder = store::deleteFolder,
-                    onMoveNoteToFolder = store::moveNoteToFolder,
-                )
-                SideEffect {
-                    displayedNotes = uiState
+            NotesScreen(
+                uiState = uiState,
+                accountSelected = session != null,
+                accountAvailable = available != null,
+                onSwitchStorage = {
+                    task.forgetEditor()
+                    preferAccount = session == null
+                    if (preferAccount && available == null) transport.connect()
+                    else openStorage(if (preferAccount) available else null)
+                },
+                onSearchChange = store::updateSearch,
+                onSearchPillPlaced = { pill, visible ->
+                    screenFrames.searchPills.placed(pill, visible)
                     currentScreen()
-                }
+                },
+                onListModeChange = { store.showListMode(it) },
+                onListCoverChanged = { cover, mounted ->
+                    screenFrames.listCoverChanged(cover, mounted)
+                    currentScreen()
+                },
+                onToggleLayoutMode = { store.toggleLayoutMode() },
+                onOpenNote = store::openNote,
+                onCreateNote = { store.createNote() },
+                onCreateVoiceNote = {
+                    val id = store.createNote()
+                    toggleVoiceRecording(id)
+                },
+                onCloseEditor = ::closeEditorSafely,
+                onEditorMenuChange = store::setEditorMenuOpen,
+                onControlPlaced = ::controlPlaced,
+                onListPlaced = { coordinates ->
+                    listViewport = coordinates
+                    currentScreen()
+                },
+                onSnackbarPlaced = { coordinates ->
+                    listSnackbar = coordinates
+                    currentScreen()
+                },
+                onSavedCardPlaced = ::savedCardPlaced,
+                onCoverChanged = ::coverChanged,
+                onCoverControlPlaced = ::coverControlPlaced,
+                onUpdateTitle = store::updateNoteTitle,
+                onUpdateBody = store::updateNoteBody,
+                onTogglePin = store::togglePin,
+                onSetTint = store::setNoteTint,
+                onToggleChecklistItem = store::toggleChecklistItem,
+                onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
+                onUpdateChecklistItemText = store::updateChecklistItemText,
+                onRemoveChecklistItem = store::removeChecklistItem,
+                onClearCompletedChecklist = store::clearCompletedChecklistItems,
+                onAddToChecklist = store::addToChecklist,
+                onDeleteNote = ::deleteNoteSafely,
+                onUndoDelete = store::undoDelete,
+                onDismissUndoDelete = store::dismissUndoDelete,
+                onRestoreTrashedNote = { noteId, deletedAtIso ->
+                    sessionScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
+                },
+                onEraseTrashedNote = { noteId, deletedAtIso ->
+                    sessionScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
+                },
+                onEmptyTrash = {
+                    sessionScope.launch { store.emptyTrash() }
+                },
+                onAskAlpha = { visit ->
+                    sessionScope.launch { store.askAlphaAboutNote(visit) }
+                },
+                onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
+                onAppendAlphaAnalysis = store::appendAnalysisToNote,
+                onToggleVoiceRecording = ::toggleVoiceRecording,
+                onCancelVoiceRecording = ::cancelVoiceRecording,
+                onTogglePlayVoiceClip = ::togglePlayVoiceClip,
+                onSeekVoiceClip = ::seekVoiceClip,
+                onTranscribeVoiceClip = { noteId, clipId ->
+                    sessionScope.launch { store.transcribeVoiceClip(noteId, clipId) }
+                },
+                onDeleteVoiceClip = ::deleteVoiceClip,
+                onDismissVoiceStatus = store::clearVoiceStatusMessage,
+                onSelectFolder = store::selectFolder,
+                onCreateFolder = store::createFolder,
+                onRenameFolder = store::renameFolder,
+                onDeleteFolder = store::deleteFolder,
+                onMoveNoteToFolder = store::moveNoteToFolder,
+            )
+            SideEffect {
+                displayedNotes = uiState
+                currentScreen()
             }
         }
     }
@@ -241,12 +335,13 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        task.forgetEditor()
         handleIncomingIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
-        ensureTransportConnected()
+        transport.connect()
         contextPublisher.connect()
     }
 
@@ -254,13 +349,13 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onResume()
         store.setRecordAudioPermission(hasRecordAudioPermission())
         isActivityResumed = true
-        lifecycleScope.launch { store.syncWithAgent() }
+        if (activeSession != null) sessionScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
         isActivityResumed = false
-        flushPendingUpserts()
         stopActiveRecordingIfAny()
+        if (activeSession != null) flushPendingUpserts()
         if (store.uiState.value.voicePlayback.isPlaying) {
             voicePlayer.stop()
             store.updateVoicePlayback(VoicePlaybackUiState())
@@ -271,24 +366,21 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        if (transportConnected) {
-            transportConnected = false
-            transport.disconnect()
-        }
         super.onStop()
     }
 
-    private fun ensureTransportConnected() {
-        if (transportConnected) return
-        transportConnected = true
-        transport.connect()
-    }
-
     override fun onDestroy() {
-        voiceRecorder.release()
-        voicePlayer.release()
+        if (isChangingConfigurations) {
+            task.preferAccount = preferAccount
+            if (activeSession == null || activeSession === transport.ownerSession.value) {
+                task.rememberEditor(store.uiState.value.editor, activeSession)
+            } else {
+                task.forgetEditor()
+            }
+        }
+        closeStorage()
+        transport.disconnect()
         contextPublisher.close()
-        database.close()
         super.onDestroy()
     }
 
@@ -299,7 +391,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun currentScreen(): NotesScreenFrame? {
-        val state = displayedNotes?.takeIf { foregroundVisit.value != null && it === store.uiState.value }
+        val state = displayedNotes?.takeIf {
+            foregroundVisit.value != null && it === store.uiState.value &&
+                 (activeSession == null || activeSession === transport.ownerSession.value)
+        }
         placedControls.entries.removeAll { (control, placed) ->
             (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle ||
                 control is NotesScreenControl.SavedCard) &&
@@ -475,10 +570,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun handleSyncEvent(event: NotesSyncEvent) {
+        if (activeSession == null || activeSession !== transport.ownerSession.value) return
+        val store = store
         when (event) {
             is NotesSyncEvent.Upsert -> {
                 pendingUpsertJobs.remove(event.noteId)?.cancel()
-                pendingUpsertJobs[event.noteId] = lifecycleScope.launch {
+                pendingUpsertJobs[event.noteId] = sessionScope.launch {
                     if (!event.immediate) {
                         delay(500L)
                     }
@@ -488,21 +585,22 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             }
             is NotesSyncEvent.Delete -> {
                 pendingUpsertJobs.remove(event.noteId)?.cancel()
-                lifecycleScope.launch { store.pushDelete(event.noteId) }
+                sessionScope.launch { store.pushDelete(event.noteId) }
             }
             is NotesSyncEvent.Restore -> {
                 pendingUpsertJobs.remove(event.noteId)?.cancel()
-                lifecycleScope.launch { store.pushRestore(event.noteId, event.deletedAtIso) }
+                sessionScope.launch { store.pushRestore(event.noteId, event.deletedAtIso) }
             }
         }
     }
 
     private fun flushPendingUpserts() {
+        val store = store
         val pendingIds = (pendingUpsertJobs.keys + store.pendingDirtyNoteIds()).toSet()
         pendingUpsertJobs.values.forEach { it.cancel() }
         pendingUpsertJobs.clear()
         if (pendingIds.isNotEmpty()) {
-            lifecycleScope.launch {
+            sessionScope.launch {
                 for (noteId in pendingIds) {
                     store.pushUpsert(noteId)
                 }
@@ -513,9 +611,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            ensureTransportConnected()
             lifecycleScope.launch {
-                NotesAgentOpenHandler.apply(store, verified)
+                val session = withTimeoutOrNull(NotesStore.COLD_OPEN_BROKER_WAIT_MS) {
+                    transport.ownerSession.first { it != null }
+                }
+                if (session == null || session !== transport.ownerSession.value || !verified.matchesSession(session)) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return@launch
+                }
+                preferAccount = true
+                openStorage(session)
+                sessionScope.launch { NotesAgentOpenHandler.apply(store, verified) }
             }
             return
         }
@@ -528,6 +634,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             createBodyExtra = intent.getStringExtra(EXTRA_CREATE_BODY),
             useStylusMode = intent.getBooleanExtra(NotesIntentParser.EXTRA_USE_STYLUS_MODE, false),
         ) ?: return
+        preferAccount = false
+        openStorage(null)
         store.createNote(
             initialTitle = parsed.title,
             initialBody = parsed.body,

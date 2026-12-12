@@ -36,7 +36,6 @@ class ProviderChoicesDocumentStore(private val context: Context) : ChoicesDocume
 
 /** "Ask before Alpha acts": the `askFirst` field of the saved choices, decoded as Core's screen turns decode it. */
 object AlphaAskFirstChoice {
-    private val ASK_FIRST = Regex(""""askFirst"\s*:\s*(true|false)""")
     private const val NEW_PHONE_REST =
         """"images":true,"shares":["AgentLocation","BrowserPage","GmailChanges","CalendarEdits","TelegramContext","SlackContext","SignalContext"]"""
 
@@ -51,16 +50,10 @@ object AlphaAskFirstChoice {
     fun withAskFirst(document: String?, enabled: Boolean): String? {
         if (document == null) return """{"askFirst":$enabled,$NEW_PHONE_REST}"""
         val parsed = SettingsJson.parseObject(document) ?: return null
-        val field = ASK_FIRST.find(document)
-        if (field != null) {
-            return document.replaceRange(field.range, """"askFirst":$enabled""")
-        }
         val updated = LinkedHashMap<String, SettingsJsonValue>(parsed.entries.size + 1)
         updated["askFirst"] = SettingsJsonValue.Bool(enabled)
         for ((key, value) in parsed.entries) {
-            if (key != "askFirst") {
-                updated[key] = value
-            }
+            if (key != "askFirst") updated[key] = value
         }
         return encodeCompact(SettingsJsonValue.Obj(updated))
     }

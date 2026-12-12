@@ -1,0 +1,127 @@
+package ai.alphacompute.nativeapp.messages
+
+import ai.eliza.plugins.messages.MmsPdu
+import ai.eliza.plugins.messages.ReviewedCarrierJournal
+import ai.eliza.plugins.messages.SmsSendJournal
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CarrierSendTest {
+    private val first = "+14155550199"
+    private val second = "+14155550198"
+    private val line = SmsLine(3, "SIM one")
+
+    private class Memory : SmsSendJournal.Storage {
+        var state: String? = null
+        override fun read(): String? = state
+        override fun write(value: String) { state = value }
+    }
+
+    @Test
+    fun groupPreservesAllAddressesExceptTheConfirmedReceivingNumber() {
+        val mine = "+14155550197"
+        val group = MmsAddresses(first, listOf(mine, second))
+        assertEquals(listOf(first, second), group.conversation(mine))
+        assertEquals(listOf(first, mine, second), group.conversation(null))
+        assertEquals(listOf(first), MmsAddresses(first, listOf(mine)).conversation(null))
+        assertEquals(listOf(first, mine, second), group.conversation("5550197"))
+    }
+
+    @Test
+    fun lineChangesRequireAReviewAndNoFallbackToTheFirstSim() {
+        val both = listOf(line, SmsLine(4, "SIM two"))
+        assertNull(SmsLines(both, null, true).selected(null))
+        assertEquals(line, SmsLines(both, null, true).selected(3))
+        assertNull(SmsLines(both.drop(1), 4, true).selected(3))
+        assertNull(SmsLines(emptyList(), 4, false).selected(3))
+        assertEquals(4, SmsLines(emptyList(), 4, false).selected(null)?.id)
+        assertNull(SmsLines(emptyList(), Int.MAX_VALUE, false).selected(null))
+    }
+
+    @Test
+    fun recipientAndPhotoLimitsCannotSilentlyDropAnyoneOrSplitTheMessage() {
+        assertNull(CarrierSend.recipients("$first,, $second"))
+        assertNull(CarrierSend.recipients("$first; +1 415 555 0199"))
+        assertNull(CarrierSend.recipients("$first;unknown"))
+        assertTrue(SmsSendGate.sameRecipient("$first, $second", "$second;$first"))
+        assertFalse(SmsSendGate.sameRecipient(first, "$first, $second"))
+        assertFalse(SmsSendGate.sameRecipient(first, "$first,+14155550200"))
+        val recipients = checkNotNull(CarrierSend.recipients("$first; +1 415 555 0198"))
+        val group = CarrierSend(recipients, "Group", line, 3)
+        assertTrue(group.mms)
+        val encoded = MmsPdu.parse(group.encode(10_000))
+        assertEquals(recipients, encoded.to)
+        assertEquals("Group", MmsPdu.text(encoded))
+        val picture = MmsPicture("image/jpeg", byteArrayOf(1, 2, 3))
+        val request = CarrierSend(listOf(first), "", line, 3, listOf(picture))
+        val pdu = request.encode(10_000)
+        assertArrayEquals(picture.bytes, MmsPdu.attachments(MmsPdu.parse(pdu)).single().data)
+        assertThrows(IllegalArgumentException::class.java) { request.encode(pdu.size - 1) }
+        assertThrows(IllegalArgumentException::class.java) { CarrierSend(listOf(first), "", line, 3, List(6) { picture }).validate() }
+        assertThrows(IllegalArgumentException::class.java) { MmsPicture("application/pdf", byteArrayOf(1)) }
+        assertThrows(IllegalArgumentException::class.java) { CarrierSend(listOf(first), "", line, 3).validate() }
+    }
+
+    @Test
+    fun smsReplaysAfterCrashNeverCallTheRadioAndLateReceiptsRemainBound() {
+        val memory = Memory()
+        val before = ReviewedCarrierJournal(memory, 2)
+        val text = "Draft body"
+        val parts = listOf("Draft", " body")
+        assertEquals(parts, before.planSms("op", first, text, 3, 200) { parts })
+        before.bind("op", 56)
+        assertFalse(memory.state.orEmpty().contains(text))
+        val after = ReviewedCarrierJournal(memory, 2)
+        assertEquals("unknown", after.status("op"))
+        assertNull(after.planSms("op", first, text, 3, 210) { error("repeated division") })
+        assertThrows(IllegalArgumentException::class.java) { after.planSms("op", second, text, 3, 211) { parts } }
+        assertNull(after.result("op", 1, true))
+        assertNull(after.result("op", 1, false))
+        assertArrayEquals(longArrayOf(56, 2), after.result("op", 0, true))
+        assertEquals("sent", after.status("op"))
+    }
+
+    @Test
+    fun reviewedMmsUsesOneBoundRecordAndRequiresCarrierAcceptance() {
+        val memory = Memory()
+        val before = ReviewedCarrierJournal(memory, 2)
+        val recipients = arrayOf(first, second)
+        assertTrue(before.planMms("op", recipients, "Hello", emptyArray(), 3, 100))
+        before.bind("op", 34)
+        before.returned("op", true)
+        val restarted = ReviewedCarrierJournal(memory, 3)
+        assertEquals("unknown", restarted.status("op"))
+        assertFalse(restarted.planMms("op", recipients, "Hello", emptyArray(), 3, 150))
+        assertArrayEquals(longArrayOf(34, 5), restarted.result("op", 0, false))
+        assertEquals("failed", restarted.status("op"))
+        val confirm = byteArrayOf(0x8c.toByte(), 0x81.toByte(), 0x98.toByte(), 111, 112, 0, 0x92.toByte(), 0x80.toByte())
+        assertEquals(true, MmsTransfer.sendConfirmed(true, "op", confirm))
+        assertEquals(false, MmsTransfer.sendConfirmed(false, "op", confirm))
+        assertNull(MmsTransfer.sendConfirmed(true, "stale", confirm))
+        assertNull(MmsTransfer.sendConfirmed(true, "op", confirm.copyOf(5)))
+        confirm[7] = 0x81.toByte()
+        assertEquals(false, MmsTransfer.sendConfirmed(true, "op", confirm))
+    }
+
+    @Test
+    fun staleSendCannotClearEditedDraftOrAReopenedConversation() {
+        val store = MessagesStore()
+        store.startOrOpenChat("", first, "Before")
+        val old = store.uiState.value
+        assertTrue(store.currentDraft(old))
+        store.updateComposer("Changed")
+        store.submitted(old)
+        assertEquals("Changed", store.uiState.value.composerText)
+        store.updateComposer("Before")
+        assertFalse(store.currentDraft(old))
+        store.startOrOpenChat("", second, "Before")
+        assertFalse(store.currentDraft(old))
+        store.submitted(store.uiState.value)
+        assertEquals("", store.uiState.value.composerText)
+    }
+}

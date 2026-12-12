@@ -5,14 +5,18 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
@@ -20,6 +24,7 @@ import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 internal sealed interface InboxAvatarLoadOutcome {
@@ -32,6 +37,21 @@ internal sealed interface InboxRemoteImageFetchResult {
     data class Success(val bytes: ByteArray) : InboxRemoteImageFetchResult
     data object PermanentMiss : InboxRemoteImageFetchResult
     data object TransientFailure : InboxRemoteImageFetchResult
+    data object RetryOnNextLoad : InboxRemoteImageFetchResult
+}
+
+internal fun Exception.isTemporaryImageFailure(): Boolean =
+    this is SocketTimeoutException || this is SocketException || this is UnknownHostException || this is EOFException
+
+private fun Exception.fetchFailure(): InboxRemoteImageFetchResult = when {
+    this is SocketTimeoutException -> InboxRemoteImageFetchResult.TransientFailure
+    isTemporaryImageFailure() -> InboxRemoteImageFetchResult.RetryOnNextLoad
+    else -> InboxRemoteImageFetchResult.PermanentMiss
+}
+
+internal fun inlineImageKey(base64Payload: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(base64Payload.toByteArray())
+    return "data:" + java.util.Base64.getEncoder().encodeToString(digest)
 }
 
 internal class InboxRemoteImageLoader(
@@ -45,28 +65,30 @@ internal class InboxRemoteImageLoader(
     private val generation = AtomicInteger()
 
     suspend fun loadBitmap(url: String): Bitmap? {
-        if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return null
-        cache.get(url)?.let { return it }
         val started = generation.get()
+        if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return null
         return withContext(Dispatchers.IO) {
-            cache.get(url)?.let { return@withContext it }
-            val bytes = (fetcher.fetchResult(url) as? InboxRemoteImageFetchResult.Success)?.bytes
-                ?: return@withContext null
+            fun current() = isActive && generation.get() == started
+            if (!current()) return@withContext null
+            cache.get(url)?.let { return@withContext it.takeIf { current() } }
+            val response = fetcher.fetchResult(url, current = ::current)
+            val bytes = (response as? InboxRemoteImageFetchResult.Success)?.bytes ?: return@withContext null
+            if (!current()) return@withContext null
             val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
             synchronized(cache) {
                 if (generation.get() != started) return@withContext null
                 cache.put(url, bitmap)
             }
             bitmap
-        }
+        }?.takeIf { generation.get() == started }
     }
 
     suspend fun decodeBase64Bitmap(base64Payload: String): Bitmap? {
-        if (base64Payload.isBlank() || base64Payload.length > MAX_INLINE_BYTES * 2) return null
-        val cacheKey = "data:${base64Payload.hashCode()}:${base64Payload.length}"
-        cache.get(cacheKey)?.let { return it }
         val started = generation.get()
+        if (base64Payload.isBlank() || base64Payload.length > MAX_INLINE_BYTES * 2) return null
         return withContext(Dispatchers.IO) {
+            val cacheKey = inlineImageKey(base64Payload)
+            if (generation.get() != started) return@withContext null
             cache.get(cacheKey)?.let { return@withContext it }
             val bytes = runCatching { Base64.decode(base64Payload, Base64.DEFAULT) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() && it.size <= MAX_INLINE_BYTES }
@@ -77,7 +99,7 @@ internal class InboxRemoteImageLoader(
                 cache.put(cacheKey, bitmap)
             }
             bitmap
-        }
+        }?.takeIf { generation.get() == started }
     }
 
     suspend fun loadAvatarBitmapOutcome(
@@ -85,23 +107,24 @@ internal class InboxRemoteImageLoader(
         maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
         minDimensionPx: Int = AVATAR_MIN_DIMENSION_PX,
     ): InboxAvatarLoadOutcome {
+        val started = generation.get()
         if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return InboxAvatarLoadOutcome.PermanentMiss
         val cacheKey = "avatar:$url"
-        cache.get(cacheKey)?.let { return InboxAvatarLoadOutcome.Hit(it) }
-        val started = generation.get()
         return withContext(Dispatchers.IO) {
+            fun current() = isActive && generation.get() == started
+            if (!current()) return@withContext InboxAvatarLoadOutcome.TransientFailure
             cache.get(cacheKey)?.let { return@withContext InboxAvatarLoadOutcome.Hit(it) }
-            var fetchOutcome = fetcher.fetchResult(url, timeoutMs = AVATAR_TIMEOUT_MS)
+            var fetchOutcome = fetcher.fetchResult(url, AVATAR_TIMEOUT_MS, ::current)
             if (fetchOutcome is InboxRemoteImageFetchResult.TransientFailure) {
                 delay(AVATAR_RETRY_DELAY_MS)
-                if (generation.get() != started) {
-                    return@withContext InboxAvatarLoadOutcome.TransientFailure
-                }
-                fetchOutcome = fetcher.fetchResult(url, timeoutMs = AVATAR_TIMEOUT_MS)
+                if (!current()) return@withContext InboxAvatarLoadOutcome.TransientFailure
+                fetchOutcome = fetcher.fetchResult(url, AVATAR_TIMEOUT_MS, ::current)
             }
+            if (!current()) return@withContext InboxAvatarLoadOutcome.TransientFailure
             val bytes = when (fetchOutcome) {
                 is InboxRemoteImageFetchResult.Success -> fetchOutcome.bytes
                 InboxRemoteImageFetchResult.PermanentMiss -> return@withContext InboxAvatarLoadOutcome.PermanentMiss
+                InboxRemoteImageFetchResult.RetryOnNextLoad,
                 InboxRemoteImageFetchResult.TransientFailure -> return@withContext InboxAvatarLoadOutcome.TransientFailure
             }
             val bitmap = decodeBoundedBitmap(
@@ -122,7 +145,7 @@ internal class InboxRemoteImageLoader(
                 cache.put(cacheKey, bitmap)
             }
             InboxAvatarLoadOutcome.Hit(bitmap)
-        }
+        }.takeIf { generation.get() == started } ?: InboxAvatarLoadOutcome.TransientFailure
     }
 
     internal fun decodeAvatarBitmap(
@@ -135,6 +158,10 @@ internal class InboxRemoteImageLoader(
         preserveAlpha = true,
         minDimensionPx = minDimensionPx,
     )
+
+    fun retireRequests() {
+        synchronized(cache) { generation.incrementAndGet() }
+    }
 
     fun clear() {
         synchronized(cache) {
@@ -181,9 +208,11 @@ internal class InboxRemoteImageFetcher(
     fun fetchResult(
         initialUrl: String,
         timeoutMs: Int = TIMEOUT_MS,
+        current: () -> Boolean = { true },
     ): InboxRemoteImageFetchResult {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
+            if (!current()) return InboxRemoteImageFetchResult.RetryOnNextLoad
             if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) {
                 return InboxRemoteImageFetchResult.PermanentMiss
             }
@@ -196,14 +225,13 @@ internal class InboxRemoteImageFetcher(
                 open(URL(currentUrl))
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: SocketTimeoutException) {
-                return InboxRemoteImageFetchResult.TransientFailure
-            } catch (_: Exception) {
-                return InboxRemoteImageFetchResult.PermanentMiss
+            } catch (failure: Exception) {
+                return failure.fetchFailure()
             }
             try {
                 conn.sslSocketFactory = publicPeerSockets
                 conn.instanceFollowRedirects = false
+                conn.useCaches = false
                 conn.connectTimeout = timeoutMs
                 conn.readTimeout = timeoutMs
                 conn.requestMethod = "GET"
@@ -211,6 +239,7 @@ internal class InboxRemoteImageFetcher(
                     "Accept",
                     "image/webp,image/png,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,*/*;q=0.5",
                 )
+                if (!current()) return InboxRemoteImageFetchResult.RetryOnNextLoad
                 val code = conn.responseCode
                 if (code in REDIRECT_CODES) {
                     if (hop >= MAX_REDIRECTS) return InboxRemoteImageFetchResult.PermanentMiss
@@ -237,7 +266,12 @@ internal class InboxRemoteImageFetcher(
                 if (declaredLen > MAX_IMAGE_BYTES) {
                     return InboxRemoteImageFetchResult.PermanentMiss
                 }
-                val bytes = conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) }
+                if (!current()) return InboxRemoteImageFetchResult.RetryOnNextLoad
+                val bytes = conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES, current) }
+                if (!current()) return InboxRemoteImageFetchResult.RetryOnNextLoad
+                if (bytes != null && declaredLen > bytes.size && conn.contentEncoding.isNullOrBlank()) {
+                    return InboxRemoteImageFetchResult.RetryOnNextLoad
+                }
                 return if (bytes != null) {
                     InboxRemoteImageFetchResult.Success(bytes)
                 } else {
@@ -245,10 +279,8 @@ internal class InboxRemoteImageFetcher(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: SocketTimeoutException) {
-                return InboxRemoteImageFetchResult.TransientFailure
-            } catch (_: Exception) {
-                return InboxRemoteImageFetchResult.PermanentMiss
+            } catch (failure: Exception) {
+                return failure.fetchFailure()
             } finally {
                 conn.disconnect()
             }
@@ -302,11 +334,11 @@ internal class InboxRemoteImageFetcher(
         return (bytes[0].toInt() and 0xFE) == 0xFC
     }
 
-    private fun readBounded(stream: InputStream, maxBytes: Int): ByteArray? {
+    private fun readBounded(stream: InputStream, maxBytes: Int, current: () -> Boolean): ByteArray? {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8_192)
         var total = 0
-        while (true) {
+        while (current()) {
             val read = stream.read(buf)
             if (read <= 0) break
             total += read

@@ -32,8 +32,9 @@ class AccountBillingControllerTest {
             CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED", errorMessage = "unimplemented")
         }
         var googleConsentResult: Boolean = true
-        var lifecycleHandler: (String) -> SettingsBrokerReply = {
-            SettingsBrokerReply(status = 200, body = """{"state":"running"}""")
+        var lifecycleHandler: (String) -> SettingsBrokerReply = { command ->
+            val state = if (command == "stop") "stopped" else "running"
+            SettingsBrokerReply(status = 200, body = """{"state":"$state"}""")
         }
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
@@ -43,6 +44,8 @@ class AccountBillingControllerTest {
         val recordedAgentCalls = mutableListOf<Pair<String, String>>()
         val recordedLifecycleCalls = mutableListOf<String>()
         val recordedConsentCalls = mutableListOf<Pair<Boolean, Boolean>>()
+        val scopedConsents = mutableListOf<Pair<String, AgentGoogleConsent>>()
+        var onConsentSaved: () -> Unit = {}
         val openedUrls = mutableListOf<String>()
         var reconnectAgentCount: Int = 0
         private val platformListeners = mutableListOf<(String, String) -> Unit>()
@@ -104,6 +107,14 @@ class AccountBillingControllerTest {
         override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean {
             recordedConsentCalls.add(gmailChanges to calendarEdits)
             return googleConsentResult
+        }
+
+        override suspend fun setAgentGoogleConsentForAccount(
+            expectedCredentialId: String, gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean,
+        ): Boolean {
+            scopedConsents.add(expectedCredentialId to AgentGoogleConsent(gmailChanges, calendarEdits, driveChanges))
+            onConsentSaved()
+            return setAgentGoogleConsent(gmailChanges, calendarEdits)
         }
 
         override suspend fun diagnosticsFactsJson(): String? = diagnosticsFactsHandler()
@@ -502,6 +513,97 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun driveConsentIsScopedToTheReviewedCredentialAndIgnoresLateSuccess() = runTest {
+        var current = "owner-a"
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$current"}""" }
+            cloudHandler = { _, path, _, _, _ ->
+                if (path == AccountBillingController.PATH_USER) SettingsBrokerReply(200, """{"data":{"id":"$current"}}""")
+                else SettingsBrokerReply(200, "{}")
+            }
+            diagnosticsFactsHandler = {
+                """{"agentGoogleConsent":{"saved":true,"gmailChanges":false,"calendarEdits":true,"driveChanges":${current == "owner-a"}}}"""
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        val reviewed = controller.state.value.signIn
+        assertTrue(controller.state.value.agentDriveChangesAllowed)
+        controller.updateAgentGoogleConsent(true, true)
+        advanceUntilIdle()
+        assertEquals("owner-a" to AgentGoogleConsent(true, true, true), bridge.scopedConsents.single())
+        controller.updateAgentGoogleConsent(true, true, false)
+        current = "owner-b"
+        advanceUntilIdle()
+        assertEquals(1, bridge.scopedConsents.size)
+        assertFalse(controller.state.value.agentDriveChangesAllowed)
+        controller.updateAgentGoogleConsent(true, true, true, reviewed)
+        advanceUntilIdle()
+        assertEquals(1, bridge.scopedConsents.size)
+        bridge.onConsentSaved = { current = "owner-c" }
+        controller.updateAgentGoogleConsent(false, true, true)
+        advanceUntilIdle()
+        assertEquals("owner-b" to AgentGoogleConsent(false, true, true), bridge.scopedConsents.last())
+        assertEquals("owner-c", controller.state.value.signIn.credentialId)
+        assertFalse(controller.state.value.agentDriveChangesAllowed)
+        controller.close()
+    }
+
+    @Test
+    fun malformedOrUnconfirmedDriveConsentIsNotDisplayedAsEnabled() {
+        fun parse(drive: String, saved: Boolean) = AccountBillingController.parseAgentGoogleConsent(
+            """{"agentGoogleConsent":{"saved":$saved,"gmailChanges":true,"calendarEdits":false,"driveChanges":$drive}}""",
+        )
+        assertNull(parse("\"true\"", true))
+        assertNull(parse("true", false))
+        assertEquals(AgentGoogleConsent(true, false, true), parse("true", true))
+    }
+
+    @Test
+    fun disconnectRequiresTheReviewedAccountAndGrantBeforeAndAfterDispatch() = runTest {
+        var owner = "first"
+        var dispatched = 0
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { _, _ ->
+                """{"signedIn":true,"credentialId":"$owner","account":{"signedIn":true,"userId":"$owner","organizationId":"org","credentialId":"$owner"}}"""
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(200, """{"data":{"id":"$owner","email":"a@example.org"}}""")
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(
+                        200, """[{"connected":true,"identity":{"email":"a@example.org"},"grantedCapabilities":["google.gmail.triage"],"connectionId":"grant-1"}]""",
+                    )
+                    "POST" to "/api/v1/eliza/google/disconnect" -> {
+                        dispatched++
+                        owner = "third"
+                        SettingsBrokerReply(200, """{"ok":true}""")
+                    }
+                    else -> SettingsBrokerReply(200, "{}")
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        controller.disconnectGoogleAccount("unknown")
+        advanceUntilIdle()
+        assertEquals(0, dispatched)
+        controller.disconnectGoogleAccount("grant-1")
+        owner = "second"
+        advanceUntilIdle()
+        assertEquals(0, dispatched)
+        assertEquals("second", controller.state.value.signIn.credentialId)
+        controller.disconnectGoogleAccount("grant-1")
+        advanceUntilIdle()
+        assertEquals(1, dispatched)
+        assertEquals("third", controller.state.value.signIn.credentialId)
+        assertEquals("grant-1", controller.state.value.googleAccounts.single().grantId)
+        assertFalse(controller.state.value.statusMessage == "Google account disconnected.")
+        controller.close()
+    }
+
+    @Test
     fun multipleGoogleAccountsConnectRedirectResumeLeaseUpgradeAndPerAccountDisconnectWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val serverAccounts = mutableListOf(
@@ -582,6 +684,18 @@ class AccountBillingControllerTest {
             capturedRedirectUrl,
         )
         assertTrue(controller.state.value.awaitingGoogleReturn)
+
+        fun capabilities(): List<String>? = SettingsJson.parseObject(
+            bridge.recordedCloudCalls.last { it.second == AccountBillingController.PATH_GOOGLE_CONNECT_INITIATE }.third,
+        )?.arr("capabilities")?.strings()
+        assertEquals(AccountBillingController.DEFAULT_GOOGLE_CAPABILITIES, capabilities())
+        assertFalse(capabilities().orEmpty().any { it.startsWith("google.drive.") })
+        controller.connectGoogleAccount(GoogleDriveAccess.READ)
+        advanceUntilIdle()
+        assertEquals(listOf("google.basic_identity", "google.drive.read"), capabilities())
+        controller.connectGoogleAccount(GoogleDriveAccess.MANAGE)
+        advanceUntilIdle()
+        assertEquals(listOf("google.basic_identity", "google.drive.read", "google.drive.write"), capabilities())
 
         serverAccounts.add(
             """{"identity":{"email":"extra@domain.org"},"grantedCapabilities":["google.gmail.triage","google.calendar.write"],"id":"grant-3","linkedAt":"2026-12-08T00:00:00Z"}""",
@@ -804,15 +918,31 @@ class AccountBillingControllerTest {
         assertTrue(bridge.recordedConsentCalls.isEmpty())
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("Network unavailable"))
 
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("{}")))
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true}""")))
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":false}""")))
+        assertTrue(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"account":{"signedIn":false}}""")))
+        assertNull(AccountBillingController.parseResidentOwner("""{"identity":{"id":"someone"}}"""))
+        assertNull(AccountBillingController.parseResidentOwner("""{"identity":{"id":"someone"},"access":{"role":"GUEST","mode":"local"}}"""))
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedIn"}""")))
         assertTrue(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedOut","signedIn":false}""")))
 
+        val reviewed = controller.state.value.signIn
+        val oldLifecycle = bridge.lifecycleHandler
+        bridge.lifecycleHandler = { SettingsBrokerReply(status = 200, body = """{"state":"running"}""") }
+        controller.signOut()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
+        bridge.lifecycleHandler = oldLifecycle
         activeCred = "cred-2"
         activeOwner = "owner-2"
         bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"cred-2"}""")
         advanceUntilIdle()
         assertEquals("cred-2", controller.state.value.signIn.credentialId)
+        controller.signOut(reviewed)
+        advanceUntilIdle()
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
         assertEquals("owner-2", controller.state.value.residentOwner?.id)
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals("restart", bridge.recordedLifecycleCalls.last())
@@ -1262,6 +1392,12 @@ class AccountBillingControllerTest {
         assertEquals(listOf("nubs@elizaresearch.ai"), controller.state.value.googleAccounts.map { it.email })
         assertTrue(controller.state.value.googleAccounts.first().canReadMail)
         assertTrue(controller.state.value.googleAccounts.first().canUseCalendar)
+        val drive = AccountBillingController.parseGoogleAccounts(
+            """[{"connected":true,"connectionId":"drv","grantedCapabilities":["google.drive.write"]}]""",
+        ).single()
+        assertTrue(drive.canReadDrive)
+        assertTrue(drive.canManageDrive)
+        assertFalse(drive.canReadMail)
 
         controller.connectGoogleAccount()
         advanceUntilIdle()

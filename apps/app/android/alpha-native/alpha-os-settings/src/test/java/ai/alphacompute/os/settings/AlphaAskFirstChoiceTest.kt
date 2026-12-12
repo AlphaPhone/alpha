@@ -38,6 +38,17 @@ class AlphaAskFirstChoiceTest {
     }
 
     @Test
+    fun changingAskFirstOnlyUpdatesTheDecodedTopLevelField() {
+        val store = SharedChoices("""{"extra":{"askFirst":false},"ask\u0046irst":false,"images":false}""")
+        assertTrue(AlphaAskFirstChoice.persist(store, enabled = true))
+        assertEquals("""{"askFirst":true,"extra":{"askFirst":false},"images":false}""", store.document)
+        val ambiguous = """{"askFirst":true,"ask\u0046irst":false}"""
+        store.document = ambiguous
+        assertTrue(AlphaAskFirstChoice.persist(store, enabled = false))
+        assertEquals(ambiguous, store.document)
+    }
+
+    @Test
     fun anUnreadableOrUnansweredDocumentAsksFirstAndIsLeftAlone() {
         val unreadable = SharedChoices(document = "not json")
         assertTrue(AlphaAskFirstChoice.resolve(unreadable))

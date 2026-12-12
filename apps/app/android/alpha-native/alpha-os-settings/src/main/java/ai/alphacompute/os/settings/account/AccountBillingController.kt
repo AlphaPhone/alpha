@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ResidentOwnerInfo(
     val id: String,
@@ -146,7 +147,13 @@ data class GoogleAccountLink(
     val canModifyMail: Boolean,
     val canSendMail: Boolean,
     val canUseCalendar: Boolean,
+    val canReadDrive: Boolean = false,
+    val canManageDrive: Boolean = false,
 )
+
+enum class GoogleDriveAccess { READ, MANAGE }
+
+data class AgentGoogleConsent(val gmail: Boolean, val calendar: Boolean, val drive: Boolean)
 
 enum class AgentRecoveryStatus {
     IDLE,
@@ -188,6 +195,7 @@ data class AccountBillingUiState(
     val googleLeaseUpgradeNeeded: Boolean = false,
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
+    val agentDriveChangesAllowed: Boolean = false,
     val cloudPolicyNotice: String? = null,
     val billingManagementNotice: String? = null,
     val statusMessage: String? = null,
@@ -345,8 +353,10 @@ class AccountBillingController(
                 }
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
-            val savedGoogleConsent = if (platformReachable) {
-                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())
+            val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
+                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())?.takeIf {
+                    parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON)) == signInInfo
+                }
             } else {
                 null
             }
@@ -547,8 +557,9 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
-                    agentGmailChangesAllowed = savedGoogleConsent?.first ?: current.agentGmailChangesAllowed,
-                    agentCalendarEditsAllowed = savedGoogleConsent?.second ?: current.agentCalendarEditsAllowed,
+                    agentGmailChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.gmail == true,
+                    agentCalendarEditsAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.calendar == true,
+                    agentDriveChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.drive == true,
                     cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
@@ -819,13 +830,46 @@ class AccountBillingController(
         }
     }
 
-    fun signOut() {
+    private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
+        if (_state.value.signIn != reviewed || _state.value.loading) return false
+        val current = parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON))
+        return current.signedIn && current.credentialId == reviewed.credentialId &&
+            current.userId == reviewed.userId && current.organizationId == reviewed.organizationId
+    }
+
+    private suspend fun stopped(reply: SettingsBrokerReply): Boolean {
+        fun settled(raw: String?) = SettingsJson.parseObject(raw)?.str("state") == "stopped"
+        if (!reply.isSuccess) return false
+        if (settled(reply.body)) return true
+        return withTimeoutOrNull(5_000L) {
+            do {
+                delay(250)
+            } while (!settled(bridge.agentStatusJson()))
+            true
+        } == true
+    }
+
+    fun signOut(reviewed: SignInAccountInfo = _state.value.signIn) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() ||
+            reviewed != _state.value.signIn || _state.value.loading) return
         launchAction("sign-out") {
-            refreshJob?.cancel()
-            val stoppedAgent = bridge.agentLifecycle("stop").isSuccess
-            val reply = invokeSignInMethod("signOut", PRODUCTION_ENV_JSON)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val stop = bridge.agentLifecycle("stop")
+            if (!stopped(stop) || !matchesReviewedAccount(reviewed)) {
+                if (stop.isSuccess) bridge.agentLifecycle("start")
+                _state.update { it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.") }
+                return@launchAction
+            }
+            val args = SettingsJson.obj(
+                "environment" to SettingsJson.quote("production"),
+                "expectedCredentialId" to SettingsJson.quote(reviewed.credentialId),
+            )
+            val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
-                bridge.setAgentGoogleConsent(gmailChanges = false, calendarEdits = false)
+                bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
                 lastSyncedCredentialId = null
                 wasSignedOutBeforeLogin = true
                 bridge.reconnectAgent()
@@ -848,6 +892,7 @@ class AccountBillingController(
                         agentRecoveryStatus = AgentRecoveryStatus.SIGNED_OUT,
                         agentGmailChangesAllowed = false,
                         agentCalendarEditsAllowed = false,
+                        agentDriveChangesAllowed = false,
                         awaitingGoogleReturn = false,
                         awaitingSignInReturn = false,
                         googleLeaseUpgradeNeeded = false,
@@ -860,9 +905,7 @@ class AccountBillingController(
                 }
                 onSignOutCompleted()
             } else {
-                if (stoppedAgent) {
-                    bridge.agentLifecycle("start")
-                }
+                bridge.agentLifecycle("start")
                 _state.update {
                     it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
                 }
@@ -1000,8 +1043,11 @@ class AccountBillingController(
         }
     }
 
-    fun cancelSubscription() {
-        val currentPlan = _state.value.plan
+    fun cancelSubscription(reviewed: AccountBillingUiState = _state.value) {
+        val current = _state.value
+        if (current.loading || current.busyAction != null || current.signIn != reviewed.signIn ||
+            current.plan != reviewed.plan || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank()) return
+        val currentPlan = reviewed.plan
         val subscriptionId = currentPlan?.subscriptionId
         if (subscriptionId.isNullOrBlank()) {
             _state.update { it.copy(errorMessage = "No active subscription found to cancel.") }
@@ -1018,8 +1064,9 @@ class AccountBillingController(
                 method = "POST",
                 path = PATH_SUBSCRIPTION_CANCEL,
                 bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = reviewed.signIn.credentialId,
             )
+            if (_state.value.signIn != reviewed.signIn || _state.value.plan != currentPlan) return@launchAction
             if (!reply.isSuccess) {
                 if (isFreshSessionBillingRefusal(reply)) {
                     _state.update {
@@ -1165,12 +1212,25 @@ class AccountBillingController(
         }
     }
 
-    fun connectGoogleAccount() {
+    fun connectGoogleAccount(
+        drive: GoogleDriveAccess? = null,
+        reviewed: SignInAccountInfo = _state.value.signIn,
+    ) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() || reviewed != _state.value.signIn) return
         launchAction("connect-google") {
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val capabilities = when (drive) {
+                null -> DEFAULT_GOOGLE_CAPABILITIES
+                GoogleDriveAccess.READ -> listOf("google.basic_identity", "google.drive.read")
+                GoogleDriveAccess.MANAGE -> listOf("google.basic_identity", "google.drive.read", "google.drive.write")
+            }
             val returnState = idempotencyKeyProvider()
             val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
             val body = SettingsJson.obj(
-                "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
+                "capabilities" to SettingsJson.stringArray(capabilities),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),
             )
             val reply = bridge.cloudRequest(
@@ -1179,6 +1239,10 @@ class AccountBillingController(
                 bodyJson = body,
                 expectedCredentialId = null,
             )
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not start Google account connection.")
                 return@launchAction
@@ -1218,8 +1282,22 @@ class AccountBillingController(
     }
 
     fun disconnectGoogleAccount(grantId: String) {
-        if (grantId.isBlank()) return
+        val reviewed = _state.value
+        if (reviewed.loading || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank() ||
+            !grantId.matches(Regex("[A-Za-z0-9_-]{1,256}"))
+        ) return
+        val selected = reviewed.googleAccounts.singleOrNull { it.grantId == grantId } ?: return
+        suspend fun current(): Boolean {
+            if (!matchesReviewedAccount(reviewed.signIn)) return false
+            val now = _state.value
+            return !now.loading && now.signIn == reviewed.signIn &&
+                now.googleAccounts.singleOrNull { it.grantId == grantId } == selected
+        }
         launchAction("disconnect-google") {
+            if (!current()) {
+                refresh(force = true)
+                return@launchAction
+            }
             val body = SettingsJson.obj("grantId" to SettingsJson.quote(grantId))
             val reply = bridge.cloudRequest(
                 method = "POST",
@@ -1227,6 +1305,10 @@ class AccountBillingController(
                 bodyJson = body,
                 expectedCredentialId = null,
             )
+            if (!current()) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not disconnect Google account.")
                 return@launchAction
@@ -1241,14 +1323,29 @@ class AccountBillingController(
         }
     }
 
-    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) {
+    fun updateAgentGoogleConsent(
+        gmailChanges: Boolean,
+        calendarEdits: Boolean,
+        driveChanges: Boolean = _state.value.agentDriveChangesAllowed,
+        reviewed: SignInAccountInfo = _state.value.signIn,
+    ) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() || reviewed != _state.value.signIn) return
         launchAction("google-consent") {
-            val saved = bridge.setAgentGoogleConsent(gmailChanges, calendarEdits)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val saved = bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, gmailChanges, calendarEdits, driveChanges)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (saved) {
                 _state.update {
                     it.copy(
                         agentGmailChangesAllowed = gmailChanges,
                         agentCalendarEditsAllowed = calendarEdits,
+                        agentDriveChangesAllowed = driveChanges,
                         statusMessage = "Updated Google write permissions.",
                     )
                 }
@@ -1437,12 +1534,14 @@ class AccountBillingController(
         fun normalizeCode(raw: String): String =
             raw.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
 
-        fun parseAgentGoogleConsent(raw: String?): Pair<Boolean, Boolean>? {
+        fun parseAgentGoogleConsent(raw: String?): AgentGoogleConsent? {
             val root = SettingsJson.parseObject(raw) ?: return null
             val consent = root.obj("agentGoogleConsent") ?: return null
+            if (consent.bool("saved") != true) return null
             val gmail = consent.bool("gmailChanges") ?: return null
             val calendar = consent.bool("calendarEdits") ?: return null
-            return gmail to calendar
+            val drive = if ("driveChanges" in consent.entries) consent.bool("driveChanges") ?: return null else false
+            return AgentGoogleConsent(gmail, calendar, drive)
         }
 
         fun parseSignInStatus(raw: String?): SignInAccountInfo {
@@ -1466,12 +1565,10 @@ class AccountBillingController(
             val identity = root.obj("identity") ?: return null
             val id = identity.str("id")?.trim().orEmpty()
             if (id.isEmpty()) return null
-            val access = root.obj("access")
-            return ResidentOwnerInfo(
-                id = id,
-                role = access?.str("role") ?: "OWNER",
-                mode = access?.str("mode") ?: "local",
-            )
+            val access = root.obj("access") ?: return null
+            val role = access.str("role") ?: return null
+            if (role != "OWNER") return null
+            return ResidentOwnerInfo(id, role, access.str("mode") ?: return null)
         }
 
         fun parseCloudUser(raw: String?): CloudUserProfile? {
@@ -1596,8 +1693,9 @@ class AccountBillingController(
             val kind = reply.str("kind")?.trim()
             if (!kind.isNullOrEmpty() && kind != "signedOut") return false
             if (reply.bool("signedIn") == true) return false
-            if (reply.obj("account")?.bool("signedIn") == true) return false
-            return true
+            val accountSignedIn = reply.obj("account")?.bool("signedIn")
+            if (accountSignedIn == true) return false
+            return accountSignedIn == false || reply.bool("signedIn") == false
         }
 
         fun isMailLeaseRefusal(reply: SettingsBrokerReply): Boolean {
@@ -1696,6 +1794,8 @@ class AccountBillingController(
                 canModifyMail = modify,
                 canSendMail = send,
                 canUseCalendar = calendar,
+                canReadDrive = "google.drive.read" in caps || "google.drive.write" in caps,
+                canManageDrive = "google.drive.write" in caps,
             )
         }
 

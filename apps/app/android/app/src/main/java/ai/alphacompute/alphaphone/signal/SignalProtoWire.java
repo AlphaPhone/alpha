@@ -98,6 +98,9 @@ public final class SignalProtoWire {
         long uploadTimestamp
     ) {}
 
+    /** AttachmentPointer flags. */
+    public static final int ATTACHMENT_FLAG_VOICE_MESSAGE = 1;
+
     /** Signal DataMessage flags. */
     public static final int DATA_FLAG_END_SESSION = 1;
     public static final int DATA_FLAG_EXPIRATION_TIMER_UPDATE = 2;

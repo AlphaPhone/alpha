@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { AlphaLocalLlmController, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
+import { AlphaLocalLlmController, localLlmRoutes, LOCAL_LLM_DEFAULT_MODEL_ID, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
 
 async function withUdsHost(
   prefix: string,
@@ -158,6 +158,52 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
         expect(requests[2]).not.toHaveProperty("tools");
       },
     );
+  });
+
+  it("reports unavailable and crossed local model replies without changing the selected provider", async () => {
+    const request = async (controller: AlphaLocalLlmController, operation: string, signal = new AbortController().signal) => {
+      const route = localLlmRoutes(controller).find(({ path }) => path === `/api/alpha/local-llm/${operation}`)!;
+      return route.handler({
+        parameters: new Map(), query: new Map(), headers: new Map(), body: { modelId: LOCAL_LLM_DEFAULT_MODEL_ID }, signal,
+      });
+    };
+    const absent = new AlphaLocalLlmController({ launchBackend: "cloud" });
+    expect(await request(absent, "activate")).toMatchObject({ status: 503, body: { ok: false } });
+    expect(absent.mode()).toBe("cloud");
+    expect(await request(absent, "delete")).toMatchObject({ status: 503, body: { ok: false } });
+
+    const aborted = new AbortController();
+    await withUdsHost("alpha-model-replies-", (frame, socket) => {
+      if (frame.op === "load" && !aborted.signal.aborted) {
+        aborted.abort();
+        return;
+      }
+      const reply = frame.op === "status"
+        ? { id: frame.id, ok: true, engineAvailable: false, loadedModelId: null }
+        : frame.op === "unload" ? { id: frame.id, ok: false } : { id: "unrelated", ok: true, modelId: frame.modelId, text: "Late reply" };
+      socket.end(`${JSON.stringify(reply)}\n`);
+    }, async (controller) => {
+      expect(await request(controller, "status")).toMatchObject({ status: 200, body: { engineReady: false, activeStatus: "failed" } });
+      expect(await request(controller, "activate", aborted.signal)).toMatchObject({ status: 503, body: { ok: false } });
+      expect(await request(controller, "activate")).toMatchObject({ status: 503, body: { ok: false } });
+      expect(await request(controller, "delete")).toMatchObject({ status: 503, body: { ok: false } });
+      await expect(controller.generate({ prompt: "Current turn" })).rejects.toThrow("reply");
+    });
+  });
+
+  it("does not let a delayed activation override a newer switch to cloud", async () => {
+    let loaded!: (complete: () => void) => void;
+    const request = new Promise<() => void>((resolve) => { loaded = resolve; });
+    await withUdsHost("alpha-model-race-", (frame, socket) => {
+      loaded(() => { socket.end(`${JSON.stringify({ id: frame.id, modelId: frame.modelId, ok: true, loaded: true })}\n`); });
+    }, async (controller) => {
+      const active = controller.activate(LOCAL_LLM_DEFAULT_MODEL_ID);
+      const respond = await request;
+      controller.setMode("cloud");
+      respond();
+      expect(await active).toMatchObject({ ok: false });
+      expect(controller.mode()).toBe("cloud");
+    });
   });
 
   it('sends UDS cancel on AbortSignal abort without waiting for prefill completion (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {

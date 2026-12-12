@@ -4,7 +4,7 @@ Standalone, cryptographically pinned AOSP integration for upstream **Seedvault**
 
 ## Zero Binaries in Git
 
-No `.apk`, `.jar`, `.so`, or other binary artifact is committed under `apps/app/aosp/seedvault/`. Because Seedvault requires `platform_apis: true` and `certificate: "platform"` in `/system_ext/priv-app/`, it is compiled from its pinned upstream AOSP Android 17 source tree fetched into `${AOSP_ROOT}/external/seedvault/` at image build time:
+No `.apk`, `.jar`, `.so`, or other binary artifact is committed under `apps/app/aosp/seedvault/`. Because Seedvault requires `platform_apis: true` and `certificate: "platform"` in `/system_ext/priv-app/`, it is compiled from its pinned upstream AOSP Android 17 source tree fetched into `${AOSP_ROOT}/packages/apps/Seedvault/` at image build time:
 
 ```sh
 python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "${AOSP_ROOT}"
@@ -31,4 +31,4 @@ python3 apps/app/aosp/seedvault/fetch-seedvault.py --dry-run
 - `privapp-permissions-seedvault.xml` (`/system_ext/etc/permissions/`) grants least-privilege backup permissions strictly to `com.stevesoltys.seedvault` (zero Google packages).
 - `sysconfig-seedvault.xml` (`/system_ext/etc/sysconfig/`) whitelists `ConfigurableBackupTransportService`, hidden API access, and background backup power-save allowlist for `com.stevesoltys.seedvault`.
 - `AlphaSeedvaultBackupOverlay` targets `com.android.providers.settings` to enable encrypted backup by default with `def_backup_transport=com.stevesoltys.seedvault.transport.ConfigurableBackupTransport`.
-- `seedvault.mk` conditionally activates Seedvault and its configuration modules only when `external/seedvault/Android.bp` is staged.
+- `seedvault.mk` conditionally activates Seedvault and its configuration modules only when `packages/apps/Seedvault/Android.bp` is staged.

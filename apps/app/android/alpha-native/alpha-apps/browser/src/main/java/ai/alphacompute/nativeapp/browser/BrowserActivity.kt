@@ -1,57 +1,101 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaBrowserPageReply
+import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderContextRegistryChannel
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var overlayBridge: AndroidBrowserOverlayBridge
-    private lateinit var contextPublisher: AlphaContextPublisher
+    private var contextPublisher: AlphaContextPublisher? = null
+    private var pageSource: PageSource? = null
+    private val topVisit = BrowserTopVisit(::openPageVisit, ::closePageVisit)
     private lateinit var database: AlphaBrowserDatabase
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
-    private var isActivityResumed by mutableStateOf(false)
-    private var browserPageShared by mutableStateOf(false)
+    private var isActivityResumed = false
+    private lateinit var pageSharing: BrowserPageSharing
+    private val shareObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = pageSharing.choiceChanged()
+    }
+    private var pendingAsk: Job? = null
+    private lateinit var excerptReview: BrowserExcerptReview
+    private var screenOff: AutoCloseable? = null
+    private var privateReview: AlertDialog? = null
+    private var libraryDialog: AlertDialog? = null
+    private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
+        lifecycleScope.launch(Dispatchers.IO) { LegacyBrowserIcons.clear(applicationContext.cacheDir) }
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
-        contextPublisher = AlphaContextPublisher.create(applicationContext, "browser")
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
             transport = transport,
             persistence = SqliteBrowserPersistence(database),
             askAlphaDispatcher = overlayBridge,
+            privateBrowsingSupported = BrowserWebViewPool.supportsPrivateTabs(),
+        )
+        pageSharing = BrowserPageSharing(
+            lifecycleScope, transport.ownerSession, store.uiState,
+            readChoice = {
+                withContext(Dispatchers.IO) {
+                    AlphaCrossAppIntents.isUnlocked(applicationContext) &&
+                        AlphaShareChoices.readBrowserPageAllowed(applicationContext)
+                }
+            },
+            publish = { if (topVisit.active) contextPublisher?.publish(it) },
+            clear = { contextPublisher?.clear() },
+            revokeReview = {
+                pendingAsk?.cancel()
+                store.cancelLibraryRead()
+                dismissLibraryReview()
+                screenRendered(screenFrames.capture(null))
+            },
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -61,40 +105,21 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onPageFinished = store::onWebPageFinished,
             onNavigationError = store::onWebNavigationError,
             onFindMatches = store::onFindMatchesUpdated,
-            onExternalScheme = { uri -> BrowserWebViewPool.launchSafeExternalScheme(this, uri) },
+            onExternalScheme = ::openExternalLink,
             onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
+        excerptReview = BrowserExcerptReview(webViewPool::readForReview)
         handleIncomingIntent(intent)
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 val uiState by store.uiState.collectAsState()
-                val thumbnails by webViewPool.thumbnails.collectAsState()
-                val faviconsByHost by webViewPool.faviconsByHost.collectAsState()
-                val contextSnapshot = remember(uiState, browserPageShared) { BrowserContextBuilder.fromState(uiState, browserPageShared) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
-
-                LaunchedEffect(uiState.tabs) {
-                    webViewPool.pruneClosedTabs(uiState.tabs.map { it.id }.toSet())
-                }
-
-                LaunchedEffect(uiState.privateDataClearNonce) {
-                    if (uiState.privateDataClearNonce > 0L) {
-                        webViewPool.clearPrivateSessionData()
-                    }
-                }
-
-                LaunchedEffect(uiState.allDataClearNonce) {
-                    if (uiState.allDataClearNonce > 0L) {
-                        webViewPool.clearAllBrowsingData()
-                    }
+                val tabIds = uiState.tabs.map { it.id }.toSet()
+                LaunchedEffect(tabIds) {
+                    webViewPool.pruneClosedTabs(tabIds)
                 }
 
                 BackHandler(
@@ -114,12 +139,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
-                    thumbnails = thumbnails,
-                    faviconsByHost = faviconsByHost,
-                    onEnsureFavicon = webViewPool::ensureFaviconForUrl,
                     onHomeQueryChange = store::updateHomeQuery,
-                    onHomePlaced = { tabId, pill, visible ->
-                        screenFrames.homePlaced(tabId, pill, visible)
+                    onHomePlaced = { tab, pill, visible ->
+                        screenFrames.homePlaced(tab, pill, visible)
                         currentScreen()
                     },
                     onOmniboxChange = store::updateOmniboxText,
@@ -129,26 +151,27 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
-                    onAskAlphaPage = { triggerAskAlphaAboutActivePage() },
-                    onSharePage = { shareActivePage() },
+                    onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it, ownerMenu = true)) pageChanged() },
+                    onSharePage = ::sharePage,
                     onOpenPasswords = { openPasswordsManager() },
                     onOpenDownloads = { openDownloadsManager() },
-                    onOpenSheet = ::openBrowserSheet,
+                    onOpenSheet = store::setActiveSheet,
                     onDismissSheet = { store.setActiveSheet(BrowserSheet.NONE) },
-                    onSelectTab = { tabId ->
-                        store.uiState.value.activeTab?.let { tab ->
-                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                        }
-                        store.selectTab(tabId)
-                    },
+                    onSelectTab = store::selectTab,
                     onCloseTab = store::closeTab,
-                    onNewTab = { isPrivate -> openBrowserTab(isPrivate) },
+                    onNewTab = { store.openNewTab(it) },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
-                    onDeleteBookmark = store::deleteBookmark,
+                    onRetryLibrary = { state ->
+                        if (topVisit.active) lifecycleScope.launch { store.retryLibrary(state) }
+                    },
+                    onLibraryDrawn = screenFrames::libraryDrawn,
+                    onReplaceBookmarks = ::confirmBookmarkRepair,
+                    onDeleteBookmark = { store.deleteBookmark(it) },
                     onDeleteHistory = store::deleteHistoryEntry,
-                    onClearAllData = store::clearAllBrowsingData,
+                    onClearHistory = ::confirmHistory,
+                    onResetData = ::confirmReset,
                     onLibrarySearchChange = store::updateLibrarySearch,
                     onToggleDesktopMode = store::toggleDesktopMode,
                     onSetSearchEngine = store::setSearchEngine,
@@ -160,16 +183,56 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onCoverChanged = ::coverChanged,
                 )
 
+                val review by excerptReview.state.collectAsState()
+                review?.let { state ->
+                    BrowserReviewDialog(excerptReview, state) {
+                        if (excerptReview.state.value?.visit === state.visit) pendingAsk?.cancel()
+                    }
+                }
+
                 SideEffect {
-                    screenFrames.rendered(uiState)
+                    val secure = uiState.activeTab?.isPrivate == true ||
+                        (uiState.activeSheet == BrowserSheet.TABS && uiState.privateTabs.isNotEmpty())
+                    val flag = WindowManager.LayoutParams.FLAG_SECURE
+                    window.setFlags(if (secure) flag else 0, flag)
+                    displayedState = uiState
                     currentScreen()
                 }
             }
         }
     }
 
+    private class PageSource(activity: BrowserActivity) : IAlphaBrowserPageSource.Stub() {
+        private val browser = WeakReference(activity)
+
+        override fun readPage(
+            ownerScope: String?, epoch: Long, tabId: String?, revision: String?, url: String?,
+            reply: IAlphaBrowserPageReply?,
+        ) {
+            val deadline = BrowserReadDeadline(SystemClock::elapsedRealtime)
+            val host = browser.get() ?: return
+            if (reply == null || ownerScope == null || tabId == null || revision == null || url == null ||
+                !AlphaCrossAppIntents.hasTrustedCore(host) ||
+                !AlphaCameraCaptureHandoff.signedOnlyPackage(host, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
+            ) return
+            host.lifecycleScope.launch {
+                fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
+                    host.pageSource === this@PageSource && host.topVisit.active && host.pendingAsk?.isActive != true &&
+                    !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
+                val fresh = if (foreground()) {
+                    host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, deadline, host.webViewPool::readPage)
+                } else null
+                runCatching { reply.onPage(fresh?.takeIf { foreground() }) }
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenRendered(screenFrames.capture(null))
+        pendingAsk?.cancel()
+        store.cancelLibraryRead()
+        dismissLibraryReview()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -178,88 +241,270 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onStart()
         transport.connect()
         overlayBridge.connect()
-        contextPublisher.connect()
+    }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        topVisit.foreground(topResumed)
+        if (!topResumed) privateReview?.dismiss()
+        currentScreen()
+    }
+
+    private fun openPageVisit() {
+        val source = PageSource(this)
+        pageSource = source
+        contextPublisher = AlphaContextPublisher(
+            "browser", AndroidBinderContextRegistryChannel(applicationContext, SystemClock.elapsedRealtimeNanos()),
+            clientTokenProvider = { source },
+        ).also { it.connect() }
+        pageSharing.resume()
+        screenFrames.foregroundChanged(true)
+        currentScreen()
+    }
+
+    private fun closePageVisit() {
+        pageSource = null
+        screenFrames.foregroundChanged(false)
+        screenRendered(null)
+        pageSharing.pause()
+        contextPublisher?.close()
+        contextPublisher = null
     }
 
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            topVisit.pause()
+            privateReview?.dismiss()
+        }
         webViewPool.onResume()
-        lifecycleScope.launch {
-            browserPageShared = withContext(Dispatchers.IO) { AlphaShareChoices.readBrowserPageAllowed(applicationContext) }
+        try {
+            for (key in listOf(AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_LEGACY_PREFERENCES)) {
+                contentResolver.registerContentObserver(AlphaIpcContract.preferenceKeyUri(key), false, shareObserver)
+            }
+            topVisit.resume()
+        } catch (_: RuntimeException) {
+            topVisit.pause()
+            runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         }
     }
 
     override fun onPause() {
         isActivityResumed = false
-        browserPageShared = false
-        contextPublisher.clear()
+        topVisit.pause()
+        screenOff?.close()
+        screenOff = null
+        privateReview?.dismiss()
+        runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         webViewPool.onPause()
         super.onPause()
     }
 
     override fun onStop() {
-        contextPublisher.disconnect()
         overlayBridge.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        topVisit.pause()
         webViewPool.destroyAll()
-        contextPublisher.close()
         database.close()
         super.onDestroy()
     }
 
-    override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        screenFrames.foregroundChanged(topResumed)
-        currentScreen()
+    override fun currentScreen(): BrowserScreenFrame? {
+        if (displayedState !== store.uiState.value) {
+            screenRendered(null)
+            return null
+        }
+        val state = displayedState?.takeIf {
+            topVisit.active && libraryDialog == null && it.activeTab?.let { tab ->
+                tab.isBlank || pageSharing.permits(tab)
+            } == true
+        }
+        return screenFrames.capture(state).also(::screenRendered)
     }
-
-    override fun currentScreen(): BrowserScreenFrame? =
-        screenFrames.current(store.uiState.value).also(::screenRendered)
 
     override fun describeScreen(state: BrowserScreenFrame) =
-        store.browserScreenSurface(state, screenFrames, ::openBrowserSheet) {
-            openBrowserTab(isPrivate = false, editAddress = true)
-        }
-
-    private fun openBrowserSheet(sheet: BrowserSheet) {
-        if (sheet == BrowserSheet.TABS) captureActiveThumbnail()
-        store.setActiveSheet(sheet)
-    }
-
-    private fun openBrowserTab(isPrivate: Boolean, editAddress: Boolean = false): String {
-        captureActiveThumbnail()
-        return store.openNewTab(isPrivate, editAddress = editAddress)
-    }
-
-    private fun captureActiveThumbnail() {
-        val tab = store.uiState.value.activeTab ?: return
-        if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-    }
+        store.browserScreenSurface(state, screenFrames)
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)
         currentScreen()
     }
 
-    private fun triggerAskAlphaAboutActivePage(): Boolean {
-        if (store.buildAskAlphaPromptForActivePage() == null) return false
-        lifecycleScope.launch { store.askAlphaAboutActivePage() }
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (isActivityResumed && pendingAsk?.isActive != true) pageSharing.releaseDraft()
+    }
+
+    private fun triggerAskAlphaAboutPage(expected: BrowserTab?, ownerMenu: Boolean = false): Boolean {
+        if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this) || expected == null ||
+            (expected.isPrivate && !ownerMenu) || !expected.canReviewForChat || store.uiState.value.activeTab !== expected
+        ) return false
+        if (pendingAsk?.isActive == true) return true
+        if (!pageSharing.permitsReview(expected)) {
+            val reason = if (expected.isPrivate) {
+                "Check Browser page sharing in Settings and open a private tab under your current account."
+            } else "Check Browser page sharing or reload the page."
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+            return true
+        }
+        val reviewed = store.uiState.value
+        fun current() = topVisit.active && isActivityResumed && !isDestroyed && !isFinishing &&
+            (!expected.isPrivate || (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) &&
+            AlphaCrossAppIntents.isUnlocked(this) && store.uiState.value === reviewed && pageSharing.permitsReview(expected)
+        pendingAsk = lifecycleScope.launch outer@{
+            coverChanged(excerptReview, true)
+            if (!expected.isPrivate) pageSharing.withholdForDraft()
+            val changed = launch {
+                store.uiState.first { it !== reviewed }
+                this@outer.cancel()
+            }
+            var opened = false
+            try {
+                opened = store.reviewForChat(expected, excerptReview, ::current)
+                if (!opened && current()) {
+                    Toast.makeText(this@BrowserActivity,
+                        "Could not verify this page. It may have changed or contain sensitive information.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } finally {
+                changed.cancel()
+                coverChanged(excerptReview, false)
+                if (!opened) pageSharing.releaseDraft()
+            }
+        }
         return true
     }
 
-    private fun shareActivePage() {
-        val active = store.uiState.value.activeTab ?: return
-        val url = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, active.title)
-            putExtra(Intent.EXTRA_TEXT, url)
+    private fun pageChanged() {
+        Toast.makeText(this, "Page changed. Review it and try again.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dismissLibraryReview() {
+        store.cancelHistoryReview()
+        val dialog = libraryDialog
+        libraryDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun reviewLibraryChange(
+        title: String,
+        message: String,
+        confirm: String,
+        selection: HistoryReview? = null,
+        apply: () -> Unit,
+    ) {
+        if (!topVisit.active || libraryDialog != null || !AlphaCrossAppIntents.isUnlocked(this)) {
+            if (selection != null) store.cancelHistoryReview(selection)
+            return
         }
-        runCatching { startActivity(Intent.createChooser(shareIntent, "Share page")) }
+        val owner = transport.ownerSession.value
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(confirm) { shown, _ ->
+                if (shown === libraryDialog && topVisit.active && AlphaCrossAppIntents.isUnlocked(this) &&
+                    owner === transport.ownerSession.value
+                ) apply()
+            }
+            .setOnDismissListener { shown ->
+                if (shown === libraryDialog) libraryDialog = null
+                if (selection != null) store.cancelHistoryReview(selection)
+            }
+            .create()
+        libraryDialog = dialog
+        screenRendered(screenFrames.capture(null))
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
+    private fun confirmBookmarkRepair(expected: BrowserUiState) {
+        if (store.uiState.value !== expected || expected.activeSheet != BrowserSheet.BOOKMARKS ||
+            expected.libraryStatus != BrowserLibraryStatus.DAMAGED
+        ) return
+        reviewLibraryChange(
+            "Replace unreadable bookmarks?",
+            "This deletes every saved bookmark, including any readable entries. History and tabs will stay.",
+            "Replace bookmarks",
+        ) {
+            if (store.uiState.value === expected) store.replaceDamagedBookmarks(expected) else pageChanged()
+        }
+    }
+
+    private fun confirmHistory(expected: BrowserUiState, range: BrowserHistoryRange) {
+        if (store.uiState.value !== expected) return
+        val selection = store.reviewHistory(range) ?: return
+        val count = if (selection.count == 1) "1 visit" else "${selection.count} visits"
+        reviewLibraryChange(
+            "Clear history?",
+            "${range.label} · $count. Tabs, bookmarks, cookies and site data will stay.",
+            "Clear history",
+            selection,
+        ) { store.confirmHistoryReview(selection) }
+    }
+
+    private fun confirmReset(expected: BrowserUiState) {
+        if (store.uiState.value !== expected || expected.activeSheet != BrowserSheet.HISTORY ||
+            expected.libraryStatus != BrowserLibraryStatus.READY
+        ) return
+        reviewLibraryChange(
+            "Clear browsing data?",
+            "Close normal tabs and clear all history, cache, cookies and site data? Bookmarks and private tabs will stay.",
+            "Clear data",
+        ) {
+            if (store.uiState.value !== expected) pageChanged() else {
+                store.clearAllBrowsingData()?.let { request ->
+                    webViewPool.clearAllBrowsingData { ok -> store.finishClearingData(request, ok) }
+                }
+            }
+        }
+    }
+
+    private fun leavePrivatePage(page: BrowserTab, action: String, proceed: () -> Unit) {
+        if (!isActivityResumed || privateReview != null) return
+        privateReview = AlertDialog.Builder(this)
+            .setTitle(action)
+            .setMessage("Another app will receive a link from ${page.displayHost} in this private tab.")
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Continue") { _, _ ->
+                if (isActivityResumed && store.uiState.value.activeTab === page) proceed() else pageChanged()
+            }
+            .setOnDismissListener { privateReview = null }
+            .create().also { it.show() }
+    }
+
+    private fun openExternalLink(tabId: String, uri: Uri): Boolean {
+        val page = store.uiState.value.activeTab ?: return true
+        if (page.id != tabId || !isActivityResumed) return true
+        if (!page.isPrivate) return BrowserWebViewPool.launchSafeExternalScheme(this, uri)
+        leavePrivatePage(page, "Open in another app?") {
+            if (!BrowserWebViewPool.launchSafeExternalScheme(this, uri)) {
+                Toast.makeText(this, "No app could open this link.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return true
+    }
+
+    private fun sharePage(expected: BrowserTab?) {
+        if (!isActivityResumed) return
+        val page = store.reviewedPage(expected) ?: return pageChanged()
+        val url = BrowserUrlEngine.sanitizeWebUrl(page.url) ?: return
+        fun share() {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, page.title)
+                putExtra(Intent.EXTRA_TEXT, url)
+            }
+            runCatching { startActivity(Intent.createChooser(intent, "Share page")) }.onFailure {
+                Toast.makeText(this, "Could not open sharing.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (page.isPrivate) leavePrivatePage(page, "Share private page?", ::share) else share()
     }
 
     private fun openPasswordsManager() {

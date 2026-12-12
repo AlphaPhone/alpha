@@ -27,6 +27,41 @@ import org.junit.Test
 class AlphaOsClientEnginesTest {
 
     @Test
+    fun accessibilityStartsUnconfirmedAndRejectsUnrelatedServices() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = AlphaOsClient(dispatcher = dispatcher, ioDispatcher = dispatcher)
+        assertFalse(client.state.value.phoneUse.accessibilityActive)
+        client.setAccessibilityEnabled(true)
+        advanceUntilIdle()
+        assertFalse(client.state.value.phoneUse.accessibilityActive)
+        assertFalse(client.state.value.phoneUse.controlTierLabel.contains("Accessibility"))
+        client.close()
+
+        val pkg = "ai.alphacompute.alphaphone"
+        val service = "ai.alphacompute.control.AlphaAccessibilityService"
+        assertTrue(AlphaOsClient.isCoreAccessibilityService(pkg, service))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService("other", service))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService(pkg, "${service}2"))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService(pkg, null))
+    }
+
+    @Test
+    fun accessibilityReportsOnlyAndroidReadbackIncludingRejectedAndDelayedChanges() = runTest {
+        assertTrue(AlphaOsClient.accessibilityAfter(null, { true }) { error("no user action") })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { false }) { false })
+        assertTrue(AlphaOsClient.accessibilityAfter(false, { true }) { throw SecurityException() })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { throw SecurityException() }) { true })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { false }) { true })
+        assertTrue(AlphaOsClient.accessibilityAfter(false, { true }) { true })
+        var polls = 0
+        var writes = 0
+        assertTrue(AlphaOsClient.accessibilityAfter(true, { ++polls == 3 }) { ++writes == 1 })
+        assertEquals(3, polls)
+        assertEquals(1, writes)
+        assertFalse(AlphaOsClient.accessibilityAfter(false, { false }) { true })
+    }
+
+    @Test
     fun reversibleProfilePreservesManualEditsDuringRestore() {
         val manager = ReversibleProfileManager()
 
@@ -139,12 +174,12 @@ class AlphaOsClientEnginesTest {
             SandboxedPlayStateMachine.isSandboxedPath("/data/app/../system/priv-app/GmsCore.apk"),
         )
 
-        assertTrue(SandboxedPlayStateMachine.isValidNextInstallPackage(SandboxedPlayStateMachine.PACKAGE_GSF, emptySet()))
-        assertFalse(SandboxedPlayStateMachine.isValidNextInstallPackage(SandboxedPlayStateMachine.PACKAGE_GMS, emptySet()))
+        assertFalse(SandboxedPlayStateMachine.isValidNextInstallPackage("com.google.android.gsf", emptySet()))
+        assertTrue(SandboxedPlayStateMachine.isValidNextInstallPackage(SandboxedPlayStateMachine.PACKAGE_GMS, emptySet()))
         assertTrue(
             SandboxedPlayStateMachine.isValidNextInstallPackage(
-                SandboxedPlayStateMachine.PACKAGE_GMS,
-                setOf(SandboxedPlayStateMachine.PACKAGE_GSF),
+                SandboxedPlayStateMachine.PACKAGE_VENDING,
+                setOf(SandboxedPlayStateMachine.PACKAGE_GMS),
             ),
         )
 
@@ -154,10 +189,6 @@ class AlphaOsClientEnginesTest {
             false,
             false,
             SandboxedPlayPolicy.PackageInspection(
-                SandboxedPlayPolicy.PACKAGE_GSF, true, 1L, "/system_ext/priv-app/GSF/GSF.apk",
-                true, false, true, false, listOf(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_SHA256),
-            ),
-            SandboxedPlayPolicy.PackageInspection(
                 SandboxedPlayPolicy.PACKAGE_GMS, true, 1L, "/product/priv-app/GMS/GMS.apk",
                 true, false, true, false, listOf(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_SHA256),
             ),
@@ -166,24 +197,20 @@ class AlphaOsClientEnginesTest {
         val machine = SandboxedPlayStateMachine()
         val stockSynced = machine.syncFromAlphaPlayAudit(stockAudit)
         assertTrue(stockSynced.usingStockRomPreview)
-        assertEquals(2, stockSynced.systemInstalledGoogleCount)
+        assertEquals(1, stockSynced.systemInstalledGoogleCount)
         assertEquals(PlayInstallPhase.IDLE, stockSynced.phase)
-        assertTrue(stockSynced.liveDeviceAuditSummary.contains("2/3"))
+        assertTrue(stockSynced.liveDeviceAuditSummary.contains("1/2"))
 
-        // Strict 3-step progression GSF -> GMS -> Play Store -> INSTALLED.
         val step1 = machine.beginInstall()
-        assertEquals(PlayInstallPhase.INSTALLING_GSF, step1.phase)
+        assertEquals(PlayInstallPhase.INSTALLING_GMS, step1.phase)
         assertEquals(PlayStepStatus.IN_PROGRESS, step1.steps[0].status)
+        assertEquals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER, step1.steps.map { it.packageName })
+        assertEquals(listOf(1, 2), step1.steps.map { it.stepIndex })
 
         val step2 = machine.advanceInstallStep()
-        assertEquals(PlayInstallPhase.INSTALLING_GMS, step2.phase)
+        assertEquals(PlayInstallPhase.INSTALLING_STORE, step2.phase)
         assertEquals(PlayStepStatus.INSTALLED, step2.steps[0].status)
         assertEquals(PlayStepStatus.IN_PROGRESS, step2.steps[1].status)
-
-        val step3 = machine.advanceInstallStep()
-        assertEquals(PlayInstallPhase.INSTALLING_STORE, step3.phase)
-        assertEquals(PlayStepStatus.INSTALLED, step3.steps[1].status)
-        assertEquals(PlayStepStatus.IN_PROGRESS, step3.steps[2].status)
 
         val done = machine.advanceInstallStep()
         assertEquals(PlayInstallPhase.INSTALLED, done.phase)
@@ -193,7 +220,6 @@ class AlphaOsClientEnginesTest {
 
         // Fail-closed detection on Alpha ROM (GmsCompat present) when privileged grant or bad order appears.
         val privViolation = machine.syncFromDevice(
-            gsfInstalled = true,
             gmsInstalled = true,
             storeInstalled = true,
             privilegedGrantCount = 1,
@@ -202,11 +228,39 @@ class AlphaOsClientEnginesTest {
         assertFalse(privViolation.usingStockRomPreview)
 
         val orderViolation = machine.syncFromDevice(
-            gsfInstalled = false,
-            gmsInstalled = true,
-            storeInstalled = false,
+            gmsInstalled = false,
+            storeInstalled = true,
         )
         assertEquals(PlayInstallPhase.FAILED, orderViolation.phase)
+    }
+
+    @Test
+    fun appDiscoveryKeepsLargeListsAndRetainsOptOutAcrossEmptyOrStaleRefresh() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val engine = NotificationPolicyEngine(prefs = prefs)
+        assertTrue(engine.currentState().appPolicies.isEmpty())
+        assertFalse(engine.currentState().livePackagesDiscovered)
+        val apps = List(83) { InstalledAppDescriptor("org.example.app$it", "Same name") }
+        val target = apps.last().packageName
+        val loaded = engine.updateInstalledApps(apps + apps.reversed())
+        assertEquals(83, loaded.installedUserAppsCount)
+        assertEquals(apps.map { it.packageName }.sorted(), loaded.appPolicies.map { it.packageName })
+        engine.setAppSummarizeEnabled(target, false)
+        val empty = engine.updateInstalledApps(emptyList())
+        assertTrue(empty.appPolicies.isEmpty())
+        assertEquals(0, empty.installedUserAppsCount)
+        assertFalse(empty.livePackagesDiscovered)
+        engine.setAppSummarizeEnabled(target, true)
+        assertFalse(engine.evaluateNotification(target, "Updates", "Hello").allowed)
+        val restored = NotificationPolicyEngine(prefs = prefs, initialApps = apps.reversed())
+        assertFalse(restored.currentState().appPolicies.single { it.packageName == target }.summarizeEnabled)
+        restored.setShadeSummariesEnabled(false)
+        assertFalse(restored.evaluateNotification(apps.first().packageName, "Updates", "Hello").allowed)
+        restored.setAppSummarizeEnabled(target, true)
+        restored.setShadeSummariesEnabled(true)
+        assertFalse(restored.evaluateNotification(target, "Updates", "Hello").allowed)
+        restored.setAppSummarizeEnabled(target, true)
+        assertTrue(restored.evaluateNotification(target, "Updates", "Hello").allowed)
     }
 
     @Test
@@ -367,7 +421,7 @@ class AlphaOsClientEnginesTest {
 
             // 1-tap Sandboxed Play 3-step coroutine progression + uninstall.
             client1.startSandboxedPlayInstall()
-            assertEquals(PlayInstallPhase.INSTALLING_GSF, client1.state.value.sandboxedPlay.phase)
+            assertEquals(PlayInstallPhase.INSTALLING_GMS, client1.state.value.sandboxedPlay.phase)
             advanceUntilIdle()
             assertEquals(PlayInstallPhase.INSTALLED, client1.state.value.sandboxedPlay.phase)
             assertEquals(0, client1.state.value.sandboxedPlay.privilegedGrantCount)

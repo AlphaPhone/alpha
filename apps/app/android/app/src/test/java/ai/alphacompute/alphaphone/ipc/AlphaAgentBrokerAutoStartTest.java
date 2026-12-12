@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.ipc;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.ipc.IAlphaStreamCallback;
@@ -11,6 +12,10 @@ import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.os.ParcelFileDescriptor;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Map;
+import org.json.JSONObject;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +37,106 @@ public final class AlphaAgentBrokerAutoStartTest {
             System::nanoTime
         );
         return new AgentChannel(new ChannelPolicy(), socket);
+    }
+
+    @Test
+    public void optionalOwnerHeadersAreCheckedAsAPairAndNeverForwarded() throws Exception {
+        var session = new AlphaAgentService.Session(7L, "a".repeat(64));
+        var headers = new JSONObject().put("X-Alpha-Owner-Scope", session.ownerScope());
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.toString(), session));
+        headers.put("x-alpha-owner-epoch", "7").put("x-elizaos-client-id", "visible");
+        assertEquals(Map.of("x-elizaos-client-id", "visible"), AlphaAgentBrokerService.parseHeaders(headers.toString(), session));
+        headers.put("x-alpha-owner-epoch", "8");
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.toString(), session));
+        headers.put("x-alpha-owner-epoch", "7").put("X-Alpha-Owner-Scope", "b".repeat(64));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.toString(), session));
+        assertEquals(Map.of(), AlphaAgentBrokerService.parseHeaders("{}", session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders("{", session));
+    }
+
+    private CompletableFuture<String> turn(AlphaAgentBrokerService service, String id) {
+        CompletableFuture<String> result = new CompletableFuture<>();
+        service.executeRequestForTest("pkg:1", id, "POST",
+            "/api/conversations/11111111-2222-4333-8444-555555555555/messages", new byte[0], "{}",
+            new IAlphaRequestCallback.Stub() {
+                @Override public void onResponse(String call, int status, byte[] body, ParcelFileDescriptor fd) {
+                    result.complete("response");
+                }
+                @Override public void onError(String call, String code, String message) {
+                    result.complete(code.isEmpty() ? message : code);
+                }
+            });
+        return result;
+    }
+
+    @Test
+    public void duplicateAbortAndResidentSwitchDuringTurnPreparationCannotReplaceOrSendTheOriginal() throws Exception {
+        var channel = newClosedChannel();
+        assertTrue(channel.open(7L, "local", Path.of("/tmp/broker.sock")));
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        service.setChannelSupplierForTest(() -> channel);
+        var opening = new CountDownLatch(2);
+        var resume = new CountDownLatch(1);
+        service.setMapsRelayOpenerForTest((c, id, headers) -> {
+            opening.countDown();
+            try {
+                assertTrue(resume.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+        try {
+            var first = turn(service, "first");
+            var second = turn(service, "second");
+            assertTrue(opening.await(3, TimeUnit.SECONDS));
+            assertEquals("IdInUse", turn(service, "first").get(3, TimeUnit.SECONDS));
+            assertTrue(service.abortForTest("pkg:1", "first"));
+            assertEquals("ABORTED", first.get(3, TimeUnit.SECONDS));
+            assertTrue(channel.retire(7L));
+            assertTrue(channel.open(8L, "replacement", Path.of("/tmp/broker.sock")));
+            resume.countDown();
+            assertEquals("NotReady", second.get(3, TimeUnit.SECONDS));
+        } finally {
+            resume.countDown();
+            service.onDestroy();
+            channel.retire(channel.policy().servingEpoch());
+        }
+    }
+
+    @Test
+    public void brokerRejectsARequestFromAnEarlierOwnerBeforeOpeningARelay() throws Exception {
+        var channel = newClosedChannel();
+        assertTrue(channel.open(7L, "local", Path.of("/tmp/broker.sock")));
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        service.setChannelSupplierForTest(() -> channel);
+        var relays = new AtomicInteger();
+        service.setMapsRelayOpenerForTest((c, id, headers) -> {
+            relays.incrementAndGet();
+            return null;
+        });
+        var settled = new CountDownLatch(1);
+        var errorCode = new AtomicReference<String>();
+        var headers = new JSONObject().put("X-Alpha-Owner-Scope", "b".repeat(64)).put("X-Alpha-Owner-Epoch", "7");
+        try {
+            service.executeRequestForTest("pkg:1", "old", "POST",
+                "/api/conversations/11111111-2222-4333-8444-555555555555/messages", new byte[0], headers.toString(),
+                new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String id, int status, byte[] body, ParcelFileDescriptor fd) {
+                        settled.countDown();
+                    }
+                    @Override public void onError(String id, String code, String message) {
+                        errorCode.set(code);
+                        settled.countDown();
+                    }
+                });
+            assertTrue(settled.await(3, TimeUnit.SECONDS));
+            assertEquals("NotReady", errorCode.get());
+            assertEquals(0, relays.get());
+        } finally {
+            service.onDestroy();
+            channel.retire(7L);
+        }
     }
 
     @Test
@@ -58,7 +163,7 @@ public final class AlphaAgentBrokerAutoStartTest {
         service.executeRequestForTest("pkg:1", "call-1", "GET", "/api/conversations", new byte[0], "{}", cb);
         assertTrue(settled.await(3, TimeUnit.SECONDS));
         assertEquals("NotReady", errorCode.get());
-        assertTrue(startCalls.get() >= 1);
+        assertEquals(1, startCalls.get());
     }
 
     @Test
@@ -85,7 +190,7 @@ public final class AlphaAgentBrokerAutoStartTest {
         service.executeStreamForTest("pkg:1", "call-2", "POST", "/api/conversations/c1/messages/stream", new byte[0], "{}", cb);
         assertTrue(settled.await(3, TimeUnit.SECONDS));
         assertEquals("NotReady", errorCode.get());
-        assertTrue(startCalls.get() >= 1);
+        assertEquals(1, startCalls.get());
     }
 
     @Test
@@ -96,7 +201,7 @@ public final class AlphaAgentBrokerAutoStartTest {
         service.setChannelSupplierForTest(() -> closedChannel);
         service.setEnsureAgentStartedForTest(statusStart::countDown);
 
-        String statusJson = service.getStatusJsonForTest();
+        String statusJson = service.statusAndEnsureStarted();
         assertTrue(statusJson.contains("state"));
         assertTrue(statusStart.await(3, TimeUnit.SECONDS));
 

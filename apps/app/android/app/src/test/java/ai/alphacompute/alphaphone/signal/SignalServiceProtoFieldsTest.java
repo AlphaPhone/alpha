@@ -22,7 +22,6 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -402,11 +401,24 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals("+14155550103", listed.get(2).id());
                 assertEquals(selfUuid.toString(), listed.get(3).id());
 
-                assertEquals(0, store.upsertSyncedContacts(
+                assertEquals(0, store.upsertSyncedContacts(acct,
                     List.of(new SignalProtoWire.ContactDetails(null, "+14155550104", "Dana", 0, false)),
                     10
                 ));
                 assertNull(store.findChat("+14155550104"));
+
+                var foreignRead = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncReadContent(
+                    List.of(new SignalProtoWire.SyncReadReceipt(aliceUuid.toString(), 1_765_000_001_000L))));
+                engine.ingestDecodedContent(acct, foreignRead, bobUuid.toString(), null, "m-peer-read", 4L);
+                assertEquals(1, store.findChat(aliceUuid.toString()).unreadCount());
+                var foreignSent = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncSentContent(
+                    aliceUuid.toString(), null, "Not my message", 1_765_000_002_000L));
+                engine.ingestDecodedContent(acct, foreignSent, bobUuid.toString(), null, "m-peer-sent", 5L);
+                assertEquals("Existing thread", store.findChat(aliceUuid.toString()).lastMessage());
+                store.touchLastSync(1_765_000_003_000L);
+                assertTrue(store.matchesLinkedDevice(acct));
+                engine.ingestDecodedContent(acct, foreignRead, "ACI:" + acct.aci(), null, "m-same-read", 6L);
+                assertEquals(0, store.findChat(aliceUuid.toString()).unreadCount());
 
                 store.recordMessage(
                     aliceUuid.toString(),
@@ -433,6 +445,17 @@ public class SignalServiceProtoFieldsTest {
                 engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "m-self", 3L);
                 assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
                 assertEquals(List.of("contacts-cdn-key-1", "contacts-cdn-key-1"), List.copyOf(downloadedKeys));
+                var replacement = new SignalEncryptedStore.AccountState(
+                    acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
+                    acct.profileKeyBase64(), acct.aciRegistrationId(), acct.pniRegistrationId(),
+                    acct.aciIdentityKeyPairBase64(), acct.pniIdentityKeyPairBase64(), acct.lastSyncAt());
+                store.saveAccount(replacement);
+                assertFalse(store.matchesLinkedDevice(acct));
+                assertEquals(0, store.upsertSyncedContacts(acct, List.of(
+                    new SignalProtoWire.ContactDetails(aliceUuid.toString(), null, "Stale name", 0, true)), 1));
+                assertEquals(0, engine.ingestSyncedContactsBlob(acct, untrusted));
+                assertEquals("Alice Cooper", store.findChat(aliceUuid.toString()).title());
+                assertEquals(2, downloadedKeys.size());
             } finally {
                 engine.close();
             }
@@ -626,6 +649,14 @@ public class SignalServiceProtoFieldsTest {
                 engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "g-self", 3L);
                 assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
                 assertEquals(List.of("groups-cdn-key-1", "groups-cdn-key-1"), List.copyOf(downloadedKeys));
+                var replacement = new SignalEncryptedStore.AccountState(
+                    acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
+                    acct.profileKeyBase64(), acct.aciRegistrationId(), acct.pniRegistrationId(),
+                    acct.aciIdentityKeyPairBase64(), acct.pniIdentityKeyPairBase64(), acct.lastSyncAt());
+                store.saveAccount(replacement);
+                assertEquals(0, store.upsertSyncedGroups(acct, parsed, 3));
+                assertEquals(0, engine.ingestSyncedGroupsBlob(acct, untrusted));
+                assertEquals(2, downloadedKeys.size());
             } finally {
                 engine.close();
             }
@@ -635,7 +666,7 @@ public class SignalServiceProtoFieldsTest {
     }
 
     @Test
-    public void coldEmptyConnectAutoSyncAndRateLimitedOnDemandSyncEnforceGuards() throws Exception {
+    public void coldEmptyConnectAndOnDemandSyncRequireALinkAndAnAuthenticatedConnection() throws Exception {
         Path tempDir = Files.createTempDirectory("signal-sync-guards-test");
         try {
             byte[] storeKey = new byte[32];
@@ -654,16 +685,8 @@ public class SignalServiceProtoFieldsTest {
                 }
             };
             SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn);
-            AtomicInteger syncCalls = new AtomicInteger(0);
-            engine.setSyncTriggerForTest(syncCalls::incrementAndGet);
             try {
-                try {
-                    engine.requestSyncAt(1_000_000L);
-                    throw new AssertionError("Expected NOT_LINKED");
-                } catch (SignalClientEngine.BridgeException unlinked) {
-                    assertEquals(409, unlinked.statusCode);
-                    assertEquals("NOT_LINKED", unlinked.code);
-                }
+                assertEquals(SignalDeviceSync.Result.NOT_LINKED, engine.prepareSync().dispatch(() -> true));
 
                 SignalEncryptedStore.AccountState primary = new SignalEncryptedStore.AccountState(
                     "11111111-2222-4333-8444-555555555555",
@@ -680,11 +703,10 @@ public class SignalServiceProtoFieldsTest {
                     1_765_000_000_000L
                 );
                 store.saveAccount(primary);
-                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(primary, 1_000_000L));
-                JSONObject primaryResp = engine.requestSyncAt(1_000_000L);
-                assertTrue(primaryResp.getBoolean("ok"));
-                assertFalse(primaryResp.getBoolean("requested"));
-                assertEquals(0, syncCalls.get());
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(primary));
+                var primaryResult = engine.prepareSync().dispatch(() -> true);
+                assertEquals(SignalDeviceSync.Result.PRIMARY, primaryResult);
+                assertFalse(primaryResult.body().getBoolean("requested"));
 
                 SignalEncryptedStore.AccountState linked = new SignalEncryptedStore.AccountState(
                     "11111111-2222-4333-8444-555555555555",
@@ -701,31 +723,13 @@ public class SignalServiceProtoFieldsTest {
                     1_765_000_000_000L
                 );
                 store.saveAccount(linked);
-                assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked, 1_000_000L));
-                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked, 1_000_500L));
-
-                try {
-                    engine.requestSyncAt(1_005_000L);
-                    throw new AssertionError("Expected RATE_LIMITED");
-                } catch (SignalClientEngine.BridgeException limited) {
-                    assertEquals(429, limited.statusCode);
-                    assertEquals("RATE_LIMITED", limited.code);
-                }
-                assertEquals(0, syncCalls.get());
-
-                long afterCooldown = 1_000_000L + SignalClientEngine.LibSignalClientEngine.SYNC_REQUEST_COOLDOWN_MS;
-                JSONObject accepted = engine.requestSyncAt(afterCooldown);
-                assertTrue(accepted.getBoolean("ok"));
-                assertTrue(accepted.getBoolean("requested"));
-                assertEquals(1, syncCalls.get());
-
-                try {
-                    engine.requestSyncAt(afterCooldown + 1_000L);
-                    throw new AssertionError("Expected RATE_LIMITED");
-                } catch (SignalClientEngine.BridgeException limitedAgain) {
-                    assertEquals(429, limitedAgain.statusCode);
-                }
-                assertEquals(1, syncCalls.get());
+                assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                assertEquals(SignalDeviceSync.Result.OFFLINE, engine.prepareSync().dispatch(() -> true));
+                var retired = engine.prepareSync();
+                engine.disconnect(true);
+                store.saveAccount(linked);
+                assertEquals(SignalDeviceSync.Result.STALE, retired.dispatch(() -> true));
 
                 store.recordMessage(
                     "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
@@ -743,7 +747,7 @@ public class SignalServiceProtoFieldsTest {
                 );
                 SignalClientEngine.LibSignalClientEngine nonEmptyEngine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn);
                 try {
-                    assertFalse(nonEmptyEngine.shouldAutoSyncOnColdEmptyConnect(linked, 2_000_000L));
+                    assertFalse(nonEmptyEngine.shouldAutoSyncOnColdEmptyConnect(linked));
                 } finally {
                     nonEmptyEngine.close();
                 }

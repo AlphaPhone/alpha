@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -12,8 +13,14 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="com.android.voicemail.permission.ADD_VOICEMAIL" />
-    <uses-permission android:name="com.android.voicemail.permission.READ_VOICEMAIL" />
-    <uses-permission android:name="com.android.voicemail.permission.WRITE_VOICEMAIL" />
+    <!-- AOSP PermissionController/res/xml/roles.xml grants the phone permission set to ROLE_DIALER,
+         including both voicemail permissions on SDK 31+. AndroidPhoneSystemProvider checks the role and grant. -->
+    <uses-permission
+        android:name="com.android.voicemail.permission.READ_VOICEMAIL"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="com.android.voicemail.permission.WRITE_VOICEMAIL"
+        tools:ignore="ProtectedPermissions" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <application
@@ -62,8 +69,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="phone" />
-                <data android:scheme="alpha" android:host="native_phone" />
+                <data android:scheme="alpha" />
+                <data android:host="phone" />
+                <data android:host="native_phone" />
             </intent-filter>
         </activity>
 

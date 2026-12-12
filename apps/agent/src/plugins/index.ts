@@ -11,6 +11,7 @@ import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
+import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
@@ -155,6 +156,7 @@ export function createAlphaAppsPlugin(options: {
       recentVoiceTurnsProvider(),
     ],
     routes: [
+      ...(options.runtime ? [driveReviewRoute(options.runtime)] : []),
       ...clockRoutes(store, timeZone),
       ...remindersRoutes(store, options.runtime, timeZone),
       ...controlRoutes(control),
@@ -244,6 +246,12 @@ export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 
 /** @public Used by the generated host entry with the local inference engine. */
 export { notesTranscriptionRoutes } from "./notes-transcription.ts";
+
+/** @public Wraps the bundled Calendar plugin with Alpha's phone review gates. */
+export { withCalendarReviews } from "./calendar-review.vibe";
+
+/** @public Wraps the bundled Drive plugin with Alpha's phone review gates. */
+export { withDriveReviews } from "./drive-review.vibe";
 
 /** @public Configures the bundled Inbox read for Alpha's phone. */
 export { withInboxReads } from "./inbox.vibe";

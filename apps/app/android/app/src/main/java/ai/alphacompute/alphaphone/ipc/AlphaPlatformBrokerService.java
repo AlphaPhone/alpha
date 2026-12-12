@@ -8,11 +8,15 @@ import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.InboxNoticeDelivery;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaBrowserDraftSource;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
@@ -26,6 +30,7 @@ import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.ExchangeOutcome;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlots;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
+import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
 import android.Manifest;
@@ -53,6 +58,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -82,7 +88,9 @@ public final class AlphaPlatformBrokerService extends Service {
     private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
     private LargeBodyGrant grants;
+    private CloudRequestPolicy cloudPolicy;
     private CloudRequests cloudRequests;
+    private final ConcurrentHashMap<String, String> activeCloudCalls = new ConcurrentHashMap<>();
     private AlphaCoreSpeechHost speechHost;
     private AutoCloseable signInSubscription;
     private AutoCloseable signInHostSubscription;
@@ -143,17 +151,34 @@ public final class AlphaPlatformBrokerService extends Service {
                 notifyCloudError(cb, callId, AlphaIpcContract.CLOUD_INVALID_REQUEST, "Invalid cloud request");
                 return;
             }
-            if (path.startsWith("/api/v1/subscriptions/checkout") || path.startsWith("/api/v1/subscriptions/portal")) {
-                BillingReturn.recordCheckoutCaller(callingPkg);
-            } else if (path.startsWith("/api/v1/eliza/google/connect/initiate")) {
-                AlphaGoogleReturnActivity.recordConnectCaller(callingPkg);
-            }
             Map<String, String> headers = parseStringMap(headersJson);
-            boolean billingSession = expectedSessionCredentialId != null && !expectedSessionCredentialId.isBlank();
-            String bindingId = billingSession ? expectedSessionCredentialId : expectedCredentialId;
+            int uid = Binder.getCallingUid();
+            String verb = method.toUpperCase(Locale.ROOT);
+            CloudScope scope;
+            boolean drive = DriveCloudRequest.CALLER.equals(callingPkg);
+            try {
+                var custody = DeviceCustody.cloud(AlphaPlatformBrokerService.this, BuildConfig.CLOUD_API_ORIGIN);
+                var resident = drive ? AlphaAgentService.servingSession(AlphaPlatformBrokerService.this) : null;
+                String expected = expectedCredentialId;
+                if (drive) {
+                    if (expectedSessionCredentialId != null) throw new SecurityException("Unexpected billing session");
+                    expected = DriveCloudRequest.credential(resident, expected, custody.credentials().state().custody());
+                } else if (isGoogleDisconnect(verb, target)) {
+                    expected = InboxNoticeDelivery.disconnectCredential(AlphaPlatformBrokerService.this, expected);
+                }
+                scope = new CloudScope(custody, () -> cloudCallerCurrent(uid, callingPkg, cb)
+                    && (!drive || resident.equals(AlphaAgentService.servingSession(AlphaPlatformBrokerService.this))),
+                    expected, expectedSessionCredentialId);
+            } catch (RuntimeException unavailable) {
+                closeQuietly(bodyFd);
+                rejectStaleCloud(cb, callId);
+                return;
+            }
             Runnable task = PfdStreams.pfdTask(
                 bodyFd,
-                () -> executeCloud(callId, method, target, headers, inlineBody, bodyFd, bindingId, billingSession, cb),
+                () -> executeCloud(callId, verb, target, inlineBody, bodyFd, scope, cb,
+                    body -> sendCloud(scope, callingPkg, callId, verb, target, headers,
+                        drive ? DriveCloudRequest.checkedBody(verb, path, queryJson, headersJson, body) : body, cb)),
                 () -> notifyCloudError(cb, callId, "network", "Broker shutting down")
             );
             try {
@@ -188,7 +213,18 @@ public final class AlphaPlatformBrokerService extends Service {
             if (!policy.isGoogleConsentAllowed(callingPkg)) {
                 throw new SecurityException("Google consent change not permitted for " + callingPkg);
             }
-            return keepGoogleConsent(gmailChanges, calendarEdits);
+            return googleConsentCallerCurrent() && keepGoogleConsent(gmailChanges, calendarEdits);
+        }
+
+        @Override public boolean setAgentGoogleConsentForAccount(
+                String expectedCredentialId, boolean gmailChanges, boolean calendarEdits, boolean driveChanges) {
+            String callingPkg = requireAuthorizedPackage();
+            if (!policy.isGoogleConsentAllowed(callingPkg)) {
+                throw new SecurityException("Google consent change not permitted for " + callingPkg);
+            }
+            return googleConsentCallerCurrent()
+                && AlphaAgentService.keepForAccount(AlphaPlatformBrokerService.this, expectedCredentialId,
+                    new AgentConfig.GoogleConsent(gmailChanges, calendarEdits, driveChanges));
         }
 
         @Override public String diagnosticsFactsJson() {
@@ -212,7 +248,7 @@ public final class AlphaPlatformBrokerService extends Service {
                 }
             }
             if ("AlphaDevice".equals(pluginName) && "setAgentGoogleConsent".equals(method)
-                && !policy.isGoogleConsentAllowed(callingPkg)) {
+                && (!policy.isGoogleConsentAllowed(callingPkg) || !googleConsentCallerCurrent())) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);
             }
             if ("AlphaDevice".equals(pluginName)
@@ -316,6 +352,25 @@ public final class AlphaPlatformBrokerService extends Service {
             );
         }
 
+        @Override public String beginBrowserDraft(String ownerScope, long epoch) {
+            if (!browserCaller() || ownerScope == null || epoch <= 0L) return null;
+            return onOverlayMain(() -> {
+                var controller = AlphaFloatingOverlayController.shared(AlphaPlatformBrokerService.this);
+                String ticket = controller.beginBrowserDraft(ownerScope, epoch);
+                if (ticket != null) AlphaFloatingOverlayService.start(AlphaPlatformBrokerService.this);
+                return ticket;
+            });
+        }
+
+        @Override public boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source) {
+            if (!browserCaller() || ticket == null || ticket.length() != 36 || source == null) return false;
+            if (!Boolean.TRUE.equals(onOverlayMain(() -> AlphaFloatingOverlayController
+                .shared(AlphaPlatformBrokerService.this).claimBrowserDraft(ticket)))) return false;
+            String words = readBrowserDraft(ticket, source);
+            return Boolean.TRUE.equals(onOverlayMain(() -> AlphaFloatingOverlayController
+                .shared(AlphaPlatformBrokerService.this).commitBrowserDraft(ticket, words)));
+        }
+
         @Override public boolean openAlphaQuickSettingsAssist() {
             if (!AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(requireAuthorizedPackage())) {
                 throw new SecurityException("Only the OS overlay can open Quick Settings assist");
@@ -356,7 +411,8 @@ public final class AlphaPlatformBrokerService extends Service {
                 .put("agentGoogleConsent", new JSONObject()
                     .put("saved", googleConsent != null)
                     .put("gmailChanges", googleConsent != null && googleConsent.gmailChanges())
-                    .put("calendarEdits", googleConsent != null && googleConsent.calendarEdits()));
+                    .put("calendarEdits", googleConsent != null && googleConsent.calendarEdits())
+                    .put("driveChanges", googleConsent != null && googleConsent.driveChanges()));
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -367,7 +423,7 @@ public final class AlphaPlatformBrokerService extends Service {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
         grants = new LargeBodyGrant(getCacheDir());
-        CloudRequestPolicy cloudPolicy = new CloudRequestPolicy(loadCloudRoutesJson());
+        cloudPolicy = new CloudRequestPolicy(loadCloudRoutesJson());
         if (cloudPolicy.loaded()) {
             cloudRequests = new CloudRequests(cloudPolicy, grants);
         }
@@ -397,22 +453,132 @@ public final class AlphaPlatformBrokerService extends Service {
         speechObservers.kill();
         closeSpeechHost();
         activeSpeechCaptures.clear();
+        if (cloudRequests != null) activeCloudCalls.values().forEach(cloudRequests::cancel);
         PfdStreams.shutdownAndClosePending(workers);
         if (grants != null) grants.clear();
         super.onDestroy();
     }
 
-    private void executeCloud(
-        String callId,
-        String method,
-        String target,
-        Map<String, String> headers,
-        byte[] inlineBody,
-        ParcelFileDescriptor bodyFd,
-        String expectedCredentialId,
-        boolean billingSession,
-        IAlphaCloudCallback cb
+    private static boolean isGoogleDisconnect(String method, String target) {
+        return "POST".equalsIgnoreCase(method) && "/api/v1/eliza/google/disconnect".equals(target);
+    }
+
+    static final class CloudScope {
+        private final CloudRequests.Custody custody;
+        private final CredentialPolicy.Custody owner;
+        private final int generation;
+        private final BooleanSupplier callerCurrent;
+        private final String expectedCredential;
+        private final boolean billingSession;
+
+        CloudScope(CloudRequests.Custody custody, BooleanSupplier callerCurrent, String expectedCredential,
+                   String expectedSessionCredential) {
+            this.custody = custody;
+            this.callerCurrent = callerCurrent;
+            CredentialPolicy.State state = custody.credentials().state();
+            owner = state.custody();
+            generation = state.generation();
+            billingSession = expectedSessionCredential != null && !expectedSessionCredential.isBlank();
+            this.expectedCredential = billingSession ? expectedSessionCredential : expectedCredential;
+            if (billingSession && expectedCredential != null && !expectedSessionCredential.equals(expectedCredential)) {
+                throw new SecurityException("Conflicting cloud credentials");
+            }
+            if (!current()) throw new SecurityException("Cloud account unavailable");
+        }
+
+        boolean current() {
+            try {
+                if (!callerCurrent.getAsBoolean()) return false;
+                CredentialPolicy.State now = custody.credentials().state();
+                if (generation != now.generation() || !owner.equals(now.custody())) return false;
+                if (!(owner instanceof CredentialPolicy.Custody.Active active)) return expectedCredential == null;
+                return active.keyExpiresAt() > now.now() && active.account().complete()
+                    && active.credentialId() != null && !active.credentialId().isBlank()
+                    && (expectedCredential == null || expectedCredential.equals(active.credentialId()));
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+
+        CloudBinding binding(CloudRequestPolicy.Auth auth) {
+            if (expectedCredential != null) return new CloudBinding(expectedCredential, billingSession);
+            if (auth == CloudRequestPolicy.Auth.PUBLIC) return new CloudBinding(null, false);
+            if (!(owner instanceof CredentialPolicy.Custody.Active active)) throw new SecurityException("Sign-in required");
+            return switch (auth) {
+                case KEY_OR_SESSION -> new CloudBinding(active.credentialId(), false);
+                case FRESH_SESSION -> new CloudBinding(active.credentialId(), true);
+                default -> new CloudBinding(null, false);
+            };
+        }
+    }
+
+    record CloudBinding(String credentialId, boolean billingSession) {}
+
+    private boolean cloudCallerCurrent(int uid, String pkg, IAlphaCloudCallback callback) {
+        return !destroyed && callback.asBinder().isBinderAlive()
+            && android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
+            && AlphaAgentService.isUnlockedForegroundUser(this)
+            && pkg.equals(AlphaIpcContract.verifySameSignaturePackage(this, uid, policy));
+    }
+
+    private CloudRequests.Outcome sendCloud(
+        CloudScope scope, String caller, String callId, String method, String target,
+        Map<String, String> headers, byte[] body, IAlphaCloudCallback cb
+    ) throws RemoteException {
+        String origin = BuildConfig.CLOUD_API_ORIGIN;
+        CloudRequestPolicy.Auth auth = cloudPolicy.plan(
+            new CloudRequestPolicy.Holding(0, false, false, false, false), CloudRequestPolicy.originOf(origin),
+            method, target, headers, body
+        ).route().auth();
+        CloudBinding binding = DriveCloudRequest.CALLER.equals(caller)
+            ? DriveCloudRequest.binding(method, auth, scope.expectedCredential) : scope.binding(auth);
+        String name = caller + ":" + callId;
+        String token = java.util.UUID.randomUUID().toString();
+        if (activeCloudCalls.putIfAbsent(name, token) != null) return new CloudRequests.Failed(CloudRequests.Failure.NAME_IN_USE);
+        CloudRequests.Call call = cloudRequests.open(token);
+        IBinder.DeathRecipient died = () -> cloudRequests.cancel(token);
+        try (var changes = scope.custody.credentials().listen(notice -> {
+            if (notice instanceof CredentialPolicy.Notice.SignedOutNotice
+                || notice instanceof CredentialPolicy.Notice.ExpiredNotice
+                || notice instanceof CredentialPolicy.Notice.Announce) cloudRequests.cancel(token);
+        })) {
+            cb.asBinder().linkToDeath(died, 0);
+            try {
+                if (!scope.current()) throw new SecurityException("Cloud account changed");
+                if (target.startsWith("/api/v1/subscriptions/checkout") || target.startsWith("/api/v1/subscriptions/portal")) {
+                    BillingReturn.recordCheckoutCaller(caller);
+                } else if ("POST".equals(method) && "/api/v1/eliza/google/connect/initiate".equals(target)) {
+                    AlphaGoogleReturnActivity.recordConnectCaller(caller);
+                }
+                return cloudRequests.sendOpened(call, origin, scope.custody, method, target, headers, body,
+                    binding.credentialId(), binding.billingSession());
+            } finally {
+                cb.asBinder().unlinkToDeath(died, 0);
+            }
+        } finally {
+            cloudRequests.release(call);
+            activeCloudCalls.remove(name, token);
+        }
+    }
+
+    @FunctionalInterface
+    interface CloudSend {
+        CloudRequests.Outcome send(byte[] body) throws RemoteException;
+    }
+
+    private static void rejectStaleCloud(IAlphaCloudCallback cb, String callId) {
+        notifyCloudError(cb, callId, "sign-in-required", "Cloud account unavailable or changed");
+    }
+
+    void executeCloud(
+        String callId, String method, String target, byte[] inlineBody, ParcelFileDescriptor bodyFd,
+        CloudScope scope, IAlphaCloudCallback cb, CloudSend send
     ) {
+        if (!scope.current()) {
+            closeQuietly(bodyFd);
+            rejectStaleCloud(cb, callId);
+            return;
+        }
         byte[] requestBytes;
         try {
             requestBytes = normalizeCloudRequestBody(
@@ -420,24 +586,24 @@ public final class AlphaPlatformBrokerService extends Service {
             );
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException ? "body-too-large" : "network";
-            notifyCloudError(cb, callId, code, failed.getMessage());
+            notifyCloudError(cb, callId, code, code);
             return;
         }
-        String origin = BuildConfig.CLOUD_API_ORIGIN;
-        CloudRequests.Outcome outcome = cloudRequests.send(
-            callId,
-            origin,
-            DeviceCustody.cloud(this, origin),
-            method.toUpperCase(Locale.ROOT),
-            target,
-            headers,
-            requestBytes,
-            expectedCredentialId,
-            billingSession
-        );
+        if (!scope.current()) {
+            rejectStaleCloud(cb, callId);
+            return;
+        }
+        CloudRequests.Outcome outcome;
+        try {
+            outcome = send.send(requestBytes);
+        } catch (RuntimeException | RemoteException unavailable) {
+            rejectStaleCloud(cb, callId);
+            return;
+        }
         if (outcome instanceof CloudRequests.Failed failed) {
             String wire = failed.failure().name().toLowerCase(Locale.ROOT).replace('_', '-');
-            notifyCloudError(cb, callId, wire, wire);
+            if (scope.current()) notifyCloudError(cb, callId, wire, wire);
+            else rejectStaleCloud(cb, callId);
             return;
         }
         CloudRequests.Answered answered = (CloudRequests.Answered) outcome;
@@ -445,14 +611,27 @@ public final class AlphaPlatformBrokerService extends Service {
         try {
             replyBytes = readReplyBytes(answered);
         } catch (IOException failed) {
-            notifyCloudError(cb, callId, "reply-too-large", failed.getMessage());
+            notifyCloudError(cb, callId, "reply-too-large", "Cloud reply unavailable");
             return;
+        }
+        if (!scope.current()) {
+            rejectStaleCloud(cb, callId);
+            return;
+        }
+        if (isGoogleDisconnect(method, target) && answered.status() >= 200 && answered.status() < 300) {
+            try {
+                InboxNoticeDelivery.disconnectSucceeded(this, scope.expectedCredential, requestBytes, replyBytes);
+            } catch (Exception unavailable) {
+                notifyCloudError(cb, callId, "unavailable", "Could not verify Google account and notification removal");
+                return;
+            }
         }
         String replyHeadersJson = encodeCloudHeaders(answered);
         try (PfdStreams.Payload packed = PfdStreams.pack(replyBytes, MAX_CLOUD_REPLY_BYTES)) {
-            cb.onResponse(callId, answered.status(), replyHeadersJson, packed.inlineBody(), packed.bodyFd());
+            if (scope.current()) cb.onResponse(callId, answered.status(), replyHeadersJson, packed.inlineBody(), packed.bodyFd());
+            else rejectStaleCloud(cb, callId);
         } catch (IOException | RemoteException failed) {
-            notifyCloudError(cb, callId, "network", failed.getMessage());
+            notifyCloudError(cb, callId, "network", "Cloud reply could not be delivered");
         }
     }
 
@@ -736,6 +915,10 @@ public final class AlphaPlatformBrokerService extends Service {
         return encodeExchangeOutcome(outcome);
     }
 
+    private boolean googleConsentCallerCurrent() {
+        return !destroyed && android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(Binder.getCallingUid()));
+    }
+
     boolean keepGoogleConsent(boolean gmailChanges, boolean calendarEdits) {
         return AlphaAgentService.keep(this, new AgentConfig.GoogleConsent(gmailChanges, calendarEdits));
     }
@@ -754,6 +937,36 @@ public final class AlphaPlatformBrokerService extends Service {
             return routes == null ? null : routes.toString();
         } catch (IOException | JSONException unavailable) {
             return null;
+        }
+    }
+
+    private static String readBrowserDraft(String ticket, IAlphaBrowserDraftSource source) {
+        try {
+            return source.takeDraft(ticket);
+        } catch (android.os.RemoteException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private boolean browserCaller() {
+        return BuildConfig.ALPHA_CORE_HEADLESS && !destroyed &&
+            AlphaCameraCaptureHandoff.signedOnlyPackage(this, Binder.getCallingUid(), AlphaIpcContract.NATIVE_BROWSER_PACKAGE);
+    }
+
+    private <T> T onOverlayMain(java.util.concurrent.Callable<T> action) {
+        var loop = android.os.Looper.getMainLooper();
+        if (android.os.Looper.myLooper() == loop) return null;
+        var request = new java.util.concurrent.FutureTask<>(() -> destroyed ? null : action.call());
+        if (!new android.os.Handler(loop).post(request)) return null;
+        try {
+            return request.get(1_500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failed) {
+            return null;
+        } finally {
+            request.cancel(false);
         }
     }
 

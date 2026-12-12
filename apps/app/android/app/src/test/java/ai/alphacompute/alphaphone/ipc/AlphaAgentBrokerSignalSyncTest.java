@@ -3,21 +3,23 @@ package ai.alphacompute.alphaphone.ipc;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
-import ai.alphacompute.alphaphone.signal.SignalClientEngine;
+import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
+import ai.alphacompute.ipc.IAlphaStreamCallback;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.os.ParcelFileDescriptor;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Map;
+import org.json.JSONObject;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.json.JSONException;
-import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -27,7 +29,6 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerSignalSyncTest {
-
     private static AgentChannel newClosedChannel() {
         AgentSocketClient socket = new AgentSocketClient(
             path -> {
@@ -38,152 +39,116 @@ public final class AlphaAgentBrokerSignalSyncTest {
         return new AgentChannel(new ChannelPolicy(), socket);
     }
 
+    private static final String SIGNAL = "ai.alphacompute.native.signal";
+    private static final String SYNC = "/api/signal/account/sync";
+    private static final String SESSION = "{\"X-Alpha-Owner-Scope\":\"" + "a".repeat(64) + "\",\"X-Alpha-Owner-Epoch\":\"7\"}";
+
+    private static CompletableFuture<String> sync(AlphaAgentBrokerService service, String caller, String id, String method,
+                                                   String route, String body, String session) {
+        var result = new CompletableFuture<String>();
+        service.executeRequestForTest(caller, id, method, route, body.getBytes(StandardCharsets.UTF_8), session,
+            new IAlphaRequestCallback.Stub() {
+                @Override public void onResponse(String call, int status, byte[] bytes, ParcelFileDescriptor fd) {
+                    result.complete(status + " " + new String(bytes, StandardCharsets.UTF_8));
+                }
+                @Override public void onError(String call, String code, String message) {
+                    result.complete(code.isEmpty() ? message : code);
+                }
+            });
+        return result;
+    }
+
     @Test
-    public void brokerInterceptsSignalAccountSyncWithRateLimitAndCallerGuard() throws Exception {
-        AgentChannel closedChannel = newClosedChannel();
-        AlphaAgentBrokerService service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
-        AtomicInteger startCalls = new AtomicInteger(0);
-        service.setChannelSupplierForTest(() -> closedChannel);
-        service.setEnsureAgentStartedForTest(startCalls::incrementAndGet);
-
-        AtomicInteger syncCalls = new AtomicInteger(0);
-        AlphaSignalBridge bridge = new AlphaSignalBridge(new SignalClientEngine.SignalBackend() {
-            @Override public JSONObject status() throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject startLinking(String deviceName, int timeoutMs) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject listChats(int limit) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject listMessages(String chatId, int limit, long beforeMs) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject searchMessages(String query, int limit) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject sendMessage(String chatId, String text) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public JSONObject requestSync() throws SignalClientEngine.BridgeException, JSONException {
-                if (syncCalls.getAndIncrement() > 0) {
-                    throw new SignalClientEngine.BridgeException(429, "Too Many Requests", "RATE_LIMITED", "Signal sync was already requested recently");
-                }
-                return new JSONObject().put("ok", true).put("requested", true).put("chatCount", 0);
-            }
-
-            @Override public JSONObject disconnect(boolean wipe) throws JSONException {
-                return new JSONObject().put("ok", true);
-            }
-
-            @Override public void close() {}
+    public void phoneSyncOnlyAcceptsTheOwnerBoundSignalUnaryRouteWithAnEmptyObject() throws Exception {
+        var channel = newClosedChannel();
+        assertTrue(channel.open(7L, "local", Path.of("/tmp/broker.sock")));
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        service.setChannelSupplierForTest(() -> channel);
+        var sends = new AtomicInteger();
+        var next = new AtomicReference<>(SignalDeviceSync.Result.REQUESTED);
+        service.setSignalSyncForTest(owner -> current -> {
+            assertEquals(7L, owner.epoch());
+            assertEquals("a".repeat(64), owner.ownerScope());
+            assertTrue(current.getAsBoolean());
+            sends.incrementAndGet();
+            return next.get();
         });
-        service.setSignalSyncHandlerForTest(bridge::requestSyncDirect);
-
-        AtomicInteger status1 = new AtomicInteger(-1);
-        AtomicReference<String> body1 = new AtomicReference<>();
-        CountDownLatch latch1 = new CountDownLatch(1);
-        service.executeRequestForTest(
-            "ipc-ai.alphacompute.native.signal-101",
-            "sync-1",
-            "POST",
-            "/api/signal/account/sync",
-            new byte[0],
-            "{}",
-            new IAlphaRequestCallback.Stub() {
-                @Override public void onResponse(String callId, int status, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
-                    status1.set(status);
-                    body1.set(new String(inlineBody, StandardCharsets.UTF_8));
-                    latch1.countDown();
-                }
-
-                @Override public void onError(String callId, String code, String message) {
-                    latch1.countDown();
-                }
+        try {
+            assertEquals("RouteRefused", sync(service, "ai.alphacompute.native.assistant", "wrong", "POST", SYNC, "{}", SESSION).get(3, TimeUnit.SECONDS));
+            assertEquals("RouteRefused", sync(service, SIGNAL, "get", "GET", SYNC, "{}", SESSION).get(3, TimeUnit.SECONDS));
+            assertEquals("RouteRefused", sync(service, SIGNAL, "extra", "POST", SYNC + "?other", "{}", SESSION).get(3, TimeUnit.SECONDS));
+            assertEquals("RouteRefused", sync(service, SIGNAL, "body", "POST", SYNC, "{\"chat\":123}", SESSION).get(3, TimeUnit.SECONDS));
+            var stream = new CompletableFuture<String>();
+            service.executeStreamForTest(SIGNAL, "stream", "POST", SYNC, "{}".getBytes(StandardCharsets.UTF_8), SESSION,
+                new IAlphaStreamCallback.Stub() {
+                    @Override public void onHead(String id, long index, int status, String headers) {}
+                    @Override public void onChunk(String id, long index, byte[] chunk) {}
+                    @Override public void onEnd(String id, String kind, String cause) { stream.complete(cause); }
+                });
+            assertEquals("RouteRefused", stream.get(3, TimeUnit.SECONDS));
+            for (String invalid : java.util.List.of("{}", "{", SESSION.replace('7', '8'), SESSION.replace("a".repeat(64), "b".repeat(64)))) {
+                assertEquals("NotReady", sync(service, SIGNAL, "owner", "POST", SYNC, "{}", invalid).get(3, TimeUnit.SECONDS));
             }
-        );
-        assertTrue(latch1.await(3, TimeUnit.SECONDS));
-        assertEquals(200, status1.get());
-        assertTrue(new JSONObject(body1.get()).getBoolean("requested"));
-        assertEquals(0, startCalls.get());
-
-        AtomicInteger status2 = new AtomicInteger(-1);
-        AtomicReference<String> body2 = new AtomicReference<>();
-        CountDownLatch latch2 = new CountDownLatch(1);
-        service.executeRequestForTest(
-            "ipc-ai.alphacompute.native.signal-101",
-            "sync-2",
-            "POST",
-            "/api/signal/account/sync",
-            new byte[0],
-            "{}",
-            new IAlphaRequestCallback.Stub() {
-                @Override public void onResponse(String callId, int status, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
-                    status2.set(status);
-                    body2.set(new String(inlineBody, StandardCharsets.UTF_8));
-                    latch2.countDown();
+            assertEquals(0, sends.get());
+            String reply = sync(service, SIGNAL, "valid", "POST", SYNC, "{}", SESSION).get(3, TimeUnit.SECONDS);
+            assertTrue(reply.startsWith("200 "));
+            assertTrue(new JSONObject(reply.substring(4)).getBoolean("requested"));
+            assertEquals(1, sends.get());
+            next.set(SignalDeviceSync.Result.PRIMARY);
+            String primary = sync(service, SIGNAL, "primary", "POST", SYNC, "{}", SESSION).get(3, TimeUnit.SECONDS);
+            assertTrue(primary.startsWith("200 "));
+            assertEquals(false, new JSONObject(primary.substring(4)).getBoolean("requested"));
+            for (var result : java.util.List.of(SignalDeviceSync.Result.OFFLINE,
+                    SignalDeviceSync.Result.UNCONFIRMED, SignalDeviceSync.Result.BUSY, SignalDeviceSync.Result.NOT_LINKED)) {
+                next.set(result);
+                String outcome = sync(service, SIGNAL, "failed", "POST", SYNC, "{}", SESSION).get(3, TimeUnit.SECONDS);
+                assertTrue(outcome, outcome.contains("\"ok\":false"));
+                if (result == SignalDeviceSync.Result.BUSY) {
+                    assertTrue(outcome.startsWith("429 "));
+                    assertEquals("RATE_LIMITED", new JSONObject(outcome.substring(4)).getString("code"));
                 }
-
-                @Override public void onError(String callId, String code, String message) {
-                    latch2.countDown();
-                }
+                assertTrue(outcome, outcome.startsWith("4") || outcome.startsWith("5"));
             }
-        );
-        assertTrue(latch2.await(3, TimeUnit.SECONDS));
-        assertEquals(429, status2.get());
-        assertEquals("RATE_LIMITED", new JSONObject(body2.get()).getString("code"));
+        } finally {
+            service.onDestroy();
+            channel.retire(7L);
+        }
+    }
 
-        AtomicInteger statusGet = new AtomicInteger(-1);
-        CountDownLatch latchGet = new CountDownLatch(1);
-        service.executeRequestForTest(
-            "ipc-ai.alphacompute.native.signal-101",
-            "sync-get",
-            "GET",
-            "/api/signal/account/sync",
-            new byte[0],
-            "{}",
-            new IAlphaRequestCallback.Stub() {
-                @Override public void onResponse(String callId, int status, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
-                    statusGet.set(status);
-                    latchGet.countDown();
-                }
-
-                @Override public void onError(String callId, String code, String message) {
-                    latchGet.countDown();
-                }
+    @Test
+    public void interruptedSyncCannotReturnAReceiptAfterAbortOrEpochChange() throws Exception {
+        var channel = newClosedChannel();
+        assertTrue(channel.open(7L, "local", Path.of("/tmp/broker.sock")));
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        service.setChannelSupplierForTest(() -> channel);
+        var dispatched = new CountDownLatch(2);
+        var resume = new CountDownLatch(1);
+        var revoked = new CountDownLatch(2);
+        service.setSignalSyncForTest(owner -> current -> {
+            dispatched.countDown();
+            try {
+                if (!resume.await(5, TimeUnit.SECONDS)) return SignalDeviceSync.Result.UNCONFIRMED;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             }
-        );
-        assertTrue(latchGet.await(3, TimeUnit.SECONDS));
-        assertEquals(405, statusGet.get());
-
-        AtomicReference<String> nonSignalError = new AtomicReference<>();
-        CountDownLatch latchOther = new CountDownLatch(1);
-        service.executeRequestForTest(
-            "ipc-ai.alphacompute.native.slack-202",
-            "sync-other",
-            "POST",
-            "/api/signal/account/sync",
-            new byte[0],
-            "{}",
-            new IAlphaRequestCallback.Stub() {
-                @Override public void onResponse(String callId, int status, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
-                    latchOther.countDown();
-                }
-
-                @Override public void onError(String callId, String code, String message) {
-                    nonSignalError.set(code);
-                    latchOther.countDown();
-                }
-            }
-        );
-        assertTrue(latchOther.await(3, TimeUnit.SECONDS));
-        assertEquals("RouteRefused", nonSignalError.get());
+            if (!current.getAsBoolean()) revoked.countDown();
+            return SignalDeviceSync.Result.REQUESTED;
+        });
+        try {
+            var cancelled = sync(service, SIGNAL, "first", "POST", SYNC, "{}", SESSION);
+            var stale = sync(service, SIGNAL, "second", "POST", SYNC, "{}", SESSION);
+            assertTrue(dispatched.await(3, TimeUnit.SECONDS));
+            assertTrue(service.abortForTest(SIGNAL, "first"));
+            assertEquals("ABORTED", cancelled.get(3, TimeUnit.SECONDS));
+            assertTrue(channel.retire(7L));
+            assertTrue(channel.open(8L, "replacement", Path.of("/tmp/broker.sock")));
+            resume.countDown();
+            assertEquals("NotReady", stale.get(3, TimeUnit.SECONDS));
+            assertTrue(revoked.await(3, TimeUnit.SECONDS));
+        } finally {
+            resume.countDown();
+            service.onDestroy();
+            channel.retire(channel.policy().servingEpoch());
+        }
     }
 }

@@ -224,7 +224,6 @@ export interface WorkflowsScene {
   beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
-  cancellationAttempts: number;
   readonly admissions: Array<{ submission: string; version: string }>;
   /** Each lifecycle change the agent applied, in order: what it did and the version it was asked on. */
   readonly changes: Array<{ operation: string; version: string }>;
@@ -235,7 +234,10 @@ export interface WorkflowsScene {
   readonly saves: Map<string, Record<string, unknown>>;
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
-  stage: "Running" | "Waiting" | "Device" | "Done";
+  stage: "Running" | "Waiting" | "Device" | "Done" | "Stopped";
+  readonly stops: string[];
+  refuseStop?: boolean;
+  refuseRun?: boolean;
   olderExecutions?: number;
   executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
@@ -268,14 +270,14 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  cancellationAttempts: 0, admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
   return {
     ...receipt,
-    finished: world.stage === "Done",
-    status: world.stage === "Done" ? "finished" : world.stage === "Waiting" ? "waiting-approval" : "running",
+    finished: world.stage === "Done" || world.stage === "Stopped",
+    status: world.stage === "Stopped" ? "cancelled" : world.stage === "Done" ? "finished" : world.stage === "Waiting" ? "waiting-approval" : "running",
     output: world.stage === "Done" ? receipt.output : "",
     ...(world.stage === "Done" ? {
       stoppedAt: "2026-11-24T07:02:00.000Z",
@@ -406,10 +408,13 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST") return;
-      if (url.pathname === executionPath + "/cancel" && world.run && world.stage === "Running") {
-        world.cancellationAttempts += 1;
-        if (world.stopReply) return world.stopReply;
-        return Response.json({ execution: { ...execution(world), cancellationRequested: true } });
+      if (url.pathname === `${executionPath}/cancel`) {
+        if (!world.run || world.stage !== "Running") return Response.json({}, { status: 409 });
+        world.stops.push(receipt.id);
+        if (world.stopReply !== undefined) return world.stopReply;
+        if (world.refuseStop) return Response.json({}, { status: 409 });
+        world.stage = "Stopped";
+        return Response.json({ execution: { ...execution(world), cancellationRequested: true } }, { status: 202 });
       }
       const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
       if (taskHit !== null) {
@@ -513,7 +518,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       }
       if (url.pathname !== `/api/workflow/workflows/${record.id}/run`) return;
       return readJsonBody(request).then((body) => {
-        if (typeof body.submissionId !== "string" || body.expectedVersionId !== world.statement.versionId || world.statement.removed) return Response.json({}, { status: 409 });
+        if (world.refuseRun || typeof body.submissionId !== "string" || body.expectedVersionId !== world.statement.versionId || world.statement.removed) return Response.json({}, { status: 409 });
         world.admissions.push({ submission: body.submissionId, version: body.expectedVersionId });
         world.run = true;
         return Response.json({ submissionId: body.submissionId, execution: execution(world) });

@@ -4,11 +4,9 @@ import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
-import android.graphics.Bitmap
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +46,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,23 +67,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -169,9 +174,6 @@ private fun splitAddressParts(url: String): AddressParts {
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
-    thumbnails: Map<String, Bitmap> = emptyMap(),
-    faviconsByHost: Map<String, Bitmap> = emptyMap(),
-    onEnsureFavicon: (String) -> Unit = {},
     onHomeQueryChange: (String, String) -> Unit,
     onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
     onOmniboxChange: (String) -> Unit,
@@ -181,8 +183,8 @@ fun BrowserScreen(
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
     onToggleBookmark: () -> Unit,
-    onAskAlphaPage: () -> Unit,
-    onSharePage: () -> Unit,
+    onAskAlphaPage: (BrowserTab?) -> Unit,
+    onSharePage: (BrowserTab?) -> Unit,
     onOpenPasswords: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSheet: (BrowserSheet) -> Unit,
@@ -195,7 +197,11 @@ fun BrowserScreen(
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
-    onClearAllData: () -> Unit,
+    onClearHistory: (BrowserUiState, BrowserHistoryRange) -> Unit,
+    onResetData: (BrowserUiState) -> Unit,
+    onRetryLibrary: (BrowserUiState) -> Unit,
+    onLibraryDrawn: (BrowserUiState) -> Unit,
+    onReplaceBookmarks: (BrowserUiState) -> Unit,
     onLibrarySearchChange: (String) -> Unit,
     onToggleDesktopMode: () -> Unit,
     onSetSearchEngine: (BrowserSearchEngine) -> Unit,
@@ -281,8 +287,6 @@ fun BrowserScreen(
                             onPlaced = { pill, visible -> onHomePlaced(tabId, pill, visible) },
                             bookmarks = uiState.bookmarks,
                             history = uiState.history,
-                            faviconsByHost = faviconsByHost,
-                            onEnsureFavicon = onEnsureFavicon,
                             dockClearance = dockClearance,
                             onSubmitQuery = { query ->
                                 onOmniboxChange(query)
@@ -294,7 +298,7 @@ fun BrowserScreen(
                 } else {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx) },
-                        update = { container -> webViewPool.attachTabToContainer(container, activeTab) },
+                        update = { container -> webViewPool.attachTabToContainer(container, activeTab, uiState.findState) },
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -335,7 +339,7 @@ fun BrowserScreen(
                     )
                 }
 
-                if (uiState.statusBanner != null) {
+                if (uiState.statusBanner != null && uiState.activeSheet != BrowserSheet.MENU) {
                     StatusNoticePill(
                         palette = palette,
                         message = uiState.statusBanner,
@@ -349,6 +353,7 @@ fun BrowserScreen(
         }
 
         if (uiState.activeSheet == BrowserSheet.MENU) {
+            val reviewedPage = remember { activeTab }
             BrowserOverflowMenuOverlay(
                 palette = palette,
                 uiState = uiState,
@@ -370,14 +375,11 @@ fun BrowserScreen(
                     onToggleBookmark()
                     onDismissSheet()
                 },
-                onOpenLibrary = { onOpenSheet(BrowserSheet.BOOKMARKS) },
-                onOpenFindInPage = {
-                    onDismissSheet()
-                    onOpenFindInPage()
-                },
+                onOpenLibrary = { onOpenSheet(uiState.librarySection) },
+                onOpenFindInPage = onOpenFindInPage,
                 onSharePage = {
                     onDismissSheet()
-                    onSharePage()
+                    onSharePage(reviewedPage)
                 },
                 onOpenPasswords = {
                     onDismissSheet()
@@ -385,7 +387,7 @@ fun BrowserScreen(
                 },
                 onAskPage = {
                     onDismissSheet()
-                    onAskAlphaPage()
+                    onAskAlphaPage(reviewedPage)
                 },
             )
         }
@@ -394,9 +396,6 @@ fun BrowserScreen(
             BrowserTabsOverlay(
                 palette = palette,
                 uiState = uiState,
-                thumbnails = thumbnails,
-                faviconsByHost = faviconsByHost,
-                onEnsureFavicon = onEnsureFavicon,
                 dockClearance = dockClearance,
                 onBack = onDismissSheet,
                 onSelectTab = onSelectTab,
@@ -411,10 +410,13 @@ fun BrowserScreen(
             BrowserLibraryOverlay(
                 palette = palette,
                 section = uiState.activeSheet,
+                status = uiState.libraryStatus,
+                notice = uiState.statusBanner,
+                onRetry = { onRetryLibrary(uiState) },
+                onDrawn = { onLibraryDrawn(uiState) },
+                onReplace = { onReplaceBookmarks(uiState) },
                 bookmarks = uiState.bookmarks,
                 history = uiState.history,
-                faviconsByHost = faviconsByHost,
-                onEnsureFavicon = onEnsureFavicon,
                 dockClearance = dockClearance,
                 onSectionChange = onOpenSheet,
                 onBack = onDismissSheet,
@@ -422,7 +424,8 @@ fun BrowserScreen(
                 onOpenUrl = onOpenUrl,
                 onDeleteBookmark = onDeleteBookmark,
                 onDeleteHistory = onDeleteHistory,
-                onClearAllHistory = onClearAllData,
+                onClearHistory = { range -> onClearHistory(uiState, range) },
+                onResetData = { onResetData(uiState) },
                 onCoverChanged = onCoverChanged,
             )
         }
@@ -474,7 +477,7 @@ private fun BrowserTopBar(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-            } else if (hasPage) {
+            } else if (activeTab?.shareable == true) {
                 Icon(
                     imageVector = if (activeTab.isSecure) BrowserOgIcons.Lock else BrowserOgIcons.LockOpen,
                     contentDescription = if (activeTab.isSecure) "Secure connection" else "Not secure",
@@ -562,8 +565,8 @@ private fun BrowserTopBar(
             modifier = Modifier
                 .size(width = 42.dp, height = 44.dp)
                 .clip(CircleShape)
-                .semantics { contentDescription = BROWSER_TABS }
-                .clickable(role = Role.Button, onClick = onOpenTabs),
+                .semantics { contentDescription = "Tabs, $tabCount open" }
+                .clickable(onClick = onOpenTabs),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -851,7 +854,7 @@ private fun BrowserOverflowMenuOverlay(
             BrowserOverflowItem(
                 label = if (isBookmarked) "Bookmarked" else "Bookmark",
                 icon = if (isBookmarked) BrowserOgIcons.StarFilled else BrowserOgIcons.StarOutline,
-                enabled = hasPage,
+                enabled = activeTab?.shareable == true && !isPrivate,
                 onClick = onToggleBookmark,
             ),
         )
@@ -863,21 +866,19 @@ private fun BrowserOverflowMenuOverlay(
             BrowserOverflowItem(
                 label = "Share",
                 icon = BrowserOgIcons.Share2,
-                enabled = hasPage,
+                enabled = activeTab?.shareable == true,
                 onClick = onSharePage,
             ),
         )
         add(BrowserOverflowItem(label = "Passwords", icon = BrowserOgIcons.Lock, onClick = onOpenPasswords))
-        if (!isPrivate) {
-            add(
-                BrowserOverflowItem(
-                    label = "Ask",
-                    icon = BrowserOgIcons.AlphaStarburst,
-                    enabled = hasPage,
-                    onClick = onAskPage,
-                ),
-            )
-        }
+        add(
+            BrowserOverflowItem(
+                label = if (isPrivate) "Review excerpt" else "Ask",
+                icon = BrowserOgIcons.AlphaStarburst,
+                enabled = activeTab?.canReviewForChat == true,
+                onClick = onAskPage,
+            ),
+        )
     }
 
     Box(
@@ -912,6 +913,14 @@ private fun BrowserOverflowMenuOverlay(
                     .verticalScroll(rememberScrollState())
                     .padding(6.dp),
             ) {
+                uiState.statusBanner?.let { message ->
+                    Text(
+                        text = message,
+                        color = palette.foreground,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 for (item in items) {
                     val alpha = if (item.enabled) 1f else 0.38f
                     Row(
@@ -945,41 +954,44 @@ private fun BrowserOverflowMenuOverlay(
     }
 }
 
-@Composable
-private fun SiteFavicon(
-    urlOrHost: String,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
-    palette: BrowserOgPalette,
-    size: androidx.compose.ui.unit.Dp,
-    fallbackSize: androidx.compose.ui.unit.Dp = size,
-    cornerRadius: androidx.compose.ui.unit.Dp = 4.dp,
-) {
-    val hostKey = remember(urlOrHost) { BrowserFaviconCodec.normalizeHost(urlOrHost) }
-    val bitmap = if (hostKey != null) faviconsByHost[hostKey] else null
-    LaunchedEffect(urlOrHost, bitmap == null) {
-        if (urlOrHost.isNotBlank() && bitmap == null) {
-            onEnsureFavicon(urlOrHost)
+internal fun browserRecentSites(
+    isPrivate: Boolean,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+): List<Pair<String, String>> {
+    if (isPrivate) return emptyList()
+    return (bookmarks.asSequence().map { it.url } + history.asSequence().map { it.url })
+        .mapNotNull { url ->
+            val safe = BrowserUrlEngine.sanitizeWebUrl(url) ?: return@mapNotNull null
+            val parsed = URI(safe)
+            val secure = parsed.scheme.equals("https", ignoreCase = true)
+            val port = parsed.port.takeIf { it >= 0 && it != (if (secure) 443 else 80) }
+            val label = (if (secure) "" else "http://") + parsed.host.lowercase() + (port?.let { ":$it" } ?: "")
+            label to safe
         }
-    }
-    if (bitmap != null) {
-        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-        Image(
-            bitmap = imageBitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .size(size)
-                .clip(RoundedCornerShape(cornerRadius)),
-        )
-    } else {
-        Icon(
-            imageVector = BrowserOgIcons.Globe,
-            contentDescription = null,
-            tint = palette.mutedForeground,
-            modifier = Modifier.size(fallbackSize),
-        )
-    }
+        .distinctBy { it.first }
+        .take(8)
+        .toList()
+}
+
+// The Library and start page draw only a local initial. Listing a site must not contact that site.
+internal fun siteInitial(label: String): String {
+    val text = label.trimStart()
+    if (text.isEmpty()) return "?"
+    val first = text.codePointAt(0)
+    return if (Character.isISOControl(first) || Character.isIdentifierIgnorable(first)) "?"
+    else String(Character.toChars(Character.toUpperCase(first)))
+}
+
+@Composable
+private fun SiteInitial(label: String, palette: BrowserOgPalette) {
+    Text(
+        text = siteInitial(label),
+        color = palette.foreground,
+        fontSize = 20.sp,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics {},
+    )
 }
 
 private class HomeSearchPlacement {
@@ -1013,8 +1025,6 @@ private fun BrowserNewTabContent(
     onPlaced: (MountedSearchPill, Boolean) -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onSubmitQuery: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -1026,24 +1036,7 @@ private fun BrowserNewTabContent(
     DisposableEffect(mount) { onDispose { report(mount, false) } }
     val focusManager = LocalFocusManager.current
     val recentSites = remember(isPrivate, bookmarks, history) {
-        if (isPrivate) {
-            emptyList()
-        } else {
-            val byHost = LinkedHashMap<String, String>()
-            for (bm in bookmarks) {
-                val host = BrowserUrlEngine.displayHost(bm.url)
-                if (host.isNotBlank() && host !in byHost) byHost[host] = bm.url
-                if (byHost.size >= 8) break
-            }
-            if (byHost.size < 8) {
-                for (entry in history) {
-                    val host = BrowserUrlEngine.displayHost(entry.url)
-                    if (host.isNotBlank() && host !in byHost) byHost[host] = entry.url
-                    if (byHost.size >= 8) break
-                }
-            }
-            byHost.entries.map { it.key to it.value }
-        }
+        browserRecentSites(isPrivate, bookmarks, history)
     }
 
     Column(
@@ -1223,15 +1216,7 @@ private fun BrowserNewTabContent(
                                         .border(0.5.dp, palette.border, CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    SiteFavicon(
-                                        urlOrHost = url,
-                                        faviconsByHost = faviconsByHost,
-                                        onEnsureFavicon = onEnsureFavicon,
-                                        palette = palette,
-                                        size = 26.dp,
-                                        fallbackSize = 22.dp,
-                                        cornerRadius = 6.dp,
-                                    )
+                                    SiteInitial(host.removePrefix("http://"), palette)
                                 }
                                 Text(
                                     text = host,
@@ -1305,9 +1290,6 @@ private fun GoogleWordmark(
 private fun BrowserTabsOverlay(
     palette: BrowserOgPalette,
     uiState: BrowserUiState,
-    thumbnails: Map<String, Bitmap>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -1423,7 +1405,6 @@ private fun BrowserTabsOverlay(
                 val isCurrent = tab.id == uiState.activeTabId
                 val title = tab.title.ifBlank { if (tab.isPrivate) "Private tab" else "New tab" }
                 val where = tab.displayHost.ifBlank { if (tab.isPrivate) "Private" else "Start page" }
-                val previewBitmap = if (tab.isPrivate || tab.isBlank) null else thumbnails[tab.id]
 
                 Box(
                     modifier = Modifier
@@ -1462,16 +1443,6 @@ private fun BrowserTabsOverlay(
                                         modifier = Modifier.size(28.dp),
                                     )
                                 }
-                                previewBitmap != null -> {
-                                    val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
-                                    Image(
-                                        bitmap = imageBitmap,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        alignment = Alignment.TopCenter,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
                                 tab.isBlank -> {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1496,15 +1467,7 @@ private fun BrowserTabsOverlay(
                                     }
                                 }
                                 else -> {
-                                    SiteFavicon(
-                                        urlOrHost = tab.url,
-                                        faviconsByHost = faviconsByHost,
-                                        onEnsureFavicon = onEnsureFavicon,
-                                        palette = palette,
-                                        size = 30.dp,
-                                        fallbackSize = 26.dp,
-                                        cornerRadius = 8.dp,
-                                    )
+                                    Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(26.dp))
                                 }
                             }
                         }
@@ -1535,15 +1498,7 @@ private fun BrowserTabsOverlay(
                                         )
                                     }
                                     else -> {
-                                        SiteFavicon(
-                                            urlOrHost = tab.url,
-                                            faviconsByHost = faviconsByHost,
-                                            onEnsureFavicon = onEnsureFavicon,
-                                            palette = palette,
-                                            size = 15.dp,
-                                            fallbackSize = 14.dp,
-                                            cornerRadius = 3.dp,
-                                        )
+                                        Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(14.dp))
                                     }
                                 }
                                 Text(
@@ -1594,10 +1549,13 @@ private fun BrowserTabsOverlay(
 private fun BrowserLibraryOverlay(
     palette: BrowserOgPalette,
     section: BrowserSheet,
+    status: BrowserLibraryStatus,
+    notice: String?,
+    onRetry: () -> Unit,
+    onReplace: () -> Unit,
+    onDrawn: () -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
-    faviconsByHost: Map<String, Bitmap>,
-    onEnsureFavicon: (String) -> Unit,
     dockClearance: androidx.compose.ui.unit.Dp,
     onSectionChange: (BrowserSheet) -> Unit,
     onBack: () -> Unit,
@@ -1605,23 +1563,27 @@ private fun BrowserLibraryOverlay(
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
-    onClearAllHistory: () -> Unit,
+    onClearHistory: (BrowserHistoryRange) -> Unit,
+    onResetData: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
 ) {
     var clearOpen by remember(section) { mutableStateOf(false) }
     val isHistory = section == BrowserSheet.HISTORY
-
     if (isHistory && clearOpen) {
-        val coverToken = remember { Any() }
-        DisposableEffect(coverToken) {
-            onCoverChanged(coverToken, true)
-            onDispose { onCoverChanged(coverToken, false) }
+        val token = remember { Any() }
+        DisposableEffect(token) {
+            onCoverChanged(token, true)
+            onDispose { onCoverChanged(token, false) }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .drawWithContent {
+                drawContent()
+                if (status == BrowserLibraryStatus.READY) onDrawn()
+            }
             .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
@@ -1648,6 +1610,7 @@ private fun BrowserLibraryOverlay(
 
             Row(
                 modifier = Modifier
+                    .selectableGroup()
                     .clip(RoundedCornerShape(15.dp))
                     .background(palette.secondary)
                     .padding(3.dp),
@@ -1669,7 +1632,7 @@ private fun BrowserLibraryOverlay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            if (isHistory && history.isNotEmpty()) {
+            if (isHistory && status == BrowserLibraryStatus.READY) {
                 IconButton(
                     onClick = { clearOpen = !clearOpen },
                     modifier = Modifier.size(44.dp),
@@ -1709,6 +1672,42 @@ private fun BrowserLibraryOverlay(
             )
         }
 
+        if (status != BrowserLibraryStatus.READY) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = when (status) {
+                        BrowserLibraryStatus.RETRYING -> "Reading Library…"
+                        BrowserLibraryStatus.DAMAGED -> if (isHistory) {
+                            "Check unreadable bookmarks in the Bookmarks tab."
+                        } else {
+                            "The saved bookmark list is damaged. You can replace it with an empty list."
+                        }
+                        else -> "Could not read the library. Saved entries have not been changed."
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = palette.foreground,
+                    textAlign = TextAlign.Center,
+                )
+                if (status == BrowserLibraryStatus.FAILED) {
+                    Button(onClick = onRetry) { Text("Retry") }
+                } else if (status == BrowserLibraryStatus.DAMAGED && !isHistory) {
+                    Button(onClick = onReplace) { Text("Review replacement") }
+                }
+            }
+            return@Column
+        }
+
+        notice?.let {
+            Text(
+                text = it,
+                color = palette.foreground,
+                modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (isHistory && clearOpen) {
             Column(
                 modifier = Modifier
@@ -1719,17 +1718,31 @@ private fun BrowserLibraryOverlay(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Clear browsing history, cache, and cookies?",
-                    color = palette.foreground,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                var range by remember { mutableStateOf(BrowserHistoryRange.FIFTEEN_MINUTES) }
+                var choosing by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { choosing = true }) {
+                            Text(range.label, color = palette.foreground)
+                        }
+                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            BrowserHistoryRange.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    modifier = Modifier.semantics { selected = range == option },
+                                    onClick = {
+                                        range = option
+                                        choosing = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Button(
+                        enabled = history.isNotEmpty(),
                         onClick = {
                             clearOpen = false
-                            onClearAllHistory()
+                            onClearHistory(range)
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1739,8 +1752,16 @@ private fun BrowserLibraryOverlay(
                     ) {
                         Text("Clear history", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        clearOpen = false
+                        onResetData()
+                    }) {
+                        Text("Reset browser data", color = palette.foreground)
+                    }
                     TextButton(onClick = { clearOpen = false }) {
-                        Text("Cancel", color = palette.mutedForeground, fontSize = 14.sp)
+                        Text("Cancel", color = palette.mutedForeground)
                     }
                 }
             }
@@ -1775,7 +1796,7 @@ private fun BrowserLibraryOverlay(
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
-                        text = "Empty",
+                        text = if (isHistory) "No history" else "No bookmarks",
                         color = palette.mutedForeground,
                         fontSize = 15.5.sp,
                     )
@@ -1809,15 +1830,7 @@ private fun BrowserLibraryOverlay(
                                 .border(0.5.dp, palette.border, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            SiteFavicon(
-                                urlOrHost = url,
-                                faviconsByHost = faviconsByHost,
-                                onEnsureFavicon = onEnsureFavicon,
-                                palette = palette,
-                                size = 20.dp,
-                                fallbackSize = 18.dp,
-                                cornerRadius = 4.dp,
-                            )
+                            SiteInitial(title, palette)
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -1862,10 +1875,10 @@ private fun LibrarySegmentTab(
 ) {
     Box(
         modifier = Modifier
-            .height(38.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) palette.alpha else Color.Transparent)
-            .clickable(role = Role.Tab, onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1928,7 +1941,7 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = BROWSER_FIND },
                 )
             }
-            if (findState.query.isNotEmpty()) {
+            if (findState.query.isNotBlank() && !findState.searching) {
                 Text(
                     text = "${findState.activeMatchOrdinal}/${findState.numberOfMatches}",
                     color = palette.mutedForeground,
@@ -1952,7 +1965,7 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.Close,
                     contentDescription = BROWSER_CLOSE_FIND,

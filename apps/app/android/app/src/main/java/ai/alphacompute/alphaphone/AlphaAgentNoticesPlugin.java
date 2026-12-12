@@ -12,6 +12,7 @@ import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
+import ai.eliza.plugins.signin.DeviceCustody;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -77,15 +78,21 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  static Uri openedVerifiedLink(Context context, Intent intent) {
   String current;
   synchronized (LOCK) { current = owner; }
+  if (current == null) return null;
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
+   if (!(reader instanceof DeviceCredentialStore store) || !current.equals(ownerOf(signedIn(store)))) return null;
+  }
   if (!NativeNotificationProjector.onOpened(context, tapActivityClass(), intent, current)) return null;
   Uri link = intent.getData();
   if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !AlphaAgentNoticeMount.APPS.contains(link.getHost())) {
    return null;
   }
-  synchronized (LOCK) {
-   if (Objects.equals(owner, current)) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
-  }
   intent.setData(null).setAction(Intent.ACTION_MAIN);
+  synchronized (LOCK) {
+   if (!current.equals(owner)) return null;
+   if (!BuildConfig.ALPHA_CORE_HEADLESS) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
+  }
   return link;
  }
 
@@ -97,7 +104,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) {
    if (shade == null) {
     shade = new AlphaAgentNoticeMount(host(context.getApplicationContext(), store), failure -> Log.w(TAG, "The agent's notices could not be brought to the account signed in; trying again later", failure));
-    AgentService.onReady(AlphaAgentNoticesPlugin::settle);
+    AlphaAgentService.onReady(AlphaAgentNoticesPlugin::settle);
    }
    String next = ownerOf(signedIn(store));
    if (!Objects.equals(owner, next)) tapped = null;

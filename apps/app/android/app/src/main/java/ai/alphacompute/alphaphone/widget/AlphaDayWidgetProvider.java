@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.widget;
 
 import ai.alphacompute.alphaphone.R;
 import android.app.PendingIntent;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
@@ -23,9 +24,11 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     private static final String KEY_SUMMARY_SUBTITLE = "day_summary_subtitle";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
+        var views = buildViews(context);
         for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, buildViews(context));
+            manager.updateAppWidget(widgetId, views);
         }
+        AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 
     @Override public void onReceive(Context context, Intent intent) {

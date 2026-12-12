@@ -575,9 +575,8 @@ public final class AlphaDevicePlugin extends Plugin {
  }
  /** The Google consent the agent launches with from now on (AlphaAgentService), as the owner's Settings last read or saved it. */
  @PluginMethod public void setAgentGoogleConsent(PluginCall call){
-  Boolean gmail=call.getBoolean("gmailChanges"),calendar=call.getBoolean("calendarEdits");
-  if(gmail==null||calendar==null){call.reject("Choose Gmail changes and Calendar edits.");return;}
-  try{if(AlphaAgentService.keep(getContext(),new ai.eliza.os.agent.AgentConfig.GoogleConsent(gmail,calendar)))call.resolve();else call.reject("Agent consent could not be saved");}
+  try{if(AlphaAgentService.keepGoogleChoices(getContext(),call.getData()))call.resolve();else call.reject("Agent consent could not be saved");}
+  catch(IllegalArgumentException invalid){call.reject("Choose Gmail, Calendar and Drive permissions.");}
   catch(IllegalStateException unconfigured){call.reject("The agent service is not configured");}
  }
  /** Touch feedback for a renderer control (AlphaHaptics). Android skips it when the owner turned touch feedback off. */

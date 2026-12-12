@@ -15,7 +15,7 @@ import org.json.JSONObject
 /**
  * Parses and cryptographically verifies GrapheneOS's public App Repository metadata
  * (`https://apps.grapheneos.org/metadata.1.0.sjson`) and selects device-compatible
- * multi-split APK plans strictly in GSF -> GMS -> Play Store order.
+ * multi-split APK plans strictly in GMS -> Play Store order.
  */
 object GraphenePlayRepository {
     const val REPO_HOST = "apps.grapheneos.org"
@@ -56,7 +56,6 @@ object GraphenePlayRepository {
     )
 
     private val STAGED_PREFIX_BY_PACKAGE = mapOf(
-        SandboxedPlayPolicy.PACKAGE_GSF to "gsf",
         SandboxedPlayPolicy.PACKAGE_GMS to "gms",
         SandboxedPlayPolicy.PACKAGE_VENDING to "vending",
     )
@@ -193,7 +192,7 @@ object GraphenePlayRepository {
     }
 
     /**
-     * Parses verified GrapheneOS repository JSON and builds the strict GSF -> GMS -> Play Store
+     * Parses verified GrapheneOS repository JSON and builds the strict GMS -> Play Store
      * multi-split download plan for [device].
      */
     fun parseAndSelectPlan(
@@ -261,12 +260,19 @@ object GraphenePlayRepository {
             )
         }
 
+        if (!satisfiesStaticDeps(pkgJson, device)) {
+            throw MetadataVerificationException(
+                "INCOMPATIBLE_PACKAGE",
+                "Package $packageName requires a different Android or GmsCompat version",
+            )
+        }
+
         val variantsObj = pkgJson.optJSONObject("variants")
             ?: throw MetadataVerificationException(
                 "MISSING_VARIANTS",
                 "Package $packageName has no variants in metadata",
             )
-        val bestVariant = selectBestVariant(packageName, variantsObj, device)
+        val bestVariant = selectBestVariant(variantsObj, device)
             ?: throw MetadataVerificationException(
                 "NO_COMPATIBLE_VARIANT",
                 "No compatible stable variant of $packageName for SDK ${device.sdkInt} / ${device.primaryAbi}",
@@ -292,7 +298,6 @@ object GraphenePlayRepository {
     }
 
     private fun selectBestVariant(
-        packageName: String,
         variantsObj: JSONObject,
         device: DeviceProfile,
     ): JSONObject? {
@@ -314,7 +319,7 @@ object GraphenePlayRepository {
             val abis = readStringList(variant.optJSONArray("abis"))
             if (abis.isNotEmpty() && device.primaryAbi !in abis) continue
 
-            if (!satisfiesVariantStaticDeps(variant, device)) continue
+            if (!satisfiesStaticDeps(variant, device)) continue
 
             val versionCode = variant.optLong("versionCode", key.toLongOrNull() ?: 0L)
             if (versionCode <= 0L) continue
@@ -331,29 +336,30 @@ object GraphenePlayRepository {
                 bestAbiMismatches = abiMismatches
             }
         }
-        if (best == null && packageName == SandboxedPlayPolicy.PACKAGE_GSF) {
-            return null
-        }
         return best
     }
 
-    private fun satisfiesVariantStaticDeps(variant: JSONObject, device: DeviceProfile): Boolean {
-        val deps = readStringList(variant.optJSONArray("staticDeps"))
-        for (dep in deps) {
+    private fun satisfiesStaticDeps(metadata: JSONObject, device: DeviceProfile): Boolean {
+        if (!metadata.has("staticDeps")) return true
+        val deps = metadata.optJSONArray("staticDeps") ?: return false
+        for (index in 0 until deps.length()) {
+            val dep = deps.opt(index) as? String ?: return false
             val tokens = dep.trim().split(Regex("\\s+"))
-            if (tokens.isEmpty()) continue
-            val depPkg = tokens[0]
-            if (depPkg == SandboxedPlayPolicy.GMS_COMPAT_PACKAGE && tokens.size == 3) {
-                val op = tokens[1]
-                val requiredVersion = tokens[2].toLongOrNull() ?: return false
-                val ok = when (op) {
-                    ">=" -> device.gmsCompatVersionCode >= requiredVersion
-                    "==" -> device.gmsCompatVersionCode == requiredVersion
-                    "<" -> device.gmsCompatVersionCode < requiredVersion
-                    else -> false
-                }
-                if (!ok) return false
+            if (tokens.size != 3) return false
+            val actual = when (tokens[0]) {
+                "android" -> device.sdkInt.toLong()
+                SandboxedPlayPolicy.GMS_COMPAT_PACKAGE -> device.gmsCompatVersionCode
+                else -> return false
             }
+            val required = tokens[2].toLongOrNull()?.takeIf { it >= 0 } ?: return false
+            if (actual <= 0) return false
+            val accepted = when (tokens[1]) {
+                ">=" -> actual >= required
+                "==" -> actual == required
+                "<" -> actual < required
+                else -> false
+            }
+            if (!accepted) return false
         }
         return true
     }

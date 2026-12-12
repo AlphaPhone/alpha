@@ -321,6 +321,45 @@ describe("Notes", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
   });
 
+  it('Rechecks a recovery sent before restart without replaying its request or accepting the late receipt (spec/app/notes/trash.md, "Story: Stay honest when an action is cut off")', async () => {
+    const world = { ...scene(), phone: true };
+    world.now = Date.now();
+    const deleted = note("recovery", "Check receipts", "Work", world.now - 120_000);
+    world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
+    world.notes.restoreRequests = [];
+    const first = await openLoadedNotes(world);
+    await openRecentlyDeleted(first.alpha, first.runtime, 1);
+    await press(deleted.title);
+    await control("Recover");
+    const held = Promise.withResolvers<void>();
+    world.notes.interactGate = held.promise;
+    let ticket: number;
+    try {
+      await press("Recover");
+      await rendered(() => expect(world.notes.restoreRequests).toEqual([deleted.id]));
+      const sent = await first.runtime.runPromise(Trash.use((m) => m.get()));
+      expect(sent.attempt.outcome).toBe("Sent");
+      ticket = sent.attempt.id;
+      await first.close();
+    } finally {
+      delete world.notes.interactGate;
+      held.resolve();
+    }
+    await rendered(() => expect(world.notes.trash).toHaveLength(0));
+
+    const { alpha } = await open(world, only("home", "view:Notes", "notice"));
+    await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Notes"));
+    const runtime = notes.runtime(alpha);
+    await control("Open Check receipts");
+    const restarted = await runtime.runPromise(Trash.use((m) => m.get()));
+    expect(restarted.attempt).toMatchObject({ id: ticket, outcome: "Unknown" });
+    await openRecentlyDeleted(alpha, runtime, 0);
+    const checked = await runtime.runPromise(Trash.use((m) => m.get()));
+    expect(checked.attempt).toEqual(restarted.attempt);
+    expect(checked.unsure).toBe(false);
+    expect(world.notes.restoreRequests).toEqual([deleted.id]);
+  });
+
   it("Reviews a deleted note in a sheet and recovers it (spec/app/notes/trash.md, \"Story: Delete a note and get it back\")", async () => {
     const world = scene();
     world.now = Date.now();
@@ -666,6 +705,28 @@ describe("Notes", () => {
       await share(false);
       await copyAfterChange(world, copy);
     } finally { copy.mockRestore(); }
+  });
+
+  it('Back returns from deletion review to my picks, leaving clears both without deleting (spec/app/notes/index.md, "Story: Leave Notes and come back")', async () => {
+    const world = scene();
+    world.now = Date.now();
+    const { alpha, runtime } = await selectingNotes(world);
+    await press("Select Groceries");
+    await press("Delete selected notes");
+    await control("Delete");
+    await hardware("back");
+    await until(alpha, runtime, List, (s) => s.selection === "Picking");
+    expect(button("Select Groceries")?.getAttribute("aria-pressed")).toBe("true");
+    await press("Delete selected notes");
+    await control("Delete");
+    await goHome(alpha);
+    await until(alpha, runtime, List, (s) => s.selection === "NoSelection");
+    await control("Notes");
+    await press("Notes");
+    await control("Open Groceries");
+    expect(button("Delete selected notes")).toBeUndefined();
+    expect(world.notes.deleteRequests).toEqual([]);
+    expect(world.notes.trash).toEqual([]);
   });
 
   it('Selects notes and only moves the reviewed notes after confirmation (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {

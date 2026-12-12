@@ -302,7 +302,7 @@ export function elizaWiFi(scene: SettingsScene): Faked {
 /** `AlphaDevicePlugin.setAgentGoogleConsent`, which hands the consent to `AlphaAgentService` for the agent's next launch. */
 export function alphaAgentConsent(scene: SettingsScene) {
   return {
-    setAgentGoogleConsent: async (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }) => {
+    setAgentGoogleConsent: async (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean; expectedCredentialId?: string }) => {
       scene.told += 1;
       await scene.consentGate;
       if (scene.refusesConsent) throw new Error("Agent consent could not be saved");

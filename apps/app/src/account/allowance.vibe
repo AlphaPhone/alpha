@@ -1,0 +1,21 @@
+// spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
+import * as Plan from "../../gen/app__account__plan.effect.vibe"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import { contained } from "../runtime/index.vibe"
+
+/** The sign-in that owns a request, captured before its first network attempt. */
+export effect function allowanceOwner(): number!! {
+  const session = Option.getOrUndefined(try Effect.serviceOption(Session.Machine))
+  return session === undefined ? 0 : Session.currentSignIn(try session.get())
+}
+
+/** Retire the previous plan check only for a current turn that Cloud refused. */
+export effect function allowanceSpent(forSignIn: number): boolean!! {
+  if (forSignIn <= 0) return false
+  const plan = Option.getOrUndefined(try Effect.serviceOption(Plan.Machine))
+  if (plan === undefined) return false
+  const prior = try plan.get()
+  const signIn = try allowanceOwner()
+  if (!Plan.canBillingRefused(prior, "AllowanceUsed", signIn, forSignIn)) return false
+  return try contained(plan.send({ type: "billingRefused", refusal: "AllowanceUsed", signIn, forSignIn }), "recording a Cloud allowance refusal")
+}

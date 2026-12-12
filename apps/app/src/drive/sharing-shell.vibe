@@ -5,8 +5,10 @@ import * as Sharing from "../../gen/app__drive__sharing.effect.vibe"
 import type { Effect as Out, Event, GeneralAccess, ShareRole } from "../../gen/app__drive__sharing.effect.vibe"
 import { Cloud, cloudDriveClient } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, started, together } from "../runtime/index.vibe"
-import { apiRoleOf, extractSharingSnapshot } from "./mapping.ts"
-import { DriveStore } from "./store.vibe"
+import { apiRoleOf, extractSharingSnapshot, isExternalEmailForAccount } from "./mapping.ts"
+import { DriveStore, driveStoreFor } from "./store.vibe"
+
+error UnconfirmedShare { readonly detail: string }
 
 type SharingActor = "Owner" | "Agent"
 type SharingPorts = Cloud | DriveStore | Drive.Machine | Sharing.Machine
@@ -31,10 +33,20 @@ effect function runShareAttempt(
   run: (ctx: { readonly client: ManagedDriveClient; readonly scope: DriveScopeContext; readonly store: DriveStore.Shape }) => void!unknown!,
 ): Event!!SharingPorts {
   const cloud = try Cloud
-  const store = try DriveStore
+  const store = driveStoreFor(try DriveStore, accountNum, true)
+  const sharing = try Sharing.Machine
+  const active = try sharing.get()
+  const drive = try (try Drive.Machine).get()
+  if (!store || active.account !== accountNum || !Sharing.canActionEnded(active, attemptId)
+    || drive.account !== accountNum || !Drive.writableOnline(drive)) {
+    return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  }
   const client = cloudDriveClient(cloud)
   const scope = scopeOf(store, accountNum)
   const res = try Effect.result(run({ client, scope, store }))
+  if (!store.isCurrent() || !Sharing.canActionEnded(try sharing.get(), attemptId)) {
+    return { type: "actionEnded", attemptId, confirmed: false, known: false }
+  }
   if (Result.isSuccess(res)) return { type: "actionEnded", attemptId, confirmed: true, known: true }
   return { type: "actionEnded", attemptId, confirmed: false, known: classifyDriveError(res.failure) !== "offline" }
 }
@@ -45,27 +57,31 @@ effect function resolvePermissionTarget(
   personNum: number,
 ): ({ readonly fileId: string; readonly permId: string } | undefined)!! {
   const file = store.fileByNumber(itemNum)
-  const staged = try takeStagedShare(store)
-  const permId = staged?.permissionId ?? store.personKeyByNumber(personNum)
-  return file !== undefined && permId ? { fileId: file.id, permId } : undefined
+  const permId = store.personKeyByNumber(personNum)
+  const snap = store.snapshot()
+  if (!file || !permId || file.id !== snap.permissionsFileId) return undefined
+  const permission = snap.permissions.find((p) => p.id === permId && !p.deleted && p.role !== "owner")
+  return permission ? { fileId: file.id, permId } : undefined
 }
 
 effect function loadPermissionsEffect(ticket: number, accountNum: number, itemNum: number): Event!!SharingPorts {
   const cloud = try Cloud
-  const store = try DriveStore
-  const file = store.fileByNumber(itemNum)
-  if (file === undefined) {
+  const store = driveStoreFor(try DriveStore, accountNum)
+  const file = store?.fileByNumber(itemNum)
+  const sharing = try Sharing.Machine
+  const active = try sharing.get()
+  if (!store || !file || active.account !== accountNum || active.itemId !== itemNum || !Sharing.canPermissionsLoaded(active, ticket)) {
     return { type: "permissionsLoaded", ticket, ok: false, collaborators: [], proposals: [], generalAccess: "Restricted", linkRole: "RoleReader" }
   }
   const client = cloudDriveClient(cloud)
   const scope = scopeOf(store, accountNum)
   const permsRes = try Effect.result(client.listPermissions(file.id, { pageSize: 50 }, scope))
-  if (Result.isFailure(permsRes)) {
+  if (Result.isFailure(permsRes) || !store.isCurrent() || !Sharing.canPermissionsLoaded(try sharing.get(), ticket)) {
     return { type: "permissionsLoaded", ticket, ok: false, collaborators: [], proposals: [], generalAccess: "Restricted", linkRole: "RoleReader" }
   }
   const proposalsPage = client.listAccessProposals(file.id, { pageSize: 25 }, scope) catch () => ({ accessProposals: [], nextPageToken: null })
-  const cur = try (try Sharing.Machine).get()
-  if (cur.account !== accountNum || cur.itemId !== itemNum || cur.permissionsRead.ticket !== ticket) {
+  const cur = try sharing.get()
+  if (!store.isCurrent() || cur.account !== accountNum || cur.itemId !== itemNum || !Sharing.canPermissionsLoaded(cur, ticket)) {
     return { type: "permissionsLoaded", ticket, ok: false, collaborators: [], proposals: [], generalAccess: "Restricted", linkRole: "RoleReader" }
   }
   const permissions = permsRes.success.permissions
@@ -101,22 +117,22 @@ effect function addPermissionEffect(
   const store = try DriveStore
   const file = store.fileByNumber(itemNum)
   const staged = try takeStagedShare(store)
-  const email = staged?.email ?? store.personKeyByNumber(personNum)
-  if (file === undefined || !email) return { type: "actionEnded", attemptId, confirmed: false, known: true }
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  const email = store.personKeyByNumber(personNum)
+  if (!file || !email || file.id !== store.snapshot().permissionsFileId || !external && isExternalEmailForAccount(email, store.accountByNumber(accountNum)?.email)) return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     const created = try client.createPermission(file.id, {
       type: "user",
       role: apiRoleOf(role),
       emailAddress: email,
       sendNotificationEmail: notify,
-      ...(staged?.message ? { emailMessage: staged.message } : {}),
+      ...(staged?.email === email && staged.message ? { emailMessage: staged.message } : {}),
       externalRecipient: external,
       ownerConfirmed: true,
     }, scope)
-    store.personNumber(created.id)
+    if (!created.id || created.deleted || created.role !== apiRoleOf(role)
+      || created.emailAddress?.toLowerCase() !== email.toLowerCase()) throw new UnconfirmedShare({ detail: "recipient or role changed" })
     try store.update((now) => ({
       ...now,
-      permissions: [...now.permissions, created],
       lastNotice: `Shared with ${email}`,
     }))
   })
@@ -138,7 +154,7 @@ effect function runPermissionTargetAttempt(
   const store = try DriveStore
   const target = try resolvePermissionTarget(store, itemNum, personNum)
   if (target === undefined) return { type: "actionEnded", attemptId, confirmed: false, known: true }
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     try run({ client, scope, store, fileId: target.fileId, permId: target.permId })
   })
 }
@@ -152,11 +168,16 @@ effect function updatePermissionEffect(
   external: boolean,
 ): Event!!SharingPorts {
   return try runPermissionTargetAttempt(attemptId, accountNum, itemNum, personNum, effect ({ client, scope, store, fileId, permId }) => {
+    const permission = store.snapshot().permissions.find((p) => p.id === permId)
+    if (!external && role !== "RoleReader" && isExternalEmailForAccount(permission?.emailAddress ?? undefined, store.accountByNumber(accountNum)?.email)) {
+      throw new UnconfirmedShare({ detail: "external role requires review" })
+    }
     const updated = try client.updatePermission(fileId, permId, {
       role: apiRoleOf(role),
       externalRecipient: external,
       ownerConfirmed: true,
     }, scope)
+    if (updated.id !== permId || updated.deleted || updated.role !== apiRoleOf(role)) throw new UnconfirmedShare({ detail: "wrong permission receipt" })
     try store.update((now) => ({
       ...now,
       permissions: now.permissions.map((p) => p.id === updated.id ? updated : p),
@@ -179,13 +200,12 @@ effect function revokePermissionEffect(attemptId: number, accountNum: number, it
 effect function setGeneralEffect(attemptId: number, accountNum: number, itemNum: number, access: GeneralAccess, role: ShareRole): Event!!SharingPorts {
   const store = try DriveStore
   const file = store.fileByNumber(itemNum)
-  if (file === undefined) return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  if (!file || file.id !== store.snapshot().permissionsFileId) return { type: "actionEnded", attemptId, confirmed: false, known: true }
   const currentAnyone = store.snapshot().permissions.find((p) => p.type === "anyone" && !p.deleted)
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     if (access === "Restricted") {
-      if (currentAnyone !== undefined) {
-        try client.deletePermission(file.id, currentAnyone.id, scope)
-      }
+      if (!currentAnyone) throw new UnconfirmedShare({ detail: "missing public link" })
+      try client.deletePermission(file.id, currentAnyone.id, scope)
       try store.update((now) => ({
         ...now,
         permissions: now.permissions.filter((p) => p.type !== "anyone"),
@@ -196,6 +216,8 @@ effect function setGeneralEffect(attemptId: number, accountNum: number, itemNum:
     const nextPerm = currentAnyone !== undefined
       ? try client.updatePermission(file.id, currentAnyone.id, { type: "anyone", role: apiRoleOf(role), ownerConfirmed: true }, scope)
       : try client.createPermission(file.id, { type: "anyone", role: apiRoleOf(role), ownerConfirmed: true }, scope)
+    if (nextPerm.type !== "anyone" || nextPerm.deleted || nextPerm.role !== apiRoleOf(role) || !nextPerm.id
+      || currentAnyone && nextPerm.id !== currentAnyone.id) throw new UnconfirmedShare({ detail: "unexpected public permission" })
     try store.update((now) => ({
       ...now,
       permissions: [...now.permissions.filter((p) => p.type !== "anyone"), nextPerm],
@@ -214,10 +236,11 @@ effect function resolveProposalEffect(
 ): Event!!SharingPorts {
   const store = try DriveStore
   const file = store.fileByNumber(itemNum)
-  const staged = try takeStagedShare(store)
-  const proposalId = staged?.proposalId ?? store.proposalIdByNumber(proposalNum)
-  if (file === undefined || !proposalId) return { type: "actionEnded", attemptId, confirmed: false, known: true }
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  const proposalId = store.proposalIdByNumber(proposalNum)
+  const snap = store.snapshot()
+  if (!file || !proposalId || snap.permissionsFileId !== file.id
+    || !snap.accessProposals.some((p) => p.proposalId === proposalId && p.fileId === file.id)) return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     try client.resolveAccessProposal(file.id, proposalId, {
       action: accept ? "ACCEPT" : "DENY",
       ...(accept ? { role: apiRoleOf(role), ownerConfirmed: true } : {}),
@@ -239,8 +262,8 @@ effect function resolveProposalEffect(
 effect function deleteForeverEffect(attemptId: number, accountNum: number, itemNum: number): Event!!SharingPorts {
   const store = try DriveStore
   const file = store.fileByNumber(itemNum)
-  if (file === undefined) return { type: "actionEnded", attemptId, confirmed: false, known: true }
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  if (!file?.trashed || file.capabilities?.canDelete !== true) return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     try client.deleteFilePermanently(file.id, {
       ownerConfirmed: true,
       ...(file.driveId ? { driveId: file.driveId } : {}),
@@ -256,15 +279,18 @@ effect function deleteForeverEffect(attemptId: number, accountNum: number, itemN
 effect function emptyTrashEffect(attemptId: number, accountNum: number, sharedDrive: boolean): Event!!SharingPorts {
   const store = try DriveStore
   const staged = try takeStagedShare(store)
-  const driveId = sharedDrive ? (staged?.driveId ?? store.snapshot().folderTrail[0]?.fileId) : undefined
-  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope }) => {
+  const driveId = sharedDrive ? staged?.driveId : undefined
+  if (sharedDrive && (!driveId || !store.snapshot().sharedDrives.some((d) => d.id === driveId && d.capabilities?.canDeleteChildren))) {
+    return { type: "actionEnded", attemptId, confirmed: false, known: true }
+  }
+  return try runShareAttempt(attemptId, accountNum, effect ({ client, scope, store }) => {
     try client.emptyTrash({
       ownerConfirmed: true,
       ...(driveId ? { driveId } : {}),
     }, scope)
     try store.update((now) => ({
       ...now,
-      files: [],
+      files: now.files.filter((f) => !f.trashed || (f.driveId ?? undefined) !== driveId),
       lastNotice: "Trash emptied",
     }))
   })
@@ -294,8 +320,13 @@ function carrySharing(fx: Out): Job<Event, SharingPorts, SentBy<SharingActor>> {
 const syncSharingAccess = started(effect {
   const drive = try Drive.Machine
   const sharing = try Sharing.Machine
+  const store = try DriveStore
   try Stream.runForEach(drive.changes, effect (d) => {
     const s = try sharing.get()
+    if (!Drive.readableOnline(d) || s.account !== d.account) {
+      try store.setStagedShare(undefined)
+      try store.update((now) => ({ ...now, permissionsFileId: null, permissions: [], accessProposals: [], resolvedProposals: new Map() }))
+    }
     if (Sharing.canSyncAccess(s, d.signedIn, d.account, d.grant, d.online)) {
       try contained(sharing.send({ type: "syncAccess", signedIn: d.signedIn, account: d.account, grant: d.grant, online: d.online }, From.owner), "sync sharing access")
     }

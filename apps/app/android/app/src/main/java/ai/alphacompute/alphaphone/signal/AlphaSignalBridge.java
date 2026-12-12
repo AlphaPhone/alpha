@@ -25,6 +25,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -84,41 +86,79 @@ public final class AlphaSignalBridge {
     }
 
     private static final Object SINGLETON_LOCK = new Object();
-    private static AlphaSignalBridge sharedInstance;
+    private static volatile AlphaSignalBridge sharedInstance;
 
     private final SignalClientEngine.SignalBackend backend;
-    private final SecureRandom secureRandom;
+    private final SecureRandom secureRandom = new SecureRandom();
+    private final BooleanSupplier current;
     private final Object lifecycleLock = new Object();
     private volatile boolean active;
+    private volatile Object lastConfirmedWipe;
     private volatile int listeningPort;
     private volatile String activeToken;
     private ServerSocket listenerSocket;
     private ThreadPoolExecutor pool;
 
-    /** Returns the process-wide Signal bridge instance (initially stopped). */
-    public static AlphaSignalBridge shared(Context context) {
-        Objects.requireNonNull(context, "context");
+    /** A fresh listener and token per launch. A retired child must never reach a new owner's engine. */
+    public static boolean injectEnvironment(Context context, Map<String, String> env, String scope, BooleanSupplier current) {
+        return injectEnvironment(env, current, () -> SignalClientEngine.createProduction(context, scope));
+    }
+
+    static boolean injectEnvironment(Map<String, String> env, BooleanSupplier current,
+                                     Supplier<SignalClientEngine.SignalBackend> backend) {
+        env.remove(ENV_BRIDGE_URL);
+        env.remove(ENV_BRIDGE_TOKEN);
         synchronized (SINGLETON_LOCK) {
-            if (sharedInstance == null) {
-                sharedInstance = new AlphaSignalBridge(
-                    SignalClientEngine.createProduction(context.getApplicationContext()),
-                    new SecureRandom()
-                );
+            if (!current.getAsBoolean()) return false;
+            stopIfRunning();
+            try {
+                sharedInstance = new AlphaSignalBridge(backend.get(), current);
+                Session session = sharedInstance.startSession();
+                if (!current.getAsBoolean()) {
+                    stopIfRunning();
+                    return false;
+                }
+                env.put(ENV_BRIDGE_URL, session.baseUrl());
+                env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
+                return true;
+            } catch (IOException | RuntimeException unavailable) {
+                stopIfRunning();
+                return false;
             }
-            return sharedInstance;
         }
     }
 
-    /** Starts the shared Signal bridge if needed and writes its URL and Bearer token into {@code env}. */
-    public static boolean injectEnvironment(Context context, Map<String, String> env) {
-        if (context == null || env == null) return false;
-        try {
-            Session session = shared(context).startSession();
-            env.put(ENV_BRIDGE_URL, session.baseUrl());
-            env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
-            return true;
-        } catch (IOException | RuntimeException unavailable) {
-            return false;
+    public static SignalDeviceSync.Request prepareSync(BooleanSupplier launch) {
+        AlphaSignalBridge bridge = sharedInstance;
+        if (bridge == null || bridge.current != launch || !bridge.active) return active -> SignalDeviceSync.Result.STALE;
+        var request = bridge.backend.prepareSync();
+        return active -> {
+            BooleanSupplier current = () -> sharedInstance == bridge && bridge.active
+                && active.getAsBoolean() && launch.getAsBoolean();
+            if (!current.getAsBoolean()) return SignalDeviceSync.Result.STALE;
+            SignalDeviceSync.Result result = request.dispatch(current);
+            return current.getAsBoolean() ? result : SignalDeviceSync.Result.STALE;
+        };
+    }
+
+    /** Observe only a new, completed local wipe on this exact listener. Nothing is sent over Binder. */
+    public static BooleanSupplier observeWipe() {
+        AlphaSignalBridge bridge = sharedInstance;
+        if (bridge == null || !bridge.active || !bridge.current.getAsBoolean()) return () -> false;
+        Object previous = bridge.lastConfirmedWipe;
+        return () -> {
+            Object result = bridge.lastConfirmedWipe;
+            return result != null && result != previous && sharedInstance == bridge
+                && bridge.active && bridge.current.getAsBoolean();
+        };
+    }
+
+    /** A credential callback can arrive after a replacement launch. Only retire the stale instance. */
+    public static void retireIfStale() {
+        AlphaSignalBridge observed = sharedInstance;
+        if (observed == null || observed.current.getAsBoolean()) return;
+        synchronized (SINGLETON_LOCK) {
+            if (observed == sharedInstance) stopIfRunning();
         }
     }
 
@@ -136,12 +176,12 @@ public final class AlphaSignalBridge {
 
     /** Creates an isolated bridge over {@code backend} (default stopped; used by production and Robolectric tests). */
     public AlphaSignalBridge(SignalClientEngine.SignalBackend backend) {
-        this(backend, new SecureRandom());
+        this(backend, () -> true);
     }
 
-    AlphaSignalBridge(SignalClientEngine.SignalBackend backend, SecureRandom secureRandom) {
+    AlphaSignalBridge(SignalClientEngine.SignalBackend backend, BooleanSupplier current) {
         this.backend = Objects.requireNonNull(backend, "backend");
-        this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom");
+        this.current = Objects.requireNonNull(current, "current");
     }
 
     /** Starts listening on {@code 127.0.0.1} (ephemeral port) and returns an atomic {@link Session} snapshot. */
@@ -186,6 +226,7 @@ public final class AlphaSignalBridge {
         ThreadPoolExecutor workersToStop;
         synchronized (lifecycleLock) {
             active = false;
+            lastConfirmedWipe = null;
             listeningPort = 0;
             activeToken = null;
             toClose = listenerSocket;
@@ -213,16 +254,13 @@ public final class AlphaSignalBridge {
     }
 
     private Reply executeRateLimitedSync() {
-        try {
-            return Reply.ok(backend.requestSync());
-        } catch (SignalClientEngine.BridgeException bridgeError) {
-            return Reply.fail(bridgeError.statusCode, bridgeError.reasonPhrase, bridgeError.code, bridgeError.getMessage());
-        } catch (JSONException malformed) {
-            return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal sync response error");
-        } catch (RuntimeException failed) {
-            Log.e(TAG, "Unhandled Signal bridge sync error", failed);
-            return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal bridge error");
-        }
+        long start = System.nanoTime();
+        BooleanSupplier eligible = () -> active && current.getAsBoolean() && !Thread.currentThread().isInterrupted()
+            && System.nanoTime() - start < SignalDeviceSync.TIMEOUT_NS;
+        if (!eligible.getAsBoolean()) return retired();
+        var result = backend.prepareSync().dispatch(eligible);
+        if (!eligible.getAsBoolean()) return retired();
+        return new Reply(result.status, result.status == 200 ? "OK" : "Sync unavailable", result.body());
     }
 
     /** True while the loopback socket is bound and serving requests. */
@@ -417,7 +455,13 @@ public final class AlphaSignalBridge {
         }
 
         Map<String, String> query = parseQueryParams(rawQuery);
-        return dispatch(method, rawPath, query, payload);
+        if (!active || !current.getAsBoolean()) return retired();
+        Reply result = dispatch(method, rawPath, query, payload);
+        return active && current.getAsBoolean() ? result : retired();
+    }
+
+    private static Reply retired() {
+        return Reply.fail(401, "Unauthorized", "SESSION_RETIRED", "Signal session retired");
     }
 
     private Reply dispatch(String method, String path, Map<String, String> query, byte[] body) {
@@ -437,7 +481,10 @@ public final class AlphaSignalBridge {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "deviceName must be <= 64 printable chars");
                 }
                 int timeoutMs = req.optInt("timeoutMs", 0);
-                return Reply.ok(backend.startLinking(deviceName, timeoutMs));
+                lastConfirmedWipe = null;
+                JSONObject linked = backend.startLinking(deviceName, timeoutMs);
+                lastConfirmedWipe = null;
+                return Reply.ok(linked);
             }
             if ("/chats".equals(path)) {
                 if (!"GET".equals(method)) {
@@ -782,11 +829,23 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseOptionalJson(body);
                 boolean wipe = req.optBoolean("wipe", true);
-                return Reply.ok(backend.disconnect(wipe));
+                lastConfirmedWipe = null;
+                JSONObject result = backend.disconnect(wipe);
+                if (wipe) {
+                    if (!Boolean.TRUE.equals(result.opt("ok")) || !Boolean.TRUE.equals(result.opt("wiped"))
+                        || !"disconnected".equals(result.opt("state"))) {
+                        return Reply.fail(409, "Conflict", "WIPE_UNCONFIRMED", "Signal data removal was not confirmed");
+                    }
+                    lastConfirmedWipe = new Object();
+                }
+                return Reply.ok(result);
             }
             if ("/sync".equals(path) || "/api/signal/account/sync".equals(path) || "/api/alpha/signal/sync".equals(path)) {
                 if (!"POST".equals(method)) {
                     return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                if (parseOptionalJson(body).length() != 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Expected an empty sync request");
                 }
                 return executeRateLimitedSync();
             }
@@ -927,6 +986,14 @@ public final class AlphaSignalBridge {
             if (contentType.isEmpty() || contentType.length() > MAX_CONTENT_TYPE_CHARS || containsControlChar(contentType)) {
                 throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment contentType");
             }
+            Object voice = item.opt("voiceNote");
+            if (item.has("voiceNote") && !(voice instanceof Boolean)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Expected a boolean voiceNote");
+            }
+            boolean voiceNote = Boolean.TRUE.equals(voice);
+            if (voiceNote && !SignalClientEngine.isAudioType(contentType)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "A voice message requires audio");
+            }
             String fileName = item.isNull("fileName") ? null : item.optString("fileName", "").trim();
             if (fileName != null && (fileName.length() > MAX_FILENAME_CHARS || containsControlChar(fileName))) {
                 throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment fileName");
@@ -959,7 +1026,7 @@ public final class AlphaSignalBridge {
             }
             int width = Math.max(0, item.optInt("width", 0));
             int height = Math.max(0, item.optInt("height", 0));
-            out.add(new SignalClientEngine.OutboundAttachment(contentType, fileName, decoded, width, height, caption));
+            out.add(new SignalClientEngine.OutboundAttachment(contentType, fileName, decoded, width, height, caption, voiceNote));
         }
         return out;
     }

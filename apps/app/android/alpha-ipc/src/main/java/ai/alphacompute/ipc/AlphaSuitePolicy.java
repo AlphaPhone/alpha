@@ -1,7 +1,6 @@
 package ai.alphacompute.ipc;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -19,7 +18,9 @@ public final class AlphaSuitePolicy {
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String NOTIFICATIONS_PATH = "/api/notifications";
-    private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
+    private static final String RESUME_PREFIX = "{\"resumeTakeover\":true,\"takeoverId\":\"";
+    private static final String RESUME_SUFFIX = "\"}";
+    private static final java.util.regex.Pattern TAKEOVER_ID = java.util.regex.Pattern.compile("[a-f0-9]{32}");
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> COMMUNICATIONS_BAR_APP_IDS = Set.of(
@@ -159,6 +160,22 @@ public final class AlphaSuitePolicy {
         return rule != null && normalized != null && matchesPrefix(normalized, rule.agentRoutePrefixes());
     }
 
+    public static boolean isTakeoverId(String id) {
+        return id != null && TAKEOVER_ID.matcher(id).matches();
+    }
+
+    public static byte[] controlResumeBody(String id) {
+        if (!isTakeoverId(id)) throw new IllegalArgumentException("Invalid takeover id");
+        return (RESUME_PREFIX + id + RESUME_SUFFIX).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean isControlResumeBody(byte[] body) {
+        if (body == null || body.length != RESUME_PREFIX.length() + 32 + RESUME_SUFFIX.length()) return false;
+        String text = new String(body, StandardCharsets.US_ASCII);
+        return text.startsWith(RESUME_PREFIX) && text.endsWith(RESUME_SUFFIX)
+            && isTakeoverId(text.substring(RESUME_PREFIX.length(), text.length() - RESUME_SUFFIX.length()));
+    }
+
     public boolean isAgentUnaryRequestAllowed(
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
@@ -168,7 +185,7 @@ public final class AlphaSuitePolicy {
                 && "POST".equals(method)
                 && CONTROL_LEASE_PATH.equals(path)
                 && !hasBodyDescriptor
-                && Arrays.equals(CONTROL_RESUME_BODY, inlineBody);
+                && isControlResumeBody(inlineBody);
         }
         if (OVERLAY_PACKAGE.equals(packageName) && NOTIFICATIONS_PATH.equals(normalized)) {
             return isKnownPackage(packageName)
@@ -458,7 +475,9 @@ public final class AlphaSuitePolicy {
             Set.of("/api/v1/user", "/api/v1/maps/"),
             Set.of(), false);
         put(rules, "native_files", null, "native", "ai.alphacompute.native.files",
-            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status"),
+            Set.of("/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/drive/"),
+            Set.of(), false);
         put(rules, "native_workflows", null, "native", "ai.alphacompute.native.workflows",
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"),
             Set.of(), Set.of(), false);

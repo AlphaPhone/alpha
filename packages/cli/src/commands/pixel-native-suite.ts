@@ -70,14 +70,17 @@ export interface PixelNativeSuiteStageResult {
   readonly nativeApkCount: number;
   readonly thinApkCount: number;
   readonly skippedThinIds: readonly string[];
+  readonly launcherForegroundPatch: "applied" | "already-applied" | "skipped";
   readonly screenshotActionPatch: "applied" | "already-applied" | "skipped";
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
   readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
   readonly launcherHiddenHandlePatch: "applied" | "already-applied" | "skipped";
+  readonly firstKeyboardPatch: "applied" | "already-applied" | "skipped";
   readonly nativeAppOpsPatch: "applied" | "already-applied" | "skipped";
   readonly provisionOobePatch: "applied" | "already-applied" | "skipped";
   readonly provisionPrivappPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
+  readonly suiteChecksums: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
 }
@@ -95,6 +98,7 @@ const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/man
 const LAUNCHER_NO_BOUNCE_MANIFEST = "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json";
 const LAUNCHER_HOTSEAT_MANIFEST = "apps/app/aosp/launcher3/patches/partner-hotseat-columns/manifest.json";
 const LAUNCHER_HIDDEN_HANDLE_MANIFEST = "apps/app/aosp/branding/hidden-navigation-handle/manifest.json";
+const FIRST_KEYBOARD_MANIFEST = "apps/app/aosp/heliboard/patches/first-boot/manifest.json";
 const NATIVE_APPOPS_MANIFEST = "apps/app/aosp/native-suite/patches/native-appops/manifest.json";
 const PROVISION_OOBE_MANIFEST = "apps/app/aosp/native-suite/patches/provision-oobe/manifest.json";
 const PROVISION_PRIVAPP_MANIFEST = "apps/app/aosp/native-suite/patches/provision-privapp/manifest.json";
@@ -552,6 +556,36 @@ function readThinSuiteApps(repoRoot: string): { readonly active: readonly ThinSu
     active.push({ id, applicationId, permissions });
   }
   return { active, skippedIds };
+}
+
+export function verifyHeadlessRuntime(root: string, apk: string, abi: "arm64-v8a" | "x86_64"): void {
+  const verifier = path.join(root, "apps/app/aosp/native-suite/verify_archived_apks.py");
+  execFileSync("python3", [verifier, "--core-only", apk, abi], { stdio: ["ignore", "ignore", "pipe"] });
+}
+
+/** Check each presigned app in place against the independently admitted release checksums. */
+export function verifyPixelNativeApks(repoRoot: string, archive: string, checksums: string, launcher: string, env: NodeJS.ProcessEnv): void {
+  const admitted = parseSuiteChecksums(checksums);
+  if (admitted.get(HEADLESS_CORE_APK_NAME) !== launcher) throw new Error("Suite checksums do not match Headless Core");
+  const expected = new Map<string, string>();
+  function requireApk(moduleName: string, source: string, directory: string) {
+    const name = `${directory}/${moduleName}/${moduleName}.apk`;
+    const digest = admitted.get(source);
+    if (digest === undefined || expected.has(name)) throw new Error(`Missing or ambiguous suite APK ${source}`);
+    expected.set(name, digest);
+  }
+  requireApk("AlphaPhone", HEADLESS_CORE_APK_NAME, "PRODUCT/priv-app");
+  for (const app of PIXEL_NATIVE_SUITE_ENTRIES) {
+    const privileged = app.moduleName === "AlphaOsSettings" || app.moduleName === "AlphaOverlay";
+    requireApk(app.moduleName, app.signedAsset, privileged ? "SYSTEM_EXT/priv-app" : "PRODUCT/app");
+  }
+  for (const app of readThinSuiteApps(repoRoot).active) {
+    const privileged = app.permissions.some((permission) => PRIVILEGED_PERMS.has(permission));
+    requireApk(thinModuleName(app.id), `alpha-thin-${app.id}-release.apk`, privileged ? "PRODUCT/priv-app" : "PRODUCT/app");
+  }
+  execFileSync("python3", [path.join(repoRoot, "apps/app/aosp/native-suite/verify_archived_apks.py"), archive], {
+    env, input: JSON.stringify(Object.fromEntries(expected)), stdio: ["pipe", "ignore", "pipe"],
+  });
 }
 
 function copyTreeClean(sourceDir: string, targetDir: string): void {
@@ -1102,6 +1136,74 @@ export function checkPlatformModule(
   return { present, problems: [...missing.map((relative) => `${module} missing ${relative}`), ...binaries, ...content] };
 }
 
+/** Verify the pinned Launcher3 revision, changed paths and complete preimage or postimage. */
+export function applyLauncherForegroundPatch(repoRoot: string, aospRoot: string): "applied" | "already-applied" {
+  const verifier = path.join(repoRoot, "apps/app/aosp/launcher3/patches/apply.py");
+  const project = path.join(aospRoot, "packages/apps/Launcher3");
+  const output = execFileSync("python3", ["-I", "-B", verifier, project, "--apply"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const receipt: unknown = JSON.parse(output);
+  if (isRecord(receipt)) {
+    if (receipt.state === "APPLIED_SOURCE_ONLY" && receipt.mutated === true) return "applied";
+    if (receipt.state === "ALREADY_APPLIED_EXACTLY" && receipt.mutated === false) return "already-applied";
+  }
+  throw new Error("Launcher3 foreground action patch returned an invalid source receipt");
+}
+
+/** Apply the same digest-verified system patches to both native AOSP products. */
+export function applyNativeSuitePatches(repoRoot: string, aospRoot: string | undefined) {
+  const patch = (manifest: string) => aospRoot === undefined ? "skipped" as const : applyVerifiedSourcePatch(repoRoot, aospRoot, manifest);
+  return {
+    launcherForegroundPatch: aospRoot === undefined ? "skipped" as const : applyLauncherForegroundPatch(repoRoot, aospRoot),
+    screenshotActionPatch: patch(SCREENSHOT_ACTION_MANIFEST),
+    launcherNoBouncePatch: patch(LAUNCHER_NO_BOUNCE_MANIFEST),
+    launcherHotseatPatch: patch(LAUNCHER_HOTSEAT_MANIFEST),
+    launcherHiddenHandlePatch: patch(LAUNCHER_HIDDEN_HANDLE_MANIFEST),
+    firstKeyboardPatch: patch(FIRST_KEYBOARD_MANIFEST),
+    nativeAppOpsPatch: patch(NATIVE_APPOPS_MANIFEST),
+    provisionOobePatch: patch(PROVISION_OOBE_MANIFEST),
+    provisionPrivappPatch: patch(PROVISION_PRIVAPP_MANIFEST),
+  };
+}
+
+function requirePixelEnrollment(repoRoot: string, staged: string): void {
+  const vendor = "vendor/alphaphone/";
+  const product = "alpha_stallion_phone.mk";
+  const features = "brand/image-features/";
+  const guard = "require-system-updater.mk";
+  const enrollment = "system-update-enrollment/";
+  const file = (name: string) => {
+    const source = path.join(staged, name);
+    if (!existsSync(source) || !lstatSync(source).isFile()) throw new Error(`Missing Pixel updater input: ${name}`);
+    return source;
+  };
+  const make = readFileSync(file(product), "utf8");
+  const include = `\n$(call inherit-product, ${vendor}${enrollment}enrollment.mk)\n`;
+  const receipt = readJsonRecord(file("enrollment.json"), "Pixel enrollment receipt");
+  file("system-updater/product.mk");
+  if (receipt.schema !== 1 || receipt.outcome !== "EnrollmentWritten" || receipt.product !== "alpha_stallion_phone" ||
+      receipt.device !== "stallion" || receipt.productMakefile !== vendor + product ||
+      !make.split("\n").includes(`$(call inherit-product, ${vendor}${features}product.mk)`) ||
+      !make.split("\n").includes(`$(call inherit-product, ${vendor}system-updater/product.mk)`) ||
+      !make.endsWith(include) || receipt.productMakefileAfter !== sha256Bytes(Buffer.from(make)) ||
+      receipt.productMakefileBefore !== sha256Bytes(Buffer.from(make.slice(0, -include.length)))) {
+    throw new Error("Missing or stale Pixel updater enrollment");
+  }
+  const files = receipt.files;
+  const expected = ["enrollment.mk", "releasekey.x509.pem", "overlay/vendor/alphaphone/system-updater/res/values/config.xml"];
+  if (!isRecord(files) || Object.keys(files).length !== expected.length ||
+      expected.some((name) => files[vendor + enrollment + name] !== sha256File(file(enrollment + name)))) {
+    throw new Error("Pixel updater files differ from the enrollment receipt");
+  }
+  const policy = readFileSync(file(features + "product.mk"), "utf8");
+  if (!policy.split("\n").includes("include " + vendor + features + guard) ||
+      sha256File(file(features + guard)) !== sha256File(path.join(repoRoot, "apps/app/aosp/branding", guard))) {
+    throw new Error("Staged Pixel is missing the reviewed updater build guard");
+  }
+}
+
 /** Stages verified Headless Core, Launcher3, all 21 pure-native APKs, and SystemUI branding onto Pixel 10a. */
 export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): PixelNativeSuiteStageResult {
   const signerFile = path.join(options.repoRoot, "apps/app/aosp/signing/release-signer.json");
@@ -1143,27 +1245,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
-  const screenshotActionPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, SCREENSHOT_ACTION_MANIFEST);
-  const launcherNoBouncePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_NO_BOUNCE_MANIFEST);
-  const launcherHotseatPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HOTSEAT_MANIFEST);
-  const launcherHiddenHandlePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HIDDEN_HANDLE_MANIFEST);
-  const nativeAppOpsPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, NATIVE_APPOPS_MANIFEST);
-  const provisionOobePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_OOBE_MANIFEST);
-  const provisionPrivappPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_PRIVAPP_MANIFEST);
+  requirePixelEnrollment(options.repoRoot, options.stagedDir);
+  verifyHeadlessRuntime(options.repoRoot, headlessCoreApk, "arm64-v8a");
+  const patches = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
@@ -1233,13 +1317,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   const manifestBody = {
     schemaVersion: 1,
     signerSha256,
-    screenshotActionPatch,
-    launcherNoBouncePatch,
-    launcherHotseatPatch,
-    launcherHiddenHandlePatch,
-    nativeAppOpsPatch,
-    provisionOobePatch,
-    provisionPrivappPatch,
+    ...patches,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -1273,14 +1351,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     nativeApkCount: nativeSources.length,
     thinApkCount: thinSources.length,
     skippedThinIds: skippedIds,
-    screenshotActionPatch,
-    launcherNoBouncePatch,
-    launcherHotseatPatch,
-    launcherHiddenHandlePatch,
-    nativeAppOpsPatch,
-    provisionOobePatch,
-    provisionPrivappPatch,
+    ...patches,
     wallpaperSha256: wallpaper.sha256,
+    suiteChecksums: readFileSync(path.join(options.suiteApksDir, "SHA256SUMS.txt"), "utf8"),
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),
   };

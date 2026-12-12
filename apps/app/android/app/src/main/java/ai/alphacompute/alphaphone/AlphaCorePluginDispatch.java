@@ -11,7 +11,6 @@ import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.alphacompute.ipc.SystemAudioControls;
-import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.actionjournal.ActionJournal;
 import ai.eliza.plugins.actionjournal.ActionJournalPlugin;
 import ai.eliza.plugins.actionjournal.deletion.DeferredDeletionCoordinator;
@@ -46,6 +45,7 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -196,6 +196,14 @@ public final class AlphaCorePluginDispatch {
         return sub::close;
     }
 
+    public static boolean scopeAgentOpen(Context context, Intent intent, AlphaAgentService.Session session) {
+        if (session == null || !session.equals(AlphaAgentService.servingSession(context))) return false;
+        intent.putExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE, session.ownerScope())
+            .putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, session.epoch())
+            .putExtra(AlphaIpcContract.EXTRA_REQUESTED_ELAPSED_MS, SystemClock.elapsedRealtime());
+        return true;
+    }
+
     /** Launches an allowlisted sibling thin or pure-native Alpha app with verified AlphaCore signing certificate. */
     public static boolean launchSiblingApp(
         Context context,
@@ -204,8 +212,21 @@ public final class AlphaCorePluginDispatch {
         String rawUri,
         String extrasJson
     ) {
+        return launchSiblingApp(context, policy, targetPackageOrView, rawUri, extrasJson, null);
+    }
+
+    static boolean launchSiblingApp(
+        Context context, AlphaSuitePolicy policy, String targetPackageOrView, String rawUri,
+        String extrasJson, AlphaAgentService.Session noticeOwner
+    ) {
         if (context == null || policy == null || targetPackageOrView == null || targetPackageOrView.isBlank()) {
             return false;
+        }
+        if ("drive".equals(AlphaHeadlessViewOpenHandler.resolveAppKeyForView(targetPackageOrView))) {
+            if (rawUri != null && !rawUri.isBlank() && !"alpha://drive/".equals(rawUri)) return false;
+            if (extrasJson != null && !extrasJson.isBlank() && !"{\"view\":\"Drive\"}".equals(extrasJson)) return false;
+            rawUri = "alpha://drive/";
+            extrasJson = "{\"view\":\"Drive\"}";
         }
         List<AlphaSuitePolicy.AppRule> candidates = resolveLaunchCandidates(policy, targetPackageOrView);
         if (candidates.isEmpty()) return false;
@@ -219,6 +240,8 @@ public final class AlphaCorePluginDispatch {
             && extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
+        AlphaAgentService.Session session = parsedUri == null ? null : AlphaAgentService.servingSession(context);
+        if (noticeOwner != null && !noticeOwner.equals(session)) return false;
         PackageManager packages = context.getPackageManager();
         AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
             AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
@@ -230,13 +253,18 @@ public final class AlphaCorePluginDispatch {
                 Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if ("alpha://drive/".equals(rawUri)) {
+                    agentOpen.putExtra(AlphaIpcContract.EXTRA_NONCE, java.util.UUID.randomUUID().toString());
+                }
                 if (extrasJson != null && !extrasJson.isBlank()) {
                     agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
                 }
                 if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
+                    if (!scopeAgentOpen(context, agentOpen, session)) return false;
                     intent = agentOpen;
                 }
             }
+            if (intent == null && (noticeOwner != null || "alpha://drive/".equals(rawUri))) continue;
             if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
                 Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
                     .setPackage(pkg)
@@ -268,6 +296,7 @@ public final class AlphaCorePluginDispatch {
                 if (Build.VERSION.SDK_INT >= 34) {
                     options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
                 }
+                if (noticeOwner != null && !AlphaHeadlessNoticeActivity.current(context, noticeOwner)) return false;
                 context.startActivity(intent, options);
                 return true;
             } catch (RuntimeException unavailable) {
@@ -488,6 +517,21 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "ElizaNotifications" -> {
+                boolean settingsOnly = switch (method) {
+                    case "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
+                         "pauseCrossApp", "clearNotificationHistory" -> true;
+                    default -> false;
+                };
+                if (settingsOnly && !AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)
+                    && !"ai.alphacompute.settings".equals(callingPackage)
+                    && !AlphaIpcContract.CORE_PACKAGE.equals(callingPackage)) {
+                    reject.accept("UNAUTHORIZED", "Notification settings require Alpha Settings");
+                    return true;
+                }
+                if (settingsOnly && !AlphaAssistActivity.unlocked(appContext)) {
+                    reject.accept("LOCKED", "Unlock the phone to review notification settings");
+                    return true;
+                }
                 handleNotifications(appContext, method, args, resolve, reject);
                 return true;
             }
@@ -520,7 +564,15 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaInboxNotices" -> {
-                handleInboxNotices(appContext, method, args, resolve, reject);
+                boolean nativeInbox = "ai.alphacompute.native.inbox".equals(resolvedCaller);
+                if (nativeInbox && ("claimNativeTap".equals(method) || "consume".equals(method) || "releaseQuestion".equals(method)
+                    || InboxNoticeDelivery.nativeSetting(method))) {
+                    handleInboxNotices(appContext, method, args, resolve, reject, true);
+                } else if (AlphaIpcContract.CORE_PACKAGE.equals(resolvedCaller) || "ai.alphacompute.inbox".equals(resolvedCaller)) {
+                    handleInboxNotices(appContext, method, args, resolve, reject, false);
+                } else {
+                    reject.accept("UNAUTHORIZED", "Inbox notices require the Inbox app");
+                }
                 return true;
             }
             case "ElizaReset" -> {
@@ -777,18 +829,14 @@ public final class AlphaCorePluginDispatch {
             }
             case "setSystemBarAppearance" -> resolve.accept(new JSONObject());
             case "setAgentGoogleConsent" -> {
-                if (!options.has("gmailChanges") || !options.has("calendarEdits")) {
-                    reject.accept("INVALID", "Choose Gmail changes and Calendar edits.");
-                    return;
-                }
-                boolean gmail = options.optBoolean("gmailChanges", false);
-                boolean calendar = options.optBoolean("calendarEdits", false);
                 try {
-                    if (AlphaAgentService.keep(context, new AgentConfig.GoogleConsent(gmail, calendar))) {
+                    if (AlphaAgentService.keepGoogleChoices(context, options)) {
                         resolve.accept(new JSONObject());
                     } else {
                         reject.accept("FAILED", "Agent consent could not be saved");
                     }
+                } catch (IllegalArgumentException invalid) {
+                    reject.accept("INVALID", "Choose Gmail, Calendar and Drive permissions.");
                 } catch (IllegalStateException unconfigured) {
                     reject.accept("UNAVAILABLE", "The agent service is not configured");
                 }
@@ -1148,6 +1196,9 @@ public final class AlphaCorePluginDispatch {
                 case "notificationApps" -> resolve.accept(
                     new JSONObject().put("apps", AlphaNotificationsPlugin.MIRROR.apps(context))
                 );
+                case "notificationHistory" -> resolve.accept(
+                    new JSONObject().put("items", AlphaNotificationsPlugin.MIRROR.history(context))
+                );
                 case "setNotificationPolicy" -> resolve.accept(
                     AlphaNotificationsPlugin.MIRROR.update(context, options != null ? options : new JSONObject())
                 );
@@ -1457,16 +1508,30 @@ public final class AlphaCorePluginDispatch {
         String method,
         JSONObject options,
         Consumer<JSONObject> resolve,
-        BiConsumer<String, String> reject
+        BiConsumer<String, String> reject,
+        boolean nativeInbox
     ) {
         try {
             InboxNoticeDelivery inbox = InboxNoticeDelivery.get(context);
+            var session = nativeInbox ? AlphaAgentService.servingSession(context) : null;
             MailHistoryReconciliation.Guard unlockedGuard = () -> {
-                if (!AlphaAssistActivity.unlocked(context)) {
+                if (!AlphaAssistActivity.unlocked(context) || (nativeInbox &&
+                    (!AlphaHeadlessNoticeActivity.current(context, session)
+                        || !session.ownerScope().equals(options.optString("ownerScope"))
+                        || session.epoch() != options.optLong("epoch", 0)))) {
                     throw new SecurityException("Unlock Alpha to manage Inbox notices");
                 }
             };
+            if (nativeInbox && InboxNoticeDelivery.nativeSetting(method)) {
+                resolve.accept(inbox.nativeSettings(method, options.opt("grantId"), unlockedGuard));
+                return;
+            }
             switch (method) {
+                case "claimNativeTap" -> {
+                    if (!nativeInbox) throw new SecurityException("Only the Inbox app can open mail notices");
+                    unlockedGuard.check();
+                    resolve.accept(inbox.claimNativeTap(options.optString("receipt", ""), session, unlockedGuard));
+                }
                 case "status" -> resolve.accept(inbox.delivery.status().put("notificationsAllowed", inbox.allowed()));
                 case "configure" -> {
                     unlockedGuard.check();
@@ -1852,6 +1917,10 @@ public final class AlphaCorePluginDispatch {
         String normalized = trimmed.toLowerCase(java.util.Locale.ROOT);
         String aliasedAppKey = AlphaHeadlessViewOpenHandler.resolveAppKeyForView(normalized);
         String canonicalKey = aliasedAppKey != null ? aliasedAppKey : normalized;
+        if ("drive".equals(canonicalKey)) {
+            var files = policy.ruleForId("native_files");
+            return files == null ? List.of() : List.of(files);
+        }
         java.util.ArrayList<AlphaSuitePolicy.AppRule> ordered = new java.util.ArrayList<>(2);
         if ("settings".equals(canonicalKey) || "os_settings".equals(normalized)) {
             AlphaSuitePolicy.AppRule osSettings = policy.ruleForId("os_settings");

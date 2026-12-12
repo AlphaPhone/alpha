@@ -334,7 +334,12 @@ pure def stepThePromptNeedsTheControl(before: Phone, via: str, after: Phone, out
 ## Story: Type a number
 
 > As the owner, I want to type a number, see the contact it belongs to, and
-> take a digit back.
+> take a digit back. Turning the phone or returning from Home should leave
+> the number as I last edited it.
+
+On the standalone phone, a dial link fills the keypad once. The decoded
+number can contain a #. A failed call leaves the edited number in place.
+Saving a contact applies to the reviewed form and cannot clear a newer edit.
 
 ### Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone
 

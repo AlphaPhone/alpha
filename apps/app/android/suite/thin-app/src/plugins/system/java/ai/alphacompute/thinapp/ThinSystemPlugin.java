@@ -16,6 +16,11 @@ import org.json.JSONException;
 /** Thin standalone {@code ElizaSystem} with Alpha's audio controls and clock handoff. */
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }))
 public final class ThinSystemPlugin extends SystemPlugin {
+    /** An exported app window never doubles as the trusted assistant entry. */
+    @Override protected boolean isAssistantLaunch(android.content.Intent intent) {
+        return false;
+    }
+
     @PluginMethod public void setStreamLevel(PluginCall call) {
         try {
             call.resolve(JSObject.fromJSONObject(SystemAudioControls.setVolume(getContext(), call.getData())));

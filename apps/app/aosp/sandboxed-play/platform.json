@@ -1,0 +1,1173 @@
+{
+  "tag": "android-17.0.0_r1",
+  "upstream": "3513181140a93e2d90316b80ef76b92eeb1adeab",
+  "manifest": "162664e13819e2022f026d7903d1a93bde2c4596",
+  "projects": [
+    {
+      "path": "frameworks/base",
+      "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+      "patch": "platform/framework.patch",
+      "patchSha256": "98e4acb4e7616eb088941af6e2eca8c52df1aca1a49bbcaaca7772ffa2002931",
+      "files": {
+        "apex/jobscheduler/framework/java/android/app/AlarmManager.java": [
+          "7b97a2b679327618578a298060e9ed0823979f57046b2352883080fbcb3525e6",
+          "766a645e6aca4ed36605273ab4e6405b1306c18752b22870729970ab761b3d56"
+        ],
+        "apex/jobscheduler/framework/java/android/os/PowerExemptionManager.java": [
+          "1f7945140de948d98abc56f90efeb87bac4aff8a22fdf66bae65b3524594129c",
+          "fb0e47c0a2d433be1f9d21374a2b67e167124ad7f163377df8afe43dd5e938a0"
+        ],
+        "core/java/Android.bp": [
+          "bde0ed0b9eae4dda4170e84d700c2acf445938f107dd0c094e2cfd1535578fd4",
+          "10531a97d48d3841c88b9208215a4297dca17b0451536921bd39bbdcfd333e97"
+        ],
+        "core/java/android/app/Activity.java": [
+          "32abfe7c3686d80e3ab1f26939373de26ea87a163359666befb683c0595365b8",
+          "c842ca65bb4c40cc7a6a08c6d82f7f42631c2badd21ae859474a46012a81f646"
+        ],
+        "core/java/android/app/ActivityManager.java": [
+          "b77a98e9aad8110436048ded1c86f36515fba9ac406703eaf21f297acfb7af02",
+          "2299ee3f8e0fcb3189ded6eec9909545e432d6afb72cacde0ff35e762690ff4a"
+        ],
+        "core/java/android/app/ActivityManagerInternal.java": [
+          "40d7f921a70e51df6e1dac2d0b80c9fe22395dcd89bc824f669a704b86a37394",
+          "d6f789abc10123264b05e778a483472f0a997888287d610a8da90c037b477cff"
+        ],
+        "core/java/android/app/ActivityThread.java": [
+          "2d7bd7d9a9978258776a98ffe60589585a215688da303da7c71be7af961dc210",
+          "071bf9fa5dc5fa01d5c79839799a9e986ce4e00fd2c566122ca79c497cbd6353"
+        ],
+        "core/java/android/app/ActivityThreadHooks.java": [
+          null,
+          "b0f319b7e051efb2e31755281ed3cd08d0eef4b6a79247762b36c1cce663f887"
+        ],
+        "core/java/android/app/AppBindArgs.java": [
+          null,
+          "9946584b8306624ed2cfea3aa021b9b2bf7fd794fa10a0da90b29926487a4905"
+        ],
+        "core/java/android/app/AppGlobals.java": [
+          "96494c826abc0c4687f2fd26310065c306f320ee46e9cdb2406fb67d74b8d97f",
+          "856a4497b71ec2efe699c67f9e890dfb7612e84d203381ea4fa895aae90f8516"
+        ],
+        "core/java/android/app/AppOpsManager.java": [
+          "e6fc6e516668582f15972d53ec897f21fd5e0b6d02ccbb180e4ed1a4837afa28",
+          "91581d1ba2a6087e068de246dd9bb7c8d9a97849e6308771bc7b301ea0c0d655"
+        ],
+        "core/java/android/app/Application.java": [
+          "c50fe4ff279c2b66c8632fb92827538d4abe1ff9a73e3f0fb62112d7db249872",
+          "254bbb05ae85d65bbb119397c7048dd5af247ff898391275e8e267e2864ef0c5"
+        ],
+        "core/java/android/app/ApplicationErrorReport.aidl": [
+          "8c7627708f6547ef7f6a231aa58bd9cb90f2727507b73f95defcc06102998eea",
+          "9126b739f0332b1809300f9da65162150cb65268b112010f8038af6bac37df69"
+        ],
+        "core/java/android/app/ApplicationPackageManager.java": [
+          "0574bb7121553823a9e23e9a05b1ca24a26497a9b670023314044411c8782a6e",
+          "83c6cfe2db5e566ecf7555083e8a24354b68c0a4f47b5952351e08df1de777fc"
+        ],
+        "core/java/android/app/BroadcastOptions.java": [
+          "2de7d0fcf6b823e2350121e144d01cd50f82b5b4b9810daf35560e3748f9fdfd",
+          "6a8fada3167bb8aad392c59d040e04c32fd77956ba83445390faa9f313734d3a"
+        ],
+        "core/java/android/app/ContextImpl.java": [
+          "5c57081e34b69cf9f8882a47fb67c8a58b36ea2c687b756a4ee3f119872515e9",
+          "1b0f51234ff345e4063a84d6c71b268ccab9b283933d744003b04cf36e9922a0"
+        ],
+        "core/java/android/app/DownloadManager.java": [
+          "8496902a36461640ac6470232134e60ddff7c038402cd8ab1366aa3d9587ab29",
+          "e2075bf1c2a10cdf8379077c28d8427f6cdd5e43d82630ffac43020c3698246e"
+        ],
+        "core/java/android/app/GmsCompatServiceHooks.java": [
+          null,
+          "e2e7deec92b46981639b0d92ea0206460628372f4fbd6345fe546cb9b364c515"
+        ],
+        "core/java/android/app/IApplicationThread.aidl": [
+          "1214209d05febde75a93e66b337793cda4f30651bdab76621fea159211eb850f",
+          "60112be06ccdee82427ba838c2c650cf193645182e996357141760c32df44962"
+        ],
+        "core/java/android/app/Instrumentation.java": [
+          "4a8de5ca1a5f711285f01cab3dd112acf5462920f7679a8de47194139576b5d4",
+          "8b86ed1b5e4ec65d59134ccd71e4364d56debc379163256990c33959f1adfbc5"
+        ],
+        "core/java/android/app/LoadedApk.java": [
+          "f359793a61838ae04c3875ce224be572db51138cb2903f12ea3186580d96dec5",
+          "6774b60381554571f4f9416fb870d3f5d340567edf05510ddf46e71ac6b3ca5c"
+        ],
+        "core/java/android/app/LocaleManager.java": [
+          "7c9102d4ee31f8db9b9e04cd8d4036efe805a2350158b6d38424a0cdb42f6870",
+          "9e6581fd5c7c1fb94056f6a562b62e813548ea78dc961708b128b8f12d072b7b"
+        ],
+        "core/java/android/app/NotificationManager.java": [
+          "88dcf0522ad7161bd1fa1ead0f1283fde214c2bd1e8f1dbd6d47c5160d3f1e6e",
+          "2aa974f71540159758b87285ab0c3241478fa85d5b57c9c44918b8ceeaa4a993"
+        ],
+        "core/java/android/app/PendingIntent.java": [
+          "8ca9be33ee7bdb7e63777f5ca876b04a65c7cde787c4ce182b7e2b2a3bcfbdf9",
+          "b957c529185f803e59285cca5dd377b03ceae106fb4f27d993ab69701e77b765"
+        ],
+        "core/java/android/app/Service.java": [
+          "a909ec9f921f055930b325b35a773bd00aecaa095be9fc413e50596f901263a2",
+          "34738de5df53e69a51f99d8e24f46dafdd862fe97bc39af7ff1b355a09452334"
+        ],
+        "core/java/android/app/SystemServiceRegistry.java": [
+          "4050f3975be1f333034d45ec7bc88bf51618f3e1246e04c6b3666ecf4491c0d5",
+          "85bb1adddf9861f485505f6277af768b74340dcd845e77a0e548be0c85ff05ed"
+        ],
+        "core/java/android/app/WallpaperManager.java": [
+          "486591886ec2ae45bf046798e3937c5b3300806a8f77dcf122d005a955ec94d1",
+          "f34f26b924d5490ced43e73a84d5922efceec0b635aee59568d7f06175660925"
+        ],
+        "core/java/android/app/compat/gms/AndroidAutoPackageFlag.java": [
+          null,
+          "b25015233d459aa449e2a664f25ce504381769a3c1905d47bab940f988f6d898"
+        ],
+        "core/java/android/app/compat/gms/GmsCompat.java": [
+          null,
+          "b50c917f69b49e74834d49fa3c142358a1360624c751c4d84b26c34cfde253de"
+        ],
+        "core/java/android/app/compat/gms/GmsCorePackageFlag.java": [
+          null,
+          "264d712e3e701f067a81567171045db1d7ebf04306fec67b95fcb4ea969b995f"
+        ],
+        "core/java/android/app/compat/gms/GmsModuleHooks.java": [
+          null,
+          "155c56fc39a05f5f3f5cf58619fbf71197b332c387e8d4caa2b9c2fbe02c35c4"
+        ],
+        "core/java/android/app/compat/gms/GmsUtils.java": [
+          null,
+          "2c692afdafd2cfd627bfc115517c6a7121ff9774a827fe66020a04bdc4466218"
+        ],
+        "core/java/android/app/supervision/SupervisionManager.java": [
+          "c48d2a3942a97360602832f30782d2da6f7d4e184e75cd1630175b126e6b3638",
+          "b8e0481e784498c852f4944284da43407b568ea2e2bb2fbea55ca6994e9de10a"
+        ],
+        "core/java/android/app/usage/StorageStatsManager.java": [
+          "1924e68ad2b5845b9b44a9520e86e64de868ffc2c309849c4dde125370461302",
+          "db1e99c8faaa96a6a0db12747f894cfbd28d45f26211b6e0c657e5918a22cc79"
+        ],
+        "core/java/android/content/ContentProvider.java": [
+          "1a0d840669e3b033034779bcf837da746a42964d2e7abf255c142c08a224b15d",
+          "cbfb3fd8e37a32b71bca1014c004cda037b202dafb17a952ffeab587097c2369"
+        ],
+        "core/java/android/content/ContentProviderClient.java": [
+          "86ef1aff0ea20c8edc6277d0691e5143b21777b58984021ea0d14c1c7627dbb9",
+          "c34dc9b5d2a3e6278fb8111c089cb4d5c5208065ea2231f50e2a7e997521727c"
+        ],
+        "core/java/android/content/ContentResolver.java": [
+          "433d0796303f3aa101ee9e1ef9d7aba55433336bcedd945a65553fbb05619e31",
+          "17c09f57d3c6f6ddef331cb9880f01ce78efacf7ce31a61afa8d6c6c833e043b"
+        ],
+        "core/java/android/content/Intent.java": [
+          "d99c0e467f80f3eafbed715b0d6a79112c212614a5a5460b6bf37ee10c37a386",
+          "142a9b83eb1b00648c2c6d2fbe1313a5f966a4c39dee7d9cb055a1a65546bd00"
+        ],
+        "core/java/android/content/IntentFilter.java": [
+          "1484631ac2073d648000797c255213061ecfb2e783f1ec14f1c1a103d2e7ee6d",
+          "fca7676b7860a2074ed9fa0bb50807e8f745c6f5872e85524aea3bf5fd9ed062"
+        ],
+        "core/java/android/content/pm/AppPermissionUtils.java": [
+          null,
+          "f1aac05387c8b0177f5c535ef48be40500995b562e839fe09acca00d7489f322"
+        ],
+        "core/java/android/content/pm/ApplicationInfo.java": [
+          "a46506ebb136bc5d5259a033bc87613c0f6e507aefbf1d201821d651b019d823",
+          "4a39320a03de3880fe4ef3510ba9baf87f81308e626f84b0c151db87fd5609f6"
+        ],
+        "core/java/android/content/pm/CrossProfileApps.java": [
+          "d46d483820fcb831cd906b0271a5e945241f5babd9105b2b821d679f223eac3d",
+          "799a3de1ecb4fb665fc8d947673ed88f9552c849157bd9607eb9ba2425a7339b"
+        ],
+        "core/java/android/content/pm/GosPackageState.aidl": [
+          null,
+          "d33700a41984577cd805c0a043790726dbfd3ac3c9f5f9e4bfd11d9241431e70"
+        ],
+        "core/java/android/content/pm/GosPackageState.java": [
+          null,
+          "f6f9dbb25504adbbb574e3830d518c2d992ca529a2da794c858f1b1716e9030b"
+        ],
+        "core/java/android/content/pm/GosPackageStateFlag.java": [
+          null,
+          "bf9543eef5f81f6557a34dfc35f47710b71bec7e8a116a6fd2aaac0a2bed2ee7"
+        ],
+        "core/java/android/content/pm/IPackageInstallerSession.aidl": [
+          "988ff210495cf6df8f6909455bab5c1f736d0737a40e1a88163ab6a5c034b4fa",
+          "c84c462b9ef40a964a0f30b4fa69206c0f690f0905468750ab1d3d219883def0"
+        ],
+        "core/java/android/content/pm/IPackageManager.aidl": [
+          "687e427298b8b8be79599eca8765fd151913c929a3b84f42f14f762f3b73c129",
+          "ca385e848a75f6fab3a670e18434b7778f9424554b00a3b77535c6caa1d48bc3"
+        ],
+        "core/java/android/content/pm/PackageInstaller.java": [
+          "4994cdfeb29aa136f6889c3d2ef4a531e9a05fc80f8a45387fa5e2da633b826f",
+          "c7a45ed9b22e709aeccb2b3418da11c9ff20c22df33e78b1fbde96471ecd8e1d"
+        ],
+        "core/java/android/content/pm/PackageManager.java": [
+          "fefd48c61455289e8b33c3344e5509079b4169ee87cb1d17e950b273966eb0fa",
+          "5b6a1073cc15cc6b4fb8fe893d49db1397a8e2019af13226cbb8f4916ea32d54"
+        ],
+        "core/java/android/content/res/ApkAssets.java": [
+          "d2eace34744d88a8991a1c7ef061ebb335f951a5e37046f6582e0364d03da51f",
+          "03d133d1ea8caf090cd29e1681e3ea6ed40cd068cabc470e266118e980f67b73"
+        ],
+        "core/java/android/content/res/Configuration.java": [
+          "33c7dc1e5ce83861d288c35ccfcad628bf887cec5d80852d23b749d7cab9b455",
+          "0ee92386eb05611276e9de6bb43cc768519ddf94ea43dbc5f21c0a5cd0d7eeca"
+        ],
+        "core/java/android/credentials/CredentialOption.java": [
+          "d65fc8e102bbe419b624dd8f640ec91c182f495a02930145a3406de92da924de",
+          "4ebac21a3ae6ab6112466b794e5a8b7446d3e9c470b765412ef978fe6d76ed46"
+        ],
+        "core/java/android/database/sqlite/SQLiteOpenHelper.java": [
+          "a28ad921d3e9d93db567f1119e9a30d8ee97eb35d695dcb73a03be11c3ffe683",
+          "d568e3252317c0f84ee4b5620c0fc59883c67a2518468b3af3ec5b55940d7d70"
+        ],
+        "core/java/android/ext/AppInfoExt.java": [
+          null,
+          "0e9004bc678766f14e10a218c4a65b8a467d4f7415d3ff696a681c0526d74bf0"
+        ],
+        "core/java/android/ext/AppInfoExtFlag.java": [
+          null,
+          "a8b79ec83b7dd451f34aac727d7fbf7aad462ad1ca111c5f42c06f32ba9535fc"
+        ],
+        "core/java/android/ext/DerivedPackageFlag.java": [
+          null,
+          "1f6049e8e6cf472fed6d141398aba184c903fe8b937dca480d541d4fb4db6dc9"
+        ],
+        "core/java/android/ext/KnownSystemPackage.java": [
+          null,
+          "5160937207ba8329a2633955b8eff2a112aac40fef0cbfaa0cefb797255ff088"
+        ],
+        "core/java/android/ext/KnownSystemPackages.java": [
+          null,
+          "232bdc5090c73f29c374e64e03d907a7bc6bfc695fdee51bde6ee06f53421946"
+        ],
+        "core/java/android/ext/LogViewerApp.java": [
+          null,
+          "dcdd2e2b6fd704ce915d6348d4377caa390f9a2ce403e62739b66558e16de533"
+        ],
+        "core/java/android/ext/PackageId.java": [
+          null,
+          "f86b9c151cca818675980dd4d1c942ec67d7ec25320f829d9d69b29833d411b1"
+        ],
+        "core/java/android/ext/SettingsIntents.java": [
+          null,
+          "fff1d2dfef12088ceb7e71e824f436218fb92162ead51379fb7be116cb741278"
+        ],
+        "core/java/android/ext/settings/app/AppSwitch.java": [
+          null,
+          "7faee198679caf7feadb1f54be76c5266e894e836a7b2e2a7e18cba15c4d4736"
+        ],
+        "core/java/android/ext/settings/app/AswBlockPlayIntegrityApi.java": [
+          null,
+          "97c93d71621f6ecd6e7f5835fd556a22edf7c005f0b3a38ad9d934fd33e324f4"
+        ],
+        "core/java/android/hardware/biometrics/BiometricPrompt.java": [
+          "79e6ce277ed81d680f794c9f67d636d6dcd03679f0854297bb6dfdebf2876253",
+          "ed80ea85512075114db9d471b39affe8ce37fe09f6dd0b8172b8f659f8dcc9a3"
+        ],
+        "core/java/android/hardware/display/DisplayManagerGlobal.java": [
+          "3aaed39dd7ad4c947672b74b724d12cbd17bc5c5642c2678e880e98617f66f1a",
+          "da0a459c1dc040f893d4f43611fa06a4ab728d2a681f86fb14a62619c4e93804"
+        ],
+        "core/java/android/os/BaseBundle.java": [
+          "0016643f52cdb9c8b6b06abe9afabef41f55e8ff3e395668f5812d455f2330b0",
+          "959bfe5dce2ac94baf113a605de0c17780ec2ff4f9f258c4ed6e59569eeb3f46"
+        ],
+        "core/java/android/os/Binder.java": [
+          "502dcd0067b3603e321086917e8e2274a8fc7beae1e9a75b335c2a035707ea6e",
+          "0cd3de3aa385e1893dc6b275c0d7191a9253ae6ef095507d2cf1e381a352683e"
+        ],
+        "core/java/android/os/BinderDef.aidl": [
+          null,
+          "52c445f2e2f2c6a22bb05e943c2f6864beac100778f86d4c487c83aa3b6a8fb0"
+        ],
+        "core/java/android/os/BinderDef.java": [
+          null,
+          "20dd7854f4657baf23a1ccdcf30dea2bd5e8feff882a069b3fd3164e61265b58"
+        ],
+        "core/java/android/os/BinderProxy.java": [
+          "a13b8a507c9c2b751b06944c42fea4f950b4d9eec5488761909507ee2f1d15f9",
+          "5a187c8611a149de78d0d7fdbc1219eeb7749770a5948872c1172a5c9360dc33"
+        ],
+        "core/java/android/os/BinderWrapper.java": [
+          null,
+          "2bf082bd482d186368143e9a1a61347011587cd7360905b70d74dea3403b4ed4"
+        ],
+        "core/java/android/os/Build.java": [
+          "710f5dedfc70541f5bac3427f206e19d561038e8f8df51134909e3353e98ca42",
+          "aa8fdebfdb385fd6f9629a8da2556a508a9d681b8f4da5cafe396c7834889323"
+        ],
+        "core/java/android/os/Bundle.java": [
+          "624df65c0c401ed7707b1fb83bfc0618df1365641388c0e703deb57df34a68bb",
+          "b52430bf5b9ba4deb9a34c20c3bf6429f2da46b1acb446a7b2694a5ac8fbc4fd"
+        ],
+        "core/java/android/os/Debug.java": [
+          "e0bfb24a5fd2ca4b8352eadf0c46e75c2d3c49fbd7501faaa8b516c2a1516a58",
+          "6f04dee90bed8229a6554e8632c9a1c1273f7f4f95e4fc94ff6230ef960b861e"
+        ],
+        "core/java/android/os/HybridBinder.java": [
+          null,
+          "9daba01229387c7a5a7cd184ce1580089c08440b179c670d55dae10976baf9cf"
+        ],
+        "core/java/android/os/Parcel.java": [
+          "7e2505541149b81276e601f738b3d833f85ddbbdd595f7c2281c1baf98c77393",
+          "358755d26f5563c15db17dc4d7819e0312a382f439890c4d4bed2c10376c9454"
+        ],
+        "core/java/android/os/ParcelFileDescriptor.java": [
+          "dd76635b7ed062dac3d04f5941f39bf63c5680841292d1bc07c39845722d5cbf",
+          "b415d484a65be9ec1f7e8058f078f6ba1d859f60cc6e99ddf0e7f659c9cdc79b"
+        ],
+        "core/java/android/os/UpdateEngine.java": [
+          "c113702f0594d35160ae691e0b2eb52402c52d1e03230c3a04029e22599887de",
+          "0342fc1ec39f305535be30b98bce5accb12b6379d6e04023cba789cbb04e784f"
+        ],
+        "core/java/android/os/UserHandle.java": [
+          "714a013dd610a8291582c02e8aa17c437e25219944b5c09b3ec8d02f4d463509",
+          "c3c4923d0071aebccfbb4196f4c6e22232cc5f1b81524076c23ea710945552a1"
+        ],
+        "core/java/android/os/UserManager.java": [
+          "dc1799e1f5c1a8610c6751d3a3940710ad08883ad919ed7e451664ac09f6b6d1",
+          "7d94f7580fb83cb3c61ee5ab19336eb3d607668291084b85c68b41878c3e4778"
+        ],
+        "core/java/android/os/flags.aconfig": [
+          "729a9a1e12fa54bf9a4a1837cee7356d67f8b77c264d35ad96479c038ea7af31",
+          "41daa81a3bffcdb0b9330d709176097868c9a1f373140a7fc44307bbf5b8c126"
+        ],
+        "core/java/android/permission/PermissionManager.java": [
+          "1d486c44da26d32559c42614aa4938f87c3de5e37d593fc4d2cf5cec2554b4b5",
+          "5ad74a0b927b1553c366f8dae793fa40fde85b01a53cadbfd8dba7f121b3f31e"
+        ],
+        "core/java/android/provider/Settings.java": [
+          "73ff89ec4deb252465b8e8993764301fef96004d141c1d8fde4d6cb4f97a42e2",
+          "57322c8adae4d6778f5415d303f191fe60eab3889eb362c99ba622d1505496bb"
+        ],
+        "core/java/android/telephony/TelephonyRegistryManager.java": [
+          "f670030b81af0d43222973adefcc8c7b87dacf15e208c6d59b8094395728f829",
+          "49deff2134a2ebb5d25b9b82ff7bf3bff46c474738207d309a5b81ecbecb3811"
+        ],
+        "core/java/android/util/PackageUtils.java": [
+          "52b45110d0e578eb9e97546b16960e772c80d263cea2b8acd5b34d84c626155d",
+          "b5de276a9cf7b3e7602ef89c784987334c1ca403647108ba0bff8dff3de62106"
+        ],
+        "core/java/android/util/Singleton.java": [
+          "0567dccd066f94af4ab367dff0c5aa75ab3a645ba68cd2e0052272d635d9abcb",
+          "436b07fa3857d947f00404296e7aa12385dbcb0d55862f609e6f1ed92bbafcdb"
+        ],
+        "core/java/android/view/Window.java": [
+          "d78c5200eb01a1c42b766490f999705d286cd1a58a369ef6a89e6d1e36f0bc01",
+          "b1d8b4a5917b3d57297a35aebd4265b2620d1425b05f6943e36da43500c17fb6"
+        ],
+        "core/java/android/view/inputmethod/InputMethodManager.java": [
+          "cd2018d6352ca310f40ac907cfa87799f6842bc558eea478844554b2220d7fa5",
+          "19416466bbfeb694be1245aaf5b90292bad25b09c6dcb28b3376eb498258d1a4"
+        ],
+        "core/java/com/android/internal/app/ContentProviderRedirector.java": [
+          null,
+          "8e468aa202f2d5aa42d38105b666b4495e9785727973f70396f56f4e7d17a830"
+        ],
+        "core/java/com/android/internal/app/GservicesFlags.java": [
+          null,
+          "551fe75a75c18dfb8d760ea1f6910dd097f41c94cf0bc1d819760240c7c5a058"
+        ],
+        "core/java/com/android/internal/app/RedirectedContentProvider.java": [
+          null,
+          "e2e5f4e639971025b7e3f6bb1d8eb8d77fa4729d157cc5e178bfc41bdb3df3a8"
+        ],
+        "core/java/com/android/internal/gmscompat/GmcBinderDefs.java": [
+          null,
+          "a182a5d2c5f45dcddb8064066f509951fc164545a7e3b9cb49acbb8458c1a876"
+        ],
+        "core/java/com/android/internal/gmscompat/GmcConfigChangeListener.java": [
+          null,
+          "977a9686a378af1c2bd54a2d8846ef0109bd6ec70515e87b1792b31188aa513a"
+        ],
+        "core/java/com/android/internal/gmscompat/GmcDebug.java": [
+          null,
+          "29c7d560b590fd859993bb0c85dc0a14c5fb5da46c36c4e1c66902d86872b8a5"
+        ],
+        "core/java/com/android/internal/gmscompat/GmcMediaProjectionService.java": [
+          null,
+          "9bd208caa0bc920e3f72c4b5a63d462b3cbda8f5285817737355d57a3fbb7aa0"
+        ],
+        "core/java/com/android/internal/gmscompat/GmcPrivSettingsHooks.java": [
+          null,
+          "5eb5d3bbe88b98135c3a5905a1d7aad69b0e21312e47c37e2c6171bffc90adc8"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsCompatApp.java": [
+          null,
+          "9ef8f6e44eb375df3772b1c00da8a7eb1a18d12a8c81072959747f304e8b10b9"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsCompatConfig.aidl": [
+          null,
+          "380c49424759a46edb149ed2de94578a5a06c62518f28ded92b772b10bc9218d"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsCompatConfig.java": [
+          null,
+          "47fe64d36cb60943074cf4bf651e40e5e808330c91ab296e023f8708479bca04"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsCompatLib.java": [
+          null,
+          "2bcbff851a5aff726011e3d34da2b5db610001c82f8058be7adab83e36b43a57"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsCoreConst.java": [
+          null,
+          "09e1c4e7af7f3dd8f68a96ada2cbdf0e8450e2dee08907fd04a95793fda02f21"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsHooks.java": [
+          null,
+          "c071b19035decfdae00dbbe99a13458d8db2d43dd713563a0e3849084c2516b8"
+        ],
+        "core/java/com/android/internal/gmscompat/GmsInfo.java": [
+          null,
+          "f22b21f16919f8cb74e7198a96c715281310b6921d7233b30b9bf2c1440b63b1"
+        ],
+        "core/java/com/android/internal/gmscompat/IClientOfGmsCore2Gca.aidl": [
+          null,
+          "6ba8a332fdb456cdce7bcb8cadbb19f0fa849e6ead46d7d37259c87962c45f40"
+        ],
+        "core/java/com/android/internal/gmscompat/IGms2Gca.aidl": [
+          null,
+          "53a247117d5b5c2d297b8de0f1c6c314abbcd1b51d876e416d9f52e1c6b2ce74"
+        ],
+        "core/java/com/android/internal/gmscompat/IGmsCompatLib.java": [
+          null,
+          "2eba8140aa3b8cbcb7b35770e1497265f81794fc326eaaa7ab77f838a52164c3"
+        ],
+        "core/java/com/android/internal/gmscompat/PlayStoreHooks.java": [
+          null,
+          "adbd5bb985150d11a6aa9eb258450e9484a3a64ca308eb1c1aeff0880319b484"
+        ],
+        "core/java/com/android/internal/gmscompat/StubDef.java": [
+          null,
+          "13224fc796832ef0fcb330fb69aa375fd773202bdb1d0baceda1caad0e1aa0f5"
+        ],
+        "core/java/com/android/internal/gmscompat/client/GmsCompatClientService.java": [
+          null,
+          "353157367fc498a3b5e64550fe590e4c91ce276b6dd561a4f0290f8262ada0ac"
+        ],
+        "core/java/com/android/internal/gmscompat/client/GmsCorePersistentService.java": [
+          null,
+          "65a1af3638cc8b52dc05155748aee190e0737ff3ab469fa86778e9dfda564903"
+        ],
+        "core/java/com/android/internal/gmscompat/dynamite/GmsDynamiteClientHooks.java": [
+          null,
+          "f0ca1f0234c0eca112ad652c58fd4cfee3c4b74ae00b0a9c4388809661f1da4f"
+        ],
+        "core/java/com/android/internal/gmscompat/fileservice/FileProxyService.java": [
+          null,
+          "08aafd0fb64d797b85f9068b7f81e9f9fdabcf29602430c977980492d93b66c6"
+        ],
+        "core/java/com/android/internal/gmscompat/fileservice/GmsCoreFileProxyService.java": [
+          null,
+          "9067fb94c62bc6b86a8549f8c92e5dd7c4a49f11d11bc0e63a43ffabd1c7bc6f"
+        ],
+        "core/java/com/android/internal/gmscompat/fileservice/GmsCoreFileServerClientHooks.java": [
+          null,
+          "fc1b5aa2c9e8b95c1f7503d7a5aac5f179ee8e910ad35dd9b27c33c6bac23a4e"
+        ],
+        "core/java/com/android/internal/gmscompat/fileservice/IFileProxyService.aidl": [
+          null,
+          "b58e4f6270fb27ee571658dbe9e49e7fbc38a6cff583db9977f42d50f1e290e2"
+        ],
+        "core/java/com/android/internal/gmscompat/flags/GmsFlag.java": [
+          null,
+          "5ee53a39a40d55b2d5d77b7d6f691f2b43631e41349f43f975b9b07c4750caa0"
+        ],
+        "core/java/com/android/internal/gmscompat/flags/GmsFlagOverrides.java": [
+          null,
+          "47af39069bf9a15f2114505c12901321fa532b4e0988cc2e39bfa4c5bc8f7e0a"
+        ],
+        "core/java/com/android/internal/gmscompat/flags/GservicesFlags.java": [
+          null,
+          "dd3bb70f6d4d6bac14a7cf712b2c6a2baacf174f075f410851bbc4e34bac0211"
+        ],
+        "core/java/com/android/internal/gmscompat/flags/PhenotypeFlags.java": [
+          null,
+          "b13c277007671215ad0e425a41cb048c8a6746b737c408f0490ab7caa0d9560d"
+        ],
+        "core/java/com/android/internal/gmscompat/gcarriersettings/GCarrierSettingsApp.java": [
+          null,
+          "7ece177259e38f36d05ddedad28444b45daf20ca0e7e8e2a44f11d12f1fb2183"
+        ],
+        "core/java/com/android/internal/gmscompat/gcarriersettings/ICarrierConfigsLoader.aidl": [
+          null,
+          "164170ff0daa7abcb0472c1d96ba4f5a76a98e14040c731867ca2b8e79a4c615"
+        ],
+        "core/java/com/android/internal/gmscompat/gcarriersettings/TestCarrierConfigService.java": [
+          null,
+          "d1a747f08668ad6854ba65360e7425f6a08261aafd68ae2c5cd6b106e9848ed7"
+        ],
+        "core/java/com/android/internal/gmscompat/sysservice/GmcPackageManager.java": [
+          null,
+          "f0b3fb99a3a605f0baafbf85ea344f7c10522d515191448e4897d58b74925d03"
+        ],
+        "core/java/com/android/internal/gmscompat/sysservice/GmcTelephonyManager.java": [
+          null,
+          "3b95afc1cbda59f0b28b9aad04678609f40a069cca9a93ffa971baa134f702f5"
+        ],
+        "core/java/com/android/internal/gmscompat/sysservice/GmcUserManager.java": [
+          null,
+          "bb8a44a49845b3e3032264fb06f20458480c9a7a7cee58f29ccefddd9eb8d5d4"
+        ],
+        "core/java/com/android/internal/gmscompat/util/CursorWrapperExt.java": [
+          null,
+          "e4b7af5054650bbe6aa6835f120db1374df130853a022b12e7d03c02075c1f55"
+        ],
+        "core/java/com/android/internal/gmscompat/util/GmcActivityUtils.java": [
+          null,
+          "d1241da50b1b14e19a032ea3d5351e46756274a4afe2dff74f174f9014774275"
+        ],
+        "core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java": [
+          null,
+          "dbc8af83d154b3063e932906671d7ac6cc7c0ba347186c999ae0b4e0c452b8a7"
+        ],
+        "core/java/com/android/internal/pm/parsing/PackageParser2.java": [
+          "e46445140e54dda5f10197d40ac082b272b259121c75faae6f1505eae538f2ae",
+          "61edefad5be82474fd5c4882f34059a14c9ac8094dd1aeb823f7438dffa4a4a3"
+        ],
+        "core/java/com/android/internal/pm/parsing/pkg/PackageExtDefault.java": [
+          null,
+          "f3ea8b7befcdefc47a16b38ec513e881500f23672f3a6c614046666cb6b1b12b"
+        ],
+        "core/java/com/android/internal/pm/parsing/pkg/PackageExtIface.java": [
+          null,
+          "4f5aadca5704ada716d902b77bbc5bf88e7e2b63511643da512131dc745e6f68"
+        ],
+        "core/java/com/android/internal/pm/parsing/pkg/PackageImpl.java": [
+          "b77e8a14e08ed6cecf5466d8989227c596f27cc51f2c288d27254391b153e36d",
+          "ac71a9fd0d0e1bc4cfb592e4b1117d48c4fa9e04795a4926dd64728029a25ea8"
+        ],
+        "core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java": [
+          "0a1e54801b65624f1aea83418ae8f6957486c1e61af7afd633904c84c1d5e1ac",
+          "8bee99f8fb85f32d5eae6541f4bba6af89fb98f6b992c801ae2f37ef7d732273"
+        ],
+        "core/java/com/android/internal/pm/pkg/component/ParsedServiceUtils.java": [
+          "888e5368c84f0c2b8cf92190e61fdecfa99037c8181f2618267480195005685c",
+          "5323d3e8f22260631b4f0a3ca933c837575204d50600ce79378d97405eaf57c1"
+        ],
+        "core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java": [
+          null,
+          "1a2a8aba6f80ac194d60f0eef59e3e25261382dcbb85978d58a346d76bc2b6cd"
+        ],
+        "core/java/com/android/internal/pm/pkg/parsing/ParsingPackage.java": [
+          "e0e8b20b7b7e0d4ee15be7954053f6268e1afb4c0e2b0e5d92a39d77850fba9d",
+          "679dc9ad9364f91f9347e54836355f5ffb3881138ad709c54106a90286e33a9f"
+        ],
+        "core/java/com/android/internal/pm/pkg/parsing/ParsingPackageUtils.java": [
+          "27fb68a06ecb32a9e1ec18e08a7a652ada138f39fac4b65ecb7caabd52b56599",
+          "0e38200dea55195b6ef9c8534b4a56b6417d6ac89bc548eeaaf557bd1f662b08"
+        ],
+        "core/java/com/android/internal/util/DumpUtils.java": [
+          "608a7afee9e4a94d2ffba92cd580cc00ab14535a26f58ffcf75a36172ce24829",
+          "1ce86dc0c189ff3b6477be864929858e27e802aae0dff9e18d7f5637a707c193"
+        ],
+        "core/java/com/android/server/pm/pkg/AndroidPackage.java": [
+          "06a67dfc836bb796e71c694cfcbf3c5e9c42163d15fd73630db07dd4f6d1f70c",
+          "1ee70705d159feedcaf5c1b4e8c274b26e087cb857697ce71c1dc152d7d85b48"
+        ],
+        "core/res/res/values/config_ext.xml": [
+          null,
+          "2313465b9cd61e1c12f2430879928d503116902b6fab7b4324d9e92b39b7290a"
+        ],
+        "core/res/res/values/public-ext.xml": [
+          null,
+          "3c1cb1a4031136ebe11bb51ed654809b7da732ff93754171ac76aad17f867263"
+        ],
+        "location/java/android/location/HookedLocationManager.java": [
+          null,
+          "cc8dc2855653563a332382e8cbf20c39c4058f1968d7637cc0581b8a141822bb"
+        ],
+        "location/java/android/location/LastLocationRequest.java": [
+          "1f74872f4d36a81f5953303ec55131071af3974e58bd70fbc15bb6c337182284",
+          "2e9a098e80c9cebc095d1c48f2277f1b0ec3e4a40a400ac4fe10c623aed995ed"
+        ],
+        "location/java/android/location/LocationManager.java": [
+          "695c2f66b46646e0a0f33462bf2d4b889dbfcbafbd9898f540bcbe0ae6946852",
+          "9d8626a2b6ed46b57a0eb93090232f83b2e67ed23f5be1f948b24786daa26abe"
+        ],
+        "location/java/android/location/LocationRequest.java": [
+          "b201fc7cb0f3c352443a023743e08014c9e151fb44bf405faedc1f3cd8568700",
+          "6d3b0bfeecf6f3f3f35e910033e313795ea346cb1b88591113658c3cca72da47"
+        ],
+        "media/java/android/media/AudioManager.java": [
+          "9492248a1563900a3e28e9267cf3019ed7ed58aed514b08bc98f377176bf15a4",
+          "0c0bee2f98e1e011297334c41aa6c94f06389c60bab6cd306620efdf51e9f240"
+        ],
+        "media/java/android/media/AudioRecord.java": [
+          "2fd4d03808687498d018bee0b4c45872451888e141ae0817fdedb7a56d05ad02",
+          "26043fa2a7b09941e00fa979ce8322fd639612c750485aa0d15974ce0d1a9850"
+        ],
+        "media/java/android/media/MediaHTTPConnection.java": [
+          "7b1c3d3a2a2b3465bbd944d1aecb3797db4d5c9509d2e022904b748480683431",
+          "c9beaf75ba361c52369f1e6a53058a548ba101838f312a4ec7d1ac29ce8d7500"
+        ],
+        "media/java/android/media/audiopolicy/AudioPolicy.java": [
+          "5c14f8ddfe346d241a0ba968a58c62ff24ae41492c92aba422308fd63b12a732",
+          "c57e8180d90975114f7d9727392646dd4a9c6fbdb5b2c787def2ae132c9ea968"
+        ],
+        "media/java/android/media/projection/MediaProjection.java": [
+          "fd1d593732dbd547a7caaf7c67d0355e1204ef25bcec42b802fb8293b9edaaf7",
+          "85c90ce64d6dd2841cbfd63d33ccd8a3f2e314c7a259a6167784197cb57d53f0"
+        ],
+        "services/core/Android.bp": [
+          "1c8e701380a377e034da9d5224d4040657666bedafeb862f4e6e7a0959a9717a",
+          "269486c8dea78a38ebe001c0791cba2a834ec308c0a82ac5337ed90cc5bb435b"
+        ],
+        "services/core/java/android/content/pm/PackageManagerInternal.java": [
+          "c00a783321f59174d7f252e843b5eedbea8a985a364f480c64155fafd5265825",
+          "fc8c58792f4b73482a36871b8e624de2395d9f2198dde32ec8edaa5764469b31"
+        ],
+        "services/core/java/com/android/server/am/ActiveServices.java": [
+          "bd27258e4fd4bacec2924fdd6366166104f5961c6600945ae2aedb0163aca7db",
+          "52417d3a8467ca4ae77809fcf306d4de8b7aaed3c386ffbbf0e26df2881262a0"
+        ],
+        "services/core/java/com/android/server/am/ActiveServicesHooks.java": [
+          null,
+          "2fe936c1ef241ab0c6414b2ade131896e111ea84dbd32ef45c5cd638b0e745ae"
+        ],
+        "services/core/java/com/android/server/am/ActivityManagerService.java": [
+          "17923170a97fb001c3892ab4e0d71f9e249f9ea0b427a7aaf29916aae5208797",
+          "eb8cd2b765df2530cd35d517b09a255c65553a24b93aa55b3a98d94d433803e0"
+        ],
+        "services/core/java/com/android/server/am/NativeApplicationThreadWrapper.java": [
+          "5f3200b4628d13ed303a760789b0a9e143f73613cb0cf2748671ae39a14b53ff",
+          "758c964a03acf81e3f5ee64cfcee8b4c57f5f11e98b36bf16620020449b8dea7"
+        ],
+        "services/core/java/com/android/server/am/ProcessList.java": [
+          "96bfea0a32f822a04e46a16279100d5fdc718b909999df4962f2bd15c8ac55fc",
+          "85dbc3e1b04c4bb839b8651672b6c66c285ff6fb1e8c0ac012c766b60259501a"
+        ],
+        "services/core/java/com/android/server/ext/PackageManagerHooks.java": [
+          null,
+          "dd4e7a4d5e4c2a6d519220246fe9042a3778674fc2690828f1df1f70bf2684dd"
+        ],
+        "services/core/java/com/android/server/location/provider/LocationProviderManager.java": [
+          "7731bce44be8ecddf53668053666d56abc43c2283718fb8e781e4205f71585e3",
+          "30e4fff66684c39302fec7338a0e321e7e5ec672d85ca39531b3f3af8482b028"
+        ],
+        "services/core/java/com/android/server/pm/AppsFilterBase.java": [
+          "e3c7cfe68af1c3af34a64ec6e0a61cc147e52d7c260bb29b9cfac83b4a02ec65",
+          "a9a17ee45d2e1148551f868060cfec532390439c38f3005b7140ff4d7b79c28d"
+        ],
+        "services/core/java/com/android/server/pm/AppsFilterImpl.java": [
+          "b4922b7c80454f2c4817499b73b7e5ddd419aea1093ed25c2aca9085f805185d",
+          "9e5f5b30daef4401e3de55043abd6d2d2c2cc16488e84ce4bb8e4f12387e4cd8"
+        ],
+        "services/core/java/com/android/server/pm/DeletePackageHelper.java": [
+          "fc4ca92ae647d8d26af35c465c6878a19ed4553156b0f6973b9fcd110cef6654",
+          "a6dc313dcfa5699e72813d03a7ebe30293120f76d500e323ade95fd2a6eb4189"
+        ],
+        "services/core/java/com/android/server/pm/GosPackageStatePermission.java": [
+          null,
+          "4fd62b2bd55fd731beb6767814945b1b46e19758600280cdcaca251d0deff263"
+        ],
+        "services/core/java/com/android/server/pm/GosPackageStatePermissions.java": [
+          null,
+          "24669aaaeb18e42519df79036dbf689e068f44a7a3b9945e775f01d7ac240b2b"
+        ],
+        "services/core/java/com/android/server/pm/GosPackageStatePersistence.java": [
+          null,
+          "09772e91ebe2ef11d44d16acb7f1a3f23fd275a8816a24a1b2243ee2fd3474f7"
+        ],
+        "services/core/java/com/android/server/pm/GosPackageStatePmHooks.java": [
+          null,
+          "2652942b0c41426df32f691d85fb4c045727038c2b2d40fb36f71ab56fc43f05"
+        ],
+        "services/core/java/com/android/server/pm/GosPackageStateUtils.java": [
+          null,
+          "72f8c6dc1036410cccbc6837a99848e8f94b36ddd1639a20af243050b093d6ab"
+        ],
+        "services/core/java/com/android/server/pm/PackageInstallerSession.java": [
+          "747ef277d743c3a875df9891e3facaed39b7276faa4a63bbdcfade607c3ae4f0",
+          "e66306f841fcf7e37506a56b475dd9b57bd63ccad4fab4fcd694316ae2980dc3"
+        ],
+        "services/core/java/com/android/server/pm/PackageManagerLocal.java": [
+          "bb6c6b70e317e87ffb504ad593baccc75016b579e3d56c1f199c8cff310b871d",
+          "834441f67e7a46f754b88b3764296c15c91936ce973f6db4a0d79c27575ed608"
+        ],
+        "services/core/java/com/android/server/pm/PackageManagerService.java": [
+          "4d03e11d9a141c7540d809a9a1e84eca9a1a0952b4cd57c7a15eadf79a0bd678",
+          "afee0d8d9fe085ed43dc05bc847a86d9c45ed598e3cfc56494ff59779ca5ce44"
+        ],
+        "services/core/java/com/android/server/pm/PackageSetting.java": [
+          "2ab2d9e161e0f71d855c05346b6160ca87b87e4a8a3f08260fc6e005ae68b664",
+          "9cdfd903929fb35bae814d3f94e3d1a1bdf03c010b2a80298a02934231dec09e"
+        ],
+        "services/core/java/com/android/server/pm/Settings.java": [
+          "4a9cf40777b7e9f10f7f439b12a3094a0daeafb9538cebbaf4a33bee62ba1d84",
+          "bff2de579d206a39be81ef0b798df8f6e845d2f28efbbcd63554ccffbddae5a1"
+        ],
+        "services/core/java/com/android/server/pm/SharedUserSetting.java": [
+          "5a1ac3a0e58dc1b745f1de512dc66344a0435a5060393124f4d10955939c2568",
+          "80cb28046c6704f1a3bb27c7e5cd93baee70e25531911ed3b0313fa8308096e7"
+        ],
+        "services/core/java/com/android/server/pm/ext/GCarrierSettingsHooks.java": [
+          null,
+          "8aff6ccd1d829a3b03924844ed2703fd8b12fd375965d4d70547695843d575ae"
+        ],
+        "services/core/java/com/android/server/pm/ext/GmsCompatPackageHooks.java": [
+          null,
+          "695ab61c5bba4b2b24b613e5527a3f95e1b5afe7ed1136e10bf16c6749ace03a"
+        ],
+        "services/core/java/com/android/server/pm/ext/GmsCompatPkgParsingHooks.java": [
+          null,
+          "118235bb8cae9a9448ee0f8d37f6c0aeef2c32501c7b3fad23f1e10a8b831f18"
+        ],
+        "services/core/java/com/android/server/pm/ext/GmsCoreHooks.java": [
+          null,
+          "4b66eb3a961a9546ceede26256775cd525202489ecde3423bc072c91634b2acb"
+        ],
+        "services/core/java/com/android/server/pm/ext/GsfParsingHooks.java": [
+          null,
+          "0caef2d5a5b7b9f9bf37d9ecc9500a197a9c37746a8853288499a83d13abdc2c"
+        ],
+        "services/core/java/com/android/server/pm/ext/PackageExt.java": [
+          null,
+          "2fe5392eba3faaeb3caa102ac3fd4721e4c7498ee65afa276c3238fc167396d9"
+        ],
+        "services/core/java/com/android/server/pm/ext/PackageExtInit.java": [
+          null,
+          "b7258aa4681ee148fbef58d72e18772e8f6a086f1cc1b487576a4d5bb823426a"
+        ],
+        "services/core/java/com/android/server/pm/ext/PackageHooks.java": [
+          null,
+          "da1ac73d4992dd5dbd8c7b66b0fb832bd918e394ee7ea2fafb8240609d2d9af0"
+        ],
+        "services/core/java/com/android/server/pm/ext/PackageHooksRegistry.java": [
+          null,
+          "8f96d5260bda69c3feffcfc0d3095d03f717cc056641a93f9313c5b2b65a8d71"
+        ],
+        "services/core/java/com/android/server/pm/ext/PlayStoreHooks.java": [
+          null,
+          "d7fa2c23345c34e26b564b637b901e3732ab096b83eb3ab13e372de2236bc65a"
+        ],
+        "services/core/java/com/android/server/pm/local/PackageManagerLocalImpl.java": [
+          "1cb4de7146b1e6411ae1807f73549e043c4fa28d79289d10531ac2876725b431",
+          "1b5c04d51d0c10d570b2d7fb6754339d31c63bfe9991ca0c729adc3baef7eda8"
+        ],
+        "services/core/java/com/android/server/pm/permission/LegacyPermissionManagerService.java": [
+          "49f343f335f8cd739ff030b8134db3a571e7c3f1a58839596df92e474e133e01",
+          "5782ca77ae0fed651acde5c0fa4d6722b2dbf8f1975dae93ab57dd16727d0057"
+        ],
+        "services/core/java/com/android/server/pm/pkg/PackageUserState.java": [
+          "34bd29aa9bc40dfa814dbeeb8e1d31a31b69f772f7f0c6b2b738da2007471b51",
+          "864a3bcdb43a5715a77b668445ff4574cd8f4c1c1c6b6551a56fa0cf7246c68a"
+        ],
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateDefault.java": [
+          "231756cc2f21b5f60db4362662960daa80dfa31518f9e7454c1c5349ee60163d",
+          "f2951b2d7d837f3091ad466eb5cbea5347a2c9a4adac1aebfafb7473dee36731"
+        ],
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateImpl.java": [
+          "5816065e5dd67c1b321d7569415ed89afe22ee0d5d4a487fd8217bb9ab0f595a",
+          "2e501526c7c86a0f596fdbb7dfded833ea7ad7ae6f83305a149b9696729652da"
+        ],
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateInternal.java": [
+          "494008ed167d5c41672efa6d8ea046d6b438f7f4be0bd0f6840e88ecbe55a74d",
+          "5fda96f08b13d5d86edf0a5fdd59ee1cce148fde66c6a2f630775cf85b3a40f5"
+        ],
+        "services/core/java/com/android/server/pm/pkg/SharedUserApi.java": [
+          "68626eb119976d0743dc771e1d72926be3562eb441725d4cdabb0ada3ee1d68f",
+          "cf801217801ac4a5bf072aec93c85600e67cfb734bf60fb5ccf333db0ec42880"
+        ],
+        "services/core/java/com/android/server/power/thermal/ThermalManagerService.java": [
+          "1bf471e723c7577d45bf568f0fe5e188db476437d78f6f9fcda68b1e8cec7240",
+          "753a926267fe9c989b6d9b1bc470a1a152892d6fbb66b6560f6c629d5ae11e96"
+        ],
+        "services/core/java/com/android/server/wm/ActivityStarter.java": [
+          "c1c1788181e60fead477ff7ad308b4cffe55fb7a38e162140f5cdeae231c8518",
+          "887093d642b8986fcbaeb00dde1f1859cf35c7ff63e92a73020c4ced1991ca4c"
+        ],
+        "services/java/com/android/server/SystemServer.java": [
+          "5138c483c8495bac185e1bdbd328d287a1235ff0549e124e8c3d2d3a4fc473bd",
+          "ed5bc958bc7e889445701812ea9564ba226b4967093c0e92e79b0d3bc07aac72"
+        ],
+        "services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt": [
+          "436a97398d1592d4a24a775030a523b53e2a65c354c656a4f742aaf52ac2336d",
+          "f16fdc725592b6ac435b2af29c42d966d5c09cecb2a75b000e1850d7b4b3312c"
+        ],
+        "services/tests/PackageManagerServiceTests/server/src/com/android/server/pm/AppsFilterImplTest.java": [
+          "73d9ab6c83da7eba20797241b08f4e4c8d1602ca48669a27f1fcec8dfedb1214",
+          "17e68d87e88d9d227908986fce9d81649bc15e188cac2ff8e0143d7e17cb134d"
+        ],
+        "services/tests/PackageManagerServiceTests/server/src/com/android/server/pm/PackageManagerSettingsTests.java": [
+          "d01fe34544e7a4ea2bd4ae1a101936d035605a15317b38d5b708a7f335245346",
+          "db62744e82529732146953ab6891f170615e93562dc702adc946184d1330bce4"
+        ],
+        "services/tests/PackageManagerServiceTests/unit/src/com/android/server/pm/test/parsing/parcelling/AndroidPackageTest.kt": [
+          "d198ad33ec6c8039032d6b956cdaf031fe6f5441e322f8f0b691be5c60a7a833",
+          "b63c8c7930020f8c0d36ef8abd312328e502f1881174c2e7f2b92ffe493705ce"
+        ],
+        "services/tests/mockingservicestests/src/com/android/server/am/AsyncProcessStartTest.java": [
+          "9d5d67e1b94fd4bc6b57317e6c4acc1ca9bf2e9503b1cacae11211e1eb486c59",
+          "23391bf25041128744bea71394adb8b8ac39acf21704c9c83eeb99fe92a74a55"
+        ],
+        "services/tests/mockingservicestests/src/com/android/server/am/ProcessObserverTest.java": [
+          "b7b5c102b52e3615fda1ffb8eb0e9b77d298259da02ed26643057efea37bbb86",
+          "efceb909aa7592f531e037537bea2d2f65cc14d32ad00a2e607a313faba5f8fc"
+        ],
+        "services/tests/mockingservicestests/src/com/android/server/location/provider/LocationProviderManagerTest.java": [
+          "c2d5bcaacfa73c156a8dcf05a33c4ad8832232196d2c7d68f894f51ec8b9a042",
+          "b0b1839b17efe33dc2fea0a1536fd71662c76fd0e7fb50619c2e488532929a80"
+        ],
+        "telephony/java/android/telephony/SubscriptionManager.java": [
+          "190a6f4a3409bf54b008f3d1df31305c85ac59ea85f454a27d291b2172a1f163",
+          "36b047e2281b62ec11b72daeef11bc6c2f4d668085ba72b7016566dee5e3a87f"
+        ],
+        "telephony/java/android/telephony/TelephonyManager.java": [
+          "3c981b5d64b9682cf95b4e20e3eb8383575c54efbf7cd4916031399e9bc89eca",
+          "e94b31be1772ff2bc0af0f7f6d088cee79de20d2ed8a9017ce8c91571e053e8b"
+        ]
+      },
+      "copy": [
+        "apex/jobscheduler/framework/java/android/app/AlarmManager.java",
+        "apex/jobscheduler/framework/java/android/os/PowerExemptionManager.java",
+        "core/java/Android.bp",
+        "core/java/android/app/Activity.java",
+        "core/java/android/app/AppGlobals.java",
+        "core/java/android/app/Application.java",
+        "core/java/android/app/ApplicationErrorReport.aidl",
+        "core/java/android/app/BroadcastOptions.java",
+        "core/java/android/app/GmsCompatServiceHooks.java",
+        "core/java/android/app/IApplicationThread.aidl",
+        "core/java/android/app/LoadedApk.java",
+        "core/java/android/app/LocaleManager.java",
+        "core/java/android/app/NotificationManager.java",
+        "core/java/android/app/Service.java",
+        "core/java/android/app/SystemServiceRegistry.java",
+        "core/java/android/app/compat/gms/GmsCorePackageFlag.java",
+        "core/java/android/app/supervision/SupervisionManager.java",
+        "core/java/android/app/usage/StorageStatsManager.java",
+        "core/java/android/content/ContentProviderClient.java",
+        "core/java/android/content/Intent.java",
+        "core/java/android/content/IntentFilter.java",
+        "core/java/android/content/pm/CrossProfileApps.java",
+        "core/java/android/content/pm/GosPackageState.aidl",
+        "core/java/android/content/pm/IPackageInstallerSession.aidl",
+        "core/java/android/content/res/ApkAssets.java",
+        "core/java/android/content/res/Configuration.java",
+        "core/java/android/credentials/CredentialOption.java",
+        "core/java/android/database/sqlite/SQLiteOpenHelper.java",
+        "core/java/android/ext/LogViewerApp.java",
+        "core/java/android/ext/settings/app/AswBlockPlayIntegrityApi.java",
+        "core/java/android/hardware/biometrics/BiometricPrompt.java",
+        "core/java/android/hardware/display/DisplayManagerGlobal.java",
+        "core/java/android/os/BinderDef.aidl",
+        "core/java/android/os/BinderDef.java",
+        "core/java/android/os/BinderWrapper.java",
+        "core/java/android/os/Build.java",
+        "core/java/android/os/Debug.java",
+        "core/java/android/os/HybridBinder.java",
+        "core/java/android/os/Parcel.java",
+        "core/java/android/os/ParcelFileDescriptor.java",
+        "core/java/android/os/UpdateEngine.java",
+        "core/java/android/os/flags.aconfig",
+        "core/java/android/telephony/TelephonyRegistryManager.java",
+        "core/java/android/util/PackageUtils.java",
+        "core/java/android/util/Singleton.java",
+        "core/java/android/view/Window.java",
+        "core/java/android/view/inputmethod/InputMethodManager.java",
+        "core/java/com/android/internal/app/GservicesFlags.java",
+        "core/java/com/android/internal/app/RedirectedContentProvider.java",
+        "core/java/com/android/internal/gmscompat/GmcBinderDefs.java",
+        "core/java/com/android/internal/gmscompat/GmcConfigChangeListener.java",
+        "core/java/com/android/internal/gmscompat/GmcDebug.java",
+        "core/java/com/android/internal/gmscompat/GmcMediaProjectionService.java",
+        "core/java/com/android/internal/gmscompat/GmcPrivSettingsHooks.java",
+        "core/java/com/android/internal/gmscompat/GmsCompatApp.java",
+        "core/java/com/android/internal/gmscompat/GmsCompatConfig.aidl",
+        "core/java/com/android/internal/gmscompat/GmsCompatConfig.java",
+        "core/java/com/android/internal/gmscompat/GmsCoreConst.java",
+        "core/java/com/android/internal/gmscompat/GmsInfo.java",
+        "core/java/com/android/internal/gmscompat/IClientOfGmsCore2Gca.aidl",
+        "core/java/com/android/internal/gmscompat/IGms2Gca.aidl",
+        "core/java/com/android/internal/gmscompat/IGmsCompatLib.java",
+        "core/java/com/android/internal/gmscompat/PlayStoreHooks.java",
+        "core/java/com/android/internal/gmscompat/StubDef.java",
+        "core/java/com/android/internal/gmscompat/client/GmsCompatClientService.java",
+        "core/java/com/android/internal/gmscompat/client/GmsCorePersistentService.java",
+        "core/java/com/android/internal/gmscompat/dynamite/GmsDynamiteClientHooks.java",
+        "core/java/com/android/internal/gmscompat/fileservice/FileProxyService.java",
+        "core/java/com/android/internal/gmscompat/fileservice/GmsCoreFileProxyService.java",
+        "core/java/com/android/internal/gmscompat/fileservice/IFileProxyService.aidl",
+        "core/java/com/android/internal/gmscompat/flags/GmsFlag.java",
+        "core/java/com/android/internal/gmscompat/flags/GmsFlagOverrides.java",
+        "core/java/com/android/internal/gmscompat/flags/GservicesFlags.java",
+        "core/java/com/android/internal/gmscompat/flags/PhenotypeFlags.java",
+        "core/java/com/android/internal/gmscompat/gcarriersettings/GCarrierSettingsApp.java",
+        "core/java/com/android/internal/gmscompat/gcarriersettings/ICarrierConfigsLoader.aidl",
+        "core/java/com/android/internal/gmscompat/gcarriersettings/TestCarrierConfigService.java",
+        "core/java/com/android/internal/gmscompat/sysservice/GmcPackageManager.java",
+        "core/java/com/android/internal/gmscompat/sysservice/GmcTelephonyManager.java",
+        "core/java/com/android/internal/gmscompat/sysservice/GmcUserManager.java",
+        "core/java/com/android/internal/gmscompat/util/CursorWrapperExt.java",
+        "core/java/com/android/internal/gmscompat/util/GmcActivityUtils.java",
+        "core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java",
+        "core/java/com/android/internal/pm/parsing/PackageParser2.java",
+        "core/java/com/android/internal/pm/parsing/pkg/PackageExtDefault.java",
+        "core/java/com/android/internal/pm/parsing/pkg/PackageExtIface.java",
+        "core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java",
+        "core/java/com/android/internal/pm/pkg/component/ParsedServiceUtils.java",
+        "core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java",
+        "core/java/com/android/internal/util/DumpUtils.java",
+        "core/java/com/android/server/pm/pkg/AndroidPackage.java",
+        "location/java/android/location/HookedLocationManager.java",
+        "location/java/android/location/LastLocationRequest.java",
+        "location/java/android/location/LocationManager.java",
+        "location/java/android/location/LocationRequest.java",
+        "media/java/android/media/AudioManager.java",
+        "media/java/android/media/AudioRecord.java",
+        "media/java/android/media/MediaHTTPConnection.java",
+        "media/java/android/media/audiopolicy/AudioPolicy.java",
+        "media/java/android/media/projection/MediaProjection.java",
+        "services/core/Android.bp",
+        "services/core/java/android/content/pm/PackageManagerInternal.java",
+        "services/core/java/com/android/server/am/ActiveServicesHooks.java",
+        "services/core/java/com/android/server/am/NativeApplicationThreadWrapper.java",
+        "services/core/java/com/android/server/pm/AppsFilterBase.java",
+        "services/core/java/com/android/server/pm/DeletePackageHelper.java",
+        "services/core/java/com/android/server/pm/GosPackageStatePermission.java",
+        "services/core/java/com/android/server/pm/GosPackageStatePersistence.java",
+        "services/core/java/com/android/server/pm/GosPackageStateUtils.java",
+        "services/core/java/com/android/server/pm/PackageSetting.java",
+        "services/core/java/com/android/server/pm/Settings.java",
+        "services/core/java/com/android/server/pm/SharedUserSetting.java",
+        "services/core/java/com/android/server/pm/ext/GCarrierSettingsHooks.java",
+        "services/core/java/com/android/server/pm/ext/GsfParsingHooks.java",
+        "services/core/java/com/android/server/pm/ext/PlayStoreHooks.java",
+        "services/core/java/com/android/server/pm/permission/LegacyPermissionManagerService.java",
+        "services/core/java/com/android/server/pm/pkg/PackageUserState.java",
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateDefault.java",
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateImpl.java",
+        "services/core/java/com/android/server/pm/pkg/PackageUserStateInternal.java",
+        "services/core/java/com/android/server/pm/pkg/SharedUserApi.java",
+        "services/core/java/com/android/server/power/thermal/ThermalManagerService.java",
+        "services/tests/PackageManagerServiceTests/server/src/com/android/server/pm/AppsFilterImplTest.java",
+        "services/tests/PackageManagerServiceTests/server/src/com/android/server/pm/PackageManagerSettingsTests.java",
+        "services/tests/PackageManagerServiceTests/unit/src/com/android/server/pm/test/parsing/parcelling/AndroidPackageTest.kt",
+        "services/tests/mockingservicestests/src/com/android/server/am/AsyncProcessStartTest.java",
+        "services/tests/mockingservicestests/src/com/android/server/am/ProcessObserverTest.java",
+        "services/tests/mockingservicestests/src/com/android/server/location/provider/LocationProviderManagerTest.java"
+      ],
+      "modified": {
+        "core/java/android/app/ActivityThreadHooks.java": "9b60f0cb46d5b77b6b0e76cafacbc83e05fe277497f1d7185922691c1b8957fe",
+        "core/java/android/app/AppBindArgs.java": "1a7f14e67944893649630217d006b86310008c6bb6797bbc3584fd1023644102",
+        "core/java/android/app/compat/gms/AndroidAutoPackageFlag.java": "8b519724e260312d4bd89511bb6e5e964e9dad801bcfc570ec7280d3fb277712",
+        "core/java/android/app/compat/gms/GmsCompat.java": "b0f9c7895b121a796b2168f34e3b135c3c89f9e0a7002ec75cc9084cb48d230b",
+        "core/java/android/app/compat/gms/GmsModuleHooks.java": "a1e9ddabe96b16c9d3026e48a08f13d08168b40349c31f428230c40191566b99",
+        "core/java/android/app/compat/gms/GmsUtils.java": "a039f86d2b5435bc332eb3ef6bca461017780a85ca4c42764c9f96bc350eeb75",
+        "core/java/android/content/pm/AppPermissionUtils.java": "321de7aa7656405e75fe9fa6c0ad48ce9ee6f1926909e2ee402239567ce172a8",
+        "core/java/android/content/pm/GosPackageState.java": "0c30fcbac021893fe2308acc6bd79e3f2a1b0788b29263d6870e6c027d1d2d38",
+        "core/java/android/content/pm/GosPackageStateFlag.java": "93d0de81fc99b97147c36e64e188fe2be54b47effce2054dc3876da71a3dc845",
+        "core/java/android/ext/AppInfoExt.java": "f1190a5c4038fbceb209d00c8bbc943bc2843b9daa0913a258595b7c84c41f2c",
+        "core/java/android/ext/AppInfoExtFlag.java": "08e4286d829dbdd08561931e61c3d2b6724ff8a611c1f7ae94159d94f7dcd417",
+        "core/java/android/ext/DerivedPackageFlag.java": "700ccd41cc47851ae9b7258b8f608b083caa0a292c4c0e48548aeb34421552d0",
+        "core/java/android/ext/KnownSystemPackage.java": "33bfc2eaab27b778bd7d396e49fdf23500756ac36d292365ff0bf0aca25877b0",
+        "core/java/android/ext/KnownSystemPackages.java": "228dd387e2cf3f801ba12bc8962bb3e34fb1d3954e227e6b6af9c3666495cd86",
+        "core/java/android/ext/PackageId.java": "1c738eee74a35139e29eca9e863e19c6a0e456ee3ab01dea5409a3f265f83e42",
+        "core/java/android/ext/SettingsIntents.java": "6ae0422730961efe1b6af278e55015c9e99dfe92977af8008d8aefa0d284fc7b",
+        "core/java/com/android/internal/app/ContentProviderRedirector.java": "90de77db220b644366e66135da9b29d67b587ec9c2731feac462b50afc3bdb64",
+        "core/java/com/android/internal/gmscompat/GmsCompatLib.java": "8ae8ce30d82ef43362dc45f6cb0ab57e58a9472b48e27764a9d200b2af8d078e",
+        "core/java/com/android/internal/gmscompat/GmsHooks.java": "98e61bdfe4eacedaa7559e0ef6c38d12a01e789d72947f266720c51c63cbea71",
+        "core/java/com/android/internal/gmscompat/fileservice/GmsCoreFileServerClientHooks.java": "b54a74e27d97ae02b8c3e799d19deb7ee72b0dcf8bc50a0b6ca3d1e2eb6b25ff",
+        "core/res/res/values/config_ext.xml": "be8e30c2051b3343b8f8a0dc607116cc8cf16a619f51471160b06a382a60fa87",
+        "core/res/res/values/public-ext.xml": "dc9f55d07c11299f731573444c47f0e2a062a3e169c7ab4860ced42ddd21f838",
+        "services/core/java/com/android/server/ext/PackageManagerHooks.java": "dd3924dd4c19900517d094552105b0d8782542dfa7fb604575eba6fedb1e80b6",
+        "services/core/java/com/android/server/pm/GosPackageStatePermissions.java": "fc8a83a28162dfdceab7fe2cf8969753d53f3d2a5335a4a469c5e346a8525cfe",
+        "services/core/java/com/android/server/pm/GosPackageStatePmHooks.java": "4a7a9140c4353392bed2c03e3d50514cfaadc00588267cda008292a53f282c30",
+        "services/core/java/com/android/server/pm/ext/GmsCompatPackageHooks.java": "8b83b049a15b90189e772c090a32a6de20a72a2c0d978a6281279804e490d0c2",
+        "services/core/java/com/android/server/pm/ext/GmsCompatPkgParsingHooks.java": "eb7ace4cb30a934f41f0a1cbc90c3ada9a9e86b7d9b5e3668acc5f1a1dd3dcbe",
+        "services/core/java/com/android/server/pm/ext/GmsCoreHooks.java": "8d2db3d4795b1f10ec5a6c64364fb760769aaa995b4da5e8c5c62e08314b92d5",
+        "services/core/java/com/android/server/pm/ext/PackageExt.java": "21b312abc0b4b9fa7772c166618c03508dbcf651a7c1af1d70988b05041a8e8e",
+        "services/core/java/com/android/server/pm/ext/PackageExtInit.java": "fac0b657131361c5351eee281487668a44af5a0565de22927a850c4335d64d6d",
+        "services/core/java/com/android/server/pm/ext/PackageHooks.java": "9178fd4c964c539fb4581228b313b631db4230aac621aa73eb007f70fe250136",
+        "services/core/java/com/android/server/pm/ext/PackageHooksRegistry.java": "73fd8b48e07de37609b82da4e77c4fdcf26d3c2fa90b83db94c521e1e4c48959"
+      }
+    },
+    {
+      "path": "packages/apps/GmsCompat",
+      "revision": "dfa825dc74281ff8d6db90731f8facb44b3238c9",
+      "patch": "platform/app.patch",
+      "patchSha256": "305a1ca1a1f755db31eae6a4ea3c1841297560edaadf6c339a8a1fc9b11956a8",
+      "files": {
+        "AndroidManifest.xml": [
+          "70fd62122cc7cc143d5763f24530280986382d86d27137ae64aa6b105fa35a27",
+          "4335d5bd89e2bfe73143fbe0029da645516176c061ddae34e7e84e2c61298ef8"
+        ],
+        "src/app/grapheneos/gmscompat/BinderGms2Gca.kt": [
+          "e4266a9a07274a322e71d7335081f9678c49cce78eadab2bbc34f27f6d835e23",
+          "1697e6c57f935cc088ccbf776fe9732973747b5af4709743753a55a90ceacfe3"
+        ],
+        "src/app/grapheneos/gmscompat/MainFragment.kt": [
+          "acd6766649c8e7ff436105aef5c75d2e2b8e97380b44b56e4ff126e049c55ddb",
+          "78721e035f5d20234ae982c91ba7aaf447b355ff8de9bad10840cb0b89961c22"
+        ],
+        "src/app/grapheneos/gmscompat/Notifications.kt": [
+          "21654effcfd25c5df6a400aeed6811a8d93b79b62a62ee7196db65dca835f705",
+          "d1acd1cafe9ff4c9e828cdad3f35fb7618e400cdd5ea9926531cb17a6d90c500"
+        ],
+        "src/app/grapheneos/gmscompat/configui/BaseGosConfigFragment.kt": [
+          "267e62ac32ea1e60baf547e075c31bb346628a95ec5c4e2b47628a19ec9c199a",
+          "c1e69090ec836fea143f1238c41e3aa79c671465c74e65d431c23bd1f2d7a272"
+        ],
+        "src/app/grapheneos/gmscompat/configui/aauto/AndroidAutoConfig.kt": [
+          "bde11cca2679d4765fa1c34f3c449291d725f251a649b4899fc04c9b96ccde1e",
+          "e3e4d8d007ac130e9b3aa5565eafd34f3a069eafe3f0ff474a53eaab976f5580"
+        ],
+        "src/app/grapheneos/gmscompat/configui/gmscore/GmsCoreConfig.kt": [
+          "7308a1fb210695560afd991adf41f48d2e692a313bbbb697a381cf41ed9e3f37",
+          "bd65d8acf710a6752256d64cefd43118f15ac68a70a2c42ad89b1bb40ed37cb8"
+        ],
+        "src/app/grapheneos/gmscompat/GmsCompatConfigParser.java": [
+          "58868d40adfd705913327e82c4be42f129793db5a56b16dee4e6583daf6742f3",
+          "8f0893cc744033f71930edb1ee939923e9508674e8eb110074aaa4bff2da18ec"
+        ],
+        "src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java": [
+          "3ca038422362507423e38fc4939dbbc02f5ea28af28bf20eb5b254267e2b5a3a",
+          "8b46fbb488a805b78cf0a34ec0cea22a80299c5d8c1e2fcc240235a5baa7b981"
+        ],
+        "src/app/grapheneos/gmscompat/TempServiceBinding.java": [
+          "373a3c559b8d33c71044c35c385eb6cfa2f9a97e33ed4af4fd55264f97f6754e",
+          "4d17e0269c183d11d0d553d61ecb83887198c0b30d17ef7f4e59467975582202"
+        ]
+      }
+    },
+    {
+      "path": "art",
+      "revision": "b753cf97923c3695338d21466fa14c57b480a59a",
+      "patch": "platform/art.patch",
+      "patchSha256": "701a017946f103853ab2be6dfffa809885cc10a4295c8c98ccd4b3e778336f6c",
+      "files": {
+        "runtime/oat/oat_file_manager.cc": [
+          "6e84a7a749fbcbc6dfa3739de27087a558fa290dc7f379a8ae171bccad0dfb73",
+          "dc7f1aee49b7f5676e670c283e9f49810d4f53f9e87783ff7b62fa3842526ea5"
+        ]
+      },
+      "upstream": "6a459adafb78451393b2bfb45e805934df2a3d6b",
+      "source": "GrapheneOS/platform_art",
+      "commits": [
+        {
+          "commit": "55a4cbfd1c441669ee3dd16a3beede47c87fd4e5",
+          "subject": "gmscompat: add support for loading DEX files from a file descriptor",
+          "patchSha256": "9b57c39f23ff11b093d39dfd6c0d683a5498f28ab484c95864e4bc4245789c96"
+        },
+        {
+          "commit": "6a459adafb78451393b2bfb45e805934df2a3d6b",
+          "subject": "fixup! gmscompat: add support for loading DEX files from a file descriptor",
+          "patchSha256": "da161bf09e04bab92b3429582ca5a029b9d63f094365cd78d812becd71c81472"
+        }
+      ]
+    },
+    {
+      "path": "bionic",
+      "revision": "06356e41c5ed7b12220b24c05ba4fdb873b126a7",
+      "patch": "platform/bionic.patch",
+      "patchSha256": "562ba9f784e41f4a5326a2784aaff69c709e837dc66deea31fd7677e7097c5d8",
+      "files": {
+        "linker/linker.cpp": [
+          "b7bf38b2f8a3708c42e57bebd5844a40fc1afcac6929d1aaa183c22a7568016b",
+          "a757d05d2835536ad49cf39cc814ae6c84b71e8a68aa131f2f5f6df13ce55632"
+        ]
+      },
+      "upstream": "e93ce48518dc0fba69878cb4ace37a3525862cbe",
+      "source": "GrapheneOS/platform_bionic",
+      "commits": [
+        {
+          "commit": "5d122e2c2df751f41c8fa9ff8c508c058496526b",
+          "subject": "gmscompat: linker: Add support for opening zip files by fd paths",
+          "patchSha256": "a3fecc4aeccd61052cc7b8478530768cc7571db6f0400b52f3f67b62fecd1284"
+        },
+        {
+          "commit": "e93ce48518dc0fba69878cb4ace37a3525862cbe",
+          "subject": "fixup! gmscompat: linker: Add support for opening zip files by fd paths",
+          "patchSha256": "42d5ae5dab059867193faecbf436877b111e3c13800d11579c314a7ee0f7ec27"
+        }
+      ]
+    },
+    {
+      "path": "libcore",
+      "revision": "4ebfb391ee0109d16abe6e2bc965724b940928c5",
+      "patch": "platform/libcore.patch",
+      "patchSha256": "59324f796e6259a065823d62bee1cd7daa5ce3f8e2454fbf9dd3c9fe462596e6",
+      "files": {
+        "api/module-lib-current.txt": [
+          "6eeb291a18851178c5372325da2ff017cfe592cbf8961621a1b1c79bceba86e9",
+          "834e7cc9cef968359a7c0f1aea4af85ba97e53469ff3b65080e5e1c0a6799bda"
+        ],
+        "dalvik/src/main/java/dalvik/system/DelegateLastClassLoader.java": [
+          "582b1c7cfa3b73edd69807fd4c92d684316cfc503c6c9111ba141d06501ffb0c",
+          "df1b658f3dc655facb9c398c3f1596bbdcdf7a88fd55f47711d2c7b12cd6823e"
+        ],
+        "dalvik/src/main/java/dalvik/system/DexPathList.java": [
+          "57a659d39cacc8e76ed1cfdbd0460640bf575da56cc303f756d89d42e2b80e08",
+          "a4e67071fe4f9b9ee049f5f089103d5f8a929cfd3784470d373a35a27afca9e3"
+        ],
+        "luni/src/main/java/libcore/io/IoBridge.java": [
+          "3fa776a2a31027fbcb94491bdf48b47390cad91edca1ee171859d0a186ca7ced",
+          "b4ce21ca0aeae53af33b11d004249904728cf77d890e790f1ddd690bc6994786"
+        ],
+        "luni/src/main/native/libcore_io_Linux.cpp": [
+          "dd79cb474aa4f5f969e1a892f7322e8287d15ae6a89ab2ddd467ac191c9f3188",
+          "c0e608560cb0ab7bcdcaacadf1558ed8ba775ad023ed411e69d2478dabcf2a00"
+        ],
+        "ojluni/src/main/java/java/io/File.java": [
+          "c99ad577759d47848741fef9eaf3d47757058210ad7f3793b6ff61a4567dc267",
+          "cacfff402e141dacb66079463111a86a71e2b9c4d10ad2a7a08c45da1d7774cc"
+        ],
+        "ojluni/src/main/java/java/util/Arrays.java": [
+          "1c2723814cfa5586de53feeec4bb2a8e5a80c590cbba2064b221933ec3627ce8",
+          "d1be7e525afefb34b4e56f56f3115c57c92b4b281209f225cf776d97625444e7"
+        ],
+        "ojluni/src/main/java/java/util/zip/ZipFile.java": [
+          "5a2f8a319c5356dacfc179618921fe615c9a14b8c9990bc1d344a328daa5db07",
+          "e0c21c82207a9db44374a81ef4553fcbb37f0a22f08363b7f8a8bb34a1f56525"
+        ],
+        "ojluni/src/main/native/UnixFileSystem_md.c": [
+          "534848f6b963ae1c1aa6c888e076e7f516c4263b4795e8da2b7514d8033074e0",
+          "41a094518c1707056a78545f3b47fc6108a812a8545542bbf88c3b6546d91bbf"
+        ],
+        "ojluni/src/main/native/UnixNativeDispatcher.c": [
+          "a1918b104eaefa7b33e37ba98878e2fa088a4a153c2ac66427f1bea856f63030",
+          "4a071f4f930ee1c79b77275aaebb39ea2bfba9570cea3117c2eaeab6cfc30524"
+        ]
+      },
+      "upstream": "2804897a14425d5e045ff8bc13a14ba7bef5b9bb",
+      "source": "GrapheneOS/platform_libcore",
+      "commits": [
+        {
+          "commit": "12d32f399ab26433fbc1777ae29f01eaa578759f",
+          "subject": "gmscompat: support for Dynamite modules",
+          "patchSha256": "fe61f3414a16698d1d940c547cd5cc7a9c0a22ddd0cfd7be949762e8db2942f7"
+        },
+        {
+          "commit": "cf133d4436e05ba1740763c5923e1190dc1550e1",
+          "subject": "gmscompat: add Arrays.asList() hook",
+          "patchSha256": "b72bc47930a7b3c0f917efa1f3d65074b4c69bfaf7b589860d1cde9aa69374a9"
+        },
+        {
+          "commit": "be4788555dc6b55685ff93a5a7e9fec56381a17a",
+          "subject": "gmscompat: add hook for interception of IoBridge.open() calls",
+          "patchSha256": "d7b5f8a6930ffbe9ca1f5041a5ac88ea152259bd308faccabbcc8a410f2e8228"
+        },
+        {
+          "commit": "ffe148abedb69214b5affa5820229d12a8227b62",
+          "subject": "fixup! gmscompat: support for Dynamite modules",
+          "patchSha256": "14083303d3774af5a723b9717d63443ed67086088712cc2b0232456c4c92e187"
+        }
+      ]
+    },
+    {
+      "path": "system/tools/aidl",
+      "revision": "9a94664f74536bf28010207fd1804b04c6435e2c",
+      "patch": "platform/aidl.patch",
+      "patchSha256": "4e970e759517836ed32d0b8e134cda4b3e8055bd951a3974aa463c66d7879b2d",
+      "files": {
+        "generate_java_binder.cpp": [
+          "2451ddc72d47d1274bbcc07da600a76ed3aed99a11c117d626b4635752ba4f15",
+          "ba635e5ad63be003bc1a3603d3ed862b9728eb5c7c0e5ab29ccad8c12deb99e0"
+        ]
+      },
+      "upstream": "6e43dfbfa750163bedd259a79a9de4558c1b3d56",
+      "source": "GrapheneOS/platform_system_tools_aidl"
+    }
+  ]
+}

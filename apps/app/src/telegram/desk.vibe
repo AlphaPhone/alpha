@@ -1,4 +1,4 @@
-// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
 import {
   ChatListMachine, ConversationMachine, MediaMimeWire, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, isHttpsUrl, telegramAccountClient, telegramMediaMaxBytes,
   type BotCallbackInput, type Change, type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type ForwardMessagesInput, type Person, type PinMessageInput, type Proposal, type RequestWebAppInput, type SearchPage, type SendMediaInput, type Status, type TelegramAccountClient, type TelegramBotCallbackAnswer, type TelegramBotCommand, type TelegramChat, type TelegramForwardResult, type TelegramMediaMime, type TelegramMeProfile, type TelegramMessageMedia, type TelegramPeerProfile, type TelegramPinResult, type Told, type UpdateMeProfileInput,
@@ -851,7 +851,7 @@ const botCommands = visibleTelegram(
   "reading Telegram bot commands",
 )
 
-// spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+// spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
 /** Home's Telegram card and tile, and what Ask Alpha may be told, follow what the Telegram desk shows. */
 const telling = started(effect {
   const desk = try TelegramDesk

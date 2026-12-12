@@ -6,6 +6,7 @@
 
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.native.browser" />
     </queries>
 
     <application
@@ -37,8 +38,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="wallet" />
-                <data android:scheme="alpha" android:host="native_wallet" />
+                <data android:scheme="alpha" />
+                <data android:host="wallet" />
+                <data android:host="native_wallet" />
             </intent-filter>
         </activity>
     </application>

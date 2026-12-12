@@ -1,5 +1,10 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaAppAsk;
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import android.os.ResultReceiver;
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.Manifest;
@@ -33,6 +38,7 @@ public final class AlphaFloatingOverlayService extends Service {
     public static final String EXTRA_START_VOICE = "start_voice";
     public static final String EXTRA_HANDOFF_CONVERSATION = "handoff_conversation";
     public static final String EXTRA_HANDOFF_HEARD = "handoff_heard";
+    public static final String EXTRA_HANDOFF_NEW_CONVERSATION = "handoff_new_conversation";
 
     private static final String TAG = "AlphaFloatingOverlaySvc";
     private static final String CHANNEL_ID = "alpha-floating-overlay";
@@ -70,7 +76,7 @@ public final class AlphaFloatingOverlayService extends Service {
         if (context == null) return false;
         try {
             UserManager users = context.getSystemService(UserManager.class);
-            if (users == null) return true;
+            if (users == null) return false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && users.isManagedProfile()) {
                 return false;
             }
@@ -82,7 +88,7 @@ public final class AlphaFloatingOverlayService extends Service {
             }
             return true;
         } catch (RuntimeException unavailable) {
-            return true;
+            return false;
         }
     }
 
@@ -151,6 +157,32 @@ public final class AlphaFloatingOverlayService extends Service {
         }
     }
 
+    static boolean freshRequest(Intent intent, long now) {
+        long requested = intent.getLongExtra("requested_elapsed_ms", -1L);
+        return requested >= 0L && requested <= now && now - requested <= 5_000L;
+    }
+
+    static boolean acceptsAppAsk(Intent intent, AlphaAgentService.Session serving, long now) {
+        if (!ACTION_ASK_ALPHA.equals(intent.getAction()) || !freshRequest(intent, now)) return false;
+        return !AlphaAppAsk.requiresOwner(intent)
+            || serving != null && AlphaAppAsk.matchesOwner(intent, serving.ownerScope(), serving.epoch(), now);
+    }
+
+    static boolean acceptsVoiceHandoff(Intent intent, AlphaAgentService.Session serving, long now) {
+        if (serving == null || intent == null || !ACTION_HANDOFF_VOICE.equals(intent.getAction())
+            || !freshRequest(intent, now) || serving.epoch() != intent.getLongExtra("handoff_epoch", 0L)
+            || !serving.ownerScope().equals(intent.getStringExtra("handoff_owner_scope"))) return false;
+        String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
+        if (!"alpha-overlay".equals(source) && !"native-assistant".equals(source)) return false;
+        String conversation = intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION);
+        if (conversation == null || intent.getStringExtra(EXTRA_HANDOFF_HEARD) == null) return false;
+        boolean fresh = intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false);
+        if (intent.hasExtra(EXTRA_HANDOFF_NEW_CONVERSATION)
+            && fresh != intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, true)) return false;
+        if (conversation.isEmpty()) return true;
+        return !fresh && conversation.length() <= 256 && conversation.matches("[A-Za-z0-9_-][A-Za-z0-9_.:-]*");
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (!isForegroundPrimaryUser(this)) {
             promoteForeground();
@@ -163,13 +195,28 @@ public final class AlphaFloatingOverlayService extends Service {
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(this);
         controller.attachFallbackService(this);
         if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
-            String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
+            AlphaAgentService.Session serving = AlphaAgentService.servingSession(this);
+            ResultReceiver finalWords = AlphaVoiceContinuation.source(intent);
+            if (!AlphaIpcContract.isInteractiveAndUnlocked(this)
+                || !acceptsVoiceHandoff(intent, serving, android.os.SystemClock.elapsedRealtime())
+                || (intent.hasExtra(AlphaVoiceContinuation.EXTRA) && finalWords == null)) {
+                AlphaVoiceContinuation.decline(finalWords);
+                return START_STICKY;
+            }
+            java.util.function.BooleanSupplier sameOwner = () -> activeInstance == this
+                && AlphaIpcContract.isInteractiveAndUnlocked(this) && serving.equals(AlphaAgentService.servingSession(this));
             controller.continueVoiceFromHandoff(
-                source == null || source.isBlank() ? "native-handoff" : source,
+                intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
-                intent.getStringExtra(EXTRA_HANDOFF_HEARD)
+                intent.getStringExtra(EXTRA_HANDOFF_HEARD),
+                intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false),
+                finalWords,
+                () -> freshRequest(intent, android.os.SystemClock.elapsedRealtime()) && sameOwner.getAsBoolean(),
+                sameOwner
             );
-        } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())) {
+        } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
+            && AlphaIpcContract.isInteractiveAndUnlocked(this) && acceptsAppAsk(intent, AlphaAppAsk.requiresOwner(intent) ? AlphaAgentService.servingSession(this) : null,
+                android.os.SystemClock.elapsedRealtime())) {
             controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
         }
         return START_STICKY;

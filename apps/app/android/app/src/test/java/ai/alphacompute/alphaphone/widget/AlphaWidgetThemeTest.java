@@ -368,7 +368,11 @@ public final class AlphaWidgetThemeTest {
         assertEquals(AlphaWidgetTheme.ACTION_OVERLAY_ASK_ALPHA, intent.getAction());
         assertNotNull(intent.getComponent());
         assertEquals(AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE, intent.getComponent().getPackageName());
-        assertEquals(AlphaWidgetTheme.NATIVE_OVERLAY_ACTIVITY, intent.getComponent().getClassName());
+        String voiceAlias = AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE + ".AlphaTrustedAsk";
+        assertEquals(voiceAlias, intent.getComponent().getClassName());
+        var plain = new AlphaWidgetTheme.LaunchTarget(
+            voiceTarget.packageName(), voiceTarget.className(), voiceTarget.action(), voiceTarget.launchSource(), false);
+        assertEquals(AlphaWidgetTheme.NATIVE_OVERLAY_ACTIVITY, AlphaWidgetTheme.buildActivityIntent(plain).getComponent().getClassName());
         assertEquals("search-widget", intent.getStringExtra(AlphaWidgetTheme.EXTRA_LAUNCH_SOURCE));
         assertEquals("search-widget", intent.getStringExtra(AlphaVoiceInteractionService.EXTRA_ENTRY_SOURCE));
         assertTrue(intent.getBooleanExtra(AlphaWidgetTheme.EXTRA_START_VOICE, false));
@@ -385,7 +389,7 @@ public final class AlphaWidgetThemeTest {
         assertTrue(shadowNative.isActivityIntent());
         assertTrue((shadowNative.getFlags() & PendingIntent.FLAG_IMMUTABLE) != 0);
         assertTrue((shadowNative.getFlags() & PendingIntent.FLAG_UPDATE_CURRENT) != 0);
-        assertEquals(AlphaWidgetTheme.NATIVE_OVERLAY_ACTIVITY, shadowNative.getSavedIntent().getComponent().getClassName());
+        assertEquals(voiceAlias, shadowNative.getSavedIntent().getComponent().getClassName());
 
         PendingIntent fallbackPending = AlphaWidgetTheme.buildPendingIntent(app, 202, null, fallback);
         ShadowPendingIntent shadowFallback = shadowOf(fallbackPending);

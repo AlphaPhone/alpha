@@ -1,7 +1,9 @@
-// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
+// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
 import type { InstalledApp } from "@elizaos/os-bridges";
 import { AppsDrawer, type AppsDrawerProps, type DrawerApp, HomeScreen, type HomeTileItem, InstalledAppIcon } from "@repo/ui";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { type Plan, homeNotice, onHome } from "../../gen/app__account__plan.ts";
+import { useMachine as usePlan } from "../../gen/app__account__plan.react.ts";
 import { useMachine as useAndroid } from "../../gen/app__settings__android.react.ts";
 import { systemUpdaterShelf } from "../update/updates.vibe";
 import * as Home from "../../gen/app__home.ts";
@@ -33,6 +35,9 @@ import type { HomeMachines } from "./index.tsx";
 const owner = "Owner" as const;
 const noop = () => undefined;
 const noSnapshot = () => null;
+
+// spec/app/account/plan.md, "Story: Be told on Home when AI is off"
+const planForHome = (plan: Plan | undefined) => plan && onHome(plan, false) ? homeNotice(plan) : "NoNotice";
 
 /** What Home reads of the canvas: the frame's width and height above the keyboard only while Home is being edited, where they scope the tiles' gestures. */
 type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly addFrame: boolean; readonly portrait: boolean; readonly width?: number; readonly visible?: number };
@@ -95,6 +100,7 @@ function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: s
 /** Home: the day, its cards and the tiles kept on it, each control offered exactly when the rules allow its event. */
 export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const home = useHome(runtime);
+  const plan = usePlan(alpha.runtime, planForHome, Object.is);
   const android = useTimed(alpha.runtime, useAndroid);
   const updateShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
   const updateAction = useStore(updateShelf);
@@ -265,13 +271,18 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
     },
   } : undefined;
   const fieldUpdate = { type: "handOff", page: "General", target: "FieldSystemUpdate", channel: "", at: untimed } as const;
-  const enableUpdates = updateAction === "EnableSystemUpdates" && Home.onPhone(h) && !h.editing && !showingApps
-    && s.trail.length === 0 && layers !== undefined && !layers.inert && s.assistant === "Bar" && android.can(fieldUpdate)
+  const bareHome = !h.editing && !showingApps && s.trail.length === 0 && layers !== undefined
+    && !layers.inert && s.assistant === "Bar" && s.textAsk.tag === "NoTextAsk";
+  const dismissPlan = { type: "dismissHomeNotice" } as const;
+  const planNotice = bareHome && plan.state !== "NoNotice" && plan.can(dismissPlan)
+    ? { kind: plan.state, onDismiss: () => { void plan.send(dismissPlan); } } : undefined;
+  const enableUpdates = bareHome && updateAction === "EnableSystemUpdates" && Home.onPhone(h) && android.can(fieldUpdate)
     ? () => { void android.send(fieldUpdate); } : undefined;
   const deck = (
     <HomeScreen
       launcher={h.host === "AsLauncher"}
       onEnableSystemUpdates={enableUpdates}
+      planNotice={planNotice}
       cards={Home.showsCards(h) ? day : []}
       tiles={tiles}
       cardsInert={s.assistant !== "Bar" && (!alongside || h.editing)}

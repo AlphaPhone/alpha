@@ -4,7 +4,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
-/** The protected Power child can open text Ask Alpha through the same entry. */
+/** Only the signed System UI may request voice through the power entry. */
 public final class AlphaPowerVoiceActivity extends AlphaAssistActivity {
  private static final String SYSTEM_UI = "com.android.systemui";
 

@@ -30,6 +30,8 @@ python3 apps/app/aosp/heliboard/fetch-heliboard.py --dry-run
 
 - `CATEGORY_HOME` is strictly forbidden and checked fail-closed via `aapt2`.
 - `android.permission.INTERNET` is strictly forbidden and checked fail-closed via `aapt2`.
-- `LatinIME` (`com.android.inputmethod.latin`) is never overridden in `Android.bp`; `AlphaHeliBoardImeOverlay` keeps `com.android.inputmethod.latin` disabled-until-used so first-boot IMMS selects HeliBoard while retaining `LatinIME` for recovery.
+- `AlphaHeliBoardImeOverlay` marks stock `LatinIME` as disabled until used. It stays installed for recovery.
+- The pinned `patches/first-boot` change lets Android select HeliBoard on a fresh system user with no enabled, selected or default-device keyboard. Android may finish setup before user storage unlocks. The input method service rechecks the persisted settings once at unlock because Direct Boot writes are temporary. Existing choices, other users and the normal voice IME path stay under Android control.
+- Eligibility lives in memory. On a reboot, either completed setup flag prevents a new attempt. If the device loses power between setup completion and first unlock with no saved choice, Android uses its normal fallback. The same fallback applies if HeliBoard is unavailable.
 - `AlphaHeliBoardOledOverlay` tunes HeliBoard dark mode resources to Alpha OLED `#000000` with `#0000FF` accent.
 - `heliboard.mk` conditionally enables `HeliBoard` and its overlays only when `external/heliboard/Android.bp` has been fetched and verified.

@@ -89,18 +89,6 @@ class SandboxedPlayDownloaderTest {
             return obj
         }
 
-        val gsfVariants = JSONObject().put(
-            "34",
-            splitVariant(
-                versionCode = 34L,
-                versionName = "14",
-                minSdk = 34,
-                abis = null,
-                staticDeps = null,
-                pkg = SandboxedPlayPolicy.PACKAGE_GSF,
-                apkNames = listOf("base.apk"),
-            ),
-        )
         val gmsVariants = JSONObject()
             .put(
                 "263234035",
@@ -155,12 +143,6 @@ class SandboxedPlayDownloaderTest {
         )
         val packages = JSONObject()
             .put(
-                SandboxedPlayPolicy.PACKAGE_GSF,
-                JSONObject()
-                    .put("signatures", JSONArray(listOf(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)))
-                    .put("variants", gsfVariants),
-            )
-            .put(
                 SandboxedPlayPolicy.PACKAGE_GMS,
                 JSONObject()
                     .put(
@@ -172,6 +154,7 @@ class SandboxedPlayDownloaderTest {
                             ),
                         ),
                     )
+                    .put("staticDeps", JSONArray(listOf("app.grapheneos.gmscompat >= 1000")))
                     .put("variants", gmsVariants),
             )
             .put(
@@ -189,7 +172,6 @@ class SandboxedPlayDownloaderTest {
     private fun defaultPayloads(): MutableMap<String, ByteArray> {
         fun u(pkg: String, vc: Long, name: String) = "${GraphenePlayRepository.REPO_BASE_URL}/packages/$pkg/$vc/$name"
         return mutableMapOf(
-            u(SandboxedPlayPolicy.PACKAGE_GSF, 34L, "base.apk") to "gsf-base-payload".toByteArray(),
             u(SandboxedPlayPolicy.PACKAGE_GMS, 263234035L, "base.apk") to "gms-base-payload".toByteArray(),
             u(SandboxedPlayPolicy.PACKAGE_GMS, 263234035L, "split_DynamiteLoader_installtime.apk") to "gms-dynamite".toByteArray(),
             u(SandboxedPlayPolicy.PACKAGE_GMS, 263234035L, "split_config.en.apk") to "gms-en".toByteArray(),
@@ -302,7 +284,7 @@ class SandboxedPlayDownloaderTest {
     @Test
     fun verifySignifyMetadataRejectsTamperingAndEnforcesHttpsAllowlist() {
         assertTrue(GraphenePlayRepository.isAllowedRepoUrl("https://apps.grapheneos.org/metadata.1.0.sjson"))
-        assertTrue(GraphenePlayRepository.isAllowedRepoUrl("https://apps.grapheneos.org/packages/com.google.android.gsf/34/base.apk"))
+        assertTrue(GraphenePlayRepository.isAllowedRepoUrl("https://apps.grapheneos.org/packages/com.google.android.gms/264032035/base.apk"))
         assertFalse(GraphenePlayRepository.isAllowedRepoUrl("http://apps.grapheneos.org/metadata.1.0.sjson"))
         assertFalse(GraphenePlayRepository.isAllowedRepoUrl("https://evil.example.com/metadata.1.0.sjson"))
         assertFalse(GraphenePlayRepository.isAllowedRepoUrl("https://apps.grapheneos.org/packages/../etc/passwd"))
@@ -354,11 +336,10 @@ class SandboxedPlayDownloaderTest {
         )
         val plan = GraphenePlayRepository.parseAndSelectPlan(verified, pixel10a)
         assertEquals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER, plan.packages.map { it.packageName })
-        assertEquals(34L, plan.packages[0].versionCode)
-        assertEquals(263234035L, plan.packages[1].versionCode)
+        assertEquals(263234035L, plan.packages[0].versionCode)
         assertEquals(
             listOf("base.apk", "split_DynamiteLoader_installtime.apk", "split_config.en.apk", "split_config.xxhdpi.apk"),
-            plan.packages[1].splits.map { it.remoteFileName },
+            plan.packages[0].splits.map { it.remoteFileName },
         )
         assertEquals(
             listOf(
@@ -368,13 +349,48 @@ class SandboxedPlayDownloaderTest {
                 "split_phonesky_data_loader.config.arm64_v8a.apk",
                 "split_config.en.apk",
             ),
-            plan.packages[2].splits.map { it.remoteFileName },
+            plan.packages[1].splits.map { it.remoteFileName },
         )
-        assertEquals(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256, plan.packages[1].defaultSignerSha256)
+        assertEquals(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256, plan.packages[0].defaultSignerSha256)
 
         val newerCompat = pixel10a.copy(gmsCompatVersionCode = 1011L)
         val newerPlan = GraphenePlayRepository.parseAndSelectPlan(verified, newerCompat)
-        assertEquals(264032035L, newerPlan.packages[1].versionCode)
+        assertEquals(264032035L, newerPlan.packages[0].versionCode)
+    }
+
+    @Test
+    fun android17ChecksPackageAndVariantRequirementsBeforeDownload() {
+        val root = JSONObject(sampleMetadataJson(defaultPayloads()))
+        val packages = root.getJSONObject("packages")
+        val legacy = JSONObject()
+            .put("staticDeps", JSONArray(listOf("app.grapheneos.gmscompat >= 1000", "android < 35")))
+        packages.put("com.google.android.gsf", legacy)
+        val gms = packages.getJSONObject(SandboxedPlayPolicy.PACKAGE_GMS)
+        val device = pixelProfile.copy(sdkInt = 37, gmsCompatVersionCode = 1011L)
+        fun select() = GraphenePlayRepository.parseAndSelectPlan(root.toString().toByteArray(), device)
+
+        val plan = select()
+        assertEquals(listOf("com.google.android.gms", "com.android.vending"), plan.packages.map { it.packageName })
+        gms.getJSONObject("variants").getJSONObject("264032035")
+            .put("staticDeps", JSONArray(listOf("android < 35")))
+        assertEquals(263234035L, select().packages.first().versionCode)
+
+        for (requirement in listOf(
+            legacy.getJSONArray("staticDeps"),
+            JSONArray(listOf("app.grapheneos.gmscompat >= 1012")),
+            JSONArray(listOf("android >= invalid")),
+            JSONArray(listOf("other.runtime >= 1")),
+            JSONArray(listOf("android")),
+            "android < 35",
+        )) {
+            gms.put("staticDeps", requirement)
+            try {
+                select()
+                fail("incompatible package requirement accepted: $requirement")
+            } catch (error: GraphenePlayRepository.MetadataVerificationException) {
+                assertEquals("INCOMPATIBLE_PACKAGE", error.failureCode)
+            }
+        }
     }
 
     @Test
@@ -403,9 +419,8 @@ class SandboxedPlayDownloaderTest {
             assertTrue(progressPhases.contains(PlayInstallPhase.VERIFYING))
             val parsedManifest = AlphaPlayBridge.parseManifest(staged.manifestJson)
             assertTrue(AlphaPlayBridge.verifyStagedArtifacts(staging, parsedManifest).ok())
-            assertEquals(1, parsedManifest.entries()[0].effectiveSplits().size)
-            assertEquals(4, parsedManifest.entries()[1].effectiveSplits().size)
-            assertEquals(5, parsedManifest.entries()[2].effectiveSplits().size)
+            assertEquals(4, parsedManifest.entries()[0].effectiveSplits().size)
+            assertEquals(5, parsedManifest.entries()[1].effectiveSplits().size)
 
             staged.cleanup()
             assertEquals(0L, Files.list(staging).use { it.count() })
@@ -429,11 +444,17 @@ class SandboxedPlayDownloaderTest {
             assertEquals(0L, Files.list(staging).use { it.count() })
 
             val installed = mutableMapOf<String, SandboxedPlayPolicy.PackageInspection>()
+            var auditUnavailable = false
+            var removal = "pending"
+            var attempts = 0
             val installedOrder = mutableListOf<String>()
             val splitCountsByPkg = mutableMapOf<String, Int>()
             val bridge = AlphaPlayBridge(
                 object : AlphaPlayBridge.PackageInspector {
-                    override fun isGmsCompatPresent(): Boolean = true
+                    override fun isGmsCompatPresent(): Boolean {
+                        if (auditUnavailable) throw IllegalStateException("Package service unavailable")
+                        return true
+                    }
                     override fun isInstallerServicePresent(): Boolean = true
                     override fun inspect(packageName: String): SandboxedPlayPolicy.PackageInspection =
                         installed[packageName] ?: SandboxedPlayPolicy.PackageInspection.absent(packageName)
@@ -462,6 +483,17 @@ class SandboxedPlayDownloaderTest {
                     }
 
                     override fun uninstallPackage(packageName: String): SandboxedPlayPolicy.ValidationOutcome {
+                        attempts++
+                        when (removal) {
+                            "pending" -> return SandboxedPlayPolicy.ValidationOutcome.fail(
+                                "UNINSTALL_PENDING", "Confirm removal in Android",
+                            )
+                            "denied" -> return SandboxedPlayPolicy.ValidationOutcome.fail("DENIED", "Removal denied")
+                            "lost" -> {
+                                auditUnavailable = true
+                                throw IllegalStateException("Lost installer")
+                            }
+                        }
                         installed.remove(packageName)
                         return SandboxedPlayPolicy.ValidationOutcome.pass()
                     }
@@ -480,11 +512,13 @@ class SandboxedPlayDownloaderTest {
             assertTrue(refreshed.await()?.installerServiceReady == true)
 
             client.startSandboxedPlayInstall()
+            assertTrue(client.state.value.sandboxedPlay.isBusy)
+            client.startSandboxedPlayInstall()
+            client.uninstallSandboxedPlay()
             advanceUntilIdle()
 
             assertEquals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER, installedOrder)
             assertEquals(mapOf(
-                SandboxedPlayPolicy.PACKAGE_GSF to 1,
                 SandboxedPlayPolicy.PACKAGE_GMS to 4,
                 SandboxedPlayPolicy.PACKAGE_VENDING to 5,
             ), splitCountsByPkg)
@@ -492,6 +526,36 @@ class SandboxedPlayDownloaderTest {
             assertEquals(0, client.state.value.sandboxedPlay.privilegedGrantCount)
             assertEquals("/data/app", client.state.value.sandboxedPlay.installPartition)
             assertEquals(0L, Files.list(staging).use { it.count() })
+            client.uninstallSandboxedPlay()
+            assertEquals(PlayInstallPhase.UNINSTALLING, client.state.value.sandboxedPlay.phase)
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(1, attempts)
+            assertEquals(PlayInstallPhase.INSTALLED, client.state.value.sandboxedPlay.phase)
+            installed.remove(SandboxedPlayPolicy.PACKAGE_VENDING)
+            client.refreshSandboxedPlay()
+            advanceUntilIdle()
+            assertTrue(client.state.value.sandboxedPlay.hasInstalledComponents)
+            assertFalse(client.state.value.sandboxedPlay.isFullyInstalled)
+
+            removal = "denied"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.FAILED, client.state.value.sandboxedPlay.phase)
+            assertEquals("Removal denied", client.state.value.sandboxedPlay.failureMessage)
+            removal = "lost"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.FAILED, client.state.value.sandboxedPlay.phase)
+            assertFalse(client.state.value.sandboxedPlay.supportsChanges)
+            auditUnavailable = false
+            client.refreshSandboxedPlay()
+            advanceUntilIdle()
+            removal = "success"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.IDLE, client.state.value.sandboxedPlay.phase)
+            assertFalse(client.state.value.sandboxedPlay.hasInstalledComponents)
             client.close()
         } finally {
             Files.walk(staging).use { stream ->

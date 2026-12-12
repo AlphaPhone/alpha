@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.ipc.PfdStreams
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,11 +8,16 @@ import android.util.LruCache
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,6 +122,96 @@ class BoundedByteLruCache(
     }
 }
 
+/** Tracks only the visible misses. Day and night share the same unfiltered source tile. */
+internal class VisibleTileRequests<T : Any>(
+    private val scope: CoroutineScope,
+    private val load: suspend (TileCacheKey) -> T?,
+    private val publish: (TileCoord, T) -> Unit,
+) {
+    private val pending = mutableMapOf<TileCoord, Job>()
+    private var active = false
+
+    fun start() { active = true }
+
+    fun stop() {
+        active = false
+        val old = pending.values.toList()
+        pending.clear()
+        old.forEach { it.cancel() }
+    }
+
+    fun show(missing: Map<TileCoord, TileCacheKey>) {
+        if (!active) return
+        pending.keys.filterNot(missing::containsKey).forEach { pending.remove(it)?.cancel() }
+        for ((coord, key) in missing) {
+            if (coord in pending) continue
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    repeat(2) {
+                        val tile = try {
+                            load(key)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        ensureActive()
+                        if (tile != null) {
+                            publish(coord, tile)
+                            return@launch
+                        }
+                        delay(10_000L)
+                    }
+                } finally {
+                    if (pending[coord] === coroutineContext[Job]) pending.remove(coord)
+                }
+            }
+            pending[coord] = job
+            job.start()
+        }
+    }
+}
+
+internal class TileDownload(
+    private val open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+) {
+    suspend fun fetch(key: TileCacheKey, fallback: Boolean): ByteArray? {
+        currentCoroutineContext().ensureActive()
+        val url = if (fallback) key.style.buildFallbackUrl(key.coord) else key.style.buildPrimaryUrl(key.coord)
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = open(URL(url))
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 7_000
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.setRequestProperty("User-Agent", AndroidMapsTileLoader.USER_AGENT)
+            connection.setRequestProperty("Accept", "image/png")
+            if (connection.responseCode != 200 || connection.contentLengthLong > MAX_BYTES) return null
+            currentCoroutineContext().ensureActive()
+            connection.inputStream.use { PfdStreams.readBounded(it, MAX_BYTES) }.takeIf { it.isNotEmpty() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    companion object {
+        const val MAX_BYTES = 2 * 1024 * 1024
+
+        fun sampleSize(mime: String?, width: Int, height: Int): Int? = when {
+            mime != "image/png" || width != height -> null
+            width == 256 -> 1
+            width == 512 -> 2
+            else -> null
+        }
+    }
+}
+
 class AndroidMapsTileLoader(
     context: Context,
     private val maxDiskBytes: Long = 32L * 1024L * 1024L,
@@ -125,103 +221,102 @@ class AndroidMapsTileLoader(
         mkdirs()
     }
     private val legacyDiskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles")
-    private val memoryCache = object : LruCache<TileCacheKey, Bitmap>(memoryCacheBytes) {
-        override fun sizeOf(key: TileCacheKey, value: Bitmap): Int = value.allocationByteCount
+    private val memoryCache = object : LruCache<TileCoord, Bitmap>(memoryCacheBytes) {
+        override fun sizeOf(key: TileCoord, value: Bitmap): Int = value.allocationByteCount
     }
-    private val inFlight = ConcurrentHashMap.newKeySet<TileCacheKey>()
-    private val failedUntilMs = ConcurrentHashMap<TileCacheKey, Long>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val workers = Dispatchers.IO.limitedParallelism(4)
+    private val download = TileDownload()
+    private val requests = VisibleTileRequests(scope, ::loadFromDiskOrNetwork, ::publish)
 
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
     init {
-        scope.launch {
+        scope.launch(workers) {
             runCatching {
-                if (legacyDiskDir.exists()) {
-                    legacyDiskDir.deleteRecursively()
+                if (legacyDiskDir.exists()) legacyDiskDir.deleteRecursively()
+                val stale = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                diskDir.listFiles()?.forEach {
+                    if (it.extension == "tmp" && it.lastModified() < stale) it.delete()
                 }
             }
         }
     }
 
-    fun peekBitmap(key: TileCacheKey): Bitmap? = memoryCache.get(key)
+    fun start() {
+        requests.start()
+        _revision.value++
+    }
 
-    fun requestTile(key: TileCacheKey) {
-        if (memoryCache.get(key) != null) return
-        val now = System.currentTimeMillis()
-        val retryAfter = failedUntilMs[key]
-        if (retryAfter != null && now < retryAfter) return
-        if (!inFlight.add(key)) return
+    fun stop() = requests.stop()
 
-        scope.launch {
-            try {
-                val bitmap = loadFromDiskOrNetwork(key)
-                if (bitmap != null) {
-                    memoryCache.put(key, bitmap)
-                    failedUntilMs.remove(key)
-                    _revision.value = _revision.value + 1L
-                } else {
-                    failedUntilMs[key] = System.currentTimeMillis() + 10_000L
-                }
-            } finally {
-                inFlight.remove(key)
-            }
-        }
+    fun peekBitmap(key: TileCacheKey): Bitmap? = memoryCache.get(key.coord)
+
+    fun requestVisible(missing: Map<TileCoord, TileCacheKey>) = requests.show(missing)
+
+    private fun publish(coord: TileCoord, bitmap: Bitmap) {
+        memoryCache.put(coord, bitmap)
+        _revision.value++
     }
 
     fun close() {
+        stop()
         scope.cancel()
         memoryCache.evictAll()
     }
 
-    private suspend fun loadFromDiskOrNetwork(key: TileCacheKey): Bitmap? = withContext(Dispatchers.IO) {
-        val diskFile = File(diskDir, key.fileName())
-        if (diskFile.isFile && diskFile.length() > 0L) {
-            val cached = runCatching {
-                diskFile.setLastModified(System.currentTimeMillis())
-                BitmapFactory.decodeFile(diskFile.absolutePath)
-            }.getOrNull()
-            if (cached != null) return@withContext cached
+    private suspend fun loadFromDiskOrNetwork(key: TileCacheKey): Bitmap? = withContext(workers) {
+        val file = File(diskDir, key.fileName())
+        if (file.isFile) {
+            val cached = try {
+                if (file.length() !in 1L..TileDownload.MAX_BYTES.toLong()) null else {
+                    val bytes = file.inputStream().use { PfdStreams.readBounded(it, TileDownload.MAX_BYTES) }
+                    decodeTile(bytes)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (cached != null) {
+                file.setLastModified(System.currentTimeMillis())
+                return@withContext cached
+            }
+            file.delete()
         }
 
-        val bytes = fetchBytes(key.style.buildPrimaryUrl(key.coord))
-            ?: fetchBytes(key.style.buildFallbackUrl(key.coord))
-            ?: return@withContext null
-
-        val decoded = runCatching {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }.getOrNull() ?: return@withContext null
-
-        runCatching {
-            diskFile.writeBytes(bytes)
-            trimDiskCacheIfNeeded()
+        for (fallback in listOf(false, true)) {
+            val bytes = download.fetch(key, fallback) ?: continue
+            ensureActive()
+            val bitmap = decodeTile(bytes) ?: continue
+            ensureActive()
+            runCatching {
+                val staging = File.createTempFile("tile", ".tmp", diskDir)
+                try {
+                    staging.writeBytes(bytes)
+                    if (staging.renameTo(file)) trimDiskCacheIfNeeded()
+                } finally {
+                    staging.delete()
+                }
+            }
+            return@withContext bitmap
         }
-        decoded
+        null
     }
 
-    private fun fetchBytes(rawUrl: String): ByteArray? {
-        var connection: HttpURLConnection? = null
+    private fun decodeTile(bytes: ByteArray): Bitmap? {
         return try {
-            connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 7_000
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "image/png,image/*;q=0.8")
-            }
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.use { input -> input.readBytes() }
-                .takeIf { it.isNotEmpty() && it.size <= MAX_SINGLE_TILE_BYTES }
-        } catch (_: Throwable) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            options.inSampleSize = TileDownload.sampleSize(options.outMimeType, options.outWidth, options.outHeight) ?: return null
+            options.inJustDecodeBounds = false
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (_: RuntimeException) {
             null
-        } finally {
-            connection?.disconnect()
         }
     }
 
     private fun trimDiskCacheIfNeeded() {
-        val files = diskDir.listFiles()?.filter { it.isFile } ?: return
+        val files = diskDir.listFiles()?.filter { it.isFile && it.extension == "png" } ?: return
         var total = files.sumOf { it.length() }
         if (total <= maxDiskBytes) return
         val sortedOldestFirst = files.sortedBy { it.lastModified() }
@@ -236,6 +331,5 @@ class AndroidMapsTileLoader(
 
     companion object {
         const val USER_AGENT = "AlphaMaps/1.0 (+https://alphacompute.ai)"
-        private const val MAX_SINGLE_TILE_BYTES = 2 * 1024 * 1024
     }
 }

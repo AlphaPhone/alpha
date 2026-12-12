@@ -1,5 +1,10 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.nativeipc.LocalAiMode
+import ai.alphacompute.nativeipc.LocalAiState
+import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.configuredEngine
 import ai.alphacompute.nativeipc.LocalAiModelFit
 import ai.alphacompute.nativeipc.LocalAiModelItem
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -404,6 +409,21 @@ class OobeControllerTest {
             recommended = true,
         )
         assertEquals(gemma.id, selectRecommendedLocalModel(listOf(other, gemma))?.id)
+        assertNull(selectRecommendedLocalModel(listOf(gemma.copy(role = "embedding"), other.copy(fit = LocalAiModelFit()))))
+        val installed = other.copy(installed = true, active = true)
+        assertEquals(installed, selectRecommendedLocalModel(listOf(gemma, installed)))
+        val local = LocalAiState(
+            brokerConnected = true, loaded = true, mode = LocalAiMode.LOCAL, activeModelId = installed.id,
+            activeStatus = "ready", engineAvailable = true, models = listOf(installed),
+        )
+        fun summary(option: OobeAiOption, state: LocalAiState) =
+            configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state)
+        assertNull(summary(OobeAiOption.BYOK, local.copy(mode = LocalAiMode.OWN_KEY)))
+        assertNull(summary(OobeAiOption.ALPHA_CLOUD, local.copy(mode = LocalAiMode.CLOUD)))
+        assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(brokerConnected = false)))
+        assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(activeStatus = "idle")))
+        assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(activeModelId = gemma.id)))
+        assertEquals(installed.displayName, summary(OobeAiOption.LOCAL_AI, local))
         assertTrue(AlphaOobeStatusProvider.matchesStatusPath("/status"))
         assertTrue(AlphaOobeStatusProvider.matchesStatusPath("status"))
         assertFalse(AlphaOobeStatusProvider.matchesStatusPath("/secret"))

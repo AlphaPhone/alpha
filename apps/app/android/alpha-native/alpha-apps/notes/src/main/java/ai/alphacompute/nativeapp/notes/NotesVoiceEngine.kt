@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -348,7 +349,7 @@ data class RecordedVoiceFile(
     val durationMs: Long,
 )
 
-class NotesVoiceRecorder(context: Context) {
+class NotesVoiceRecorder(context: Context, private val session: ResidentSession?) {
     private val appContext = context.applicationContext
     private var recorder: MediaRecorder? = null
     private var activeFile: File? = null
@@ -359,7 +360,7 @@ class NotesVoiceRecorder(context: Context) {
 
     fun start(clipId: String): Boolean {
         cancelAndDelete()
-        val dir = File(appContext.filesDir, "voice_notes")
+        val dir = File(appContext.filesDir, notesStorageName("voice_notes", session))
         if (!dir.exists()) dir.mkdirs()
         val outputFile = File(dir, "voice_${clipId.replace(Regex("[^A-Za-z0-9_-]"), "_")}.m4a")
         return runCatching {

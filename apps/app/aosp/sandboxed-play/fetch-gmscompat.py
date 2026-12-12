@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import zipfile
 from typing import Any
 
 PIN_FILE_DEFAULT = Path(__file__).resolve().parent / "gmscompat-pin.json"
@@ -55,20 +56,43 @@ def load_pin(pin_path: Path) -> dict[str, Any]:
         for item in verified:
             if not isinstance(item, dict) or not HEX_64.match(str(item.get("sha256", ""))):
                 raise ValueError(f"Repository {key} has invalid verifiedFiles SHA-256 entry")
+            if "integratedSha256" in item and (
+                key != "frameworksBaseGmsCompat" or not HEX_64.fullmatch(str(item["integratedSha256"]))
+            ):
+                raise ValueError(f"Repository {key} has an invalid platform digest")
     return raw
 
 
-def check_no_forbidden_binaries(directory: Path) -> list[str]:
+CONFIG_APK = "prebuilt/app-release.apk"
+
+
+def check_config_apk(apk: Path, source: Path) -> list[str]:
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            names = archive.namelist()
+            if names.count("gmscompat_config") != 1 or any(name.lower().endswith(FORBIDDEN_SUFFIXES) for name in names):
+                return ["GmsCompatConfig must contain exactly one configuration and no executable code"]
+            config = source.read_bytes()
+            if archive.getinfo("gmscompat_config").file_size != len(config) or archive.read("gmscompat_config") != config:
+                return ["GmsCompatConfig payload does not match the pinned GmsCompat source"]
+    except (OSError, zipfile.BadZipFile, RuntimeError) as error:
+        return [f"Unable to verify GmsCompatConfig payload: {error}"]
+    return []
+
+
+def check_no_forbidden_binaries(directory: Path, checked_config: Path | None = None) -> list[str]:
     problems: list[str] = []
     if not directory.is_dir():
         return problems
     for path in directory.rglob("*"):
-        if path.is_file() and path.suffix.lower() in FORBIDDEN_SUFFIXES:
+        if path.is_symlink():
+            problems.append(f"unexpected symbolic link: {path}")
+        elif path != checked_config and path.is_file() and path.suffix.lower() in FORBIDDEN_SUFFIXES:
             problems.append(f"forbidden binary artifact present: {path}")
     return problems
 
 
-def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
+def verify_tree(pin: dict[str, Any], aosp_root: Path, *, release: bool = False) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     failures: list[str] = []
     repos = pin["repositories"]
@@ -95,7 +119,7 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
         file_checks: list[dict[str, Any]] = []
         for item in entry["verifiedFiles"]:
             rel_path = item["path"]
-            expected_sha = item["sha256"].lower()
+            expected_sha = item.get("integratedSha256", item["sha256"]).lower()
             full_path = target_dir / rel_path
             if not full_path.is_file():
                 failures.append(f"{key}: missing verified file {full_path}")
@@ -113,7 +137,12 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
                 {"path": rel_path, "expected": expected_sha, "actual": actual_sha, "ok": matched}
             )
         if key != "frameworksBaseGmsCompat":
-            failures.extend(check_no_forbidden_binaries(target_dir))
+            checked_config = None
+            if key == "GmsCompatConfig" and any(item["path"] == CONFIG_APK and item["ok"] for item in file_checks):
+                checked_config = target_dir / CONFIG_APK
+                source = aosp_root / repos["GmsCompat"]["targetPath"] / "gmscompat_config"
+                failures.extend(check_config_apk(checked_config, source))
+            failures.extend(check_no_forbidden_binaries(target_dir, checked_config))
         results.append(
             {
                 "repository": key,
@@ -124,10 +153,16 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
                 "files": file_checks,
             }
         )
-    return {"ok": len(failures) == 0, "results": results, "failures": failures}
+    from platform_sources import integrate
+    platform_files = 0
+    try:
+        platform_files = integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=True, release=release)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        failures.append(f"Platform integration failed verification: {error}")
+    return {"ok": not failures, "results": results, "platformFiles": platform_files, "failures": failures}
 
 
-def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
+def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path, *, release: bool = False) -> None:
     repos = pin["repositories"]
     for key in ("GmsCompat", "GmsCompatConfig"):
         entry = repos[key]
@@ -139,33 +174,18 @@ def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
             ["git", "-C", str(target_dir), "fetch", "--depth=1", entry["url"], entry["commit"]],
             check=True,
         )
+        if key == "GmsCompat":
+            subprocess.run(
+                ["git", "-C", str(target_dir), "sparse-checkout", "set", "--no-cone", "--stdin"],
+                input="/*\n!/config-holder/gradle/wrapper/gradle-wrapper.jar\n", text=True, check=True,
+            )
         subprocess.run(
             ["git", "-C", str(target_dir), "checkout", "--detach", "FETCH_HEAD"],
             check=True,
         )
 
-    fb = repos["frameworksBaseGmsCompat"]
-    fb_target = aosp_root / fb["targetPath"]
-    staging_dir = aosp_root / ".gmscompat-staging" / "frameworks_base"
-    staging_dir.parent.mkdir(parents=True, exist_ok=True)
-    if not (staging_dir / ".git").exists():
-        subprocess.run(["git", "init", str(staging_dir)], check=True)
-    subprocess.run(
-        ["git", "-C", str(staging_dir), "fetch", "--depth=1", fb["url"], fb["commit"]],
-        check=True,
-    )
-    subprocess.run(
-        ["git", "-C", str(staging_dir), "checkout", "--detach", "FETCH_HEAD"],
-        check=True,
-    )
-    for item in fb["verifiedFiles"]:
-        rel_path = item["path"]
-        src = staging_dir / rel_path
-        dst = fb_target / rel_path
-        if not src.is_file():
-            raise FileNotFoundError(f"Pinned frameworks_base file not found after fetch: {src}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(src.read_bytes())
+    from platform_sources import integrate
+    integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=False, release=release)
 
 
 def build_plan(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
@@ -199,19 +219,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--aosp-root", type=Path, default=Path("/aosp"), help="Target AOSP checkout root")
     parser.add_argument("--dry-run", action="store_true", help="Validate pin and print JSON plan without network")
     parser.add_argument("--verify", action="store_true", help="Verify an existing AOSP tree against pinned SHAs")
+    parser.add_argument("--release", action="store_true", help="Require the Pixel enrollment and embed the final release signer")
     args = parser.parse_args(argv)
 
     pin = load_pin(args.pin)
+    if args.release:
+        from platform_sources import signer
+        signer(args.aosp_root.resolve(), release=True)  # refuse before any fetch or checkout
     if args.dry_run:
         print(json.dumps(build_plan(pin, args.aosp_root), indent=2))
         return 0
     if args.verify:
-        report = verify_tree(pin, args.aosp_root)
+        report = verify_tree(pin, args.aosp_root, release=args.release)
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
 
-    fetch_into_aosp(pin, args.aosp_root)
-    report = verify_tree(pin, args.aosp_root)
+    fetch_into_aosp(pin, args.aosp_root, release=args.release)
+    report = verify_tree(pin, args.aosp_root, release=args.release)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

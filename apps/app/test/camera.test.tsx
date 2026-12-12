@@ -61,6 +61,13 @@ async function takeCapture(session: CameraSession, kind: "photo" | "video") {
   await until(alpha, runtime, Machine, (state) => state.film.stage === "Saved");
 }
 
+function firstCaptureRow(world: CameraSession["world"], kind: "photo" | "video") {
+  const id = kind === "video" ? "m:external_primary:v:1" : "m:external_primary:i:1";
+  const [row, duplicate] = world.photos.rows.filter((item) => item.id === id);
+  if (row === undefined || duplicate !== undefined) throw new Error(`Expected one MediaStore row for ${id}`);
+  return row;
+}
+
 async function expectSavedVideo({ alpha, runtime, world }: CameraSession) {
   await until(alpha, runtime, Machine, (state) => state.film.stage === "Saved");
   expect(button("Start recording")).toBeDefined();
@@ -299,18 +306,14 @@ describe("Camera on a phone", () => {
     await press("Start recording");
     await until(alpha, runtime, Machine, (state) => state.film.stage === "Running");
 
-    const image = world.photos.rows[0]?.image ?? "";
     world.photos.rows.unshift({
       id: "m:removable:v:1", name: "Other clip", owned: false,
       kind: "video", image: "", width: 1280, height: 720, size: 10_000,
       date: 1795401800100, revision: "other-video",
-    }, {
-      id: "m:external_primary:v:1", name: "Camera clip", owned: true,
-      kind: "video", image, width: 1280, height: 720, size: 10_000,
-      date: 1795401800000, revision: "owned-video",
     });
     await press("Stop recording");
     await until(alpha, runtime, Machine, (state) => state.film.stage === "Saved");
+    const { image } = firstCaptureRow(world, "video");
     const tile = button("Open last video");
     expect(tile?.disabled).toBe(false);
     expect(tile?.querySelector("img")).toBeNull();
@@ -326,15 +329,18 @@ describe("Camera on a phone", () => {
     await takeCapture(cameraSession, kind);
 
     const playback = "https://localhost/_alpha_video_/capture.mp4";
-    world.photos.rows.unshift({
-      id: kind === "video" ? "m:external_primary:v:1" : "m:external_primary:i:1",
+    Object.assign(firstCaptureRow(world, kind), {
       name: kind === "video" ? "Owned clip.mp4" : "Owned still.jpg", owned: true,
       kind: kind === "video" ? "video" : "image", image: world.photos.rows[0]?.image ?? "",
       width: 1280, height: 720, size: 10_000, date: 1795401800000, revision: "owned-capture",
       ...(kind === "video" ? { path: playback, duration: 1 } : {}),
     });
     await press(`Open last ${kind}`);
-    await until(alpha, photosArea.runtime(alpha), Viewer, (state) => state.read.status === "Loaded");
+    const photos = photosArea.runtime(alpha);
+    await until(alpha, photos, Viewer, (state) => state.read.status === "Loaded");
+    const rows = photos.runSync(Library.use((library) => library.get())).rows;
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows).size).toBe(rows.length);
     if (kind === "video") expect(document.querySelector("video")?.getAttribute("src")).toBe(playback);
     else expect(document.querySelector('img[alt="Owned still.jpg"]')).not.toBeNull();
     expect(world.photos.promptCount).toBe(0);
@@ -372,10 +378,7 @@ describe("Camera on a phone", () => {
       ...fixture, id: kind === "video" ? "m:a0b1-c2d3:v:1" : "m:a0b1-c2d3:i:1",
       name: "Different volume", owned: false, path: "https://localhost/_alpha_video_/other.mp4",
     });
-    const captured = { ...fixture, id: kind === "video" ? "m:external_primary:v:1" : "m:external_primary:i:1", name: "Just captured", owned: true };
-    const saved = world.photos.rows.findIndex(({ id }) => id === captured.id);
-    if (saved === -1) world.photos.rows.push(captured);
-    else world.photos.rows.splice(saved, 1, { ...world.photos.rows[saved], ...captured });
+    Object.assign(firstCaptureRow(world, kind), fixture, { name: "Just captured", owned: true });
 
     await press(`Open last ${kind}`);
     const photos = photosArea.runtime(alpha);

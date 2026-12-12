@@ -391,7 +391,7 @@ public final class AlphaLocalInferenceHost {
         cancel(null);
     }
 
-    private void cancel(String targetId) {
+    private boolean cancel(String targetId) {
         queueLock.lock();
         try {
             boolean matched = false;
@@ -405,7 +405,8 @@ public final class AlphaLocalInferenceHost {
                 earlyCancels.add(targetId);
                 if (earlyCancels.size() > MAX_EARLY_CANCELS) earlyCancels.remove(earlyCancels.iterator().next());
             }
-            textTurnChanged.signalAll();
+            if (matched) textTurnChanged.signalAll();
+            return matched;
         } finally {
             queueLock.unlock();
         }
@@ -1159,16 +1160,13 @@ public final class AlphaLocalInferenceHost {
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true));
                 }
                 case "cancel" -> {
-                    if (req.has("targetId")) {
-                        if (!(req.opt("targetId") instanceof String target) || target.isBlank() || target.length() > 128) {
-                            writeLine(writer, errorJson("INVALID_TARGET", "Expected a generation request id").put("id", id));
-                            return;
-                        }
-                        cancel(target);
-                    } else {
-                        cancel();
+                    if (req.has("targetId") && (!(req.opt("targetId") instanceof String target)
+                            || target.isBlank() || target.length() > 128)) {
+                        writeLine(writer, errorJson("INVALID_TARGET", "Expected a generation request id").put("id", id));
+                        return;
                     }
-                    writeLine(writer, new JSONObject().put("id", id).put("ok", true));
+                    boolean matched = cancel(req.optString("targetId", null));
+                    writeLine(writer, new JSONObject().put("id", id).put("ok", true).put("cancelled", matched));
                 }
                 case "generate" -> handleGenerate(id, req, false, writer);
                 case "generate_stream" -> handleGenerate(id, req, true, writer);

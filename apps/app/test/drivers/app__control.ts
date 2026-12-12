@@ -35,6 +35,7 @@ interface CoordinatorSnapshot {
   readonly killed: boolean;
   readonly needsReconcile: boolean;
   readonly takeover: TakeoverReason;
+  readonly takeoverId: string | null;
   readonly lastReadbackSnapId: number;
 }
 
@@ -77,7 +78,7 @@ interface CoordinatorLike {
     reason: TakeoverReason,
     nowMs: number,
   ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
-  resumeAfterTakeover(): { readonly ok: true } | { readonly ok: false };
+  resumeAfterTakeover(takeoverId: string | null): { readonly ok: true } | { readonly ok: false };
   expireLease(nowMs: number): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   stop(reason: string, nowMs: number): { readonly effects: readonly CoordinatorEffect[] };
 }
@@ -391,7 +392,8 @@ export const driver: Driver<ObservedControlView> = {
       }
       case "resumeAfterTakeover": {
         if (by !== "Owner") return "refused";
-        const moved = coordinator.resumeAfterTakeover();
+        const pause = event.currentPause ? coordinator.readState().takeoverId : "0".repeat(32);
+        const moved = coordinator.resumeAfterTakeover(pause);
         return moved.ok ? "accepted" : "refused";
       }
       case "expireLease": {

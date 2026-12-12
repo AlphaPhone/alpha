@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import * as Cards from "../gen/app__home__cards.ts";
 import {
   signalAlphaContextAllowed,
+  signalAnswerConfirmed,
+  signalComposerReady,
+  signalMayAnswer,
+  signalMayVerifyIdentity,
+  signalTransferMayMatch,
   signalBridgeAdmits,
   signalChatBehind,
   signalNoticeOpens,
@@ -24,11 +29,30 @@ import {
   proposalOutcomeMessage,
   signalLinkFingerprint,
   signalReceiptTick,
+  safetyQrBytes,
   signalTroubleMessage,
 } from "../src/signal/helpers.ts";
 
 describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views")', () => {
-  it('enforces Signal shell registration, bridge context privacy, Home card ordering, loopback auth, approval gating, sensitive-surface shielding, companion-link gating, and notice rules (spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"; spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"; spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"; spec/app/signal/index.md, "The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"; spec/app/signal/index.md, "A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent\'s proposal waits"; spec/app/signal/index.md, "Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context"; spec/app/signal/index.md, "Only a primary authenticated Signal device offers companion device linking on the phone"; spec/app/signal/index.md, "The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated"; spec/app/signal/index.md, "Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed")', () => {
+  it('enforces Signal shell registration, bridge context privacy, Home card ordering, loopback auth, approval gating, sensitive-surface shielding, companion-link gating, and notice rules (spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"; spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"; spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"; spec/app/signal/index.md, "The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"; spec/app/signal/index.md, "A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent\'s proposal waits"; spec/app/signal/index.md, "Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context"; spec/app/signal/index.md, "Only a primary authenticated Signal device offers companion device linking on the phone"; spec/app/signal/index.md, "The onboarding hub offers linking and shows which setup paths the current provider supports"; spec/app/signal/index.md, "Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed")', () => {
+    for (const open of [false, true]) {
+      for (const same of [false, true]) {
+        for (const valid of [false, true]) {
+          expect(signalMayVerifyIdentity(open, same, valid)).toBe(open && same && valid);
+          expect(signalTransferMayMatch(open, valid, same)).toBe(open && same && valid);
+        }
+      }
+    }
+    const known = {
+      chat: "aci:elena",
+      digits60: "272118869461206461925804777114775942157899894487988143090366",
+      fingerprint: "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA=",
+      state: "Unverified" as const,
+    };
+    expect(safetyQrBytes(known)).toEqual(new Uint8Array(Buffer.from(known.fingerprint, "base64")));
+    expect(safetyQrBytes({ ...known, digits60: "0".repeat(60) })).toBeUndefined();
+    expect(safetyQrBytes({ ...known, fingerprint: "b".repeat(32) })).toBeUndefined();
+    expect(safetyQrBytes({ ...known, fingerprint: "0".repeat(32) })).toBeUndefined();
     expect(viewOrder).toContain("Signal");
     expect(views.Signal.label).toBe("Signal");
     expect(viewHasHeader("Signal")).toBe(true);
@@ -78,9 +102,24 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
     expect(signalSearchWait("alice")).toBeGreaterThan(0);
     expect(signalSearchGoesOut(3, 3)).toBe(true);
     expect(signalSearchGoesOut(2, 3)).toBe(false);
-    expect(signalBridgeAdmits(true, true)).toBe(true);
-    expect(signalBridgeAdmits(false, true)).toBe(false);
-    expect(signalBridgeAdmits(true, false)).toBe(false);
+    expect(signalBridgeAdmits(true, true, true, true)).toBe(true);
+    expect(signalBridgeAdmits(false, true, true, true)).toBe(false);
+    expect(signalBridgeAdmits(true, false, true, true)).toBe(false);
+    expect(signalBridgeAdmits(true, true, false, true)).toBe(false);
+    expect(signalBridgeAdmits(true, true, true, false)).toBe(false);
+    expect(signalComposerReady(false, 1)).toBe(false);
+    expect(signalComposerReady(true, 0)).toBe(false);
+    expect(signalComposerReady(true, 4096)).toBe(true);
+    expect(signalComposerReady(true, 4097)).toBe(false);
+    expect(signalMayAnswer(true, false)).toBe(true);
+    expect(signalMayAnswer(false, false)).toBe(false);
+    expect(signalMayAnswer(true, true)).toBe(false);
+    expect(signalAnswerConfirmed(true, true, "Delivered")).toBe(true);
+    expect(signalAnswerConfirmed(true, false, "NotDelivered")).toBe(true);
+    expect(signalAnswerConfirmed(false, true, "Delivered")).toBe(false);
+    for (const receipt of ["NotDelivered", "Stale", "Unsure", "Untold"]) {
+      expect(signalAnswerConfirmed(true, true, receipt)).toBe(false);
+    }
     expect(signalProposalDispatches(true, true)).toBe(true);
     expect(signalProposalDispatches(true, false)).toBe(false);
     expect(signalProposalDispatches(false, true)).toBe(false);

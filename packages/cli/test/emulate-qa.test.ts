@@ -63,6 +63,7 @@ function createMiniSpecProject(): string {
   const root = makeTempDir("alpha-cli-story-qa-");
   writeFiles(root, {
     "package.json": JSON.stringify({ name: "mini-story-app", private: true, type: "module" }),
+    "vitest.config.mjs": "export default { test: { globals: true } };\n",
     "spec/index.md": [
       "# Mini app",
       "",
@@ -101,9 +102,13 @@ function createMiniSpecProject(): string {
       "",
     ].join("\n"),
     "test/counter.test.ts": [
-      "// spec/index.md, \"Story: Increment the counter\"",
-      "import { increment } from \"../src/counter.ts\";",
-      "export const checked = increment(1);",
+      'import assert from "node:assert/strict";',
+      'import { increment } from "../src/counter.ts";',
+      "",
+      'test("pressing plus adds one", () => {',
+      "  // spec/index.md, \"Story: Increment the counter\"",
+      "  assert.equal(increment(1), 2);",
+      "});",
       "",
     ].join("\n"),
   });
@@ -344,6 +349,29 @@ describe("pnpm cli emulate", () => {
   });
 });
 
+async function verifyManualCounterPass(root: string, branch: string): Promise<void> {
+  const rec = createRecorder();
+  const code = await runCli({
+    argv: ["qa", "run", "--stories", "--changed", "--summary", "--branch", branch, "--json"],
+    commands,
+    rootDir: root,
+    cwd: root,
+    io: rec.io,
+  });
+  expect(code, rec.out()).toBe(0);
+  const storyId = 'spec/index.md, "Story: Increment the counter"';
+  expect(parseJson(rec.out()).data).toMatchObject({
+    ok: true,
+    skipped: false,
+    plan: {
+      summary: { stale: 1, cached: 0, selected: 1, uncovered: 1 },
+      selectedStoryIds: [storyId],
+    },
+    ranTestFiles: ["test/counter.test.ts"],
+    recorded: [{ branch, storyId, status: "pass", testFiles: ["test/counter.test.ts"] }],
+  });
+}
+
 describe("pnpm cli qa story-driven commands", () => {
   test("supports status, plan, record, stories, run --stories/--changed, and clean with --json", async () => {
     const root = createMiniSpecProject();
@@ -408,10 +436,12 @@ describe("pnpm cli qa story-driven commands", () => {
         storyId: 'spec/index.md, "Story: Increment the counter"',
         status: "pass",
         branch: "feat/demo",
+        manual: true,
         note: "verified manually",
       },
     });
 
+    await verifyManualCounterPass(root, "feat/demo");
     const cachedPlanRec = createRecorder();
     expect(
       await runCli({
@@ -545,6 +575,7 @@ describe("pnpm cli qa story-driven commands", () => {
       }),
     ).toBe(0);
 
+    await verifyManualCounterPass(root, "feat/summary");
     const summaryRun = createRecorder();
     expect(
       await runCli({

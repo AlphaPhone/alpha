@@ -1,6 +1,9 @@
 package ai.alphacompute.os.settings.notifications
 
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -44,7 +47,28 @@ class CrossAppNotificationsControllerTest {
             return CrossAppStatusReply(ok = true, statusJson = json)
         }
 
-        override suspend fun readStatus(): CrossAppStatusReply = statusReply()
+        var delayedRead: CompletableDeferred<Unit>? = null
+        var selection = emptyList<NotificationApp>()
+
+        override suspend fun readStatus(): CrossAppStatusReply {
+            val snapshot = statusReply()
+            delayedRead?.await()
+            return snapshot
+        }
+
+        override suspend fun readChoices() = CrossAppStatusReply(
+            ok = true, result = SettingsJson.parseObject("""{"apps":[{"packageName":"com.example.other","label":"Other"}]}"""),
+        )
+
+        override suspend fun readHistory() = CrossAppStatusReply(
+            ok = true, result = SettingsJson.parseObject("""{"items":[{"appLabel":"Chat","at":42,"state":"posted","text":"private"}]}"""),
+        )
+
+        override suspend fun setApps(expectedRevision: String, apps: List<NotificationApp>): CrossAppStatusReply {
+            if (revision != expectedRevision) return CrossAppStatusReply(ok = false)
+            selection = apps
+            return statusReply()
+        }
 
         override suspend fun setCollectionEnabled(expectedRevision: String, enabled: Boolean): CrossAppStatusReply {
             this.enabled = enabled
@@ -86,8 +110,29 @@ class CrossAppNotificationsControllerTest {
         assertTrue(parsed?.historyEnabled == true)
         assertEquals(2, parsed?.selectedAppsCount)
 
+        assertNull(parseCrossAppStatusJson("{}"))
+        assertNull(parseCrossAppStatusJson("""{"revision":"unverified"}"""))
         assertNull(parseCrossAppStatusJson(""))
         assertNull(parseCrossAppStatusJson("not-json"))
+    }
+
+    @Test
+    fun pausedCollectionDoesNotReportAnAndroidConnectionWaitUntilResumed() {
+        val paused = CrossAppNotificationsUiState(
+            revision = "policy-1",
+            enabled = true,
+            paused = true,
+            accessGranted = true,
+            connected = false,
+        )
+        assertEquals("Paused until resumed", paused.collectionSummary)
+        assertEquals("Paused until resumed", paused.copy(connected = true).collectionSummary)
+        assertEquals("Let Alpha read notifications from chosen apps", paused.copy(enabled = false).collectionSummary)
+        assertEquals("Notification settings unavailable", paused.copy(revision = "").collectionSummary)
+        val resumed = paused.copy(paused = false)
+        assertEquals("Allow notification access in Android Settings", resumed.copy(accessGranted = false).collectionSummary)
+        assertEquals("Waiting for Android to connect", resumed.collectionSummary)
+        assertEquals("Collection enabled on this device", resumed.copy(connected = true).collectionSummary)
     }
 
     @Test
@@ -105,27 +150,84 @@ class CrossAppNotificationsControllerTest {
             assertTrue(controller.state.value.available)
             assertFalse(controller.state.value.enabled)
 
-            controller.setHistoryEnabled(true)
+            controller.choose(controller.state.value, NotificationChange.History(true))
             advanceUntilIdle()
             assertFalse(controller.state.value.historyEnabled)
 
-            controller.setCollectionEnabled(true)
+            controller.choose(controller.state.value, NotificationChange.Collection(true))
+            advanceUntilIdle()
+            assertFalse(adapter.enabled)
+            val first = controller.state.value
+            controller.cancel(first)
+            controller.confirm(first)
+            advanceUntilIdle()
+            assertFalse(adapter.enabled)
+            controller.choose(controller.state.value, NotificationChange.Collection(true))
+            controller.confirm(first)
+            advanceUntilIdle()
+            assertFalse(adapter.enabled)
+            controller.confirm(controller.state.value)
             advanceUntilIdle()
             assertTrue(controller.state.value.enabled)
             assertEquals("rev-2", controller.state.value.revision)
 
-            controller.setHistoryEnabled(true)
+            controller.choose(controller.state.value, NotificationChange.History(true))
+            controller.confirm(controller.state.value)
             advanceUntilIdle()
             assertTrue(controller.state.value.historyEnabled)
 
-            controller.resumeCollection()
+            controller.choose(controller.state.value, NotificationChange.Resume)
+            controller.confirm(controller.state.value)
             advanceUntilIdle()
             assertFalse(controller.state.value.paused)
 
-            controller.clearHistory()
+            controller.toggleHistory(controller.state.value)
+            advanceUntilIdle()
+            assertEquals(listOf(HistoryEvent("Chat", 42, "posted")), controller.state.value.history)
+            controller.choose(controller.state.value, NotificationChange.Clear)
+            val review = controller.state.value
+            controller.confirm(review)
+            controller.confirm(review)
             advanceUntilIdle()
             assertEquals(listOf("rev-4"), adapter.clearedRevisions)
             assertEquals("Cleared saved notification history.", controller.state.value.statusMessage)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun aLateReadOrReviewCannotRestoreAnotherVisitsPolicy() = runTest {
+        val wait = CompletableDeferred<Unit>()
+        val adapter = FakeAdapter().apply { delayedRead = wait }
+        val controller = CrossAppNotificationsController(adapter, StandardTestDispatcher(testScheduler))
+        try {
+            controller.refresh()
+            runCurrent()
+            controller.retire()
+            adapter.delayedRead = null
+            adapter.revision = "second"
+            controller.refresh()
+            runCurrent()
+            wait.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("second", controller.state.value.revision)
+            controller.toggleChoices(controller.state.value)
+            advanceUntilIdle()
+            val choice = controller.state.value.choices!!.single()
+            controller.choose(controller.state.value, NotificationChange.Add(choice))
+            advanceUntilIdle()
+            assertEquals(choice.copy(preview = false), adapter.selection.last())
+            controller.choose(controller.state.value, NotificationChange.Collection(true))
+            val review = controller.state.value
+            controller.retire()
+            controller.confirm(review)
+            advanceUntilIdle()
+            assertFalse(adapter.enabled)
+            assertFalse(controller.state.value.available)
+            assertTrue(controller.state.value.apps.isEmpty())
+            assertNull(controller.state.value.review)
+            assertNull(controller.state.value.choices)
         } finally {
             controller.close()
         }

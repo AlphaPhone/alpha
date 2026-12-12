@@ -112,9 +112,20 @@ public final class AlphaCoreSignInHost {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        if (!AlphaApplication.credentialsReady(appContext)) {
+            reject.accept("unavailable", "Credential storage is unavailable. Unlock the phone and try again.");
+            return;
+        }
         if ("openSignIn".equals(methodName)) {
             openSignInSurface(callingPackage, resolve, reject);
             return;
+        }
+        if ("signOut".equals(methodName) && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)) {
+            String reviewed = options == null ? "" : options.optString("expectedCredentialId", "");
+            if (reviewed.isBlank() || !reviewed.equals(AlphaCorePluginDispatch.signInStatus(appContext).optString("credentialId", ""))) {
+                reject.accept("wrong-account", "Review the current account before signing out");
+                return;
+            }
         }
         Method method = methods.get(methodName);
         if (method == null) {

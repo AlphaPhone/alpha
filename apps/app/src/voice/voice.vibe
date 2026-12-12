@@ -1,4 +1,5 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one"
+import { allowanceOwner, allowanceSpent } from "../account/allowance.vibe"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { TurnController, type ConversationRecord, type TurnContext, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { Machine as Conversation, canLeave, type Context as Screen } from "../../gen/app__assistant.effect.vibe"
@@ -1380,6 +1381,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   }
   const retired = Stream.merge(lease.retired, Stream.as(Stream.filter(voice.changes, (current) => !Voice.canSentence(current, session, turn)), undefined))
   const stopped = Effect.as(Stream.runHead(retired), undefined)
+  const chargedTo = try allowanceOwner()
   const result = try Effect.ensuring(Effect.raceFirst(effect {
     const first = try sent(direct)
     return resendWithoutMode(first, direct !== undefined) && (try lease.verified) && (try currentRequest) ? try sent(undefined) : first
@@ -1394,6 +1396,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return try refusedAt("ReplyStale")
   }
   if (isCloudFundsRefusal(result)) {
+    try allowanceSpent(chargedTo)
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     memory.lastReply = ""
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)

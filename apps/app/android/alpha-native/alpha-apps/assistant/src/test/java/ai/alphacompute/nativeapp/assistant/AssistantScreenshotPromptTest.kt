@@ -226,6 +226,81 @@ class AssistantScreenshotPromptTest {
         assertEquals("Recovered vision answer.", store.uiState.value.activeThread!!.turns.last().text)
     }
 
+    private fun attachmentStore(): AssistantStore = AssistantStore(
+        ResilientAlphaAgentTransport(object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = false
+            override fun unbind() = Unit
+        }),
+    )
+
+    @Test
+    fun aReadOwnsItsDraftUntilSuccessCancellationOrOwnerRetirement() = runTest {
+        val store = attachmentStore()
+        store.startNewThread()
+        val original = store.uiState.value.activeThreadId
+        store.startNewThread()
+        val next = store.uiState.value.activeThreadId
+        val ticket = requireNotNull(store.beginAttachmentRead())
+        assertNull(store.beginAttachmentRead())
+        assertFalse(store.uiState.value.canStartEmptyThread)
+        store.selectThread(original)
+        store.startNewThread()
+        assertEquals(next, store.uiState.value.activeThreadId)
+        store.openVoiceSheet()
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        store.updateComposer("wait for the file")
+        assertFalse(store.uiState.value.canSendPrompt)
+        assertEquals(ComposerRightAction.CANCEL_ATTACHMENT, store.uiState.value.composerRightAction)
+        store.submitPrompt()
+        assertTrue(store.uiState.value.activeThread!!.turns.isEmpty())
+        store.cancelAttachmentRead(ticket)
+        assertTrue(store.uiState.value.canSendPrompt)
+        store.updateComposer("")
+        store.selectThread(original)
+        assertEquals(original, store.uiState.value.activeThreadId)
+        val retry = requireNotNull(store.beginAttachmentRead())
+        store.finishAttachmentRead(ticket, listOf(sampleShot("obsolete")), "old problem")
+        store.cancelAttachmentRead(ticket)
+        assertEquals(retry, store.uiState.value.attachmentRead)
+        assertNull(store.uiState.value.attachmentNotice)
+        store.finishAttachmentRead(retry, listOf(sampleShot("latest")))
+        assertEquals("latest", store.uiState.value.attachedScreenshots.single().id)
+        assertTrue(store.uiState.value.canSendPrompt)
+        val previousOwner = requireNotNull(store.beginAttachmentRead())
+        store.replaceOwner(InMemoryAssistantPersistence())
+        store.finishAttachmentRead(previousOwner, listOf(sampleShot("wrong-account")))
+        assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
+        assertTrue(store.uiState.value.canStartEmptyThread)
+    }
+
+    @Test
+    fun firstConnectionCanFinishAnIncomingShareButAnInterruptedReadCannotLockTheNextDraft() {
+        val store = attachmentStore()
+        val ticket = requireNotNull(store.beginAttachmentRead())
+        store.replaceOwner(InMemoryAssistantPersistence(), keepDraft = true)
+        store.finishAttachmentRead(ticket, listOf(sampleShot("share")))
+        assertEquals("share", store.uiState.value.attachedScreenshots.single().id)
+        val next = requireNotNull(store.beginAttachmentRead())
+        store.finishAttachmentRead(next, emptyList(), "read failed")
+        assertEquals("read failed", store.uiState.value.attachmentNotice)
+        assertNotNull(store.beginAttachmentRead())
+    }
+
+    @Test
+    fun anAttachmentBatchOnlyReadsTheRemainingBudgetAndStopsBeforeTheNextUri() {
+        val calls = mutableListOf<Int>()
+        val existing = sampleShot("first").copy(
+            mimeType = "application/pdf",
+            base64Data = "A".repeat(AssistantScreenshotCodec.MAX_BATCH_BASE64_CHARS - 8),
+        )
+        val result = AssistantScreenshotCodec.decodeBatch(listOf(existing), 3) { index, budget ->
+            calls.add(budget)
+            if (index == 0) null else sampleShot("next", "content://other/1")
+        }
+        assertEquals(listOf(6, 6), calls)
+        assertEquals("next", result.single().id)
+    }
+
     @Test
     fun codecMatchesPhotosToChatDimensionsSampleSizeAndQualityBudget() {
         assertEquals(4, AssistantScreenshotCodec.MAX_ATTACHMENTS)

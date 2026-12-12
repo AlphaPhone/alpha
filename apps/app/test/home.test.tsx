@@ -2,6 +2,7 @@
 import { digestInbox, type DigestResult, hostedDigestProtocol } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
 import * as Home from "../gen/app__home.effect.vibe";
 import * as Drawer from "../gen/app__home__drawer.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
@@ -69,6 +70,26 @@ function keepDigests(alpha: Alpha, scope: string, entries: readonly DigestResult
 }
 
 describe("Home on a phone", () => {
+  it('keeps the current plan notice off covered Home and dismisses it once (spec/app/account/plan.md, "Story: Be told on Home when AI is off")', async () => {
+    const world = holdingHome({ ...scene(), phone: true });
+    world.checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+    const { alpha } = await open(world, only("home"));
+    await until(alpha, home.runtime(alpha), Home.Machine, (h) => h.host === "AsLauncher" && h.tiles.load.status === "Loaded");
+    const cover = () => drawn(() => alpha.runtime.runPromise(Layers.use((m) => m.send({ type: "openLayer", id: "review", kind: "DialogLayer", covers: true }))));
+    const uncover = () => drawn(() => alpha.runtime.runPromise(Layers.use((m) => m.send({ type: "closeLayer", id: "review" }))));
+    await cover();
+    await until(alpha, alpha.runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+    expect(button("Dismiss plan notice")).toBeUndefined();
+    await uncover();
+    await vi.waitFor(() => expect(button("Dismiss plan notice")).toBeDefined());
+    expect(document.body.textContent).toContain("Cloud AI is off");
+    await press("Dismiss plan notice", "dismissHomeNotice");
+    await until(alpha, alpha.runtime, Plan.Machine, (p) => p.dismissed === "NeedsPlan");
+    await cover();
+    await uncover();
+    expect(button("Dismiss plan notice")).toBeUndefined();
+  });
+
   // spec/app/home/index.md, "Story: Start Home"; spec/app/home/index.md, "Story: Keep my apps on Home"; spec/app/home/index.md, "Story: Edit Home"
   it("Start Home, keep my apps on it and edit it (spec/app/home/index.md, \"Story: Start Home\"; spec/app/home/index.md, \"Story: Keep my apps on Home\"; spec/app/home/index.md, \"Story: Edit Home\")", async () => {
     const world = holdingHome({ ...scene(), phone: true });
@@ -80,7 +101,7 @@ describe("Home on a phone", () => {
     await until(alpha, homes, Home.Machine, (h) => h.host === "AsLauncher" && h.tiles.load.status === "Loaded");
     expect([tiles(), Boolean(button("Apps"))]).toEqual([alphaApps, false]);
 
-    // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited"
+    // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges"
     await drawn(() => {
       waiting.tell("Inbox", "3 unread");
       waiting.tell("Notes", "1 shared");
@@ -549,7 +570,7 @@ describe("Home on a phone", () => {
     expect(agendaHeard()).toMatch(/^1 overdueCall the bank/);
     expect(agenda()?.textContent).toMatch(/^Call the bank.*Standup/);
 
-    // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+    // spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
     const bridge = alpha.runtime.runSync(MessagingBridge);
     await drawn(() => {
       bridge.publishHomeCard("Telegram", { connected: true, unread: 2, mentions: 1, rows: [{ title: "Alex", detail: "See you at 5" }], current: true });
@@ -564,13 +585,13 @@ describe("Home on a phone", () => {
     expect(JSON.stringify({ controls: screen?.controls.map(({ control }) => control), text: screen?.text })).not.toMatch(/Alex|See you at 5/u);
     expect(Boolean(button(/^Slack, /))).toBe(false);
 
-    // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
+    // spec/app/home/cards.md, "Cards open their own apps, including Signal, with Calendar for agenda, Inbox for mail and Workflows for the brief. Only agenda retries a failed calendar read"
     await press(agendaHeard(), "openCard");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
     await drawn(() => { fromAreas.reminders([]); fromAreas.hidden([]); });
   });
 
-  it('Keeps no place for cards while none is drawn, so the tiles never jump (spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is")', async () => {
+  it('Keeps no place for cards while none is drawn, so the tiles never jump (spec/app/home/cards.md, "Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order")', async () => {
     const world = holdingHome({ ...scene(), phone: true });
     world.calendar.silent = true;
     world.workflows.prompts.clear();
@@ -774,13 +795,13 @@ describe("Home on a phone", () => {
     });
     expect(card("Morning brief")?.textContent).toBe("Morning briefSome unavailableInbox sweep");
 
-    // spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is"
+    // spec/app/home/cards.md, "Visible cards follow timer, agenda, Messages, Phone, Workflows, mail, Telegram, Slack, Signal, brief and next alarm order"
     expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || heard(found).startsWith(title)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
 
     await drawn(() => { fromAreas.messages([]); fromAreas.mail({ connected: false, unread: 0, rows: [], current: false }); fromAreas.flows({ rows: [], freshness: "UpToDate" }); fromAreas.brief(undefined); });
     expect(document.querySelector("section[aria-label='Your day']")).toBeNull();
 
-    // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
+    // spec/app/home/cards.md, "Cards open their own apps, including Signal, with Calendar for agenda, Inbox for mail and Workflows for the brief. Only agenda retries a failed calendar read"
     await drawn(() => fromAreas.mail(mail));
     await pressCard("Inbox");
     await showing("Inbox");

@@ -76,7 +76,7 @@ async function mountStandaloneView(view: View, nativePlugins?: NonNullable<Param
     await drawn(() => undefined);
     return document.querySelector(`[data-alpha-surface="app"][data-alpha-view="${view}"]`);
   }, { timeout: 20_000 }).not.toBeNull();
-  return opened;
+  return { ...opened, world };
 }
 
 describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", () => {
@@ -340,6 +340,7 @@ describe("Shared preference store split routing", () => {
       const opened = await mountStandaloneView("Calendar", nativePlugins);
       try {
         expect(prefReads).toContain("alpha.install");
+        expect(opened.world.settings.told).toBe(0);
         expect(prefWrites).toEqual([]);
         expect(button(/^Back/)).toBeUndefined();
 

@@ -19,7 +19,7 @@ internal enum class WorkflowLayer(val id: String) {
 }
 
 internal fun WorkflowsUiState.layer(): WorkflowLayer? = when {
-    panel == WorkflowsPanel.ROUTINE_MENU -> null
+    review != null || routineReview != null || savingEditor || panel == WorkflowsPanel.ROUTINE_MENU -> null
     editorDraft != null -> if (editorDraft.editingTriggerId == null) WorkflowLayer.EDITOR else null
     selectedRoutine != null -> WorkflowLayer.DETAIL
     showsFilters -> WorkflowLayer.FILTERS
@@ -138,6 +138,13 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
         }
         WorkflowLayer.EDITOR -> {
             button("Close editor", ::closeEditor)
+            if ("Review workflow" in frame.visible && state.agentLive && !state.isLoading &&
+                !state.isLoadingDetail && state.busyItemIds.isEmpty()
+            ) {
+                controls.add(ScreenControl.Button("Review workflow") {
+                    reviewRoutine(state, RoutineAction.SAVE)
+                })
+            }
             val draft = state.editorDraft?.takeIf { it.editingTriggerId == null } ?: return null
             for (field in WorkflowEditorField.entries) {
                 if (field.label !in frame.visible || !field.available(draft)) continue

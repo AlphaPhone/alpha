@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -271,7 +272,8 @@ object BrowserUrlEngine {
 
     fun isEligibleForPageTextExtraction(rawUrl: String?): Boolean {
         val clean = sanitizeWebUrl(rawUrl) ?: return false
-        return !isSensitivePageUrl(clean)
+        return clean.startsWith("https://", ignoreCase = true) && !isSensitivePageUrl(clean) &&
+            AlphaContextContract.publishableHttpUrl(clean) != null
     }
 
     fun displayHost(rawUrl: String?): String {
@@ -280,14 +282,12 @@ object BrowserUrlEngine {
         return host.removePrefix("www.")
     }
 
-    fun buildAskAlphaPrompt(title: String, url: String): String {
-        val cleanUrl = sanitizeWebUrl(url) ?: url.trim()
-        val cleanTitle = title.trim()
-        return if (cleanTitle.isNotEmpty() && cleanTitle != cleanUrl) {
-            "Summarize and answer questions about this web page:\nTitle: $cleanTitle\nURL: $cleanUrl"
-        } else {
-            "Summarize and answer questions about this web page:\nURL: $cleanUrl"
-        }
+    fun publishableTitle(title: String, url: String): String? {
+        if (title.length > AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS) return null
+        val safe = BrowserPageTextSanitizer.sanitize(title)
+        if (safe.sensitiveWithheld) return null
+        if ('?' in url || '#' in url) return ""
+        return AlphaContextContract.sanitizeSummary(safe.text, AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS)
     }
 }
 

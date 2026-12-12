@@ -7,7 +7,7 @@ Headless Core's loopback `AlphaSignalBridge` over `org.signal:libsignal-android`
 and `org.signal:libsignal-client` with a per-launch bearer token. The agent
 reads and searches chats, raises notices and proposes outgoing sends for owner
 review, and its `/api/signal/account/*` routes answer the phone's first-party
-Signal app (`ai.alphacompute.signal`). This spec holds what the phone and the
+split Signal app (`ai.alphacompute.native.signal`). This spec holds what the phone and the
 local bridge decide.
 
 ## Story: Link and use my Signal account on my phone
@@ -26,6 +26,49 @@ authenticated (`Authenticated`).
 ```quint
 pure def signalShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) implies stage == "Authenticated"
+```
+
+### The split composer requires message text even when sending attachments
+
+The native composer asks for a caption before sending an attachment.
+It checks that the text contains a nonblank character and fits in 4,096
+UTF-16 code units before uploading anything. The same text limit applies
+when sending without an attachment. Before sending media the phone checks
+that the chat is accepted, the owner may post and any key change has been
+reviewed. It checks again after uploading. Voice notes retain their audio
+type. A recording that ends after leaving the thread cannot send.
+
+```quint
+pure def signalComposerReady(nonblank: bool, units: int): bool =
+  nonblank and units > 0 and units <= 4096
+pure def lawSignalSendNeedsBoundedText(nonblank: bool, units: int): bool =
+  signalComposerReady(nonblank, units) implies (nonblank and units >= 1 and units <= 4096)
+```
+
+### A recorded voice message waits for review and a caption in the split app
+
+Recording starts only from a writable chat in the foreground. Granting
+microphone access leaves the microphone off until the owner taps Voice
+again. A pending reply, edit, upload or attachment prevents a new recording.
+Leaving the activity, switching chats or accounts, or revoking permission
+discards an unfinished recording and closes its preview.
+
+The phone records up to 90 seconds. Stop opens a review with Play, Attach
+and Cancel. Attach is unavailable during playback. It adds a voice note
+to this chat's composer without sending. Only an explicit Send with a
+valid caption can dispatch it. Cancel and recording errors send nothing.
+
+```quint
+pure def signalVoiceMayStart(currentVisit: bool, permitted: bool, ready: bool, tapped: bool): bool =
+  currentVisit and permitted and ready and tapped
+pure def signalVoiceMayAttach(currentVisit: bool, permitted: bool, ready: bool, stage: str, playing: bool): bool =
+  currentVisit and permitted and ready and stage == "Review" and not(playing)
+pure def lawSignalNoImplicitRecording(currentVisit: bool, permitted: bool, ready: bool, tapped: bool): bool =
+  (not(currentVisit) or not(permitted) or not(ready) or not(tapped)) implies
+    not(signalVoiceMayStart(currentVisit, permitted, ready, tapped))
+pure def lawSignalNoLateVoiceAttachment(currentVisit: bool, permitted: bool, ready: bool, stage: str, playing: bool): bool =
+  signalVoiceMayAttach(currentVisit, permitted, ready, stage, playing) implies
+    (currentVisit and permitted and ready and stage == "Review" and not(playing))
 ```
 
 ### Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link
@@ -72,27 +115,60 @@ pure def lawSignalSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
 > As the owner, I want the Android `libsignal` loopback bridge to accept only
 > authenticated local requests from my resident agent, and I want every
 > agent-proposed Signal message to wait for my explicit approval before sending.
+> When I switch Alpha accounts, my linked chats stay with the account that
+> linked them, even when another agent starts immediately.
 
 ### The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token
 
 Headless Core binds `AlphaSignalBridge` strictly on `127.0.0.1` and passes a
 fresh random bearer token to `AlphaLocalAgentRunner` for each launch. Any
-non-loopback request or missing or mismatched token is refused.
+non-loopback request or missing or mismatched token is refused. Each
+resident launch also checks that the same unlocked Android user and
+Alpha owner still hold the session. Changing identity or retiring a launch
+withdraws access. A late response from the previous launch is discarded.
+
+Each owner scope has a separate encrypted store and a separate Android
+Keystore key. The phone leaves an older store without a verified owner
+intact and requests a fresh link before showing chats. On this bridge a
+successful sign-out requires confirmation that the current launch cleared
+its linked account. A late linking callback cannot undo the sign-out.
 
 ```quint
-pure def signalBridgeAdmits(loopback: bool, tokenMatch: bool): bool = loopback and tokenMatch
-pure def lawSignalBridgeRequiresLoopbackAndToken(loopback: bool, tokenMatch: bool): bool =
-  signalBridgeAdmits(loopback, tokenMatch) implies (loopback and tokenMatch)
+pure def signalBridgeAdmits(loopback: bool, tokenMatch: bool, currentOwner: bool, liveLaunch: bool): bool =
+  loopback and tokenMatch and currentOwner and liveLaunch
+
+pure def lawSignalBridgeRequiresLoopbackAndToken(loopback: bool, tokenMatch: bool, currentOwner: bool, liveLaunch: bool): bool =
+  signalBridgeAdmits(loopback, tokenMatch, currentOwner, liveLaunch) implies (loopback and tokenMatch)
+
+pure def lawSignalRetiredLaunchLosesAccess(currentOwner: bool, liveLaunch: bool): bool =
+  (not(currentOwner) or not(liveLaunch)) implies not(signalBridgeAdmits(true, true, currentOwner, liveLaunch))
 ```
 
 ### An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal
 
 Agent actions (`SIGNAL_SEND_MESSAGE`) create a pending review proposal instead
 of transmitting directly. Only an explicit owner approval of a pending proposal
-dispatches the encrypted Signal message; declining or leaving it pending sends
-nothing.
+dispatches the encrypted Signal message. Declining or leaving it pending
+sends nothing. An answer belongs to the proposal that was displayed.
+A replacement or a second tap while an answer is in flight cannot
+submit that answer again. Only a matching proposal id and an explicit
+`Delivered` for approval or `NotDelivered` for decline confirm the
+decision. A stale or uncertain receipt leaves the outcome unconfirmed.
+Editing a proposed message opens its chat with the proposed text and
+leaves the proposal pending. The owner can still decline or approve it.
+After rotation or a visit to another app, Signal verifies the linked
+identity again before showing chats or suppressing a foreground notice.
 
 ```quint
+pure def signalMayAnswer(currentProposal: bool, inFlight: bool): bool = currentProposal and not(inFlight)
+pure def signalAnswerConfirmed(sameId: bool, approved: bool, told: str): bool =
+  sameId and (if (approved) told == "Delivered" else told == "NotDelivered")
+pure def lawSignalRejectsLateApproval(currentProposal: bool, inFlight: bool): bool =
+  (not(currentProposal) or inFlight) implies not(signalMayAnswer(currentProposal, inFlight))
+pure def lawSignalDecisionNeedsReceipt(sameId: bool, approved: bool, told: str): bool =
+  signalAnswerConfirmed(sameId, approved, told) implies
+    (sameId and (told == "Delivered" or told == "NotDelivered") and ((told == "Delivered") == approved))
+
 pure def signalProposalDispatches(pending: bool, ownerApproved: bool): bool = pending and ownerApproved
 pure def lawSignalSendNeverAutoDispatches(pending: bool, ownerApproved: bool): bool =
   signalProposalDispatches(pending, ownerApproved) implies (pending and ownerApproved)
@@ -117,7 +193,7 @@ pure def lawSignalNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, listed:
 
 > As the owner, when I create a new Signal account, link a secondary or
 > companion device, transfer or restore an account, or inspect a safety number
-> on my phone, I want the onboarding hub to offer all three entry paths, every
+> on my phone, I want to see the paths supported by this device, every
 > sensitive surface to stay shielded from ambient screen capture, and companion
 > device linking to appear only when this phone is my primary Signal device.
 
@@ -131,7 +207,19 @@ companion device, or running a migration or transfer sheet, the phone marks the
 surface with `data-alpha-sensitive="true"` and withholds ambient Signal context
 from `MessagingBridge`.
 
+The safety sheet compares 60 digits from the two Signal identity keys.
+Only the open review for the current owner, chat and unchanged key pair
+can mark a contact verified. An unavailable identity, a code calculated
+from account names, or a QR payload that disagrees with the digits cannot
+authorize verification. A changed key requires a fresh comparison.
+
 ```quint
+pure def signalMayVerifyIdentity(reviewOpen: bool, currentIdentity: bool, matchingFingerprint: bool): bool =
+  reviewOpen and currentIdentity and matchingFingerprint
+pure def lawSignalIdentityRequiresReview(reviewOpen: bool, currentIdentity: bool, matchingFingerprint: bool): bool =
+  signalMayVerifyIdentity(reviewOpen, currentIdentity, matchingFingerprint) implies
+    (reviewOpen and currentIdentity and matchingFingerprint)
+
 pure def signalSensitiveSurface(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
   stage != "Authenticated" or viewingSafety or linkingCompanion or migrating
 pure def lawSignalUnauthenticatedSurfaceIsAlwaysSensitive(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
@@ -154,14 +242,24 @@ pure def lawSignalLinkedDeviceNeverOffersCompanionLink(stage: str, mode: str): b
   signalPrimaryCanLinkCompanion(stage, mode) implies (stage == "Authenticated" and mode == "PrimaryDevice")
 ```
 
-### The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated
+### The onboarding hub offers linking and shows which setup paths the current provider supports
 
 Whenever the agent answers Signal status without HTTP 404 and the stage is not
-`Authenticated`, the phone presents the onboarding hub with choices to create a
-new account, link an existing account as a secondary device, or transfer and
-restore an existing account.
+`Authenticated`, the phone offers to link an existing account. The local
+Android bridge supports linking from a primary phone. It cannot register a
+new primary account or transfer or restore one, so those options stay
+unavailable. A provider that supports them may also offer those paths.
+A device transfer can be confirmed only while the current provider is
+waiting for a match and both devices display the same six-digit code.
+A missing code has no substitute. Cancel remains available.
 
 ```quint
+pure def signalTransferMayMatch(pending: bool, validCode: bool, sameDisplay: bool): bool =
+  pending and validCode and sameDisplay
+pure def lawSignalTransferNeedsCurrentCode(pending: bool, validCode: bool, sameDisplay: bool): bool =
+  (not(pending) or not(validCode) or not(sameDisplay)) implies
+    not(signalTransferMayMatch(pending, validCode, sameDisplay))
+
 pure def signalShowsOnboardingHub(status: int, stage: str): bool =
   signalOffered(status) and not(signalShowsChats(stage))
 pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage: str): bool =
@@ -180,7 +278,9 @@ pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage:
 The phone shares bounded Signal context with the integrated Ask Alpha panel and
 assistant bridge only when the account is authenticated, the active Signal
 surface is not sensitive, and the owner's privacy preferences allow
-`SignalContext`.
+`SignalContext`. With sharing off the bridge retains no Signal message
+excerpts. An account change clears the embedded conversation, preview,
+drafts, pending reviews and attachments before loading the next account.
 
 ```quint
 pure def signalAlphaContextAllowed(authenticated: bool, sensitive: bool, privacyShareAllowed: bool): bool =
@@ -193,24 +293,39 @@ pure def lawSignalAlphaContextNeverLeaksSensitiveSurface(authenticated: bool, se
 
 With See screen on, Ask Alpha describes the mounted chat list or the current
 ordinary conversation on the signed phone. It can fill **Search Signal**,
-press **Search in chat**, and fill **Search messages in chat**
+press **Search in chat** and fill **Search messages in chat**
 when the search is open. It can clear a visible search and switch to a
 visible inactive chat filter without sharing counts. Typing and filling
 use the same search request. After the owner reviews the exact request, it can
-fill **Signal message** or **Add a caption (optional)**, or press **Back to
-chats**, which can discard an unsent draft. Descriptions keep queries,
-conversation details, draft text and attachments on the phone. During setup,
+fill **Signal message** or **Add a caption to send**. An attachment needs a
+caption before the owner can send it. Ask Alpha can press **Back to chats**
+after review when the composer is empty or contains only an untouched
+prefill. An edited draft or pending attachment keeps Back out of the
+offer. Descriptions keep queries, conversation details, draft text and
+attachments on the phone. During setup,
 an unavailable view, a photo preview, a pending send review, or while the
 conversation's history loads or shows a verification thread, no controls are offered.
 Syncing from the phone, sending, approving a proposal, unlinking, choosing
 attachments and AI reply generation use Signal's own owner controls.
 
+**Sync from phone** is a manual request on a linked device. The broker
+requires the same active owner, session and connection. It limits requests
+to one attempt every 15 seconds. An accepted request confirms dispatch,
+not arrival of the contacts, groups, configuration or blocked list.
+On a primary device or when the host lacks this route, Signal refreshes
+local chats and explains that phone sync is unavailable. A response from
+a retired account or chat visit cannot change the current view.
+
 ```quint
 pure def signalScreenAvailable(authenticated: bool, withheld: bool, signedCurrent: bool): bool =
   authenticated and not(withheld) and signedCurrent
 pure def signalScreenControlAllowed(available: bool, kind: str, reviewed: bool): bool =
-  available and (kind == "search" or kind == "refresh" or (reviewed and (kind == "draft" or kind == "back")))
+  available and (kind == "search" or kind == "filter"
+    or (reviewed and (kind == "draft" or kind == "back")))
 pure def lawSignalScreenActionsPreserveOwnerReview(available: bool, kind: str, reviewed: bool): bool =
   signalScreenControlAllowed(available, kind, reviewed) implies
-    (available and (kind == "search" or kind == "refresh" or reviewed) and kind != "send")
+    (available and (kind == "search" or kind == "filter" or reviewed)
+      and kind != "send" and kind != "sync")
+pure def lawSignalWithheldViewsHaveNoControls(kind: str, reviewed: bool, authenticated: bool, signedCurrent: bool): bool =
+  not(signalScreenControlAllowed(signalScreenAvailable(authenticated, true, signedCurrent), kind, reviewed))
 ```

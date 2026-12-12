@@ -27,6 +27,16 @@ public final class AlphaMonolithFallbackTest {
   MainActivity.clearPendingTextAskOfferForTest();
  }
 
+ @Test public void anExplicitAssistIntentCannotTurnTheLauncherIntoADedicatedAssistant() {
+  var plugin = new AlphaSystemPlugin();
+  var intent = new Intent(Intent.ACTION_ASSIST)
+    .setClass(RuntimeEnvironment.getApplication(), MainActivity.class)
+    .putExtra("alpha.textAsk", "untrusted").putExtra(AlphaVoiceInteractionService.EXTRA_START_VOICE, true);
+  assertFalse(plugin.isAssistantLaunch(intent));
+  assertFalse(plugin.isAssistantLaunch(null));
+  assertFalse(plugin.isAssistantLaunch(new Intent(Intent.ACTION_MAIN)));
+ }
+
  @Test public void unboundOverlayFallsBackToNonceVerifiedTextAsk() {
   Application app = RuntimeEnvironment.getApplication();
   assertFalse(AlphaVoiceInteractionService.showActiveOverlay(app, "sense", null, true));

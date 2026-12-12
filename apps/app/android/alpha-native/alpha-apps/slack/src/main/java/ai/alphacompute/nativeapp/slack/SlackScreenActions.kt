@@ -114,6 +114,7 @@ internal class SlackScreenFrameCache {
 }
 
 internal fun SlackUiState.canOfferScreen(): Boolean {
+    if (!isConnected || checkingIdentity || workspaceSwitcherOpen) return false
     if (isOAuthInProgress || signOutConfirmOpen || signingOut || unreachable || draftBusy) return false
     if (messageActionTarget != null || editingMessage != null || pendingDeleteMessage != null ||
         mutatingMessageTs != null || uploadingFile || pendingUpload != null || sendingMessage || draftingReply

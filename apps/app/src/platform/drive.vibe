@@ -1,5 +1,6 @@
 // spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 import {
+  DriveFileWire,
   DriveProtocolFailed,
   DriveUnreachable,
   type DriveFailure,
@@ -351,6 +352,7 @@ export effect function uploadDriveBytes(
     readonly description?: string
     readonly idempotencyKey?: string
     readonly existingSessionToken?: string
+    readonly chunkQuantum?: number
     readonly startOffset?: number
     readonly onSession?: (sessionToken: string) => void
     readonly onProgress?: (percent: number, uploadedBytes: number) => void
@@ -367,6 +369,13 @@ export effect function uploadDriveBytes(
       reason: "exceeds_512_mib",
     })
   }
+  const quantum = input.chunkQuantum ?? defaultResumableChunkBytes
+  let offset = input.startOffset ?? 0
+  if (quantum !== defaultResumableChunkBytes || !Number.isSafeInteger(offset) || offset < 0 || offset >= totalBytes || offset % quantum !== 0
+    || (offset !== 0 && !input.existingSessionToken) || (input.existingSessionToken !== undefined && (!input.existingSessionToken.trim() || totalBytes <= multipartMaxBytes))) {
+    throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_offset", reason: "resumable_offset_mismatch" })
+  }
+  if (input.isCancelled?.() === true) throw new DriveUnreachable({ cause: "upload_cancelled" })
   const commonMeta = {
     name: input.name,
     mimeType: input.mimeType,
@@ -383,11 +392,14 @@ export effect function uploadDriveBytes(
   let chunkSize = defaultResumableChunkBytes
   if (sessionToken === undefined) {
     const session = try client.beginResumableUpload({ ...commonMeta, totalBytes }, scope)
+    if (!session.sessionToken.trim() || session.totalBytes !== totalBytes || session.chunkQuantum !== quantum
+      || !Number.isSafeInteger(session.maxChunkBytes) || session.maxChunkBytes < quantum) {
+      throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_session", reason: "resumable_session_mismatch" })
+    }
     sessionToken = session.sessionToken
-    chunkSize = Math.max(defaultResumableChunkBytes, Math.min(session.maxChunkBytes, session.chunkQuantum * 4))
+    chunkSize = quantum * Math.min(4, Math.floor(session.maxChunkBytes / quantum))
     input.onSession?.(sessionToken)
   }
-  let offset = input.startOffset ?? 0
   let uploadedFile: DriveFile | null = null
   while (offset < totalBytes) {
     if (input.isCancelled?.() === true) {
@@ -403,7 +415,11 @@ export effect function uploadDriveBytes(
       chunkBytes: size,
       dataBase64: bytesToBase64(slice),
     }, scope)
-    offset = result.uploadedBytes > offset ? result.uploadedBytes : offset + size
+    const end = offset + size
+    if (result.uploadedBytes !== end || result.complete !== (end === totalBytes) || result.complete !== (result.file !== null)) {
+      throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_receipt", reason: "resumable_receipt_mismatch" })
+    }
+    offset = end
     const percent = Math.min(result.complete ? 100 : 99, Math.max(1, Math.round((offset / totalBytes) * 100)))
     input.onProgress?.(percent, offset)
     if (result.complete && result.file !== null) {
@@ -493,64 +509,103 @@ schema OfflineIndexDoc {
   readonly ids: string[]
 }
 
-effect function readOfflineIndex(cacheKey: string): string[]!!KeyValueStore.KeyValueStore {
+const decodeOfflineIndex = Schema.decodeUnknownOption(Schema.fromJsonString(OfflineIndexDoc))
+const decodeOfflinePin = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  file: DriveFileWire,
+  contentBase64: Schema.String,
+  mimeType: Schema.String,
+  cachedAt: Schema.Number,
+})))
+
+effect function readOfflineIndex(cacheKey: string): (string[] | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  const raw = store.get(`${offlineIndexPrefix}${cacheKey}`) catch () => undefined
+  const raw = store.get(`${offlineIndexPrefix}${cacheKey}`) catch () => null
+  if (raw === null) return undefined
   if (raw === undefined) return []
-  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(OfflineIndexDoc))(raw)
-  return Option.isSome(decoded) ? [...decoded.value.ids] : []
+  const decoded = decodeOfflineIndex(raw)
+  if (Option.isNone(decoded)) return undefined
+  const ids = decoded.value.ids
+  if (ids.some((id) => !id.trim()) || new Set(ids).size !== ids.length) return undefined
+  return [...ids]
 }
 
-/** Persist a file's metadata and bytes in the device-local offline pin cache for `cacheKey`. */
+/** Reserve the index entry before writing bytes so even an interrupted pin can be cleared. */
 export effect function saveOfflinePin(cacheKey: string, entry: OfflinePinnedEntry): boolean!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const ids = try readOfflineIndex(cacheKey)
-  const nextIds = ids.includes(entry.file.id) ? ids : [...ids, entry.file.id]
+  if (ids === undefined || !entry.file.id.trim()) return false
   return effect {
-    try store.set(`${offlineBlobPrefix}${cacheKey}/${entry.file.id}`, JSON.stringify(entry))
-    try store.set(`${offlineIndexPrefix}${cacheKey}`, JSON.stringify({ ids: nextIds }))
-    return true
+    if (!ids.includes(entry.file.id)) {
+      const index = `${offlineIndexPrefix}${cacheKey}`
+      const value = JSON.stringify({ ids: [...ids, entry.file.id] })
+      try store.set(index, value)
+      if ((try store.get(index)) !== value) return false
+    }
+    const key = `${offlineBlobPrefix}${cacheKey}/${entry.file.id}`
+    const blob = JSON.stringify(entry)
+    try store.set(key, blob)
+    return (try store.get(key)) === blob
   } catch () => false
 }
 
-/** Read one pinned offline entry for `cacheKey` and `fileId`. */
-export effect function readOfflinePin(cacheKey: string, fileId: string): (OfflinePinnedEntry | undefined)!!KeyValueStore.KeyValueStore {
+/** An absent slot can follow an interrupted reservation. A failed read cannot confirm a removal. */
+effect function readOfflineSlot(cacheKey: string, fileId: string): (OfflinePinnedEntry | null | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  const raw = store.get(`${offlineBlobPrefix}${cacheKey}/${fileId}`) catch () => undefined
-  if (raw === undefined) return undefined
-  const parsed = parseJsonSafe(raw)
-  if (typeof parsed !== "object" || parsed === null) return undefined
-  const rec = parsed as Partial<OfflinePinnedEntry>
-  if (!rec.file || typeof rec.file.id !== "string" || typeof rec.contentBase64 !== "string") return undefined
-  return rec as OfflinePinnedEntry
+  const raw = store.get(`${offlineBlobPrefix}${cacheKey}/${fileId}`) catch () => null
+  if (raw === null) return undefined
+  if (raw === undefined) return null
+  const decoded = decodeOfflinePin(raw)
+  if (Option.isNone(decoded)) return undefined
+  const pin = decoded.value
+  if (pin.file.id !== fileId || !pin.file.owners || !pin.file.parents || !pin.mimeType ||
+      !Number.isFinite(pin.cachedAt) || pin.cachedAt < 0) return undefined
+  return pin as OfflinePinnedEntry
 }
 
-/** List all locally pinned offline Drive files for `cacheKey`. */
-export effect function listOfflinePins(cacheKey: string): OfflinePinnedEntry[]!!KeyValueStore.KeyValueStore {
+/** Accept only the SDK file shape and exact file ID in the requested offline slot. */
+export effect function readOfflinePin(cacheKey: string, fileId: string): (OfflinePinnedEntry | undefined)!!KeyValueStore.KeyValueStore {
+  return (try readOfflineSlot(cacheKey, fileId)) ?? undefined
+}
+
+/** Return a complete cache snapshot, or no receipt if any read fails. */
+export effect function listOfflinePins(cacheKey: string): (OfflinePinnedEntry[] | undefined)!!KeyValueStore.KeyValueStore {
   const ids = try readOfflineIndex(cacheKey)
+  if (ids === undefined) return undefined
   const out: OfflinePinnedEntry[] = []
   for (const id of ids) {
-    const entry = try readOfflinePin(cacheKey, id)
-    if (entry !== undefined) out.push(entry)
+    const entry = try readOfflineSlot(cacheKey, id)
+    if (entry === undefined) return undefined
+    if (entry !== null) out.push(entry)
   }
   return out
 }
 
-/** Remove one file from the device-local offline pin cache. */
-export effect function removeOfflinePin(cacheKey: string, fileId: string): void!!KeyValueStore.KeyValueStore {
+/** Keep the index intact until every selected blob has been removed and checked. */
+effect function removeOfflineEntries(cacheKey: string, fileId?: string): boolean!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const ids = try readOfflineIndex(cacheKey)
-  const nextIds = ids.filter((id) => id !== fileId)
-  try ignore(store.remove(`${offlineBlobPrefix}${cacheKey}/${fileId}`))
-  try ignore(store.set(`${offlineIndexPrefix}${cacheKey}`, JSON.stringify({ ids: nextIds })))
+  if (ids === undefined) return false
+  const remaining = fileId === undefined ? [] : ids.filter((id) => id !== fileId)
+  return effect {
+    for (const id of fileId === undefined ? ids : [fileId]) {
+      const key = `${offlineBlobPrefix}${cacheKey}/${id}`
+      try store.remove(key)
+      if ((try store.get(key)) !== undefined) return false
+    }
+    const index = `${offlineIndexPrefix}${cacheKey}`
+    const value = remaining.length > 0 ? JSON.stringify({ ids: remaining }) : undefined
+    if (value === undefined) try store.remove(index)
+    else try store.set(index, value)
+    return (try store.get(index)) === value
+  } catch () => false
 }
 
-/** Drop every cached offline pin for `cacheKey` (called on sign-out, account switch, or revoked read grant). */
-export effect function clearOfflinePins(cacheKey: string): void!!KeyValueStore.KeyValueStore {
-  const store = try KeyValueStore.KeyValueStore
-  const ids = try readOfflineIndex(cacheKey)
-  for (const id of ids) {
-    try ignore(store.remove(`${offlineBlobPrefix}${cacheKey}/${id}`))
-  }
-  try ignore(store.remove(`${offlineIndexPrefix}${cacheKey}`))
+/** Remove a single pin and report whether the stored contents now agree. */
+export effect function removeOfflinePin(cacheKey: string, fileId: string): boolean!!KeyValueStore.KeyValueStore {
+  return try removeOfflineEntries(cacheKey, fileId)
+}
+
+/** Clear a reviewed connection or a connection with a confirmed read revocation. */
+export effect function clearOfflinePins(cacheKey: string): boolean!!KeyValueStore.KeyValueStore {
+  return try removeOfflineEntries(cacheKey)
 }

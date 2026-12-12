@@ -1,7 +1,6 @@
 package ai.alphacompute.alphaphone.signal;
 
 import android.content.Context;
-import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import java.io.IOException;
@@ -60,7 +59,7 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
 public final class SignalEncryptedStore implements SignalProtocolStore {
     static final int GROUP_MASTER_KEY_BYTES = 32;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
-    private static final String KEY_ALIAS = "alpha_signal_store_v1";
+    private static final String KEY_ALIAS_PREFIX = "alpha_signal_store_v2_";
     private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
@@ -122,7 +121,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         int inboxPosition
     ) {
         public ChatRecord {
-            safetyState = (safetyState == null || safetyState.isBlank()) ? "unverified" : safetyState;
+            safetyState = safetyWireState(safetyState).toLowerCase(Locale.ROOT);
             memberIds = memberIds == null ? List.of() : List.copyOf(memberIds);
             adminIds = adminIds == null ? List.of() : List.copyOf(adminIds);
             inboxPosition = Math.max(0, inboxPosition);
@@ -190,7 +189,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("archived", archived)
                 .put("blocked", blocked)
                 .put("disappearingSeconds", Math.max(0, disappearingSeconds))
-                .put("safetyState", safetyState)
+                .put("safetyState", safetyWireState(safetyState))
                 .put("memberCount", memberIds.size())
                 .put("members", membersArr)
                 .put("admins", adminsArr)
@@ -254,7 +253,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         long cdnId,
         String keyBase64,
         String digestBase64,
-        long uploadTimestamp
+        long uploadTimestamp,
+        boolean voiceNote
     ) {
         /** Public JSON exposed across bridge and agent APIs; never exposes raw E2EE key or CDN secrets. */
         public JSONObject toPublicJson(boolean cached) throws JSONException {
@@ -266,6 +266,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("width", Math.max(0, width))
                 .put("height", Math.max(0, height))
                 .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("voiceNote", voiceNote)
                 .put("cdnNumber", cdnNumber)
                 .put("cached", cached);
         }
@@ -279,6 +280,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("width", Math.max(0, width))
                 .put("height", Math.max(0, height))
                 .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("voiceNote", voiceNote)
                 .put("cdnNumber", cdnNumber)
                 .put("cdnKey", cdnKey == null ? JSONObject.NULL : cdnKey)
                 .put("cdnId", cdnId)
@@ -304,7 +306,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 obj.optLong("cdnId", 0L),
                 optNullableString(obj, "keyBase64"),
                 optNullableString(obj, "digestBase64"),
-                obj.optLong("uploadTimestamp", 0L)
+                obj.optLong("uploadTimestamp", 0L),
+                Boolean.TRUE.equals(obj.opt("voiceNote"))
             );
         }
     }
@@ -377,8 +380,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
 
         JSONObject toPublicJson(SignalEncryptedStore ownerStore) throws JSONException {
+            // The plugin sends numeric IDs back as Signal target timestamps. Preserve the
+            // opaque server GUID separately for deduplication and existing readers.
             JSONObject obj = new JSONObject()
-                .put("id", id)
+                .put("id", timestamp)
+                .put("messageId", id)
                 .put("chatId", chatId)
                 .put("senderId", senderId)
                 .put("senderName", senderName)
@@ -449,11 +455,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     private final Path storeFile;
-    private final Path fallbackKeyFile;
     private final Object lock = new Object();
-    private volatile CipherEngine cipherEngine;
-    private volatile boolean storeLocked;
-    private volatile String storeLockError;
+    private final String keyAlias;
+    private CipherEngine cipherEngine;
+    private boolean retired;
+    private String storeLockError;
 
     private AccountState account;
     private ProfileState profile = new ProfileState(null, null, null, null);
@@ -474,24 +480,23 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
     private final List<JSONObject> liveEvents = new ArrayList<>();
 
-    /** Opens or creates the Keystore-encrypted Signal store under {@code noBackupFilesDir/signal/store.enc}. */
-    public static SignalEncryptedStore open(Context context) {
-        Context appContext = Objects.requireNonNull(context, "context").getApplicationContext();
-        Path file = appContext.getNoBackupFilesDir().toPath().resolve("signal").resolve("store.enc");
-        CipherEngine keystoreCipher = tryCreateKeystoreCipherEngine();
-        if (keystoreCipher != null) {
-            return new SignalEncryptedStore(file, null, keystoreCipher);
+    /** An unscoped legacy store cannot prove its owner. Leave it untouched and require a new link. */
+    static Path storePath(Context context, String scope) {
+        if (scope == null || !scope.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Missing Signal owner");
         }
-        if ("robolectric".equalsIgnoreCase(Build.FINGERPRINT)) {
-            Path fallbackKey = file.getParent().resolve("store.key");
-            return new SignalEncryptedStore(file, fallbackKey, createFileBackedAesKey(fallbackKey));
-        }
-        throw new IllegalStateException("STORE_LOCKED: Android Keystore unavailable for Signal store");
+        return context.getNoBackupFilesDir().toPath().resolve("signal").resolve(scope).resolve("store.enc");
+    }
+
+    static SignalEncryptedStore open(Context context, String scope) {
+        Path file = storePath(context, scope);
+        String alias = KEY_ALIAS_PREFIX + scope;
+        return new SignalEncryptedStore(file, keystoreCipher(alias, Files.notExists(file)), alias);
     }
 
     /** True when an existing {@code store.enc} failed to decrypt at startup; writes fail closed to prevent data loss. */
     public boolean isStoreLocked() {
-        return storeLocked;
+        return storeLockError != null;
     }
 
     /** Diagnostic reason when {@link #isStoreLocked()} is true, or null otherwise. */
@@ -502,8 +507,12 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Allocates and persists the next monotonically increasing prekey ID (1..0x00ffffff). */
     public int allocatePreKeyId() {
         synchronized (lock) {
-            int allocated = ((nextPreKeyId - 1) & 0x00ff_ffff) + 1;
-            nextPreKeyId = (allocated & 0x00ff_ffff) + 1;
+            requireCurrent();
+            int allocated = nextPreKeyId > 0x00ff_ffff ? 1 : nextPreKeyId;
+            while (preKeys.containsKey(allocated) || signedPreKeys.containsKey(allocated) || kyberPreKeys.containsKey(allocated)) {
+                if (++allocated > 0x00ff_ffff) throw new IllegalStateException("Signal prekey IDs exhausted");
+            }
+            nextPreKeyId = allocated + 1;
             persistLocked();
             return allocated;
         }
@@ -532,14 +541,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     /** Opens an encrypted Signal store at {@code storeFile} using {@code cipherEngine}. */
     public SignalEncryptedStore(Path storeFile, CipherEngine cipherEngine) {
-        this(storeFile, null, cipherEngine);
+        this(storeFile, cipherEngine, null);
     }
 
-    SignalEncryptedStore(Path storeFile, Path fallbackKeyFile, CipherEngine cipherEngine) {
+    private SignalEncryptedStore(Path storeFile, CipherEngine cipherEngine, String keyAlias) {
+        this.keyAlias = keyAlias;
         this.storeFile = Objects.requireNonNull(storeFile, "storeFile");
-        this.fallbackKeyFile = fallbackKeyFile;
         this.cipherEngine = Objects.requireNonNull(cipherEngine, "cipherEngine");
-        loadFromDiskQuietly();
+        loadFromDisk();
     }
 
     /** Creates an AES-256-GCM cipher backed by a fixed 256-bit key with caller-supplied IV (software key path). */
@@ -560,15 +569,16 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return new AesGcmCipherEngine(key, new SecureRandom(), providerGeneratesIv);
     }
 
-    private static CipherEngine tryCreateKeystoreCipherEngine() {
+    private static CipherEngine keystoreCipher(String alias, boolean createIfMissing) {
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
             ks.load(null);
-            SecretKey key = (SecretKey) ks.getKey(KEY_ALIAS, null);
+            SecretKey key = (SecretKey) ks.getKey(alias, null);
             if (key == null) {
+                if (!createIfMissing) throw new IllegalStateException("Missing Signal owner key");
                 KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
                 KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
+                    alias,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -581,35 +591,20 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             }
             return new AesGcmCipherEngine(key, new SecureRandom(), true);
         } catch (GeneralSecurityException | IOException | RuntimeException keystoreUnavailable) {
-            return null;
+            throw new IllegalStateException("Signal owner key unavailable", keystoreUnavailable);
         }
     }
 
-    private static CipherEngine createFileBackedAesKey(Path keyFile) {
-        try {
-            ensurePrivateDir(keyFile.getParent());
-            byte[] keyBytes;
-            if (Files.isRegularFile(keyFile)) {
-                keyBytes = Files.readAllBytes(keyFile);
-            } else {
-                keyBytes = new byte[32];
-                new SecureRandom().nextBytes(keyBytes);
-                writePrivateBytes(keyFile, keyBytes);
-            }
-            if (keyBytes.length != 32) {
-                keyBytes = new byte[32];
-                new SecureRandom().nextBytes(keyBytes);
-                writePrivateBytes(keyFile, keyBytes);
-            }
-            return aesGcmCipher(keyBytes);
-        } catch (IOException failed) {
-            throw new IllegalStateException("Unable to initialize Signal store cipher", failed);
-        }
+    // Wiping a link destroys only its owner key. A new link may start on the same bridge.
+    private CipherEngine cipherLocked() {
+        if (cipherEngine == null) cipherEngine = keystoreCipher(keyAlias, true);
+        return cipherEngine;
     }
 
     /** Returns the persisted Signal account state, or null when unlinked. */
     public AccountState account() {
         synchronized (lock) {
+            requireCurrent();
             return account;
         }
     }
@@ -617,8 +612,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Persists linked Signal account credentials and identity keys atomically to encrypted disk. */
     public void saveAccount(AccountState next) {
         synchronized (lock) {
+            requireCurrent();
+            AccountState prior = account;
             account = next;
-            persistLocked();
+            try {
+                persistLocked();
+            } catch (RuntimeException failed) {
+                account = prior;
+                throw failed;
+            }
         }
     }
 
@@ -884,8 +886,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
         synchronized (lock) {
             try {
-                CipherEngine activeCipher = ensureCipherLocked();
-                byte[] encrypted = activeCipher.encrypt(plaintextBytes);
+                requireCurrent();
+                byte[] encrypted = cipherLocked().encrypt(plaintextBytes);
                 writePrivateBytes(attachmentBlobPath(safeId), encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 throw new IllegalStateException("Failed to persist encrypted Signal attachment blob", failed);
@@ -898,12 +900,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return null;
         String safeId = attachmentId.trim();
         synchronized (lock) {
+            requireCurrent();
             Path blobPath = attachmentBlobPath(safeId);
             if (!Files.isRegularFile(blobPath)) return null;
             try {
                 byte[] encrypted = Files.readAllBytes(blobPath);
                 if (encrypted.length == 0) return null;
-                return ensureCipherLocked().decrypt(encrypted);
+                return cipherLocked().decrypt(encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 return null;
             }
@@ -914,6 +917,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     public boolean hasAttachmentBlob(String attachmentId) {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return false;
         synchronized (lock) {
+            requireCurrent();
             return Files.isRegularFile(attachmentBlobPath(attachmentId.trim()));
         }
     }
@@ -1094,29 +1098,39 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    private MessageRecord mutableTarget(String chatId, long timestamp, String author) {
+        MessageRecord target = findMessage(chatId, timestamp);
+        if (target == null || author == null || author.isBlank() || !author.equalsIgnoreCase(target.senderId())
+            || target.deletedForMe() || target.deletedForEveryone()) return null;
+        return target;
+    }
+
+    boolean matchesLinkedDevice(AccountState expected) {
+        synchronized (lock) {
+            requireCurrent();
+            return expected != null && expected.isLinked() && account != null && account.isLinked()
+                && account.deviceId() == expected.deviceId()
+                && account.aciRegistrationId() == expected.aciRegistrationId()
+                && account.aci().equalsIgnoreCase(expected.aci())
+                && account.password().equals(expected.password())
+                && account.aciIdentityKeyPairBase64().equals(expected.aciIdentityKeyPairBase64());
+        }
+    }
+
     /**
      * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
      * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
      * lists in its inbox (a positive inbox position or archived), while preserving message history and
      * conversation flags.
      */
-    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
-        synchronized (lock) {
-            return upsertSyncedContacts(contacts, maxContacts, account != null ? account.aci() : null);
-        }
-    }
-
-    /**
-     * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
-     * atomic encrypted-store write, naming self ACI contacts as {@code Note to Self} when blank.
-     */
-    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts, String selfAci) {
+    int upsertSyncedContacts(AccountState expected, List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
         if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
-        String cleanSelfAci = normalizeBareAci(selfAci);
         synchronized (lock) {
-            int applied = 0;
-            for (SignalProtoWire.ContactDetails contact : contacts) {
-                if (applied >= maxContacts) break;
+            if (!matchesLinkedDevice(expected)) return 0;
+            String cleanSelfAci = normalizeBareAci(expected.aci());
+            Map<String, ChatRecord> originals = new LinkedHashMap<>();
+            for (int index = 0; index < Math.min(maxContacts, contacts.size()); index++) {
+                SignalProtoWire.ContactDetails contact = contacts.get(index);
                 if (contact == null) continue;
                 String cleanAci = normalizeBareAci(contact.aci());
                 String cleanNumber = contact.number() == null ? null : contact.number().trim();
@@ -1135,12 +1149,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         chatId = byNumber.id();
                     }
                 }
-                if (prior != null && "group".equals(prior.type())) {
-                    continue;
-                }
-                if (prior == null && contact.inboxPosition() <= 0 && !contact.archived()) {
-                    continue;
-                }
+                if (originals.containsKey(chatId) || (prior != null && !"direct".equals(prior.type()))) continue;
+                if (prior == null && contact.inboxPosition() <= 0 && !contact.archived()) continue;
+                if (prior != null && cleanAci != null && prior.aci() != null && !prior.aci().isBlank()
+                    && !cleanAci.equalsIgnoreCase(prior.aci())) continue;
 
                 boolean isSelf = cleanSelfAci != null && cleanAci != null && cleanSelfAci.equalsIgnoreCase(cleanAci);
                 String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
@@ -1188,30 +1200,43 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     prior != null ? prior.description() : null,
                     finalInboxPosition
                 );
+                originals.put(chatId, prior);
                 chats.put(chatId, next);
-                applied += 1;
             }
-            if (applied > 0) {
-                persistLocked();
-                appendEventLocked("contacts_synced", null, null, System.currentTimeMillis());
-            }
-            return applied;
+            return commitSyncedChats(originals, "contacts_synced");
         }
+    }
+
+    private int commitSyncedChats(Map<String, ChatRecord> originals, String event) {
+        if (originals.isEmpty()) return 0;
+        try {
+            persistLocked();
+        } catch (RuntimeException failed) {
+            originals.forEach((id, previous) -> {
+                if (previous == null) chats.remove(id);
+                else chats.put(id, previous);
+            });
+            throw failed;
+        }
+        appendEventLocked(event, null, null, System.currentTimeMillis());
+        return originals.size();
     }
 
     /**
      * Upserts a bounded batch of groups received from a {@code SyncMessage.Groups} stream in a single
      * atomic encrypted-store write, preserving existing message history and conversation flags.
      */
-    public int upsertSyncedGroups(List<SignalProtoWire.GroupDetails> groups, int maxGroups) {
+    int upsertSyncedGroups(AccountState expected, List<SignalProtoWire.GroupDetails> groups, int maxGroups) {
         if (groups == null || groups.isEmpty() || maxGroups <= 0) return 0;
         synchronized (lock) {
-            int applied = 0;
-            for (SignalProtoWire.GroupDetails group : groups) {
-                if (applied >= maxGroups) break;
+            if (!matchesLinkedDevice(expected)) return 0;
+            Map<String, ChatRecord> originals = new LinkedHashMap<>();
+            for (int i = 0; i < Math.min(groups.size(), maxGroups); i++) {
+                SignalProtoWire.GroupDetails group = groups.get(i);
                 if (group == null || group.id() == null || group.id().length != GROUP_MASTER_KEY_BYTES) continue;
                 String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(group.id());
                 ChatRecord prior = chats.get(chatId);
+                if (originals.containsKey(chatId) || (prior != null && !"group".equals(prior.type()))) continue;
                 if (!group.active() && prior == null) {
                     continue;
                 }
@@ -1259,14 +1284,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     prior != null ? prior.description() : null,
                     finalInboxPosition
                 );
+                originals.put(chatId, prior);
                 chats.put(chatId, next);
-                applied += 1;
             }
-            if (applied > 0) {
-                persistLocked();
-                appendEventLocked("groups_synced", null, null, System.currentTimeMillis());
-            }
-            return applied;
+            return commitSyncedChats(originals, "groups_synced");
         }
     }
 
@@ -1301,14 +1322,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyReaction(String chatId, long targetTimestamp, String senderId, String emoji, boolean remove) {
+    public MessageRecord applyReaction(String chatId, long targetTimestamp, String author, String senderId, String emoji, boolean remove) {
         if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     Map<String, String> nextReactions = new LinkedHashMap<>(m.reactions());
                     if (remove || emoji == null || emoji.isBlank()) {
                         nextReactions.remove(senderId);
@@ -1333,14 +1355,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /** Applies an edit to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyEdit(String chatId, long targetTimestamp, String newText, long editedAt) {
+    public MessageRecord applyEdit(String chatId, long targetTimestamp, String author, String newText, long editedAt) {
         if (chatId == null || targetTimestamp <= 0L || newText == null) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     MessageRecord updated = new MessageRecord(
                         m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
                         newText, m.timestamp(), m.read(), m.attachments(),
@@ -1361,14 +1384,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /** Applies a local or remote delete to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyDelete(String chatId, long targetTimestamp, boolean forEveryone) {
+    public MessageRecord applyDelete(String chatId, long targetTimestamp, String author, boolean forEveryone) {
         if (chatId == null || targetTimestamp <= 0L) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     for (AttachmentRecord att : m.attachments()) {
                         attachmentsById.remove(att.id());
                         deleteAttachmentBlobQuietly(att.id());
@@ -1422,16 +1446,19 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Looks up a message in {@code chatId} by its timestamp (or message id string). */
+    /** A timestamp shared by two messages cannot safely identify a mutation target. */
     public MessageRecord findMessage(String chatId, long timestamp) {
         if (chatId == null || timestamp <= 0L) return null;
         synchronized (lock) {
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
             if (list == null) return null;
+            MessageRecord found = null;
             for (MessageRecord m : list) {
-                if (m.timestamp() == timestamp) return m;
+                if (m.timestamp() != timestamp) continue;
+                if (found != null) return null;
+                found = m;
             }
-            return null;
+            return found;
         }
     }
 
@@ -1450,21 +1477,37 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Marks a contact's current identity key as verified and clears any safety-number-changed send lock. */
-    public void markSafetyVerified(String addressOrChatId) {
-        if (addressOrChatId == null || addressOrChatId.isBlank()) return;
+    static String safetyWireState(String state) {
+        if ("verified".equalsIgnoreCase(state)) return "Verified";
+        if ("changed".equalsIgnoreCase(state)) return "Changed";
+        return "Unverified";
+    }
+
+    /** Verification must still refer to the same linked account, chat and key that were displayed. */
+    boolean markSafetyVerified(String chatId, String expectedPeer, IdentityKey reviewedKey) {
         synchronized (lock) {
-            String key = addressOrChatId.trim();
-            ChatRecord chat = findChat(key);
-            String identityName = (chat != null && chat.aci() != null) ? chat.aci() : key;
-            identityTrustStates.put(identityName, "verified");
-            if (chat != null) {
-                chats.put(chat.id(), copyChatWith(
-                    chat, null, null, null, null, null, null, null, "verified", null, null, null, null
-                ));
+            requireCurrent();
+            ChatRecord chat = findChat(chatId);
+            if (account == null || !account.isLinked() || chat == null || !"direct".equals(chat.type())) return false;
+            String identityName = chat.aci() == null ? chatId : chat.aci();
+            if (!identityName.equals(expectedPeer) || reviewedKey == null ||
+                !Base64.getEncoder().encodeToString(reviewedKey.serialize()).equals(remoteIdentities.get(identityName))) {
+                return false;
             }
-            persistLocked();
-            appendEventLocked("safety_verified", chat != null ? chat.id() : key, null, System.currentTimeMillis());
+            String prior = identityTrustStates.put(identityName, "verified");
+            chats.put(chat.id(), copyChatWith(
+                chat, null, null, null, null, null, null, null, "verified", null, null, null, null
+            ));
+            try {
+                persistLocked();
+            } catch (RuntimeException failed) {
+                if (prior == null) identityTrustStates.remove(identityName);
+                else identityTrustStates.put(identityName, prior);
+                chats.put(chat.id(), chat);
+                throw failed;
+            }
+            appendEventLocked("safety_verified", chat.id(), null, System.currentTimeMillis());
+            return true;
         }
     }
 
@@ -1522,6 +1565,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Appends a live inbound/state event to the in-memory ring buffer for {@code GET /events?after=<seq>}. */
     public void recordLiveEvent(String type, String chatId, String messageId, long timestamp, JSONObject extra) {
         synchronized (lock) {
+            requireCurrent();
             appendEventLocked(type, chatId, messageId, timestamp, extra);
         }
     }
@@ -1532,6 +1576,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         JSONArray out = new JSONArray();
         long latestSeq;
         synchronized (lock) {
+            requireCurrent();
             latestSeq = nextEventSeq - 1L;
             for (JSONObject ev : liveEvents) {
                 if (ev.optLong("seq", 0L) > afterSeq) {
@@ -1560,6 +1605,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("chatId", chatId == null ? JSONObject.NULL : chatId)
                 .put("messageId", messageId == null ? JSONObject.NULL : messageId)
                 .put("timestamp", timestamp > 0L ? timestamp : System.currentTimeMillis());
+            if ("safety_verified".equals(type) || "safety_changed".equals(type)) {
+                ev.put("type", "safety").put("state", "safety_verified".equals(type) ? "Verified" : "Changed");
+            }
             if (extra != null) {
                 for (Iterator<String> it = extra.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -1624,6 +1672,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private void deleteAttachmentBlobQuietly(String attachmentId) {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return;
         try {
+            requireCurrent();
             Files.deleteIfExists(attachmentBlobPath(attachmentId.trim()));
         } catch (IOException ignored) {
         }
@@ -1637,6 +1686,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             return "";
         }
         AttachmentRecord first = record.attachments().get(0);
+        if (first.voiceNote()) return "[Voice message]";
         String ct = first.contentType() == null ? "" : first.contentType().toLowerCase(Locale.ROOT);
         if (ct.startsWith("image/")) {
             return record.attachments().size() > 1 ? "[Photos]" : "[Photo]";
@@ -1732,6 +1782,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 new JSONObject()
                     .put("chatId", hit.chatId())
                     .put("chatTitle", titles.getOrDefault(hit.chatId(), hit.chatId()))
+                    .put("id", hit.timestamp())
+                    .put("direction", hit.direction())
                     .put("messageId", hit.id())
                     .put("senderId", hit.senderId())
                     .put("senderName", hit.senderName())
@@ -1792,15 +1844,44 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /** Old network callbacks must never overwrite a replacement engine's state. */
+    void retire() {
+        synchronized (lock) {
+            retired = true;
+        }
+    }
+
+    private void requireCurrent() {
+        if (retired) throw new IllegalStateException("Signal store retired");
+        if (isStoreLocked()) throw new IllegalStateException("STORE_LOCKED: refusing to access unreadable Signal store");
+    }
+
     /** Permanently wipes all Signal credentials, protocol keys, sessions, chats, and encrypted store files. */
     public void wipe() {
         synchronized (lock) {
+            requireCurrent();
+            try {
+                Path blobsDir = attachmentsDir();
+                if (!Files.notExists(blobsDir)) {
+                    try (var stream = Files.walk(blobsDir)) {
+                        var paths = stream.sorted(Comparator.reverseOrder()).iterator();
+                        while (paths.hasNext()) Files.deleteIfExists(paths.next());
+                    }
+                }
+                Files.deleteIfExists(storeFile);
+                if (keyAlias != null) {
+                    KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+                    ks.load(null);
+                    ks.deleteEntry(keyAlias);
+                    cipherEngine = null;
+                }
+            } catch (GeneralSecurityException | IOException failed) {
+                throw new IllegalStateException("Could not clear Signal state", failed);
+            }
             account = null;
             profile = new ProfileState(null, null, null, null);
             privacy = PrivacyState.defaults();
             nextPreKeyId = 1;
-            storeLocked = false;
-            storeLockError = null;
             remoteIdentities.clear();
             identityTrustStates.clear();
             sessions.clear();
@@ -1814,42 +1895,6 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             messagesByChat.clear();
             attachmentsById.clear();
             liveEvents.clear();
-            Path blobsDir = attachmentsDir();
-            if (Files.isDirectory(blobsDir)) {
-                try (var stream = Files.walk(blobsDir)) {
-                    stream.sorted(Comparator.reverseOrder()).forEach(path -> {
-                        try {
-                            Files.deleteIfExists(path);
-                        } catch (IOException ignored) {
-                        }
-                    });
-                } catch (IOException ignored) {
-                }
-            }
-            try {
-                Files.deleteIfExists(storeFile);
-            } catch (IOException ignored) {
-            }
-            if (fallbackKeyFile != null) {
-                try {
-                    Files.deleteIfExists(fallbackKeyFile);
-                } catch (IOException ignored) {
-                }
-                cipherEngine = null;
-            } else {
-                tryDeleteKeystoreAlias();
-            }
-        }
-    }
-
-    private static void tryDeleteKeystoreAlias() {
-        try {
-            KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
-            ks.load(null);
-            if (ks.containsAlias(KEY_ALIAS)) {
-                ks.deleteEntry(KEY_ALIAS);
-            }
-        } catch (GeneralSecurityException | IOException | RuntimeException ignored) {
         }
     }
 
@@ -2204,13 +2249,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return address.getName() + "." + address.getDeviceId();
     }
 
-    private void loadFromDiskQuietly() {
+    private void loadFromDisk() {
         synchronized (lock) {
-            if (!Files.isRegularFile(storeFile)) return;
+            if (Files.notExists(storeFile)) return;
             try {
+                if (!Files.isRegularFile(storeFile)) throw new IOException("Invalid Signal store");
                 byte[] encrypted = Files.readAllBytes(storeFile);
-                if (encrypted.length == 0) return;
-                byte[] plaintext = cipherEngine.decrypt(encrypted);
+                byte[] plaintext = cipherLocked().decrypt(encrypted);
                 JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
                 readAccount(root.optJSONObject("account"));
                 readProfile(root.optJSONObject("profile"));
@@ -2231,20 +2276,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 for (Integer id : signedPreKeys.keySet()) maxExisting = Math.max(maxExisting, id);
                 for (Integer id : kyberPreKeys.keySet()) maxExisting = Math.max(maxExisting, id);
                 nextPreKeyId = Math.max(root.optInt("nextPreKeyId", 1), maxExisting + 1);
-                storeLocked = false;
-                storeLockError = null;
             } catch (Exception failed) {
                 // Fail closed: never overwrite an existing encrypted store if initial load fails.
-                storeLocked = true;
-                storeLockError = failed.getMessage() == null ? failed.getClass().getSimpleName() : failed.getMessage();
+                storeLockError = failed.getClass().getSimpleName();
             }
         }
     }
 
     private void persistLocked() {
-        if (storeLocked) {
-            throw new IllegalStateException("STORE_LOCKED: refusing to overwrite unreadable Signal store (" + storeLockError + ")");
-        }
+        requireCurrent();
         try {
             JSONObject root = new JSONObject();
             if (account != null) {
@@ -2278,21 +2318,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 msgRoot.put(entry.getKey(), arr);
             }
             root.put("messagesByChat", msgRoot);
-            CipherEngine activeCipher = ensureCipherLocked();
-            byte[] encrypted = activeCipher.encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] encrypted = cipherLocked().encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
             writePrivateBytes(storeFile, encrypted);
         } catch (JSONException | GeneralSecurityException | IOException failed) {
             throw new IllegalStateException("Failed to persist encrypted Signal store", failed);
         }
-    }
-
-    private CipherEngine ensureCipherLocked() {
-        if (cipherEngine != null) return cipherEngine;
-        if (fallbackKeyFile != null) {
-            cipherEngine = createFileBackedAesKey(fallbackKeyFile);
-            return cipherEngine;
-        }
-        throw new IllegalStateException("Signal store cipher is not available");
     }
 
     private void readAccount(JSONObject obj) {

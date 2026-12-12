@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
@@ -99,6 +100,50 @@ class NotesLogicTest {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
         return NotesStore(transport, persistence, initialSeedNotes = initialSeedNotes)
+    }
+
+    @Test
+    fun deviceEditorRestorationIsSingleUseAndNeverReplaysTheOriginalShare() {
+        val task = NotesTask()
+        val persistence = InMemoryNotesPersistence()
+        val original = createStore(persistence)
+        val noteId = original.createNote(initialBody = "shared once")
+        original.setEditorMenuOpen(true)
+        val previous = requireNotNull(original.uiState.value.editor)
+        task.rememberEditor(previous, null)
+        val restored = createStore(persistence)
+        task.restoreEditor(restored, null)
+        val state = restored.uiState.value
+        assertEquals(noteId, state.notes.single().id)
+        assertEquals(noteId, state.editingNoteId)
+        assertFalse(requireNotNull(state.editor).menuOpen)
+        assertTrue(state.editor?.visit !== previous.visit)
+        restored.closeEditor()
+        task.restoreEditor(restored, null)
+        assertNull(restored.uiState.value.editor)
+    }
+
+    @Test
+    fun restoredAccountEditorRequiresSameIdentityAndPreservesPrivateVisit() {
+        fun session(owner: String, epoch: Long) = requireNotNull(
+            ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""),
+        )
+        val editor = NotesEditor("note-groceries", visit = NotesEditorVisit(publishesDetails = false))
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val task = NotesTask()
+        for (other in listOf(session("b", 1), session("a", 2))) {
+            task.rememberEditor(editor, session("a", 1))
+            task.restoreEditor(store, null)
+            assertNull(store.uiState.value.editor)
+            task.restoreEditor(store, other)
+            task.restoreEditor(store, session("a", 1))
+            assertNull(store.uiState.value.editor)
+        }
+        task.rememberEditor(editor, session("a", 1))
+        task.restoreEditor(store, session("a", 1))
+        val restored = requireNotNull(store.uiState.value.editor)
+        assertEquals(editor.noteId, restored.noteId)
+        assertFalse(restored.visit.publishesDetails)
     }
 
     @Test

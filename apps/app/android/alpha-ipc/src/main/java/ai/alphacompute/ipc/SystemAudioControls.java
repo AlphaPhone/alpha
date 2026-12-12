@@ -83,11 +83,18 @@ public final class SystemAudioControls {
             || audio.getStreamMinVolume(stream) != 0 || audio.getStreamVolume(stream) != 0) return false;
         try {
             List<AudioDeviceInfo> outputs = audio.getAudioDevicesForAttributes(ALARM_ATTRIBUTES);
-            return !outputs.isEmpty() && outputs.stream().allMatch(output ->
-                audio.getStreamVolumeDb(stream, 0, output.getType()) == Float.NEGATIVE_INFINITY);
+            return !outputs.isEmpty() && outputs.stream().allMatch(output -> silentAlarmOutput(audio, output));
         } catch (IllegalArgumentException | SecurityException unavailable) {
             return false;
         }
+    }
+
+    @android.annotation.SuppressLint("WrongConstant")
+    private static boolean silentAlarmOutput(AudioManager audio, AudioDeviceInfo output) {
+        int type = output.getType();
+        if (!output.isSink() || type == AudioDeviceInfo.TYPE_BUILTIN_MIC || type == AudioDeviceInfo.TYPE_FM_TUNER
+            || type == AudioDeviceInfo.TYPE_TV_TUNER || type == AudioDeviceInfo.TYPE_UNKNOWN) return false;
+        return audio.getStreamVolumeDb(AudioManager.STREAM_ALARM, 0, type) == Float.NEGATIVE_INFINITY;
     }
 
     private static boolean silent(AudioManager audio) {

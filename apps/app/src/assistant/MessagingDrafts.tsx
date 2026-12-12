@@ -129,7 +129,7 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
             <button
               type="button"
               className={secondaryPill}
-              onClick={() => { void runtime.runPromise(signalDesk.decline()); }}
+              onClick={() => { void runtime.runPromise(signalDesk.decline(signalProposal)); }}
             >
               Decline
             </button>
@@ -138,7 +138,7 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
               size="sm"
               data-alpha-review-send=""
               disabled={proposalRequiresText(signalProposal.opKind) && signalProposal.text.trim() === ""}
-              onClick={() => { void runtime.runPromise(signalDesk.approve()); }}
+              onClick={() => { void runtime.runPromise(signalDesk.approve(signalProposal)); }}
             >
               {proposalActionLabel(signalProposal.opKind)}
             </Button>

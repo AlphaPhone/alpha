@@ -3,11 +3,13 @@ package ai.alphacompute.nativeapp.chatkit
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -24,6 +26,10 @@ class CommsBinaryAndImageCacheTest {
         private val responseBytes: ByteArray,
         private val statusCode: Int = 200,
     ) : BinderBrokerProbe {
+        override val ownerSession = MutableStateFlow(ResidentSession.read(
+            """{"state":"running","epoch":42,"ownerScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""",
+        ))
+        var onRequest: (BrokerRequestFrame) -> Unit = {}
         var lastPath: String? = null
         override val isConnected: Boolean = true
 
@@ -36,6 +42,7 @@ class CommsBinaryAndImageCacheTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             lastPath = frame.path
+            onRequest(frame)
             return if (statusCode in 200..299) {
                 BrokerResponseFrame(
                     callId = frame.callId,
@@ -51,6 +58,21 @@ class CommsBinaryAndImageCacheTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun mediaRequiresTheOriginalResidentAtDispatchAndDelivery() = runTest {
+        val probe = BinaryProbe(byteArrayOf(1, 2, 3))
+        val client = BinderResidentAgentClient(probe, "chatkit-media")
+        probe.onRequest = { request ->
+            assertTrue(request.expectsBinary)
+            assertTrue(request.headersJson.contains("X-Alpha-Owner-Epoch"))
+            assertTrue(request.headersJson.contains("X-Alpha-Owner-Scope"))
+            probe.ownerSession.value = null
+        }
+        assertTrue(client.getBytes("/media") is AgentBinaryResult.Unreachable)
+        assertTrue(client.getBytes("/absent") is AgentBinaryResult.Unreachable)
+        assertEquals("/media", probe.lastPath)
     }
 
     @Test
@@ -120,6 +142,29 @@ class CommsBinaryAndImageCacheTest {
         val nullResult = cache.getOrLoad("missing") { null }
         assertNull(nullResult)
         assertTrue(cache.isKnownMiss("missing"))
+    }
+
+    @Test
+    fun byteBudgetEvictsLeastRecentImagesAndClearSeparatesConcurrentOwners() = runTest {
+        val cache = CancellationSafeImageCache<String>(maxEntries = 8, maxBytes = 6L) { it.length.toLong() }
+        cache.getOrLoad("first") { "one" }
+        cache.getOrLoad("second") { "two" }
+        assertEquals("one", cache.peek("first"))
+        cache.getOrLoad("third") { "abc" }
+        assertNull(cache.peek("second"))
+        assertEquals("one", cache.peek("first"))
+        assertEquals("oversized", cache.getOrLoad("large") { "oversized" })
+        assertNull(cache.peek("large"))
+
+        val gate = CompletableDeferred<Unit>()
+        val old = async(Dispatchers.Unconfined) { cache.getOrLoad("shared") { gate.await(); "old" } }
+        val pending = async(Dispatchers.Unconfined) { cache.getOrLoad("shared") { "stale" } }
+        cache.clear()
+        assertNull(pending.await())
+        assertEquals("new", cache.getOrLoad("shared") { "new" })
+        gate.complete(Unit)
+        assertNull(old.await())
+        assertEquals("new", cache.peek("shared"))
     }
 
     @Test

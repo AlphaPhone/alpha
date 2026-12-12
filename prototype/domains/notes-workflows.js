@@ -9,6 +9,7 @@ const STEP_OPS = [
   "Save a note", "Notify me", "Read aloud",
 ];
 
+let folderVisit = 0;
 function initialNotesState() {
   return {
     subview: "List", // "List" | "Trash" | "Previous" | "Recording"
@@ -115,6 +116,9 @@ function initialWorkflowsState() {
   return {
     screen: "List", // "List" | "Add" | "Builder" | "Detail" | "RunDetail" | "Digests" | "DigestResult" | "ClockHandoff"
     filterSheetOpen: false,
+    filterDraft: null,
+    searchQuery: "",
+    nativeEditor: null,
     filterType: "All", // "All" | "Reminders" | "Prompts" | "Workflows" | "Schedules"
     filterStatus: "All", // "All" | "Active" | "Inactive" | "Removed"
     addMoreOpen: false,
@@ -301,16 +305,46 @@ function initialWorkflowsState() {
 /* ============================================================================
    Notes Rendering
    ============================================================================ */
+function noteHasContent(note) {
+  return note.title.trim() || note.body?.trim() || note.items?.some(it => it.text.trim()) || note.type === "voice";
+}
+
+function closeNote(nt) {
+  if (P.nativeSuite) nt.notes = nt.notes.filter(note => note.id !== nt.openNoteId || noteHasContent(note));
+  nt.openNoteId = null;
+  nt.editorMoreOpen = false;
+  nt.voicePlaying = false;
+}
+
+function closeNoteSearch(nt) {
+  nt.searchOpen = false;
+  nt.searchQuery = "";
+}
+
+const noteTints = {
+  Default: "transparent",
+  Sage: "rgba(91,154,105,0.16)",
+  Sand: "rgba(194,161,90,0.16)",
+  Mist: "rgba(97,148,191,0.16)",
+  Terracotta: "rgba(181,92,73,0.16)",
+};
+let checklistSerial = 0;
+
 function renderNoteDetail(nt, note) {
+  const editor = P.nativeSuite && !nt.editorMoreOpen && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
+  const title = editor ? ' data-native-title="Note editor"' : "";
+  const pin = note.pinned ? "Unpin note" : "Pin note";
+  const tint = note.tint || "Default";
   if (note.type === "voice") {
-    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-voice">
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-voice"${title}>
       ${ui.header({
         title: note.title,
         detail: true,
         back: true,
         backAct: "note-close",
+        backAttrs: ui.native(editor && "Back"),
         id: "note-voice-header",
-        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", attrs: ui.native(editor && "More options"), id: "note-more-btn" }),
       })}
       <div class="screen-scroll">
         <div class="prod-stack">
@@ -358,14 +392,15 @@ function renderNoteDetail(nt, note) {
   }
 
   if (note.type === "link") {
-    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-link">
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-link"${title}>
       ${ui.header({
         title: note.title,
         detail: true,
         back: true,
         backAct: "note-close",
+        backAttrs: ui.native(editor && "Back"),
         id: "note-link-header",
-        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", attrs: ui.native(editor && "More options"), id: "note-more-btn" }),
       })}
       <div class="screen-scroll">
         <div class="prod-stack">
@@ -398,16 +433,20 @@ function renderNoteDetail(nt, note) {
 
   // Text or Checklist editor
   const prop = nt.proposal && nt.proposal.noteId === note.id && nt.proposal.status === "Waiting" ? nt.proposal : null;
-  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-editor">
+  const editable = editor && !prop && !note.conflict;
+  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-editor"${title}${P.nativeSuite && tint !== "Default" ? ` style="background:${noteTints[tint]}"` : ""}>
     ${ui.header({
       title: note.title || "Untitled note",
       detail: true,
       back: true,
       backAct: "note-close",
+      backAttrs: ui.native(editor && "Back"),
       id: "note-ed-header",
       actions: [
+        P.nativeSuite ? ui.iconBtn({ icon: "pin", ariaLabel: pin, act: "note-pin",
+          attrs: { "data-id": note.id, ...ui.native(editable && pin) }, id: "note-editor-pin" }) : "",
         ui.iconBtn({ icon: "share", ariaLabel: "Share note", act: "note-share", attrs: { "data-id": note.id }, id: "note-ed-share" }),
-        ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+        ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", attrs: ui.native(editor && "More options"), id: "note-more-btn" }),
       ].join(""),
     })}
     <div class="screen-scroll">
@@ -447,34 +486,43 @@ function renderNoteDetail(nt, note) {
           <span class="prod-meta">Saved · ${esc(note.updated)}</span>
         </div>
 
-        <input class="field" style="font-weight:var(--weight-semibold)" placeholder="Note title" value="${esc(note.title)}" data-input="note-title" data-id="${esc(note.id)}" data-proto-id="note-ed-title" aria-label="Note title">
+        <input class="field" style="font-weight:var(--weight-semibold)" placeholder="Note title" value="${esc(note.title)}" data-input="note-title" data-id="${esc(note.id)}" data-proto-id="note-ed-title"${editable ? ' data-native-control="Title"' : ""} aria-label="Note title">
 
         ${note.type === "checklist" ? `<div class="prod-inline-panel" data-proto-id="note-checklist-box">
-          ${note.items.map((it) => `<div class="note-check-item" data-proto-id="note-ci-${esc(it.id)}">
-            <button type="button" class="note-checkbox${it.done ? " checked" : ""}" data-act="note-ci-toggle" data-note="${esc(note.id)}" data-item="${esc(it.id)}" aria-label="Toggle ${esc(it.text)}" data-proto-id="note-ci-chk-${esc(it.id)}">
+          ${note.items.map((it, index) => `<div class="note-check-item" data-proto-id="note-ci-${esc(it.id)}">
+            <button type="button" class="note-checkbox${it.done ? " checked" : ""}" data-act="note-ci-toggle" data-note="${esc(note.id)}" data-item="${esc(it.id)}" aria-label="Toggle ${esc(it.text)}" data-proto-id="note-ci-chk-${esc(it.id)}"${editable ? ` data-native-control="${it.done ? "Uncheck" : "Check"} item ${index + 1}"` : ""}>
               ${it.done ? ui.icon("check", "ico-xs") : ""}
             </button>
-            <span style="flex:1;font-size:var(--text-sm)" class="${it.done ? "rem-row-done" : ""}">${esc(it.text)}</span>
+            ${P.nativeSuite
+              ? `<textarea class="field${it.done ? " rem-row-done" : ""}" rows="1" data-input="note-ci-text" data-note="${esc(note.id)}" data-item="${esc(it.id)}" data-proto-id="note-ci-text-${esc(it.id)}" aria-label="Checklist item ${index + 1}"${editable ? ` data-native-control="Checklist item ${index + 1}"` : ""}>${esc(it.text)}</textarea>`
+              : `<span style="flex:1;font-size:var(--text-sm)" class="${it.done ? "rem-row-done" : ""}">${esc(it.text)}</span>`}
             ${ui.iconBtn({ icon: "x", ariaLabel: `Remove ${it.text}`, act: "note-ci-rm", attrs: { "data-note": note.id, "data-item": it.id }, id: `note-ci-rm-${it.id}` })}
           </div>`).join("")}
-          <div class="prod-row" style="margin-top:0.25rem">
+          ${P.nativeSuite
+            ? ui.button({ label: "List item", icon: "plus", size: "sm", variant: "secondary", act: "note-checklist-add",
+                attrs: { "data-id": note.id, ...ui.native(editable && note.items.length && "List item") }, id: "note-ci-add" })
+            : `<div class="prod-row" style="margin-top:0.25rem">
             <input class="field" placeholder="New item" value="${esc(nt.newItemText)}" data-input="note-new-item" data-enter="note-ci-add" data-note="${esc(note.id)}" data-proto-id="note-ci-input" aria-label="New checklist item">
             ${ui.button({ label: "Add", size: "sm", variant: "secondary", act: "note-ci-add", attrs: { "data-note": note.id }, id: "note-ci-add" })}
-          </div>
-        </div>` : `<textarea class="field" style="min-height:11rem" placeholder="Start writing…" data-input="note-body" data-id="${esc(note.id)}" data-proto-id="note-ed-body" aria-label="Note body">${esc(note.body)}</textarea>`}
+          </div>`}
+        </div>` : `<textarea class="field" style="min-height:11rem" placeholder="Start writing…" data-input="note-body" data-id="${esc(note.id)}" data-proto-id="note-ed-body"${editable ? ' data-native-control="Note"' : ""} aria-label="Note body">${esc(note.body)}</textarea>`}
 
         <div class="prod-wrap">
           ${ui.button({
-            label: note.type === "checklist" ? "Turn into text" : "Turn into checklist",
+            label: P.nativeSuite ? "Add checklist" : note.type === "checklist" ? "Turn into text" : "Turn into checklist",
             size: "sm",
             variant: "secondary",
-            act: "note-toggle-format",
-            attrs: { "data-id": note.id },
+            act: P.nativeSuite ? "note-checklist-add" : "note-toggle-format",
+            attrs: { "data-id": note.id, ...ui.native(editable && "Add checklist") },
             id: "note-format-btn",
           })}
           ${ui.button({ label: "Ask Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "note-ask-alpha", attrs: { "data-id": note.id }, id: "note-ed-ask" })}
           ${ui.button({ label: "Delete", size: "sm", variant: "destructive", icon: "trash", act: "note-delete", attrs: { "data-id": note.id }, id: "note-ed-delete" })}
         </div>
+        ${P.nativeSuite ? `<div class="prod-wrap">${Object.keys(noteTints).map(name => ui.chip({
+          label: name + " tint", active: name === tint, act: "note-tint",
+          attrs: { "data-id": note.id, "data-tint": name, ...ui.native(editable && name !== tint && name + " tint") },
+        })).join("")}</div>` : ""}
       </div>
     </div>
   </div>`;
@@ -482,7 +530,9 @@ function renderNoteDetail(nt, note) {
 
 function renderNoteMoreMenu(nt, note) {
   if (!nt.editorMoreOpen) return "";
-  return `<div class="prod-menu-box" data-proto-id="note-more-menu">
+  const menu = P.nativeSuite && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
+  return `<div class="prod-menu-box" data-proto-id="note-more-menu"${menu ? ' role="menu" data-native-title="Note options"' : ""}>
+    ${menu ? ui.button({ label: "Close note options", act: "note-more-toggle", attrs: ui.native("Close note options"), variant: "ghost" }) : ""}
     ${ui.listRow({ title: note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin", attrs: { "data-id": note.id }, id: "note-menu-pin" })}
     ${ui.listRow({ title: "Share", leading: ui.icon("share", "ico-sm"), act: "note-share", attrs: { "data-id": note.id }, id: "note-menu-share" })}
     ${nt.folders.filter((f) => f !== note.folder).map((f) => ui.listRow({
@@ -552,7 +602,7 @@ function renderNotesView(S) {
 
   if (nt.subview === "Trash") {
     const recReview = nt.trash.find((t) => t.recordingNeedsReview);
-    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes-trash">
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes-trash"${P.nativeSuite ? ' data-native-title="Recently deleted"' : ""}>
       ${ui.header({
         title: "Recently deleted",
         detail: true,
@@ -623,7 +673,16 @@ function renderNotesView(S) {
   const pinned = filtered.filter((n) => n.pinned);
   const others = filtered.filter((n) => !n.pinned);
 
+  const ready = P.nativeSuite && S.scenario !== "loading" && !nt.loadError && !nt.unsavedDraft && !nt.openNoteId;
+  const list = ready && !nt.optionsOpen && !nt.folderForm && !nt.selectMode;
+  const selection = ready && nt.selectMode && !nt.selectedIds.length;
+  const menu = ready && nt.optionsOpen && !nt.folderForm && !nt.selectMode;
+  const folder = ready && nt.folderForm && !nt.optionsOpen && !nt.selectMode;
+  const search = list && nt.searchOpen;
+  const layout = nt.grid ? "List view" : "Grid view";
+  let position = 0;
   const noteRow = (n) => {
+    position++;
     const selected = nt.selectedIds.includes(n.id);
     const typeIco = n.type === "voice" ? "mic" : n.type === "checklist" ? "reminders" : n.type === "link" ? "link" : "fileText";
     const sub = n.type === "checklist"
@@ -642,12 +701,21 @@ function renderNotesView(S) {
         : `<span class="list-row-icon">${ui.icon(typeIco, "ico-sm")}</span>`,
       trailing: `<span class="prod-pill">${esc(n.folder)}</span>`,
       act: nt.selectMode ? "note-sel-toggle" : "note-open",
-      attrs: { "data-id": n.id },
+      attrs: { "data-id": n.id, ...ui.native(list && noteHasContent(n) && `Open note in position ${position}`) },
       selected,
     });
   };
 
-  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes">
+  const group = (notes, heading, id) => {
+    const rows = notes.map(noteRow);
+    if (!P.nativeSuite || !nt.grid) return ui.listGroup({ id, heading, rows });
+    return `<section class="list-section" data-proto-id="${id}">
+      ${heading ? `<h2 class="list-heading">${heading}</h2>` : ""}
+      <div class="list-group" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">${rows.join("")}</div>
+    </section>`;
+  };
+
+  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes"${list || selection ? ` data-native-title="${selection ? "Select notes" : "Notes"}"` : ""}>
     ${ui.header({
       title: nt.selectMode ? `${nt.selectedIds.length} selected` : "Notes",
       view: "Notes",
@@ -655,19 +723,22 @@ function renderNotesView(S) {
       actions: nt.selectMode
         ? [
           ui.iconBtn({ icon: "trash", ariaLabel: "Delete selected notes", act: "note-sel-delete", disabled: nt.selectedIds.length === 0, id: "note-sel-del-btn" }),
-          ui.button({ label: "Done", size: "sm", variant: "secondary", act: "note-sel-exit", id: "note-sel-done" }),
+          ui.button({ label: "Done", size: "sm", variant: "secondary", act: "note-sel-exit", attrs: ui.native(selection && "Done"), id: "note-sel-done" }),
         ].join("")
+        : search ? ui.iconBtn({ icon: "x", ariaLabel: "Close search", act: "note-search-close", attrs: ui.native("Close search") })
         : [
+          list && nt.notes.length ? ui.iconBtn({ icon: "search", ariaLabel: "Search notes", act: "note-search-open", attrs: ui.native("Search notes") }) : "",
           ui.iconBtn({ icon: "mic", ariaLabel: "Record voice note", act: "note-rec-start", id: "note-rec-btn" }),
-          ui.iconBtn({ icon: "plus", ariaLabel: "New note", act: "note-new", id: "note-new-btn" }),
-          ui.iconBtn({ icon: "more", ariaLabel: "Notes options", act: "note-options-toggle", id: "note-opt-btn" }),
+          ui.iconBtn({ icon: "plus", ariaLabel: "New note", act: "note-new", id: "note-new-btn", attrs: ui.native(list && "New note") }),
+          ui.iconBtn({ icon: "more", ariaLabel: "Notes options", act: "note-options-toggle", attrs: ui.native(list && "Notes options"), id: "note-opt-btn" }),
         ].join(""),
     })}
 
-    <div class="search-wrap" data-proto-id="note-search-wrap">
+    ${search || !P.nativeSuite ? `<div class="search-wrap" data-proto-id="note-search-wrap">
       <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
-      <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes">
-    </div>
+      <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes"${search ? ' data-native-control="Search your notes"' : ""}>
+      ${search && nt.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "note-search-clear", attrs: ui.native("Clear search") }) : ""}
+    </div>` : ""}
 
     <nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
       ${["All", ...nt.folders].map((f) => ui.chip({
@@ -682,17 +753,18 @@ function renderNotesView(S) {
 
     <div class="screen-scroll" data-proto-id="note-scroll">
       <div class="prod-stack">
-        ${nt.optionsOpen ? `<div class="prod-menu-box" data-proto-id="note-options-menu">
-          ${ui.listRow({ title: "Select", leading: ui.icon("checkCircle", "ico-sm"), act: "note-sel-enter", id: "note-opt-select" })}
-          ${ui.listRow({ title: "New folder", leading: ui.icon("folderPlus", "ico-sm"), act: "note-folder-add-open", id: "note-opt-new-fld" })}
-          ${ui.listRow({ title: "Recently deleted", leading: ui.icon("trash", "ico-sm"), trailing: String(nt.trash.length), act: "note-sub-trash", id: "note-opt-trash" })}
+        ${nt.optionsOpen ? `<div class="prod-menu-box" data-proto-id="note-options-menu"${menu ? ' role="menu" data-native-title="Notes options"' : ""}>
+          ${menu && filtered.length ? ui.listRow({ title: layout, leading: ui.icon(nt.grid ? "list" : "grid", "ico-sm"), act: "note-layout-toggle", attrs: ui.native(layout) }) : ""}
+          ${ui.listRow({ title: "Select", leading: ui.icon("checkCircle", "ico-sm"), act: "note-sel-enter", attrs: ui.native(menu && filtered.length && "Select"), id: "note-opt-select" })}
+          ${ui.listRow({ title: "New folder", leading: ui.icon("folderPlus", "ico-sm"), act: "note-folder-add-open", attrs: ui.native(menu && nt.folders.length < 100 && "New folder"), id: "note-opt-new-fld" })}
+          ${ui.listRow({ title: "Recently deleted", leading: ui.icon("trash", "ico-sm"), trailing: String(nt.trash.length), act: "note-sub-trash", id: "note-opt-trash", attrs: ui.native(menu && "Recently deleted") })}
           ${ui.listRow({ title: "Previous notes", leading: ui.icon("history", "ico-sm"), act: "note-sub-prev", id: "note-opt-prev" })}
         </div>` : ""}
 
-        ${nt.folderForm ? `<div class="prod-inline-panel" data-proto-id="note-folder-form">
-          <input class="field" placeholder="Folder name" value="${esc(nt.folderForm.value)}" data-input="note-folder-name" data-enter="note-folder-save" data-proto-id="note-fld-input" aria-label="Folder name">
+        ${nt.folderForm ? `<div class="prod-inline-panel" data-proto-id="note-folder-form"${folder ? ' role="dialog" data-native-title="New folder"' : ""}>
+          <input class="field" placeholder="Folder name" value="${esc(nt.folderForm.value)}" data-input="note-folder-name" data-enter="note-folder-save" data-proto-id="note-fld-input"${folder ? ` maxlength="48" data-native-control="Folder name" data-native-review="true" data-native-visit="${nt.folderForm.visit}"` : ""} aria-label="Folder name">
           <div class="prod-row">
-            ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "note-folder-cancel", id: "note-fld-cancel" })}
+            ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "note-folder-cancel", attrs: folder ? { ...ui.native("Cancel", true), "data-native-visit": nt.folderForm.visit } : {}, id: "note-fld-cancel" })}
             ${ui.button({ label: "Save", size: "sm", act: "note-folder-save", disabled: !nt.folderForm.value.trim(), id: "note-fld-save" })}
           </div>
         </div>` : ""}
@@ -727,8 +799,8 @@ function renderNotesView(S) {
           </div>`,
         }) : ""}
 
-        ${S.scenario !== "loading" && !nt.loadError && pinned.length > 0 ? ui.listGroup({ id: "note-pinned-grp", heading: "Pinned", rows: pinned.map(noteRow) }) : ""}
-        ${S.scenario !== "loading" && !nt.loadError && others.length > 0 ? ui.listGroup({ id: "note-others-grp", heading: pinned.length ? "Others" : "", rows: others.map(noteRow) }) : ""}
+        ${S.scenario !== "loading" && !nt.loadError && pinned.length > 0 ? group(pinned, "Pinned", "note-pinned-grp") : ""}
+        ${S.scenario !== "loading" && !nt.loadError && others.length > 0 ? group(others, pinned.length ? "Others" : "", "note-others-grp") : ""}
       </div>
     </div>
   </div>`;
@@ -760,7 +832,7 @@ function digestSource(dg, schedule) {
 function missedDigest(S, schedule) {
   const dg = S.wf.digests;
   if (S.confirmDialog || S.wf.screen !== "Digests" || !dg.schedules.includes(schedule)) return;
-  if (dg.loadState !== "Loaded" || dg.editor || dg.missedRunState !== "Idle" || schedule.id !== dg.selectedScheduleId) return;
+  if (dg.loadState !== "Loaded" || dg.editor || dg.saveState !== "Idle" || dg.missedRunState !== "Idle" || schedule.id !== dg.selectedScheduleId) return;
   if (schedule.template !== "Morning" || schedule.status !== "Active") return;
   const source = digestSource(dg, schedule);
   if (!source || source.revoked || source.expiresAt <= dg.observedAt) return;
@@ -1068,14 +1140,21 @@ ${esc(run.approval.meta)}</div>
   </div>`;
 }
 
+function activeWorkflowRun(item) {
+  return item?.runs?.find((run) => run.status === "Running" || run.status === "Waiting for approval");
+}
+
 function renderWorkflowDetail(wf, item) {
+  const running = activeWorkflowRun(item);
   const isRoutine = item.kind === "Workflow";
-  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail">
+  const detail = P.nativeSuite && !wf.renaming && !wf.actionMenuOpen && !wf.confirmRunId && !wf.editingAutomation;
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail"${detail ? ' data-native-title="Workflow details"' : ""}>
     ${ui.header({
       title: item.name,
       detail: true,
       back: true,
       backAct: "wf-back-list",
+      backAttrs: ui.native(detail && "Back"),
       id: "wf-det-header",
       actions: [
         (isRoutine || item.kind === "Prompt") && item.status !== "Removed"
@@ -1108,7 +1187,9 @@ function renderWorkflowDetail(wf, item) {
         <p class="prod-muted" style="margin:0;color:var(--foreground)">${esc(item.description)}</p>
 
         ${item.status !== "Removed" ? `<div class="prod-row" data-proto-id="wf-run-controls">
-          ${wf.confirmRunId === item.id
+          ${running
+            ? ui.button({ label: "Stop run", size: "sm", variant: "secondary", act: "wf-stop-run", attrs: { "data-id": item.id, "data-run": running.id }, id: "wf-stop-run-btn", full: true })
+            : wf.confirmRunId === item.id
             ? [
               ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-run-cancel", id: "wf-run-cancel-btn", full: true }),
               ui.button({ label: "Confirm run", size: "sm", icon: "play", act: "wf-run-confirm", attrs: { "data-id": item.id }, id: "wf-run-confirm-btn", full: true }),
@@ -1164,24 +1245,168 @@ function renderWorkflowDetail(wf, item) {
   </div>`;
 }
 
+const WORKFLOW_FILTERS = {
+  All: "All workflows", Workflows: "Workflows", Prompts: "Automations",
+  Schedules: "Schedules", Approvals: "Approvals", History: "Run history",
+};
+const WORKFLOW_STATUS = ["All", "Active", "Paused"];
+const showWorkflowStatus = type => type !== "Approvals" && type !== "History";
+let workflowRevision = 0;
+
+function renderNativeWorkflowFilters(wf) {
+  const picks = wf.filterDraft;
+  const same = picks.type === wf.filterType && picks.status === wf.filterStatus;
+  const pick = (key, value, label) => {
+    const selected = picks[key] === value;
+    return ui.chip({
+      label, active: selected, act: "wf-pick-filter", id: `wf-${key}-${value.toLowerCase()}`,
+      attrs: { "data-which": key, "data-val": value, "aria-disabled": selected ? "true" : undefined, ...ui.native(label) },
+    });
+  };
+  return ui.sheet({
+    id: "wf-filter-sheet", title: "Workflow filters", closeAct: "wf-filter-close", scrimAct: "wf-filter-close",
+    closeAttrs: ui.native(same && "Close filters"),
+    body: `<div class="prod-stack" style="padding:0" data-native-title="Workflow filters">
+      <div class="prod-row">
+        <input type="search" class="field" value="${esc(wf.searchQuery)}" placeholder="Search routines" aria-label="Search routines"
+          data-input="wf-search" data-proto-id="wf-search" maxlength="4000" data-native-control="Search routines" />
+        ${wf.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "wf-clear-search", attrs: ui.native("Clear search"), id: "wf-clear-search" }) : ""}
+      </div>
+      <div class="prod-field-label">Type</div>
+      <div class="prod-wrap" data-proto-id="wf-filt-types">
+        ${Object.entries(WORKFLOW_FILTERS).map(([value, label]) => pick("type", value, label)).join("")}
+      </div>
+      ${showWorkflowStatus(picks.type) ? `<div class="prod-field-label">Status</div>
+        <div class="prod-wrap" data-proto-id="wf-filt-status">
+          ${WORKFLOW_STATUS.map(value => pick("status", value, value)).join("")}
+        </div>` : ""}
+    </div>`,
+    actions: ui.button({ label: "Done", act: "wf-apply-filters", attrs: ui.native("Done"), id: "wf-filt-done" }),
+  });
+}
+
+function startNativeWorkflow(S, digest) {
+  if (!P.nativeSuite || S.wf.screen !== "Add" || S.scenario === "signed-out") return;
+  S.wf.nativeEditor = {
+    name: digest ? "Daily digest" : "",
+    instructions: digest ? "Summarize my schedule and important messages." : "",
+    time: "09:00", date: "", preset: "Daily",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    revision: ++workflowRevision,
+  };
+  S.wf.screen = "NativeEditor";
+}
+
+const schedulePresets = ["Daily", "Weekdays", "Weekends", "Mondays", "One-time"];
+const workflowDateLabel = "Date (YYYY-MM-DD)";
+const workflowTimeLabel = "Time (e.g. 09:00 or 8:30 AM)";
+
+function workflowTime(value) {
+  const parts = /^(\d{1,2})(?::([0-5]\d))? *(am|pm)?$/i.exec(value);
+  if (!parts) return null;
+  const hour = Number(parts[1]);
+  if (parts[3] ? hour < 1 || hour > 12 : hour > 23) return null;
+  const local = parts[3] ? hour % 12 + (parts[3].toLowerCase() === "pm" ? 12 : 0) : hour;
+  return String(local).padStart(2, "0") + ":" + (parts[2] || "00");
+}
+
+P.acceptWorkflowFill = (label, value) => {
+  if (label === workflowTimeLabel) return value.trim() === value && workflowTime(value) !== null;
+  if (label !== workflowDateLabel) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value);
+};
+
+function workflowTimingError(draft) {
+  const time = workflowTime(draft.time.trim());
+  if (!time) return "Enter a valid time, such as 09:00 or 8:30 PM";
+  if (draft.preset !== "One-time") return "";
+  if (!P.acceptWorkflowFill(workflowDateLabel, draft.date)) return "Enter a valid date";
+  const local = new Date(draft.date + "T" + time);
+  const clock = (instant) => [instant.getFullYear(), instant.getMonth(), instant.getDate(), instant.getHours(), instant.getMinutes()].join("/");
+  const expected = new Date(draft.date + "T" + time + "Z").getTime();
+  const offsets = [-1, 0, 1].map((day) => new Date(expected + day * 86400000).getTimezoneOffset());
+  const matches = [...new Set(offsets)].filter((offset) => {
+    const instant = new Date(expected + offset * 60000);
+    return instant.getTimezoneOffset() === offset && clock(instant) === clock(local);
+  });
+  if (matches.length !== 1) return "Choose a time that occurs exactly once in this zone";
+  return local.getTime() > Date.now() ? "" : "Choose a future date and time";
+}
+
+function workflowSchedule(draft) {
+  return (draft.preset === "One-time" ? draft.date : draft.preset) + " at " + workflowTime(draft.time.trim()) + " (" + draft.timezone + ")";
+}
+
+function canReviewWorkflow(S) {
+  const wf = S.wf;
+  const draft = wf.nativeEditor;
+  return P.nativeSuite && S.view === "Workflows" && wf.screen === "NativeEditor" &&
+    !["signed-out", "offline", "loading"].includes(S.scenario) && wf.freshness === "UpToDate" && !wf.loadError &&
+    draft && !!draft.name.trim() && !!draft.instructions.trim() && draft.instructions.length <= 2000 &&
+    !workflowTimingError(draft);
+}
+
+function renderNativeWorkflowEditor(S) {
+  const d = S.wf.nativeEditor;
+  const ready = canReviewWorkflow(S);
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="wf-native-editor" data-native-title="New workflow">
+    ${ui.header({
+      title: "New workflow", detail: true, back: true, backLabel: "Close editor", backAct: "wf-close-editor",
+      backAttrs: { ...ui.native("Close editor", true), "data-native-visit": d.revision }, id: "wf-editor-header",
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        <label class="prod-field-group"><span class="prod-field-label">Name</span>
+          <input class="field" value="${esc(d.name)}" maxlength="4000" data-input="wf-editor" data-field="name" data-proto-id="wf-editor-name"
+            data-native-visit="${d.revision}" data-native-control="Name" data-native-review="true" />
+        </label>
+        <label class="prod-field-group"><span class="prod-field-label">Instructions</span>
+          <textarea class="field" rows="4" maxlength="2000" data-input="wf-editor" data-field="instructions" data-proto-id="wf-editor-instructions"
+            data-native-visit="${d.revision}" data-native-control="Instructions" data-native-review="true">${esc(d.instructions)}</textarea>
+        </label>
+        <div class="prod-field-label">Schedule</div>
+        <div class="prod-wrap">${schedulePresets.map((preset) => ui.chip({
+          label: preset, active: d.preset === preset, act: "wf-editor-preset", attrs: { "data-preset": preset },
+          id: "wf-editor-preset-" + preset.toLowerCase(),
+        })).join("")}</div>
+        ${d.preset === "One-time" ? `<label class="prod-field-group"><span class="prod-field-label">${workflowDateLabel}</span>
+          <input class="field" value="${esc(d.date)}" data-input="wf-editor" data-field="date" data-proto-id="wf-editor-date"
+            data-native-visit="${d.revision}" data-native-control="${workflowDateLabel}" data-native-review="true" />
+        </label>` : ""}
+        <label class="prod-field-group"><span class="prod-field-label">${workflowTimeLabel}</span>
+          <input class="field" value="${esc(d.time)}" data-input="wf-editor" data-field="time" data-proto-id="wf-editor-time"
+            data-native-visit="${d.revision}" data-native-control="${workflowTimeLabel}" data-native-review="true" />
+        </label>
+        <div class="prod-meta">Time zone ${esc(d.timezone)}. New schedules start paused.</div>
+        ${workflowTimingError(d) ? ui.alert({ variant: "warn", text: workflowTimingError(d), id: "wf-editor-error" }) : ""}
+        ${ui.button({ label: "Review workflow", act: "wf-review", disabled: !ready, attrs: ui.native(ready && "Review workflow"), id: "wf-review" })}
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderWorkflowsView(S) {
   const wf = S.wf;
   const signedOut = S.scenario === "signed-out";
+  const listing = wf.screen === "List" && !wf.filterSheetOpen;
+  if (P.nativeSuite && wf.screen === "NativeEditor" && wf.nativeEditor) return renderNativeWorkflowEditor(S);
 
   if (wf.screen === "Digests" || wf.screen === "DigestResult") return renderDigestsScreen(S);
   if (wf.screen === "Builder" && wf.builder) return renderWorkflowBuilder(wf);
 
   if (wf.screen === "Add") {
-    return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-add">
-      ${ui.header({ title: "Add to Workflows", detail: true, back: true, backAct: "wf-back-list", id: "wf-add-header" })}
+    return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-add"${P.nativeSuite ? ' data-native-title="Add to Workflows"' : ""}>
+      ${ui.header({ title: "Add to Workflows", detail: true, back: true, backAct: "wf-back-list", backAttrs: ui.native("Back"), id: "wf-add-header" })}
       <div class="screen-scroll">
         <div class="prod-stack">
           ${signedOut ? ui.alert({ variant: "warn", text: "Agent disconnected — sign in to add cloud automations or digests. Alarms and phone reminders stay available.", id: "wf-add-signedout" }) : ""}
           ${ui.listGroup({
             id: "wf-add-choices",
             rows: [
-              ui.listRow({ title: "Automation", detail: "Prompt or scheduled routine", leading: ui.icon("sparkles", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-start-builder", disabled: signedOut, id: "wf-add-auto" }),
-              ui.listRow({ title: "Scheduled digest", detail: "Morning or evening summary brief", leading: ui.icon("sun", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-open-digests", disabled: signedOut, id: "wf-add-digest" }),
+              ui.listRow({ title: "Automation", detail: "Prompt or scheduled routine", leading: ui.icon("sparkles", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: P.nativeSuite ? "wf-add-auto" : "wf-start-builder", attrs: ui.native(!signedOut && "Automation"), disabled: signedOut, id: "wf-add-auto" }),
+              ui.listRow({ title: "Scheduled digest", detail: "Morning or evening summary brief", leading: ui.icon("sun", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: P.nativeSuite ? "wf-add-digest" : "wf-open-digests", attrs: ui.native(!signedOut && "Scheduled digest"), disabled: signedOut, id: "wf-add-digest" }),
               ui.listRow({ title: "Alarm", detail: "Clock alarms handoff", leading: ui.icon("alarm", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-open-clock-handoff", id: "wf-add-alarm" }),
               ...(wf.addMoreOpen ? [
                 ui.listRow({ title: "Steps", detail: "Build a multi-step device workflow", leading: ui.icon("workflows", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-start-builder", disabled: signedOut, id: "wf-add-steps" }),
@@ -1189,7 +1414,7 @@ function renderWorkflowsView(S) {
               ] : []),
             ],
           })}
-          ${ui.button({ label: wf.addMoreOpen ? "Fewer options" : "More options", variant: "ghost", size: "sm", act: "wf-add-more", id: "wf-add-more-btn" })}
+          ${ui.button({ label: wf.addMoreOpen ? "Fewer options" : "More options", variant: "ghost", size: "sm", act: "wf-add-more", attrs: ui.native(wf.addMoreOpen ? "Fewer options" : "More options"), id: "wf-add-more-btn" })}
         </div>
       </div>
     </div>`;
@@ -1242,26 +1467,35 @@ function renderWorkflowsView(S) {
   }
 
   // Main Workflows List
+  const showRuns = P.nativeSuite && !showWorkflowStatus(wf.filterType);
+  const query = P.nativeSuite ? wf.searchQuery.trim().toLowerCase() : "";
+  const showRun = run => wf.filterType === "History" ||
+    [run.approval, run.deviceApproval].some(approval => approval?.status === "Pending");
   const filtered = wf.items.filter((i) => {
+    if (showRuns) return i.status !== "Removed" && i.runs?.some(showRun);
+    if (query && ![i.name, i.description, i.instructions, i.schedule].some(text => text?.toLowerCase().includes(query))) return false;
     if (wf.filterType !== "All") {
       const map = { Reminders: "Reminder", Prompts: "Prompt", Workflows: "Workflow", Schedules: "Schedule" };
       if (i.kind !== map[wf.filterType]) return false;
     }
+    if (P.nativeSuite && wf.filterStatus !== "All") return i.status !== "Removed" && i.enabled === (wf.filterStatus === "Active");
     if (wf.filterStatus === "Active") return i.status === "Active" || i.status === "Scheduled" || i.status === "Waiting for you";
     if (wf.filterStatus === "Inactive") return i.status === "Paused";
     if (wf.filterStatus === "Removed") return i.status === "Removed";
     return i.status !== "Removed";
   });
-  const filterLabel = wf.filterType === "All" && wf.filterStatus === "All"
+  const filterLabel = P.nativeSuite
+    ? WORKFLOW_FILTERS[wf.filterType] + (showRuns || wf.filterStatus === "All" ? "" : " · " + wf.filterStatus)
+    : wf.filterType === "All" && wf.filterStatus === "All"
     ? `All workflows (${filtered.length})`
     : `${wf.filterType} · ${wf.filterStatus} (${filtered.length})`;
 
-  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-workflows">
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-workflows"${P.nativeSuite && listing ? ' data-native-title="Workflows"' : ""}>
     ${ui.header({
       title: "Workflows",
       view: "Workflows",
       id: "wf-header",
-      actions: ui.iconBtn({ icon: "plus", ariaLabel: "Add to Workflows", act: "wf-open-add", id: "wf-add-btn" }),
+      actions: ui.iconBtn({ icon: "plus", ariaLabel: "Add to Workflows", act: "wf-open-add", attrs: ui.native(listing && "Add to Workflows"), id: "wf-add-btn" }),
     })}
     <div class="screen-scroll" data-proto-id="wf-scroll">
       <div class="prod-stack">
@@ -1274,7 +1508,7 @@ function renderWorkflowsView(S) {
         }) : ""}
 
         <div class="prod-row-between">
-          ${ui.chip({ label: filterLabel, icon: "filter", act: "wf-filter-open", id: "wf-filter-chip" })}
+          ${ui.chip({ label: filterLabel, icon: "filter", act: "wf-filter-open", attrs: ui.native(listing && "Filter workflows"), id: "wf-filter-chip" })}
           ${ui.button({ label: "Digests", size: "sm", variant: "secondary", icon: "sun", act: "wf-open-digests", id: "wf-digests-entry" })}
         </div>
 
@@ -1290,7 +1524,10 @@ function renderWorkflowsView(S) {
 
         ${S.scenario !== "loading" && !wf.loadError && filtered.length > 0 ? ui.listGroup({
           id: "wf-items-list",
-          rows: filtered.map((item) => {
+          rows: showRuns ? filtered.flatMap(item => item.runs.filter(showRun).map(run => ui.listRow({
+            title: esc(run.title), detail: esc(run.status), act: "wf-open-run",
+            attrs: { "data-id": item.id, "data-run": run.id }, id: `wf-open-run-${esc(run.id)}`,
+          }))) : filtered.map((item) => {
             const hasPendingAppr = item.runs && item.runs.some((r) => (r.approval && r.approval.status === "Pending") || (r.deviceApproval && r.deviceApproval.status === "Pending"));
             const displayStatus = hasPendingAppr ? "Waiting for you" : item.status;
             // Spec rule: power switch ONLY on non-removed Routine (Workflow) and Prompt rows!
@@ -1314,7 +1551,7 @@ function renderWorkflowsView(S) {
       </div>
     </div>
 
-    ${wf.filterSheetOpen ? ui.sheet({
+    ${wf.filterSheetOpen && P.nativeSuite ? renderNativeWorkflowFilters(wf) : wf.filterSheetOpen ? ui.sheet({
       id: "wf-filter-sheet",
       title: "Filter workflows",
       closeAct: "wf-filter-close",
@@ -1385,7 +1622,7 @@ P.registerDomain("notes-workflows", {
     },
     "home/card:BriefOfToday": (S) => {
       if (S.scenario === "empty") return "";
-      const latest = S.wf.digests.results[0];
+      const latest = S.wf.digests.results.find((row) => row.outcome !== "Missed");
       if (!latest) return "";
       const failed = latest.outcome === "RunFailed";
       const status = `${failed ? "Failed" : latest.outcome === "Missed" ? "Missed" : "Ran"} ${latest.shortAt}`;
@@ -1408,6 +1645,10 @@ P.registerDomain("notes-workflows", {
 
   actions: {
     /* Notes actions */
+    "note-search-open": (S) => { S.nt.searchOpen = true; },
+    "note-search-clear": (S) => { S.nt.searchQuery = ""; },
+    "note-search-close": (S) => { closeNoteSearch(S.nt); },
+    "note-layout-toggle": (S) => { S.nt.grid = !S.nt.grid; S.nt.optionsOpen = false; },
     "note-set-folder": (S, el) => { S.nt.folder = el.dataset.folder || "All"; },
     "note-options-toggle": (S) => { S.nt.optionsOpen = !S.nt.optionsOpen; },
     "note-sub-trash": (S) => { S.nt.subview = "Trash"; S.nt.optionsOpen = false; },
@@ -1415,11 +1656,20 @@ P.registerDomain("notes-workflows", {
     "note-sub-list": (S) => { S.nt.subview = "List"; S.nt.openPrevId = null; },
     "note-prev-open": (S, el) => { S.nt.openPrevId = el.dataset.id; },
     "note-prev-back": (S) => { S.nt.openPrevId = null; },
-    "note-folder-add-open": (S) => { S.nt.folderForm = { mode: "add", value: "" }; S.nt.optionsOpen = false; },
+    "note-folder-add-open": (S) => {
+      if (P.nativeSuite && S.nt.folders.length >= 100) return;
+      S.nt.folderForm = { mode: "add", value: "", ...(P.nativeSuite && { visit: ++folderVisit }) };
+      S.nt.optionsOpen = false;
+    },
     "note-folder-cancel": (S) => { S.nt.folderForm = null; },
     "note-folder-save": (S, _el, ctx) => {
-      const name = S.nt.folderForm && S.nt.folderForm.value.trim();
+      const draft = S.nt.folderForm && S.nt.folderForm.value.trim();
+      const name = P.nativeSuite && draft ? draft.replace(/\s+/g, " ") : draft;
       if (!name) return;
+      if (P.nativeSuite && (name.length > 40 || S.nt.folders.length >= 100 || name.includes("\0"))) {
+        ctx.showToast("Use a folder name of 1–40 characters");
+        return;
+      }
       if (!S.nt.folders.includes(name)) S.nt.folders = [...S.nt.folders, name];
       S.nt.folder = name;
       S.nt.folderForm = null;
@@ -1458,7 +1708,7 @@ P.registerDomain("notes-workflows", {
       S.nt.openNoteId = id;
     },
     "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorMoreOpen = false; S.nt.voicePlaying = false; },
-    "note-close": (S) => { S.nt.openNoteId = null; S.nt.editorMoreOpen = false; S.nt.voicePlaying = false; },
+    "note-close": (S) => { closeNote(S.nt); },
     "note-more-toggle": (S) => { S.nt.editorMoreOpen = !S.nt.editorMoreOpen; },
     "note-pin": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
@@ -1485,6 +1735,23 @@ P.registerDomain("notes-workflows", {
       });
       return false;
     },
+    "note-checklist-add": (S, el) => {
+      const n = S.nt.notes.find(note => note.id === el.dataset.id && note.id === S.nt.openNoteId);
+      if (!n || !P.nativeSuite || !["text", "checklist"].includes(n.type)) return;
+      const newItem = text => ({ id: `ci-native-${++checklistSerial}`, text, done: false });
+      if (n.items?.length) n.items.push(newItem(""));
+      else {
+        const lines = (n.body || "").split(/\r?\n/).map(line => line.trim().replace(/^[-*•]+/, "").trim()).filter(Boolean);
+        n.items = (lines.length ? lines : [""]).map(newItem);
+        n.body = "";
+        n.type = "checklist";
+      }
+      n.updated = "Just now";
+    },
+    "note-tint": (S, el) => {
+      const n = S.nt.notes.find(note => note.id === el.dataset.id && note.id === S.nt.openNoteId);
+      if (n && P.nativeSuite && Object.hasOwn(noteTints, el.dataset.tint)) n.tint = el.dataset.tint;
+    },
     "note-toggle-format": (S, el) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
       if (!n) return;
@@ -1503,7 +1770,10 @@ P.registerDomain("notes-workflows", {
     },
     "note-ci-rm": (S, el) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.note);
-      if (n && n.items) n.items = n.items.filter((i) => i.id !== el.dataset.item);
+      if (n && n.items) {
+        n.items = n.items.filter((i) => i.id !== el.dataset.item);
+        if (P.nativeSuite && !n.items.length) { n.type = "text"; n.body = n.body || ""; }
+      }
     },
     "note-ci-add": (S, el) => {
       const text = S.nt.newItemText.trim();
@@ -1633,8 +1903,61 @@ P.registerDomain("notes-workflows", {
     "wf-back-list": (S) => { S.wf.screen = "List"; S.wf.selectedId = null; S.wf.selectedRunId = null; S.wf.actionMenuOpen = false; S.wf.renaming = false; S.wf.confirmRunId = null; },
     "wf-open-add": (S) => { S.wf.screen = "Add"; S.wf.addMoreOpen = false; },
     "wf-add-more": (S) => { S.wf.addMoreOpen = !S.wf.addMoreOpen; },
-    "wf-filter-open": (S) => { S.wf.filterSheetOpen = true; },
-    "wf-filter-close": (S) => { S.wf.filterSheetOpen = false; },
+    "wf-filter-open": (S) => {
+      if (P.nativeSuite) S.wf.filterDraft = { type: S.wf.filterType, status: S.wf.filterStatus };
+      S.wf.filterSheetOpen = true;
+    },
+    "wf-filter-close": (S) => { S.wf.filterSheetOpen = false; S.wf.filterDraft = null; },
+    "wf-clear-search": (S) => { S.wf.searchQuery = ""; },
+    "wf-pick-filter": (S, el) => {
+      const pick = S.wf.filterDraft;
+      if (!pick || !S.wf.filterSheetOpen) return;
+      const { which, val } = el.dataset;
+      if (which === "type" && Object.hasOwn(WORKFLOW_FILTERS, val)) pick.type = val;
+      if (which === "status" && showWorkflowStatus(pick.type) && WORKFLOW_STATUS.includes(val)) pick.status = val;
+    },
+    "wf-apply-filters": (S) => {
+      const wf = S.wf;
+      if (!wf.filterSheetOpen || !wf.filterDraft) return;
+      wf.filterType = wf.filterDraft.type;
+      wf.filterStatus = wf.filterDraft.status;
+      wf.filterDraft = null;
+      wf.filterSheetOpen = false;
+    },
+    "wf-add-auto": (S) => startNativeWorkflow(S, false),
+    "wf-add-digest": (S) => startNativeWorkflow(S, true),
+    "wf-close-editor": (S) => { S.wf.nativeEditor = null; S.wf.screen = "List"; },
+    "wf-editor-preset": (S, el) => {
+      const draft = S.wf.nativeEditor;
+      const preset = el.dataset.preset;
+      if (S.wf.screen !== "NativeEditor" || !draft || !schedulePresets.includes(preset)) return;
+      S.wf.nativeEditor = { ...draft, preset, revision: ++workflowRevision };
+    },
+    "wf-review": (S, _el, ctx) => {
+      if (!canReviewWorkflow(S) || S.confirmDialog) return;
+      const draft = S.wf.nativeEditor;
+      ctx.openConfirm({
+        id: "wf-editor-review",
+        title: "Save this workflow?",
+        description: `${draft.name.trim()} · ${workflowSchedule(draft)} · Starts turned off. ${draft.instructions}`,
+        confirmLabel: "Save",
+        onConfirm: () => {
+          if (S.wf.nativeEditor !== draft || !canReviewWorkflow(S)) {
+            ctx.showToast("This draft changed. Review it again.");
+            return;
+          }
+          S.wf.items.unshift({
+            id: `wf-native-${draft.revision}`, kind: "Prompt", name: draft.name.trim(),
+            description: draft.instructions, instructions: draft.instructions, schedule: workflowSchedule(draft),
+            status: "Paused", enabled: false, steps: [], runs: [],
+          });
+          S.wf.nativeEditor = null;
+          S.wf.screen = "List";
+          ctx.showToast("Workflow saved. It’s turned off.");
+        },
+      });
+      return false;
+    },
     "wf-filt-set": (S, el) => { S.wf[el.dataset.which] = el.dataset.val; },
     "wf-refresh": (_S, _el, ctx) => { ctx.showToast("Workflows refreshed"); },
     "wf-retry": (S, _el, ctx) => { S.wf.loadError = false; ctx.showToast("Reloaded workflows"); },
@@ -1699,12 +2022,28 @@ P.registerDomain("notes-workflows", {
       S.wf.actionMenuOpen = false;
       if (item) { item.status = "Paused"; item.enabled = false; ctx.showToast("Workflow restored (turned off)"); }
     },
+    "wf-stop-run": (S, el, ctx) => {
+      const item = S.wf.items.find((row) => row.id === S.wf.selectedId);
+      const run = activeWorkflowRun(item);
+      if (!run || S.wf.screen !== "Detail" || item.id !== el.dataset.id || run.id !== el.dataset.run) return;
+      if (S.scenario === "signed-out" || S.wf.freshness !== "UpToDate" || S.wf.loadError) {
+        ctx.showToast("Stop unconfirmed. You can try again.");
+        return;
+      }
+      run.status = "Stopped";
+      for (const approval of [run.approval, run.deviceApproval]) {
+        if (approval?.status === "Pending") approval.status = "Cancelled";
+      }
+      run.logs.push({ at: "Just now", text: "Run cancelled" });
+      item.lastDispatch = "Run stopped";
+      S.wf.confirmRunId = null;
+    },
     "wf-run-ask-confirm": (S, el) => { S.wf.confirmRunId = el.dataset.id; },
     "wf-run-cancel": (S) => { S.wf.confirmRunId = null; },
     "wf-run-confirm": (S, el, ctx) => {
       const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      if (!item || S.wf.confirmRunId !== item.id || activeWorkflowRun(item)) return;
       S.wf.confirmRunId = null;
-      if (!item) return;
       const runId = `run-${Date.now()}`;
       item.runs = [{
         id: runId, title: item.name, status: "Finished", at: "Just now", version: "v5",
@@ -1734,7 +2073,8 @@ P.registerDomain("notes-workflows", {
       const run = item && item.runs.find((r) => r.id === el.dataset.run);
       if (!run) return;
       const target = run[el.dataset.which];
-      if (target) target.status = el.dataset.val;
+      if (target?.status !== "Pending" || run.status === "Stopped") return;
+      target.status = el.dataset.val;
       const stillPending = (run.approval && run.approval.status === "Pending") || (run.deviceApproval && run.deviceApproval.status === "Pending");
       if (!stillPending) run.status = el.dataset.val === "Approved" ? "Finished" : "Stopped";
       ctx.showToast(el.dataset.val === "Approved" ? "Approved workflow step" : "Denied workflow step");
@@ -1802,7 +2142,7 @@ P.registerDomain("notes-workflows", {
     /* Scheduled Digests */
     "wf-open-digests": (S) => { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; },
     "wf-open-latest-brief": (S, _el, ctx) => {
-      const latest = S.wf.digests.results[0];
+      const latest = S.wf.digests.results.find((row) => row.outcome !== "Missed");
       S.wf.screen = latest ? "DigestResult" : "Digests";
       S.wf.digests.selectedResultId = latest ? latest.id : null;
       ctx.navTo("Workflows");
@@ -1901,8 +2241,21 @@ P.registerDomain("notes-workflows", {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
       if (n) { n.body = el.value; n.updated = "Just now"; }
     },
+    "note-ci-text": (S, el) => {
+      const n = S.nt.notes.find(note => note.id === el.dataset.note && note.id === S.nt.openNoteId);
+      const item = n?.items?.find(it => it.id === el.dataset.item);
+      if (item && P.nativeSuite) { item.text = el.value; n.updated = "Just now"; }
+    },
     "note-new-item": (S, el) => { S.nt.newItemText = el.value; },
     "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
+    "wf-search": (S, el) => { if (S.wf.filterSheetOpen) S.wf.searchQuery = el.value; },
+    "wf-editor": (S, el) => {
+      const draft = S.wf.nativeEditor;
+      const field = el.dataset.field;
+      if (S.wf.screen !== "NativeEditor" || !draft || !["name", "instructions", "time", "date"].includes(field) || (field === "date" && draft.preset !== "One-time")) return;
+      if (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(draft.revision)) return;
+      S.wf.nativeEditor = { ...draft, [field]: el.value, revision: ++workflowRevision };
+    },
     "wf-desc": (S, el) => { S.wf.describeInput = el.value; },
     "wf-rename": (S, el) => { S.wf.renameInput = el.value; },
     "wf-clk": (S, el) => { S.wf.clockDialog[el.dataset.field] = el.value; },
@@ -1960,12 +2313,20 @@ P.registerDomain("notes-workflows", {
   onBack: (S) => {
     if (S.view === "Notes") {
       if (S.nt.transcriptReviewNoteId) { S.nt.transcriptReviewNoteId = null; return true; }
+      if (P.nativeSuite) {
+        if (S.nt.editorMoreOpen) { S.nt.editorMoreOpen = false; return true; }
+        if (S.nt.openNoteId) { closeNote(S.nt); return true; }
+        if (S.nt.optionsOpen) { S.nt.optionsOpen = false; return true; }
+        if (S.nt.folderForm) { S.nt.folderForm = null; return true; }
+        if (S.nt.searchOpen && S.nt.subview === "List") { closeNoteSearch(S.nt); return true; }
+      }
       if (S.nt.openNoteId) { S.nt.openNoteId = null; S.nt.editorMoreOpen = false; return true; }
       if (S.nt.selectMode) { S.nt.selectMode = false; S.nt.selectedIds = []; return true; }
       if (S.nt.subview !== "List") { S.nt.subview = "List"; return true; }
     }
     if (S.view === "Workflows") {
-      if (S.wf.filterSheetOpen) { S.wf.filterSheetOpen = false; return true; }
+      if (S.wf.filterSheetOpen) { S.wf.filterSheetOpen = false; S.wf.filterDraft = null; return true; }
+      if (S.wf.screen === "NativeEditor") { S.wf.nativeEditor = null; S.wf.screen = "List"; return true; }
       if (S.wf.describeOpen) { S.wf.describeOpen = false; return true; }
       if (S.wf.screen === "DigestResult") { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; return true; }
       if (S.wf.screen === "RunDetail") { S.wf.screen = "Detail"; S.wf.selectedRunId = null; return true; }

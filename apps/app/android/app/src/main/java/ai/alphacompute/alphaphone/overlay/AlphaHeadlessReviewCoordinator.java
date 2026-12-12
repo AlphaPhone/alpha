@@ -997,6 +997,16 @@ public final class AlphaHeadlessReviewCoordinator {
         }
     }
 
+    AlphaDriveReview driveReview(AgentChannel channel, String turn, String room, java.util.function.BooleanSupplier current, ReviewPresenter presenter) {
+        if (!enabled || closed.get() || room.isBlank()) return null;
+        return new AlphaDriveReview(turn, room, () -> !closed.get() && current.getAsBoolean(), (method, path, body) -> {
+            synchronized (channel.policy()) {
+                if (closed.get() || !current.getAsBoolean()) return CompletableFuture.completedFuture(null);
+                return channel.request(CallerKind.NATIVE, method, path, body);
+            }
+        }, presenter);
+    }
+
     private Rpc rpcForChannel(AgentChannel channel) {
         return (method, path, body) -> {
             CompletableFuture<AgentChannel.Response> future = new CompletableFuture<>();

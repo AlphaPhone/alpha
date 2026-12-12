@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AlertAddress
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,10 +9,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
+import android.net.Uri
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ClockAlarmAudioRequest(
     val id: String,
@@ -19,6 +27,7 @@ data class ClockAlarmAudioRequest(
     val subtitle: String,
     val ringtoneUri: String?,
     val vibrate: Boolean,
+    val occurrenceMs: Long = 0L,
 ) {
     fun toRingingAlert(): RingingAlert = RingingAlert(
         id = id,
@@ -27,6 +36,7 @@ data class ClockAlarmAudioRequest(
         subtitle = subtitle,
         ringtoneUri = ringtoneUri,
         vibrate = vibrate,
+        occurrenceMs = occurrenceMs,
     )
 }
 
@@ -65,10 +75,15 @@ object ClockAlarmNotificationFactory {
         AndroidClockAlertScheduler.ensureChannels(context)
         val id = request.id
         val kind = request.kind
-        val openIntent = Intent(context, ClockActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun alertIntent(target: Class<*>) = Intent(context, target).apply {
+            data = Uri.fromParts("alpha-clock", id, "${kind.name}-${request.occurrenceMs}")
             putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
+            putExtra(ClockAlertContract.EXTRA_OCCURRENCE, request.occurrenceMs)
+        }
+
+        val openIntent = alertIntent(ClockActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -76,10 +91,8 @@ object ClockAlarmNotificationFactory {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val dismissIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
+        val dismissIntent = alertIntent(ClockAlarmReceiver::class.java).apply {
             action = ClockAlertContract.ACTION_NOTIFICATION_DISMISS
-            putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
-            putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
         }
         val dismissPending = PendingIntent.getBroadcast(
             context,
@@ -102,9 +115,8 @@ object ClockAlarmNotificationFactory {
             )
 
         if (kind == RingingAlert.Kind.ALARM) {
-            val snoozeIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
+            val snoozeIntent = alertIntent(ClockAlarmReceiver::class.java).apply {
                 action = ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
-                putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             }
             val snoozePending = PendingIntent.getBroadcast(
                 context,
@@ -139,6 +151,8 @@ object ClockAlarmNotificationFactory {
 class ClockAlarmForegroundService : Service() {
     private lateinit var ringer: ClockRingerController
     private lateinit var coordinator: ClockAlarmPlaybackCoordinator
+    private val scope = MainScope()
+    private var ownerWatch: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -151,6 +165,7 @@ class ClockAlarmForegroundService : Service() {
             val stopId = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)
             val ringingId = activeAlertId
             if (stopId == null || ringingId == null || stopId == ringingId) {
+                ownerWatch?.cancel()
                 coordinator.stopAlert(null)
                 activeAlertId = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -165,22 +180,18 @@ class ClockAlarmForegroundService : Service() {
         val request = ClockAlarmAudioRequest(
             id = id,
             kind = kind,
+            occurrenceMs = intent?.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L) ?: 0L,
             title = intent?.getStringExtra(ClockAlertContract.EXTRA_ALERT_TITLE).orEmpty()
                 .ifBlank { if (kind == RingingAlert.Kind.TIMER) "Timer finished" else "Alarm" },
             subtitle = intent?.getStringExtra(EXTRA_ALERT_SUBTITLE).orEmpty(),
             ringtoneUri = intent?.getStringExtra(EXTRA_RINGTONE_URI),
             vibrate = intent?.getBooleanExtra(ClockAlertContract.EXTRA_ALERT_VIBRATE, true) ?: true,
         )
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
-        }
         ServiceCompat.startForeground(
             this,
             AndroidClockAlertScheduler.notificationIdFor(request.id),
             ClockAlarmNotificationFactory.build(this, request, ClockAlertContract.CHANNEL_ALARM_RINGING),
-            serviceType,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         if (id.isBlank()) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -188,11 +199,32 @@ class ClockAlarmForegroundService : Service() {
             return START_NOT_STICKY
         }
         activeAlertId = request.id
+        ownerWatch?.cancel()
         coordinator.onForegroundServicePromoted(request)
+        AlertAddress.parse(request.id)?.ownerScope?.let { owner ->
+            ownerWatch = scope.launch {
+                val probe = AndroidBinderBrokerProbe(applicationContext)
+                try {
+                    if (probe.tryBind({}, {})) {
+                        val first = withTimeoutOrNull(3_000L) { probe.alertSession.first { it != null } }
+                        if (first?.ownerScope == owner) probe.alertSession.first { it?.ownerScope != owner }
+                    }
+                    if (activeAlertId == request.id) {
+                        coordinator.stopAlert(request.id)
+                        activeAlertId = null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                } finally {
+                    probe.unbind()
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        scope.cancel()
         coordinator.stopAlert(null)
         ringer.release()
         activeAlertId = null
@@ -217,6 +249,7 @@ class ClockAlarmForegroundService : Service() {
                 action = ACTION_START_RINGING
                 putExtra(ClockAlertContract.EXTRA_ALERT_ID, request.id)
                 putExtra(ClockAlertContract.EXTRA_ALERT_KIND, request.kind.name)
+                putExtra(ClockAlertContract.EXTRA_OCCURRENCE, request.occurrenceMs)
                 putExtra(ClockAlertContract.EXTRA_ALERT_TITLE, request.title)
                 putExtra(EXTRA_ALERT_SUBTITLE, request.subtitle)
                 putExtra(EXTRA_RINGTONE_URI, request.ringtoneUri)

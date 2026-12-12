@@ -1,0 +1,175 @@
+package ai.alphacompute.nativeapp.browser
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Bounds both the main-thread queue and the WebView response, including late synchronous replies. */
+internal class BrowserReadDeadline(private val now: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private val started = now()
+
+    fun remaining(): Long {
+        val elapsed = now() - started
+        return if (elapsed in 0L until 1_500L) 1_500L - elapsed else 0L
+    }
+
+    suspend fun <T> read(action: suspend () -> T?): T? =
+        withTimeoutOrNull(remaining()) { action() }?.takeIf { remaining() > 0L }
+}
+
+/** Android can resume multiple panes. A dialog or overlay changing window focus alone does not change the top activity. */
+internal class BrowserTopVisit(private val open: () -> Unit, private val close: () -> Unit) {
+    private var resumed = false
+    private var top = false
+    var active = false
+        private set
+
+    fun foreground(topResumed: Boolean) {
+        top = topResumed
+        update()
+    }
+
+    fun resume() {
+        resumed = true
+        update()
+    }
+
+    fun pause() {
+        resumed = false
+        top = false
+        update()
+    }
+
+    private fun update() {
+        val next = top && resumed
+        if (next == active) return
+        active = next
+        if (next) open() else close()
+    }
+}
+
+/** Publishes a checked page only during a resumed visit with a live owner and current sharing choice. */
+internal class BrowserPageSharing(
+    private val scope: CoroutineScope,
+    private val sessions: StateFlow<ResidentSession?>,
+    private val pages: StateFlow<BrowserUiState>,
+    private val readChoice: suspend () -> Boolean,
+    private val publish: (ForegroundContextSnapshot) -> Unit,
+    private val clear: () -> Unit,
+    private val revokeReview: () -> Unit = {},
+) {
+    private var watching: Job? = null
+    private var sharing: Job? = null
+    private var ownerScope: String? = null
+    private var approved: ResidentSession? = null
+    private var grant = Any()
+    private var reading: Any? = null
+    private var held: BrowserUiState? = null
+    private var previousTabs = emptyMap<String, Long>()
+
+    fun resume() {
+        if (watching != null) return
+        watching = scope.launch { sessions.collect(::refresh) }
+    }
+
+    fun choiceChanged() {
+        if (watching != null) refresh(sessions.value)
+    }
+
+    fun pause() {
+        watching?.cancel()
+        watching = null
+        refresh(null)
+    }
+
+    fun permits(page: BrowserTab): Boolean = !page.isPrivate && permitsReview(page)
+
+    fun permitsReview(page: BrowserTab): Boolean {
+        val owner = approved ?: return false
+        val previousNavigation = previousTabs[page.id]
+        return owner === sessions.value && pages.value.activeTab === page && page.canReviewForChat &&
+            (previousNavigation == null || !page.isPrivate && previousNavigation != page.navigationGeneration)
+    }
+
+    suspend fun freshPage(
+        ownerScope: String,
+        epoch: Long,
+        tab: String,
+        revision: String,
+        address: String,
+        deadline: BrowserReadDeadline = BrowserReadDeadline(),
+        read: suspend (BrowserTab) -> ExtractedPagePayload?,
+    ): String? {
+        val state = pages.value
+        val page = state.activeTab ?: return null
+        val owner = approved ?: return null
+        val approval = grant
+        if (reading != null || owner.ownerScope != ownerScope || owner.epoch != epoch ||
+            page.id != tab || page.pageTextRevision.toString() != revision ||
+            AlphaContextContract.publishableHttpUrl(page.url) != address ||
+            state.activeSheet != BrowserSheet.NONE || state.clearing || state.isEditingOmnibox || state.findState.active
+        ) return null
+        fun current() = grant === approval && pages.value === state && held == null && permits(page)
+        if (!current()) return null
+        reading = approval
+        return try {
+            val result = deadline.read { read(page) } ?: return null
+            if (!current() || result.sensitiveWithheld) return null
+            val checked = BrowserPageTextSanitizer.sanitize(result.text, result.truncated)
+            if (checked.sensitiveWithheld) return null
+            val fresh = page.copy(pageText = checked.text, pageTextTruncated = checked.truncated)
+            val snapshot = BrowserContextBuilder.fromState(state.copy(tabs = listOf(fresh)), browserPageShared = true)
+            snapshot.takeUnless { it.sensitive || it.browserPage == null }?.toBoundedSnapshotJson()
+                ?.takeIf { current() && deadline.remaining() > 0L }
+        } finally {
+            if (reading === approval) reading = null
+        }
+    }
+
+    fun withholdForDraft() {
+        grant = Any()
+        reading = null
+        held = pages.value
+        clear()
+    }
+
+    fun releaseDraft() {
+        if (held == null) return
+        held = null
+        publishCurrent(pages.value)
+    }
+
+    private fun publishCurrent(state: BrowserUiState) {
+        if (state === held || approved == null || approved !== sessions.value) return
+        held = null
+        val checked = state.activeTab?.let(::permits) == true
+        publish(BrowserContextBuilder.fromState(state, browserPageShared = checked))
+    }
+
+    private fun refresh(owner: ResidentSession?) {
+        approved = null
+        grant = Any()
+        reading = null
+        held = null
+        revokeReview()
+        sharing?.cancel()
+        sharing = null
+        clear()
+        if (owner == null || sessions.value !== owner) return
+        if (ownerScope != null && ownerScope != owner.ownerScope) {
+            previousTabs = pages.value.tabs.associate { it.id to it.navigationGeneration }
+        }
+        ownerScope = owner.ownerScope
+        sharing = scope.launch {
+            if (!readChoice() || !isActive || sessions.value !== owner) return@launch
+            approved = owner
+            pages.collect { state -> if (isActive && sessions.value === owner) publishCurrent(state) }
+        }
+    }
+}

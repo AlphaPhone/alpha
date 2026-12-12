@@ -34,6 +34,22 @@ class ScreenshotAttachmentPromptTest {
     }
 
     @Test
+    fun signedAssistWithAFileKeepsItsPromptAsDraftWhilePublicSharesUseSharedText() {
+        fun draft(action: String, text: String?) = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = action,
+            mimeType = "image/png",
+            subject = null,
+            text = text,
+            streamUris = listOf("content://media/image.png"),
+            trustedPrompt = "Describe this image",
+        )!!.draftText
+        assertEquals("Describe this image", draft("ai.alphacompute.os.overlay.ASK_ALPHA", null))
+        assertEquals("Describe this image", draft("ai.alphacompute.alphaphone.TEXT_ASK", ""))
+        assertEquals("", draft("android.intent.action.SEND", null))
+        assertEquals("owner text", draft("android.intent.action.SEND", "owner text"))
+    }
+
+    @Test
     fun codecMatchesPhotosToChatLimitsAndValidatesUrisAndSelfCapture() {
         assertEquals("ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT", ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT)
         assertEquals("ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE", ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)

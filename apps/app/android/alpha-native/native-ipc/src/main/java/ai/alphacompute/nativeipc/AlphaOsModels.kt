@@ -202,7 +202,6 @@ enum class PlayInstallPhase {
     IDLE,
     DOWNLOADING,
     VERIFYING,
-    INSTALLING_GSF,
     INSTALLING_GMS,
     INSTALLING_STORE,
     INSTALLED,
@@ -210,7 +209,7 @@ enum class PlayInstallPhase {
     FAILED,
 }
 
-/** Individual step status in the strict GSF -> GMS -> Play Store sequence. */
+/** Individual step status in the strict GMS -> Play Store sequence. */
 enum class PlayStepStatus {
     PENDING,
     IN_PROGRESS,
@@ -218,7 +217,7 @@ enum class PlayStepStatus {
     FAILED,
 }
 
-/** One component in the strict 3-step Sandboxed Google Play dependency order. */
+/** One component in the strict 2-step Sandboxed Google Play dependency order. */
 data class PlayComponentStep(
     val stepIndex: Int,
     val packageName: String,
@@ -250,10 +249,15 @@ data class SandboxedPlayState(
     val isBusy: Boolean
         get() = phase == PlayInstallPhase.DOWNLOADING ||
             phase == PlayInstallPhase.VERIFYING ||
-            phase == PlayInstallPhase.INSTALLING_GSF ||
             phase == PlayInstallPhase.INSTALLING_GMS ||
             phase == PlayInstallPhase.INSTALLING_STORE ||
             phase == PlayInstallPhase.UNINSTALLING
+
+    val supportsChanges: Boolean
+        get() = !usingStockRomPreview && gmsCompatPresent && installerServiceReady
+
+    val hasInstalledComponents: Boolean
+        get() = steps.any { it.status == PlayStepStatus.INSTALLED }
 
     val isFullyInstalled: Boolean
         get() = phase == PlayInstallPhase.INSTALLED

@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object RemindersDbSchema {
     const val DB_NAME = "alpha_reminders.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_LISTS = "reminder_lists"
     const val TABLE_ITEMS = "reminder_items"
@@ -90,7 +90,22 @@ object RemindersDbSchema {
     )
 }
 
+/** Last authoritative remote versions, kept apart from newer local edits and unsent creations. */
+data class ReminderRevisions(
+    val version: Int = -1,
+    val items: Map<String, Int> = emptyMap(),
+    val lists: Map<String, Long> = emptyMap(),
+) {
+    constructor(snapshot: RemindersSnapshot) : this(
+        snapshot.version,
+        snapshot.items.associate { it.id to it.revision },
+        snapshot.lists.associate { it.id to it.updatedAtMs },
+    )
+}
+
 interface RemindersPersistence {
+    fun loadRevisions(): ReminderRevisions
+    fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions)
     fun loadLists(): List<ReminderList>
     fun loadItems(): List<ReminderItem>
     fun upsertList(list: ReminderList)
@@ -102,6 +117,15 @@ interface RemindersPersistence {
 }
 
 class InMemoryRemindersPersistence : RemindersPersistence {
+    private var remote = ReminderRevisions()
+    override fun loadRevisions() = remote
+
+    override fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions) {
+        replaceAllLists(lists)
+        replaceAllItems(items)
+        remote = revisions
+    }
+
     private val lists = LinkedHashMap<String, ReminderList>()
     private val items = LinkedHashMap<String, ReminderItem>()
 
@@ -146,15 +170,16 @@ class InMemoryRemindersPersistence : RemindersPersistence {
     }
 }
 
-class AlphaRemindersDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaRemindersDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
     context.applicationContext,
-    RemindersDbSchema.DB_NAME,
+    ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(RemindersDbSchema.DB_NAME, ownerScope),
     null,
     RemindersDbSchema.DB_VERSION,
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(RemindersDbSchema.CREATE_LISTS_TABLE_SQL)
         db.execSQL(RemindersDbSchema.CREATE_ITEMS_TABLE_SQL)
+        db.execSQL("CREATE TABLE IF NOT EXISTS reminder_sync (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL)")
         val def = RemindersDbSchema.defaultList()
         val cv = ContentValues().apply {
             put(RemindersDbSchema.COL_LIST_ID, def.id)
@@ -177,6 +202,46 @@ class AlphaRemindersDatabase(context: Context) : SQLiteOpenHelper(
 class SqliteRemindersPersistence(
     private val dbHelper: AlphaRemindersDatabase,
 ) : RemindersPersistence {
+
+    override fun loadRevisions(): ReminderRevisions {
+        val items = mutableMapOf<String, Int>()
+        val lists = mutableMapOf<String, Long>()
+        var version = -1
+        dbHelper.readableDatabase.rawQuery("SELECT key,value FROM reminder_sync", null).use { rows ->
+            while (rows.moveToNext()) {
+                val key = rows.getString(0)
+                when {
+                    key == "version" -> version = rows.getInt(1)
+                    key.startsWith("item:") -> items[key.removePrefix("item:")] = rows.getInt(1)
+                    key.startsWith("list:") -> lists[key.removePrefix("list:")] = rows.getLong(1)
+                }
+            }
+        }
+        return ReminderRevisions(version, items, lists)
+    }
+
+    override fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            replaceAllLists(lists)
+            replaceAllItems(items)
+            db.delete("reminder_sync", null, null)
+            db.compileStatement("INSERT INTO reminder_sync(key,value) VALUES(?,?)").use { stmt ->
+                fun save(key: String, value: Long) {
+                    stmt.bindString(1, key)
+                    stmt.bindLong(2, value)
+                    stmt.executeInsert()
+                }
+                save("version", revisions.version.toLong())
+                revisions.items.forEach { (id, revision) -> save("item:$id", revision.toLong()) }
+                revisions.lists.forEach { (id, updated) -> save("list:$id", updated) }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     override fun loadLists(): List<ReminderList> {
         val db = dbHelper.readableDatabase
@@ -308,12 +373,7 @@ class SqliteRemindersPersistence(
                 listOf(RemindersDbSchema.defaultList()) + lists
             }
             effective.forEachIndexed { idx, list ->
-                db.insertWithOnConflict(
-                    RemindersDbSchema.TABLE_LISTS,
-                    null,
-                    listToValues(list.copy(order = idx)),
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
+                db.insertOrThrow(RemindersDbSchema.TABLE_LISTS, null, listToValues(list.copy(order = idx)))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -336,12 +396,7 @@ class SqliteRemindersPersistence(
         try {
             db.delete(RemindersDbSchema.TABLE_ITEMS, null, null)
             items.forEach { item ->
-                db.insertWithOnConflict(
-                    RemindersDbSchema.TABLE_ITEMS,
-                    null,
-                    itemToValues(item),
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
+                db.insertOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(item))
             }
             db.setTransactionSuccessful()
         } finally {

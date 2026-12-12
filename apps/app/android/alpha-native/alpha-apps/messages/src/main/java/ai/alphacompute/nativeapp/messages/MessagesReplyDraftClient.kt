@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.util.UUID
@@ -60,7 +61,6 @@ object MessagesReplyDraftCodec {
     }
 
     fun canDraftForThread(thread: MessageThread): Boolean {
-        if (MessagesOrganizer.looksLikeSensitiveOtp(thread)) return false
         return prepareRequest(thread) != null
     }
 
@@ -96,9 +96,14 @@ object MessagesReplyDraftCodec {
         }
         val tail = monotonic.takeLast(MAX_TURNS)
         if (tail.isEmpty() || tail.last().direction != "in") return null
+        val participant = sanitizeParticipant(thread.senderName)
+        val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
+        if ((participant != null && MessagesOrganizer.containsCredential(participant)) ||
+            tail.any { MessagesOrganizer.containsCredential(it.body, shortCode) }
+        ) return null
 
         return PreparedReplyDraftRequest(
-            participant = sanitizeParticipant(thread.senderName),
+            participant = participant,
             messages = tail,
             truncated = monotonic.size > tail.size,
         )
@@ -170,7 +175,7 @@ class BinderMessagesReplyDraftClient(
     private val probe: BinderBrokerProbe,
 ) : MessagesReplyDraftClient {
     override val isLive: Boolean
-        get() = probe.isConnected
+        get() = probe.isConnected && probe.ownerSession.value != null
 
     override suspend fun requestReplyDraft(thread: MessageThread): MessagesReplyDraftOutcome {
         val prepared = MessagesReplyDraftCodec.prepareRequest(thread)
@@ -178,8 +183,9 @@ class BinderMessagesReplyDraftClient(
         if (!probe.isConnected) {
             return MessagesReplyDraftOutcome.Error("Alpha Agent is offline.")
         }
+        val session = probe.ownerSession.value ?: return MessagesReplyDraftOutcome.Error("Alpha is connecting.")
         val response = try {
-            probe.request(
+            probe.forSession(session).request(
                 BrokerRequestFrame(
                     callId = "msg-draft-${UUID.randomUUID().toString().take(8)}",
                     method = "POST",

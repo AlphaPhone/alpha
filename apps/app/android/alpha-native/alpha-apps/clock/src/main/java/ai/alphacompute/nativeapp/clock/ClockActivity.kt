@@ -2,10 +2,14 @@ package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ipc.AlertAddress
+import ai.alphacompute.nativeapp.common.ipc.AlertSession
+import ai.alphacompute.nativeapp.common.ipc.AlertSourceSelector
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.forSession
+import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -24,11 +28,13 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +43,10 @@ import androidx.lifecycle.lifecycleScope
 import android.content.pm.PackageManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
@@ -47,6 +57,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private lateinit var ringer: ClockRingerController
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: ClockStore
+    private var activeSource by mutableStateOf<AlertSession?>(null)
+    private lateinit var sessionScope: CoroutineScope
+    private var openJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingRingtoneDraftVisit: Long? = null
     private var hasRequestedNotificationPermission = false
@@ -92,20 +105,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         AndroidClockAlertScheduler.ensureChannels(applicationContext)
         brokerProbe = AndroidBinderBrokerProbe(applicationContext)
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
-        database = AlphaClockDatabase(applicationContext)
-        scheduler = AndroidClockAlertScheduler(applicationContext)
         ringer = ClockRingerController(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "clock")
-        store = ClockStore(
-            persistence = SqliteClockPersistence(database),
-            scheduler = scheduler,
-            wallClockMs = { System.currentTimeMillis() },
-            monotonicClockMs = { SystemClock.elapsedRealtime() },
-            agentClient = ClockAgentClient(brokerProbe),
-            onSyncEvent = { event ->
-                lifecycleScope.launch { store.pushSyncEvent(event) }
-            },
-        )
+        openStorage(null)
 
         if (savedInstanceState != null) {
             hasRequestedNotificationPermission = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED, false)
@@ -118,155 +120,212 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         if (isFinishing) return
 
         lifecycleScope.launch {
-            transport.connectionState.collect { conn ->
-                val isLive = conn.mode == TransportMode.BINDER_LIVE
-                store.setAgentLive(isLive)
-                if (isLive) {
-                    store.syncWithAgent()
-                }
+            brokerProbe.alertSession.collect { available ->
+                val current = activeSource ?: return@collect
+                if (current != available) openStorage(available?.takeIf { it.ownerScope == current.ownerScope })
             }
         }
 
         setContent {
-            val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
-            AlphaAppTheme(themeMode = activeTheme) {
-                val uiState = store.uiState.collectAsState().value
-                val contextSnapshot = remember(uiState) { ClockContextBuilder.fromState(uiState) }
+            val source = activeSource
+            val available by brokerProbe.alertSession.collectAsState()
+            if (source == null || source == available) {
+                key(source) { AlertScreen(store, source, available, scheduler) }
+            }
+        }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
+        if (savedInstanceState == null && !isFinishing) requestNotificationPermissionIfNeeded()
+    }
+
+    private fun openStorage(source: AlertSession?) {
+        if (source != null && source != brokerProbe.alertSession.value) return
+        if (::database.isInitialized) {
+            if (source == activeSource) return
+            sessionScope.cancel()
+            database.close()
+            contextPublisher.clear()
+            renderedClock = null
+            screenFrames.clear()
+            screenRendered(null)
+        }
+        sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
+        pendingRingtoneDraftVisit = null
+        setShowWhenLocked(false)
+        setTurnScreenOn(false)
+        ringer.stop()
+        database = AlphaClockDatabase(applicationContext, source?.ownerScope)
+        scheduler = AndroidClockAlertScheduler(applicationContext, source?.ownerScope)
+        val scope = sessionScope
+        lateinit var opened: ClockStore
+        opened = ClockStore(
+            persistence = SqliteClockPersistence(database),
+            scheduler = scheduler,
+            wallClockMs = { System.currentTimeMillis() },
+            monotonicClockMs = { SystemClock.elapsedRealtime() },
+            agentClient = source?.resident?.let { ClockAgentClient(brokerProbe.forSession(it)) },
+            onSyncEvent = { event ->
+                if (source?.resident != null) scope.launch { opened.pushSyncEvent(event) }
+            },
+        )
+        store = opened
+        val ringing = store.uiState.value.ringingAlert != null
+        setShowWhenLocked(ringing)
+        setTurnScreenOn(ringing)
+        activeSource = source
+        if (source?.resident != null) sessionScope.launch { store.syncWithAgent() }
+    }
+
+    @Composable
+    private fun AlertScreen(
+        store: ClockStore,
+        source: AlertSession?,
+        available: AlertSession?,
+        scheduler: AndroidClockAlertScheduler,
+    ) {
+        val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
+        AlphaAppTheme(themeMode = activeTheme) {
+            val uiState = store.uiState.collectAsState().value
+            val contextSnapshot = remember(uiState) { ClockContextBuilder.fromState(uiState) }
+
+            LaunchedEffect(isActivityResumed, contextSnapshot) {
+                if (isActivityResumed && source?.resident != null && source == brokerProbe.alertSession.value) {
+                    contextPublisher.publish(contextSnapshot)
                 }
+            }
 
-                LaunchedEffect(isActivityResumed, uiState.agentLive) {
-                    while (isActive && isActivityResumed && uiState.agentLive) {
-                        delay(10_000L)
-                        store.syncWithAgent()
-                    }
+            LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                while (isActive && isActivityResumed && uiState.agentLive) {
+                    delay(10_000L)
+                    store.syncWithAgent()
                 }
+            }
 
-                LaunchedEffect(uiState.ringingAlert, isActivityResumed) {
-                    val alert = uiState.ringingAlert
-                    if (alert == null) {
-                        ringer.stop()
-                    } else if (ClockAlarmForegroundService.isRingingAlert(alert.id)) {
-                        ringer.stop()
-                    } else if (isActivityResumed) {
-                        val startedService = ClockAlarmForegroundService.startRinging(
-                            applicationContext,
-                            ClockAlarmAudioRequest(
-                                id = alert.id,
-                                kind = alert.kind,
-                                title = alert.title,
-                                subtitle = alert.subtitle,
-                                ringtoneUri = alert.ringtoneUri,
-                                vibrate = alert.vibrate,
-                            ),
-                        )
-                        if (startedService) {
-                            ringer.stop()
-                        } else {
-                            ringer.syncRinging(alert)
-                        }
-                    } else {
-                        ringer.stop()
-                    }
-                }
-
-                LaunchedEffect(
-                    uiState.stopwatch.isRunning,
-                    uiState.timers.any { it.status == TimerStatus.RUNNING },
-                ) {
-                    val fastTick = uiState.stopwatch.isRunning
-                    val mediumTick = uiState.timers.any { it.status == TimerStatus.RUNNING }
-                    while (true) {
-                        delay(
-                            when {
-                                fastTick -> 50L
-                                mediumTick -> 250L
-                                else -> 1000L
-                            },
-                        )
-                        store.tick()
-                    }
-                }
-
-                BackHandler(enabled = uiState.alarmDraft != null || uiState.showAddCitySheet) {
-                    when {
-                        uiState.alarmDraft != null -> store.closeAlarmDraft()
-                        uiState.showAddCitySheet -> store.closeAddCitySheet()
-                    }
-                }
-
-                CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
-                    ClockScreen(
-                        uiState = uiState,
-                        onSelectTab = store::selectTab,
-                        onNewAlarm = { store.openNewAlarmDraft() },
-                        onEditAlarm = { store.openEditAlarmDraft(it) },
-                        onToggleAlarm = { store.toggleAlarm(it) },
-                        onDeleteAlarm = { store.deleteAlarm(it) },
-                        onDraftTimeChange = store::updateAlarmDraftTime,
-                        onDraftToggleDay = store::toggleAlarmDraftDay,
-                        onDraftSetDaysMask = store::setAlarmDraftDaysMask,
-                        onDraftLabelChange = store::updateAlarmDraftLabel,
-                        onDraftVibrateChange = store::updateAlarmDraftVibrate,
-                        onDraftPickRingtone = ::launchRingtonePicker,
-                        onDraftSilentRingtone = { visit ->
-                            store.updateAlarmDraftRingtone(visit, "silent", "Silent")
-                        },
-                        onDraftSnoozeChange = store::updateAlarmDraftSnooze,
-                        onCloseAlarmDraft = { store.closeAlarmDraft(it) },
-                        onSaveAlarmDraft = { store.saveAlarmDraft(it) },
-                        onDismissRinging = {
-                            uiState.ringingAlert?.let { alert ->
-                                AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
-                            }
-                            ringer.stop()
-                            store.dismissRingingAlert()
-                        },
-                        onSnoozeRinging = {
-                            uiState.ringingAlert?.let { alert ->
-                                AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
-                            }
-                            ringer.stop()
-                            store.snoozeRingingAlert()
-                        },
-                        onOpenTimerCreator = { store.openTimerCreator() },
-                        onCloseTimerCreator = store::closeTimerCreator,
-                        onUpdateTimerCreator = store::updateTimerCreator,
-                        onStartTimerFromCreator = { store.startTimerFromCreator() },
-                        onStartPresetTimer = { durationMs, label ->
-                            store.createAndStartTimer(durationMs, label)
-                        },
-                        onPauseTimer = { store.pauseTimer(it) },
-                        onResumeTimer = { store.resumeTimer(it) },
-                        onResetTimer = { store.resetTimer(it) },
-                        onAddMinuteTimer = { store.addMinuteToTimer(it) },
-                        onDeleteTimer = { store.deleteTimer(it) },
-                        onToggleStopwatch = store::toggleStopwatch,
-                        onLapStopwatch = { store.recordStopwatchLap() },
-                        onResetStopwatch = store::resetStopwatch,
-                        onOpenAddCity = { store.openAddCitySheet() },
-                        onCloseAddCity = store::closeAddCitySheet,
-                        onCitySearchChange = store::updateCitySearch,
-                        onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
-                        onRemoveCity = { store.removeWorldCity(it) },
-                        onOpenExactAlarmSettings = ::openExactAlarmSettings,
-                        onDismissStatusBanner = store::clearStatusBanner,
+            LaunchedEffect(uiState.ringingAlert, isActivityResumed) {
+                val alert = uiState.ringingAlert
+                setShowWhenLocked(alert != null)
+                setTurnScreenOn(alert != null)
+                if (alert == null) {
+                    ringer.stop()
+                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id))) {
+                    ringer.stop()
+                } else if (isActivityResumed) {
+                    val startedService = ClockAlarmForegroundService.startRinging(
+                        applicationContext,
+                        ClockAlarmAudioRequest(
+                            id = scheduler.wireId(alert.id),
+                            kind = alert.kind,
+                            occurrenceMs = alert.occurrenceMs,
+                            title = if (source == null) alert.title else "Alpha alert",
+                            subtitle = alert.subtitle,
+                            ringtoneUri = alert.ringtoneUri,
+                            vibrate = alert.vibrate,
+                        ),
                     )
+                    if (startedService) {
+                        ringer.stop()
+                    } else {
+                        ringer.syncRinging(alert)
+                    }
+                } else {
+                    ringer.stop()
                 }
+            }
 
-                SideEffect {
+            LaunchedEffect(
+                isActivityResumed,
+                uiState.stopwatch.isRunning,
+                uiState.timers.any { it.status == TimerStatus.RUNNING },
+            ) {
+                val fastTick = uiState.stopwatch.isRunning
+                val mediumTick = uiState.timers.any { it.status == TimerStatus.RUNNING }
+                while (isActivityResumed) {
+                    delay(
+                        when {
+                            fastTick -> 50L
+                            mediumTick -> 250L
+                            else -> 1000L
+                        },
+                    )
+                    store.tick()
+                }
+            }
+
+            BackHandler(enabled = uiState.alarmDraft != null || uiState.showAddCitySheet) {
+                when {
+                    uiState.alarmDraft != null -> store.closeAlarmDraft()
+                    uiState.showAddCitySheet -> store.closeAddCitySheet()
+                }
+            }
+
+            CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
+                ClockScreen(
+                    uiState = uiState,
+                    sourceSelector = { AlertSourceSelector(source, available, ::openStorage) },
+                    privateRing = source != null,
+                    onSelectTab = store::selectTab,
+                    onNewAlarm = { store.openNewAlarmDraft() },
+                    onEditAlarm = { store.openEditAlarmDraft(it) },
+                    onToggleAlarm = { store.toggleAlarm(it) },
+                    onDeleteAlarm = { store.deleteAlarm(it) },
+                    onDraftTimeChange = store::updateAlarmDraftTime,
+                    onDraftToggleDay = store::toggleAlarmDraftDay,
+                    onDraftSetDaysMask = store::setAlarmDraftDaysMask,
+                    onDraftLabelChange = store::updateAlarmDraftLabel,
+                    onDraftVibrateChange = store::updateAlarmDraftVibrate,
+                    onDraftPickRingtone = ::launchRingtonePicker,
+                    onDraftSilentRingtone = { visit ->
+                        store.updateAlarmDraftRingtone(visit, "silent", "Silent")
+                    },
+                    onDraftSnoozeChange = store::updateAlarmDraftSnooze,
+                    onCloseAlarmDraft = { store.closeAlarmDraft(it) },
+                    onSaveAlarmDraft = { store.saveAlarmDraft(it) },
+                    onDismissRinging = {
+                        uiState.ringingAlert?.let { alert ->
+                            setShowWhenLocked(false)
+                            AndroidClockAlertScheduler.cancelNotification(applicationContext, scheduler.wireId(alert.id))
+                        }
+                        ringer.stop()
+                        store.dismissRingingAlert()
+                    },
+                    onSnoozeRinging = {
+                        uiState.ringingAlert?.let { alert ->
+                            setShowWhenLocked(false)
+                            AndroidClockAlertScheduler.cancelNotification(applicationContext, scheduler.wireId(alert.id))
+                        }
+                        ringer.stop()
+                        store.snoozeRingingAlert()
+                    },
+                    onOpenTimerCreator = { store.openTimerCreator() },
+                    onCloseTimerCreator = store::closeTimerCreator,
+                    onUpdateTimerCreator = store::updateTimerCreator,
+                    onStartTimerFromCreator = { store.startTimerFromCreator() },
+                    onStartPresetTimer = { durationMs, label ->
+                        store.createAndStartTimer(durationMs, label)
+                    },
+                    onPauseTimer = { store.pauseTimer(it) },
+                    onResumeTimer = { store.resumeTimer(it) },
+                    onResetTimer = { store.resetTimer(it) },
+                    onAddMinuteTimer = { store.addMinuteToTimer(it) },
+                    onDeleteTimer = { store.deleteTimer(it) },
+                    onToggleStopwatch = store::toggleStopwatch,
+                    onLapStopwatch = { store.recordStopwatchLap() },
+                    onResetStopwatch = store::resetStopwatch,
+                    onOpenAddCity = { store.openAddCitySheet() },
+                    onCloseAddCity = store::closeAddCitySheet,
+                    onCitySearchChange = store::updateCitySearch,
+                    onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
+                    onRemoveCity = { store.removeWorldCity(it) },
+                    onOpenExactAlarmSettings = ::openExactAlarmSettings,
+                    onDismissStatusBanner = store::clearStatusBanner,
+                )
+            }
+
+            SideEffect {
+                if (store === this@ClockActivity.store) {
                     renderedClock = uiState
                     captureScreen()
                 }
             }
-        }
-
-        if (savedInstanceState == null && !isFinishing) {
-            requestNotificationPermissionIfNeeded()
         }
     }
 
@@ -281,7 +340,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         setIntent(intent)
         store.reloadFromPersistence()
         handleIntent(intent)
-        lifecycleScope.launch { store.syncWithAgent() }
     }
 
     override fun onStart() {
@@ -299,18 +357,18 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         }
         store.reloadFromPersistence()
         store.tick()
-        lifecycleScope.launch { store.syncWithAgent() }
+        if (activeSource?.resident != null) sessionScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        captureScreen()
         contextPublisher.clear()
         super.onPause()
     }
 
     override fun onStop() {
         contextPublisher.disconnect()
-        transport.disconnect()
         super.onStop()
     }
 
@@ -320,6 +378,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             notificationPromptInFlight = false
         }
         ringer.release()
+        openJob?.cancel()
+        sessionScope.cancel()
+        transport.disconnect()
         contextPublisher.close()
         database.close()
         super.onDestroy()
@@ -333,7 +394,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
     private fun captureScreen() {
         val rendered = renderedClock
-        if (rendered == null || !screenForeground || screenMounts.covered) {
+        if (rendered == null || !screenForeground || !isActivityResumed || screenMounts.covered) {
             screenFrames.clear()
             screenRendered(null)
         } else {
@@ -342,7 +403,10 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         }
     }
 
-    override fun currentScreen(): ClockScreenFrame? = screenFrames.current(store.uiState.value)
+    override fun currentScreen(): ClockScreenFrame? {
+        if (!isActivityResumed || (activeSource != null && activeSource != brokerProbe.alertSession.value)) return null
+        return screenFrames.current(store.uiState.value)
+    }
 
     override fun describeScreen(state: ClockScreenFrame) = store.clockScreenSurface(state, screenFrames)
 
@@ -407,12 +471,26 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            ClockAgentOpenHandler.apply(store, verified)
+        openJob?.cancel()
+        val agentOpen = intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN
+        val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID))
+        if (agentOpen || address?.ownerScope != null) {
+            openJob = lifecycleScope.launch {
+                brokerProbe.openScopedAlert(
+                    intent,
+                    address,
+                    openStorage = ::openStorage,
+                    agentRoute = { ClockAgentOpenHandler.apply(store, it) },
+                    openItem = { openAlert(intent, it) },
+                )
+            }
             return
         }
+        if (address != null || intent.action != Intent.ACTION_MAIN) openStorage(null)
+        openAlert(intent, address?.itemId)
+    }
 
-        val alertId = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)
+    private fun openAlert(intent: Intent, alertId: String?) {
         val alertKind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
         if (!alertId.isNullOrBlank()) {
             val state = store.uiState.value

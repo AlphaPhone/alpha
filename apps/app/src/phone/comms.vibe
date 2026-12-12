@@ -7,7 +7,8 @@ import { Machine as Contacts } from "../../gen/app__contacts.effect.vibe"
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
 import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.vibe"
 import { Machine as Voicemail } from "../../gen/app__phone__voicemail.effect.vibe"
-import { contained, filledStore, following, reacting, started, together, withoutFields } from "../runtime/index.vibe"
+import { Calls } from "../platform/index.vibe"
+import { type Job, type SentBy, contained, filledStore, following, reacting, run, started, together, withoutFields } from "../runtime/index.vibe"
 import { Dialer } from "./phone.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -22,7 +23,12 @@ function stored(key: string, start = Comms.initial) {
   return Layer.provide(Comms.stored(key, start), filledStore(key, (kept) => withoutFields(kept, ["proposal", "past", "approved"]), Comms.parseState))
 }
 
-const machine = reacting({ ...Comms, stored }, { keep: 1, open: [{ type: "voiceChanged", on: false }, From.device] })
+// spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"
+function carry(fx: Comms.Effect): Job<Event, Calls, SentBy<Comms.Actor>> {
+  return run("respond to ring", effect { try ignore((try Calls).respond(fx.ring, fx.accept)) }, From.device)
+}
+
+const machine = reacting({ ...Comms, stored }, { carry, keep: 1, open: [{ type: "voiceChanged", on: false }, From.device] })
 
 /** A request handed from owner-side search to the open Ask Alpha sheet. */
 export interface CommsPrompt {

@@ -1,15 +1,18 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
-import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -140,6 +143,34 @@ data class ManualPassDraft(
     val notes: String = "",
 )
 
+internal class PassPicker {
+    private var owner: ResidentSession? = null
+    private var visit = 0L
+
+    fun begin(owner: ResidentSession, visit: Long): Boolean {
+        if (this.owner != null) return false
+        this.owner = owner
+        this.visit = visit
+        return true
+    }
+
+    fun take(current: ResidentSession?, visit: Long?): Long? {
+        val allowed = owner != null && owner === current && this.visit == visit
+        cancel()
+        return visit.takeIf { allowed }
+    }
+
+    fun cancel() {
+        owner = null
+    }
+}
+
+data class PassEditor(
+    val manual: ManualPassDraft = ManualPassDraft(),
+    val bankName: String = "",
+    val bankUrl: String = "",
+)
+
 data class BankLinkPreset(
     val name: String,
     val host: String,
@@ -197,15 +228,19 @@ object WalletPassSecurity {
     const val PAN_REJECTED_MESSAGE =
         "Payment card numbers cannot be stored in Alpha Wallet. Use a bank quick-link or your banking app instead."
 
+    private val GENERATED_ID = Regex("""(?:pass|pkpass|bank)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""")
     private val IIN_REGEX = Regex(
         "^(?:4\\d{12}(?:\\d{3})?(?:\\d{3})?|5[1-5]\\d{14}|2(?:22[1-9]|2[3-9]\\d|[3-6]\\d\\d|7[01]\\d|720)\\d{12}|3[47]\\d{13}|6(?:011|5\\d\\d|4[4-9]\\d)\\d{12}|35(?:2[89]|[3-8]\\d)\\d{12}|3(?:0[0-5]|[68]\\d)\\d{11}|62\\d{14,17})$",
     )
     private val CARD_SECRET_LABEL_REGEX = Regex(
-        "\\b(?:cvv|cvc|cvv2|cid|security\\s*code|card\\s*number|pan)\\b",
+        "\\b(?:cvv2?|cvc2?|cid|security\\s*code|card\\s*number|pan)\\b",
         RegexOption.IGNORE_CASE,
     )
-    private val PAN_CANDIDATE_REGEX = Regex("(?:\\d[\\s-]?){13,19}")
-    private val DIGITS_ONLY_3_4 = Regex("^\\d{3,4}$")
+    private val INLINE_SECRET = Regex(
+        """\b(?:cvv2?|cvc2?|cid|security\s*code)\b[\s:=.#\-]*\d{3,4}\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DIGITS_ONLY_3_4 = Regex("""^\d{3,4}$""")
     private val HEX_COLOR_REGEX = Regex("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
     private val RGB_COLOR_REGEX = Regex(
         "^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*(?:0|1|0?\\.\\d+))?\\s*\\)$",
@@ -228,35 +263,57 @@ object WalletPassSecurity {
         return sum % 10 == 0
     }
 
-    fun looksLikePaymentCardPan(text: String): Boolean {
-        if (text.isEmpty()) return false
-        for (match in PAN_CANDIDATE_REGEX.findAll(text)) {
-            val digits = buildString(match.value.length) {
-                for (ch in match.value) {
-                    if (ch in '0'..'9') append(ch)
-                }
+    private fun normalizeDigits(text: String): String = buildString(text.length) {
+        for (ch in text) {
+            when {
+                ch.isDigit() -> append(ch.digitToInt())
+                ch.isWhitespace() -> append(' ')
+                ch.category == CharCategory.DASH_PUNCTUATION -> append('-')
+                ch.category != CharCategory.FORMAT -> append(ch)
             }
-            if (IIN_REGEX.matches(digits) && luhnValid(digits)) return true
+        }
+    }
+
+    fun looksLikePaymentCardPan(text: String): Boolean {
+        if (text.length < 13) return false
+        val clean = normalizeDigits(text)
+        val digits = StringBuilder(19)
+        for (start in clean.indices) {
+            if (clean[start] !in '2'..'6' || (start > 0 && clean[start - 1].isDigit())) continue
+            digits.clear()
+            for (cursor in start until clean.length) {
+                val ch = clean[cursor]
+                if (ch == ' ' || ch == '-' || ch == '.') continue
+                if (!ch.isDigit()) break
+                digits.append(ch)
+                if (digits.length >= 13 && clean.getOrNull(cursor + 1)?.isDigit() != true &&
+                    IIN_REGEX.matches(digits) && luhnValid(digits.toString())
+                ) return true
+                if (digits.length == 19) break
+            }
         }
         return false
     }
 
+    private fun containsSecret(value: String): Boolean =
+        looksLikePaymentCardPan(value) || INLINE_SECRET.containsMatchIn(normalizeDigits(value))
+
     fun containsPaymentCardData(texts: List<String>, fields: List<PassField> = emptyList()): Boolean {
-        for (value in texts) {
-            if (value.isNotEmpty() && looksLikePaymentCardPan(value)) return true
-        }
+        if (texts.any(::containsSecret)) return true
         for (field in fields) {
-            if (looksLikePaymentCardPan(field.value) || looksLikePaymentCardPan(field.label)) return true
+            if (containsSecret(field.key) || containsSecret(field.value) || containsSecret(field.label)) return true
             val labelText = "${field.key} ${field.label}"
-            if (CARD_SECRET_LABEL_REGEX.containsMatchIn(labelText) && DIGITS_ONLY_3_4.matches(field.value.trim())) {
-                return true
-            }
+            if (CARD_SECRET_LABEL_REGEX.containsMatchIn(labelText) &&
+                DIGITS_ONLY_3_4.matches(normalizeDigits(field.value.trim()))
+            ) return true
         }
         return false
     }
 
     fun containsPaymentCardData(record: WalletPassRecord): Boolean = containsPaymentCardData(
         texts = listOf(
+            record.id.takeUnless { GENERATED_ID.matches(it) }.orEmpty(),
+            record.relevantDate,
             record.title,
             record.organization,
             record.subtitle,
@@ -274,28 +331,18 @@ object WalletPassSecurity {
         if (trimmed.isEmpty() || trimmed.length > 512) {
             return BankUrlValidation.Invalid("Enter an HTTPS bank URL.")
         }
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (lower.startsWith("javascript:") || lower.startsWith("file:") || lower.startsWith("data:") || lower.startsWith("content:")) {
-            return BankUrlValidation.Invalid("Bank quick-links must use https://.")
+        val candidate = if ("://" in trimmed) trimmed else "https://$trimmed"
+        val link = PublicWebLink.parse(candidate)
+            ?: return BankUrlValidation.Invalid("Enter a public HTTPS bank URL without credentials.")
+        val uri = URI(link.url)
+        if (link.url.length > 512 || uri.host.endsWith(".") || uri.rawAuthority.contains('%') ||
+            listOfNotNull(uri.path, uri.query, uri.fragment).any { value ->
+                value.any { it.isISOControl() || it.category == CharCategory.FORMAT } || containsSecret(value)
+            }
+        ) {
+            return BankUrlValidation.Invalid("Use the bank’s HTTPS portal address without private details.")
         }
-        val hasScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(trimmed)
-        val candidate = if (hasScheme) trimmed else "https://$trimmed"
-        val parsed = try {
-            URI(candidate)
-        } catch (_: Exception) {
-            return BankUrlValidation.Invalid("Enter a valid HTTPS bank URL.")
-        }
-        if (!"https".equals(parsed.scheme, ignoreCase = true)) {
-            return BankUrlValidation.Invalid("Bank quick-links must use https://.")
-        }
-        if (!parsed.rawUserInfo.isNullOrEmpty()) {
-            return BankUrlValidation.Invalid("Bank quick-links cannot include credentials.")
-        }
-        val host = parsed.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (host.isEmpty() || !host.contains(".") || host.startsWith(".") || host.endsWith(".")) {
-            return BankUrlValidation.Invalid("Enter a full bank domain name.")
-        }
-        return BankUrlValidation.Valid(url = parsed.toASCIIString(), host = host)
+        return BankUrlValidation.Valid(url = link.url, host = link.host)
     }
 
     fun sanitizeColor(raw: String?): String {
@@ -357,6 +404,8 @@ internal object SimpleJsonParser {
         is SimpleJsonValue.Num -> value.raw.trim()
         else -> ""
     }
+
+    fun exactString(value: SimpleJsonValue?): String = (value as? SimpleJsonValue.Str)?.value ?: asString(value)
 
     fun asLong(value: SimpleJsonValue?): Long? = when (value) {
         is SimpleJsonValue.Num -> value.raw.toLongOrNull() ?: value.raw.toDoubleOrNull()?.toLong()
@@ -435,7 +484,7 @@ internal object SimpleJsonParser {
                 if (pos >= text.length || text[pos] != ':') return null
                 pos += 1
                 val value = readValue(depth) ?: return null
-                map[key] = value
+                if (map.put(key, value) != null) return null
                 skipWhitespace()
                 if (pos >= text.length) return null
                 when (text[pos]) {
@@ -482,7 +531,15 @@ internal object SimpleJsonParser {
             while (pos < text.length) {
                 val ch = text[pos++]
                 when (ch) {
-                    '"' -> return sb.toString()
+                    '"' -> return sb.toString().takeIf { value ->
+                        value.indices.all { i ->
+                            when {
+                                value[i].isHighSurrogate() -> value.getOrNull(i + 1)?.isLowSurrogate() == true
+                                value[i].isLowSurrogate() -> value.getOrNull(i - 1)?.isHighSurrogate() == true
+                                else -> true
+                            }
+                        }
+                    }
                     '\\' -> {
                         if (pos >= text.length) return null
                         when (val esc = text[pos++]) {
@@ -547,7 +604,8 @@ object WalletPassJsonCodec {
     fun encodePasses(passes: List<WalletPassRecord>): String {
         val sb = StringBuilder(256 + passes.size * 256)
         sb.append('[')
-        passes.take(WalletPassSecurity.MAX_PASSES).forEachIndexed { idx, pass ->
+        require(passes.size <= WalletPassSecurity.MAX_PASSES)
+        passes.forEachIndexed { idx, pass ->
             if (idx > 0) sb.append(',')
             appendPass(sb, pass)
         }
@@ -563,7 +621,7 @@ object WalletPassJsonCodec {
         val out = ArrayList<WalletPassRecord>()
         for (item in array) {
             val record = decodePass(item) ?: return null
-            if (WalletPassSecurity.containsPaymentCardData(record) || !seen.add(record.id)) return null
+            if (!seen.add(record.id)) return null
             out.add(record)
         }
         return out
@@ -622,6 +680,11 @@ object WalletPassJsonCodec {
         val title = SimpleJsonParser.asString(obj["title"]).take(WalletPassSecurity.MAX_TITLE_LENGTH)
         if (id.isEmpty() || title.isEmpty()) return null
 
+        if (kind == PassKind.BANK_LINK && (SimpleJsonParser.exactString(obj["barcodeValue"]).isNotEmpty() ||
+                PassBarcodeFormat.fromWire(SimpleJsonParser.asString(obj["barcodeFormat"]))?.let {
+                    it != PassBarcodeFormat.NONE
+                } == true)
+        ) return null
         val archived = SimpleJsonParser.asBoolean(obj["archived"])
         val pinned = if (archived) false else SimpleJsonParser.asBoolean(obj["pinned"])
         val rawBankUrl = if (kind == PassKind.BANK_LINK) SimpleJsonParser.asString(obj["bankUrl"]) else ""
@@ -638,7 +701,9 @@ object WalletPassJsonCodec {
         val barcodeValue = if (kind == PassKind.BANK_LINK) {
             ""
         } else {
-            SimpleJsonParser.asString(obj["barcodeValue"]).take(WalletPassSecurity.MAX_BARCODE_LENGTH)
+            SimpleJsonParser.exactString(obj["barcodeValue"]).takeIf {
+                it.length <= WalletPassSecurity.MAX_BARCODE_LENGTH
+            } ?: return null
         }
         val barcodeFormat = if (kind == PassKind.BANK_LINK || barcodeValue.isEmpty()) {
             PassBarcodeFormat.NONE
@@ -710,36 +775,49 @@ class PassStoreLimitException(message: String) : IOException(message)
 
 class PassStoreUnreadableException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
+class PassStoreChangedException : IOException("Saved passes changed elsewhere.")
+
 class FileWalletPassRepository(
     private val file: File,
     private val maxStoreFileBytes: Int = MAX_STORE_FILE_BYTES,
+    private val ownerCurrent: () -> Boolean = { true },
 ) : WalletPassRepository {
-    private val ioMutex = Mutex()
+    private var observed: List<WalletPassRecord> = emptyList()
+
+    private fun readPasses(): List<WalletPassRecord> {
+        if (!file.exists()) return emptyList()
+        if (!file.isFile || file.length() > maxStoreFileBytes) {
+            throw PassStoreUnreadableException("Saved passes file is not readable.")
+        }
+        val raw = try {
+            file.readBytes().decodeToString(throwOnInvalidSequence = true)
+        } catch (e: IOException) {
+            throw PassStoreUnreadableException("Saved passes file could not be read.", e)
+        }
+        return WalletPassJsonCodec.decodePasses(raw)
+            ?: throw PassStoreUnreadableException("Saved passes file is corrupt.")
+    }
 
     override suspend fun load(): List<WalletPassRecord> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!file.exists()) return@withContext emptyList()
-            if (!file.isFile || file.length() > maxStoreFileBytes) {
-                throw PassStoreUnreadableException("Saved passes file is not readable.")
-            }
-            val raw = try {
-                file.readText(StandardCharsets.UTF_8)
-            } catch (e: IOException) {
-                throw PassStoreUnreadableException("Saved passes file could not be read.", e)
-            }
-            WalletPassJsonCodec.decodePasses(raw)
-                ?: throw PassStoreUnreadableException("Saved passes file is corrupt.")
+            check(ownerCurrent())
+            readPasses().also { observed = it }
         }
     }
 
     override suspend fun save(passes: List<WalletPassRecord>) = ioMutex.withLock {
         withContext(Dispatchers.IO) {
+            check(ownerCurrent())
+            if (readPasses() != observed) throw PassStoreChangedException()
             val encoded = WalletPassJsonCodec.encodePasses(passes)
-            val bytes = encoded.toByteArray(StandardCharsets.UTF_8)
+            val bytes = encoded.encodeToByteArray(throwOnInvalidSequence = true)
             if (bytes.size > maxStoreFileBytes) {
                 throw PassStoreLimitException(
                     "Saved passes exceed the 2 MB device storage limit. Remove an old pass and try again.",
                 )
+            }
+            if (WalletPassJsonCodec.decodePasses(encoded) != passes) {
+                throw PassStoreUnreadableException("Invalid or incomplete pass data.")
             }
             val parent = file.parentFile
             if (parent != null && !parent.exists()) {
@@ -751,25 +829,17 @@ class FileWalletPassRepository(
                 FileOutputStream(tmp).use { out ->
                     out.write(bytes)
                     out.flush()
-                    try {
-                        out.fd.sync()
-                    } catch (_: Exception) {
-                    }
+                    out.fd.sync()
                 }
-                try {
-                    Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
+                currentCoroutineContext().ensureActive()
+                check(ownerCurrent())
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                observed = passes
                 moved = true
             } finally {
                 if (!moved && tmp.exists()) {
@@ -780,6 +850,16 @@ class FileWalletPassRepository(
     }
 
     companion object {
+        private val ioMutex = Mutex()
         const val MAX_STORE_FILE_BYTES = 2 * 1024 * 1024
+
+        internal fun forOwner(
+            directory: File,
+            owner: ResidentSession,
+            session: StateFlow<ResidentSession?>,
+        ) = FileWalletPassRepository(
+            File(directory, "wallet_passes_v1_${owner.ownerScope}.json"),
+            ownerCurrent = { session.value === owner },
+        )
     }
 }
