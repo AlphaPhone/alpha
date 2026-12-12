@@ -479,6 +479,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     @Test
     public void signedOutUnconfiguredDeviceFailsFastWithNoAiProviderError() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
         assertFalse(AlphaOverlayChatClient.hasConfiguredAiEngine(app));
         AgentChannel closedChannel = newTestChannel("Never reached.");
         AtomicInteger startCalls = new AtomicInteger();
