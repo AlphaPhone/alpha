@@ -2315,6 +2315,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
         expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
@@ -2337,6 +2338,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
         expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
         expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
+        expect(await ask("Press Choose", dates)).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(await ask("Type London into the city field", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Press Choose date", { ...dates, otherRoom: true })).toMatchObject({ toolChoice: "auto" });
         const missingField = "Fill Destination with private address";
         const declined = await ask(missingField, dates);
@@ -2349,7 +2352,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',
         });
-        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("World” (selected)") }] });
+        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("World” tab selected") }] });
+        expect(await ask("What am I looking at?", picker)).toMatchObject({
+          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Add city") }],
+        });
         const views = { name: "VIEWS", parameters: { type: "object", required: ["cue", "view"], properties: {
           cue: { type: "string" }, view: { type: "string" }, note: { type: "string" },
         } } };

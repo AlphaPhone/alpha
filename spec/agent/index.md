@@ -1740,6 +1740,9 @@ public title in the launcher. For example, Inbox calls its list **Inbox**
 in the native app and **Message list** in the launcher. On the Drive
 page a matching tab and heading can name the visible public section,
 without exposing a folder name or the owner's search. The answer can
+identify a selected tab when its label and selected state match the
+current tab in the description. “What am I looking at?” asks for a
+read-only description when the phone shares its screen. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body

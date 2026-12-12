@@ -715,16 +715,17 @@ function screenCommand(request: string, { controls, truncated }: ScreenDescripti
   if (supplied && /(?:\b(?:then|instead|unless|without)\b|["“”]| (?:in|into) )/iu.test(supplied)) return undefined;
   const label = named?.[1] ?? press ?? fill?.label ?? typed?.[2] ?? set?.[1] ?? /^fill (.+?) with .+$/iu.exec(request)?.[1];
   if (label === undefined) return undefined;
+  const unavailable: UnavailableControl | undefined = /^set /iu.test(request)
+    || /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open))\b/iu.test(label)
+    ? undefined : { type: "unavailable", action: press ? "screen_press" : "screen_fill", label };
   const choice = chooseScreenControl(controls, label, press === undefined);
-  if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") {
-    if (typed || /^set /iu.test(request) || /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open))\b/iu.test(label)) return undefined;
-    return { type: "unavailable", action: press ? "screen_press" : "screen_fill", label };
-  }
+  if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
-  if (named && choice.control.role !== named[2].toLowerCase()) return undefined;
+  if (named && choice.control.role !== named[2].toLowerCase()) return unavailable;
   const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
-  if (!pluralTab && target.toLowerCase() !== label.toLowerCase() && (!typed || !/^search$/iu.test(label) || !/^search(?: |$)/iu.test(target)
-    || controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length !== 1)) return undefined;
+  const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
+    && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
+  if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
   if (press !== undefined) {
     if (choice.control.answers || /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu.test(target)) return undefined;
     return { type: "screen_press", label: target };
@@ -904,7 +905,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
 const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
 const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
-const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
+const unqualifiedQuestion = /^what (?:(?:do|can) you see|am i looking at)\??$/iu;
 const clockRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
@@ -1246,16 +1247,17 @@ function asksAboutVisibleControls(request: string): boolean {
 function screenReadKind(request: string) {
   if (request.length > 160 || /[\r\n\u2028\u2029]/u.test(request)) return undefined;
   if (menuQuestion.test(request)) return "menu";
-  if (controlsQuestion.test(request) || screenQuestion.test(request)) return "screen";
+  if (controlsQuestion.test(request) || screenQuestion.test(request) || unqualifiedQuestion.test(request)) return "screen";
   return asksAboutVisibleControls(request) ? "selection" : undefined;
 }
 
 function screenFacts(screen: ScreenDescription): string[] {
   const { view, panel } = screenTitles(screen);
-  const facts = [panel === undefined || panel === view ? `The current view is ${view}.` : `${panel} is open in ${view}.`];
-  for (const { role, label, disabled, value } of screen.controls) {
-    const selected = role === "tab" && value === "selected" && screen.tab === label;
-    const fact = `${role.slice(0, 1).toUpperCase()}${role.slice(1)} “${label}”${selected ? " (selected)" : ""}${disabled ? " (disabled)" : ""}.`;
+  const selected = screen.controls.find(({ role, label, value }) => role === "tab" && value === "selected" && screen.tab === label);
+  const title = panel === undefined || panel === view ? `The current view is ${view}` : `${panel} is open in ${view}`;
+  const facts = [selected ? `${title} with the “${selected.label}” tab selected.` : title + "."];
+  for (const { role, label, disabled } of screen.controls) {
+    const fact = `${role.slice(0, 1).toUpperCase()}${role.slice(1)} “${label}”${disabled ? " (disabled)" : ""}.`;
     if (JSON.stringify([...facts, fact]).length > LOCAL_PROMPT_HEAD_CHARS) break;
     facts.push(fact);
   }
