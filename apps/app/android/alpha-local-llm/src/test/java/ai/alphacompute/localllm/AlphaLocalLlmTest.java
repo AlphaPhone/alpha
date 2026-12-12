@@ -957,6 +957,7 @@ public final class AlphaLocalLlmTest {
     @Test public void unloadingDuringActivationRetiresThePendingSelection() throws Exception {
         Path root = Files.createTempDirectory("alpha-model-retire-");
         var manager = offlineManager(root);
+        manager.setMode("local", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
         var entry = stageModel(manager, "candidate");
         var other = stageModel(manager, "other");
         var closed = new ArrayList<Long>();
@@ -1039,7 +1040,7 @@ public final class AlphaLocalLlmTest {
         Path occupied = Files.createDirectory(root.resolve("state.json.tmp"));
         try {
             var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
-                () -> manager.setMode("cloud", entry.id()));
+                () -> manager.setMode("cloud", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID));
             assertEquals("STORAGE", refused.code);
             assertEquals(previousMode, manager.mode());
             assertEquals(other.id(), manager.activeModelId());
