@@ -1,8 +1,11 @@
 package ai.alphacompute.nativeapp.common.screen
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -98,20 +101,41 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
     }
 }
 
+fun LazyListState.showsItem(key: Any, index: Int? = null): Boolean {
+    val layout = layoutInfo
+    return !isScrollInProgress && layout.visibleItemsInfo.any {
+        it.key == key && (index == null || it.index == index) &&
+            it.offset >= layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset
+    }
+}
+
+fun LazyGridState.showsItem(key: Any, index: Int): Boolean {
+    val layout = layoutInfo
+    return !isScrollInProgress && layout.visibleItemsInfo.any {
+        it.key == key && it.index == index &&
+            it.offset.y >= layout.viewportStartOffset && it.offset.y + it.size.height <= layout.viewportEndOffset
+    }
+}
+
 class ScreenPlacements<Group : Any>(private val main: Group, private val changed: () -> Unit) {
-    private class Placement<Group>(val group: Group, val label: String, val coordinates: LayoutCoordinates)
+    private class Placement<Group>(
+        val group: Group,
+        val label: String,
+        val coordinates: LayoutCoordinates,
+        val current: () -> Boolean,
+    )
     private val mounted = mutableMapOf<Any, Placement<Group>>()
 
-    internal fun report(mount: Any, group: Group, label: String, coordinates: LayoutCoordinates?) {
+    internal fun report(mount: Any, group: Group, label: String, coordinates: LayoutCoordinates?, current: () -> Boolean = { true }) {
         if (coordinates == null) mounted.remove(mount)
-        else mounted[mount] = Placement(group, label, coordinates)
+        else mounted[mount] = Placement(group, label, coordinates, current)
         changed()
     }
 
     fun visible(group: Group, include: (String, Rect) -> Boolean = { _, _ -> true }): Set<String> {
         val targets = mutableSetOf<String>()
         for (item in mounted.values) {
-            if (!item.coordinates.isAttached) continue
+            if (!item.coordinates.isAttached || !item.current()) continue
             if (item.group != group) {
                 if (item.group != main) return emptySet()
                 continue
@@ -127,10 +151,16 @@ class ScreenPlacements<Group : Any>(private val main: Group, private val changed
 }
 
 @Composable
-fun <Group : Any> Modifier.screenPlacement(placements: ScreenPlacements<Group>, group: Group, label: String): Modifier {
+fun <Group : Any> Modifier.screenPlacement(
+    placements: ScreenPlacements<Group>,
+    group: Group,
+    label: String,
+    current: () -> Boolean = { true },
+): Modifier {
     val mount = remember(placements, group, label) { Any() }
+    val check = rememberUpdatedState(current)
     DisposableEffect(mount) {
         onDispose { placements.report(mount, group, label, null) }
     }
-    return onGloballyPositioned { placements.report(mount, group, label, it) }
+    return onGloballyPositioned { placements.report(mount, group, label, it) { check.value() } }
 }
