@@ -1,3 +1,4 @@
+// spec/app/voice/index.md, "Story: Go where the conversation takes me"
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import { execFile } from "node:child_process";
@@ -8,7 +9,7 @@ import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../run
 import { promisify } from "node:util";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -156,11 +157,29 @@ async function home(phone: NativePhone): Promise<void> {
   await sleepMs(1500);
 }
 
-async function launch(phone: NativePhone, pkg: string): Promise<boolean> {
-  await enterTouchMode(phone);
+const launcherIntent = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+const pickerIntent = "-a android.intent.action.OPEN_DOCUMENT -c android.intent.category.OPENABLE -t '*/*'";
+
+async function externalRoute(phone: NativePhone, pkg: string) {
+  const intents = FILES_HOSTS.some(host => host === pkg) ? [launcherIntent, pickerIntent] : [launcherIntent];
+  for (const intent of intents) {
+    const result = await phone.adb.shell(`cmd package resolve-activity --brief --user current ${intent} -p ${pkg}`).catch(() => "");
+    const component = result.split(/\r?\n/).map(line => line.trim()).find(line =>
+      line.startsWith(pkg + "/") && /^[\w.]+\/[\w.$]+$/.test(line));
+    if (component) return { args: intent + " -n " + shellWord(component), picker: intent === pickerIntent };
+  }
+  return undefined;
+}
+
+async function launch(phone: NativePhone, pkg: string, route?: string, beforeInput?: () => Promise<void>): Promise<boolean> {
   const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
-  if (entry) await phone.adb.shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/${entry}`);
-  else await phone.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  const args = route ?? (entry ? `${launcherIntent} -n ${pkg}/${entry}` : (await externalRoute(phone, pkg))?.args);
+  if (!args) return false;
+  await beforeInput?.();
+  await enterTouchMode(phone);
+  await beforeInput?.();
+  const started = await phone.adb.shell("am start -W " + args).catch(() => undefined);
+  if (started === undefined || /(?:^|\n)\s*(?:Error|Exception|Status:\s*(?!ok\b)\w)/.test(started)) return false;
   return (await waitFor(async () => ((await focusedWindow(phone.adb)).startsWith(`${pkg}/`) ? true : undefined), 8000)) === true;
 }
 
@@ -206,6 +225,8 @@ export interface OverlayState {
   readonly sheetDetent: string;
   readonly turnInFlight: boolean | undefined;
   readonly voiceListening: boolean;
+  readonly identity: ReturnType<typeof voiceIdentity>;
+  readonly idle: boolean;
   readonly recording: boolean;
   readonly released: boolean;
   readonly talk?: Frame;
@@ -230,6 +251,9 @@ export function overlayState(dump: string): OverlayState | undefined {
     mode, placement: field("placement") ?? "", stowed: field("stowed") === "true", windowType: Number(field("windowType") ?? "0"),
     sheetDetent: field("sheetDetent") ?? "", turnInFlight: turn === "true" ? true : turn === "false" ? false : undefined,
     voiceListening: field("voiceListening") === "true",
+    identity: voiceIdentity(field),
+    idle: field("composerBusy") === "false" && turn === "false" && field("controlActive") === "false"
+      && field("voicePaused") === "false" && field("attachments") === "0",
     recording: field("voiceListening") === "true" && field("recorderStarted") === "true" && field("recorderReleased") === "false",
     released: field("voiceListening") === "false" && field("voiceSpeaking") === "false"
       && field("recorderStarted") === "false" && field("recorderReleased") === "true",
@@ -320,14 +344,15 @@ export function voiceControl(overlay: OverlayState, host: Frame, key: "talk" | "
   return point.x >= host.left && point.x < host.right && point.y >= host.top && point.y < host.bottom ? point : undefined;
 }
 
-async function stopRecording(phone: NativePhone) {
-  const overlay = await state(phone);
-  if (overlay?.released) return false;
-  const host = overlay?.mode === "SHEET" ? await sheet(phone) : await dock(phone);
-  const stop = overlay && host && voiceControl(overlay, host, "stop");
+async function stopRecording(phone: NativePhone, current: () => Promise<OverlayState>) {
+  const overlay = await current();
+  if (overlay.released) return false;
+  const host = overlay.mode === "SHEET" ? await sheet(phone) : await dock(phone);
+  const fresh = await current();
+  const stop = fresh.voiceListening && fresh.mode === overlay.mode && host && voiceControl(fresh, host, "stop");
   if (!stop) throw new Error("Cannot confirm Stop. Check the phone and stop recording manually.");
   await tapAt(phone, stop);
-  const released = await waitFor(async () => (await state(phone))?.released ? true : undefined, 6000);
+  const released = await waitFor(async () => (await current()).released ? true : undefined, 6000);
   if (!released) throw new Error("Microphone release unconfirmed. Check the phone.");
   return true;
 }
@@ -401,16 +426,19 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
   {
     id: "floats-other-apps",
-    criterion: "Ask Alpha floats over apps that are not Alpha's (Firefox, Files)",
+    criterion: "Ask Alpha floats over the installed external browser and Files hosts",
     needsAgent: false,
     run: async (phone) => {
       const problems: string[] = [];
       let file: string | undefined;
-      let seen = 0;
+      const seen: string[] = [];
+      const unavailable: string[] = [];
       for (const pkg of OTHER_APPS) {
         if (!(await installed(phone, pkg))) continue;
-        seen += 1;
-        if (!(await launch(phone, pkg))) {
+        const route = await externalRoute(phone, pkg);
+        if (!route) { unavailable.push(pkg); continue; }
+        seen.push(pkg + (route.picker ? " (file picker)" : " (launcher)"));
+        if (!(await launch(phone, pkg, route.args))) {
           problems.push(`${pkg} did not open`);
           continue;
         }
@@ -420,8 +448,10 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         else if (at === undefined) problems.push(`missing over ${pkg}`);
       }
       await home(phone);
-      if (seen === 0) return setup(`none of ${OTHER_APPS.join(", ")} is installed`);
-      return problems.length === 0 ? pass(`over ${String(seen)} other apps`, file) : fail(problems.join("; "), file);
+      const summary = seen.length ? "Checked " + seen.join(", ") : "No external host opened";
+      const evidence = unavailable.length ? summary + ". No launch route for " + unavailable.join(", ") : summary;
+      if (problems.length) return fail(evidence + ". " + problems.join("; "), file);
+      return seen.length ? pass(evidence, file) : setup(evidence);
     },
   },
   {
@@ -552,11 +582,16 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const backShot = await shot(phone, "sheet-back-from-full");
       await pressKey(phone.adb, "BACK");
       await sleepMs(900);
-      const closed = await state(phone);
+      const closed = await waitFor(async () => {
+        const status = await state(phone);
+        if (status?.mode !== "PILL" || status.sheet !== undefined) return undefined;
+        const dump = await windows(phone);
+        return windowFrame(dump, DOCK_WINDOW) && !windowFrame(dump, SHEET_WINDOW) ? true : undefined;
+      }, 4000);
       const problems = [
         ...(full?.sheetDetent === "FULL" ? [] : [`Expand chat left the sheet ${full?.sheetDetent ?? "gone"}`]),
         ...(afterBack?.mode === "SHEET" && afterBack.sheetDetent === "HALF" ? [] : [`Back from the full screen left ${afterBack?.mode ?? "nothing"} ${afterBack?.sheetDetent ?? ""}`]),
-        ...(closed?.mode !== "SHEET" ? [] : ["a second Back left the sheet open"]),
+        ...(closed ? [] : ["a second Back did not restore a visible dock with the sheet gone"]),
       ];
       return problems.length === 0 ? pass(`half ${half}, full ${fullShot}`, backShot) : fail(problems.join("; "), backShot);
     },
@@ -618,8 +653,16 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "Asked what is on screen over another app, Alpha describes that app",
     needsAgent: true,
     run: async (phone) => {
-      const pkg = await installed(phone, FILES_HOSTS[0]) ? FILES_HOSTS[0] : FILES_HOSTS[1];
-      if (!await installed(phone, pkg) || !await launch(phone, pkg)) return setup("Files did not open");
+      let opened = false;
+      for (const pkg of FILES_HOSTS) {
+        if (!await installed(phone, pkg)) continue;
+        const route = await externalRoute(phone, pkg);
+        if (!route) continue;
+        if (!await launch(phone, pkg, route.args)) return fail("Files did not take focus in " + pkg);
+        opened = true;
+        break;
+      }
+      if (!opened) return setup("No Files launcher or document picker");
       await sleepMs(1500);
       if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Files");
       const reply = await ask(phone, "What is on my screen?");
@@ -654,36 +697,51 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const second = await installed(phone, "org.mozilla.firefox") ? "org.mozilla.firefox" : "ai.alphacompute.native.notes";
       const apps = ["ai.alphacompute.native.files", second];
       for (const pkg of apps) if (!await installed(phone, pkg)) return setup(`Missing ${pkg}`);
-      if (!(await state(phone))?.released) return setup("Start with an idle microphone on a debug Core build");
+      const initial = await state(phone);
+      if (!initial?.identity || !initial.released || !initial.idle) return setup("Start with an idle composer and microphone on a debug Core with voice generation diagnostics");
+      const observe = followVoice(initial.identity);
       const bar = await unstowOnHome(phone);
       const launcher = await focusedWindow(phone.adb);
       const ready = await state(phone);
-      const talk = ready?.mode === "PILL" && ready.released && bar && voiceControl(ready, bar, "talk");
-      if (!launcher || !talk) return fail("No idle Ask Alpha Talk control on Home");
+      const talk = ready?.mode === "PILL" && ready.released && ready.idle && bar && voiceControl(ready, bar, "talk");
+      if (!launcher || !talk || observe(ready?.identity) !== "waiting") return fail("No unchanged idle Ask Alpha Talk control on Home");
+      const current = async () => {
+        const now = await state(phone);
+        const phase = observe(now?.identity);
+        if (!now || phase === "lost" || (phase === "waiting" && !now.released)) {
+          observe(undefined);
+          throw new Error("Voice session changed or unavailable. No further input sent. Check the microphone.");
+        }
+        return now;
+      };
+      const stillRecording = async () => {
+        if (!(await current()).recording) throw new Error("Recording ended before switching apps");
+      };
       const problems: string[] = [];
       let file: string | undefined;
       let stopped: boolean;
       try {
         await tapAt(phone, talk);
-        if (!await waitFor(async () => (await state(phone))?.recording ? true : undefined, 6000)) {
+        if (!await waitFor(async () => (await current()).recording ? true : undefined, 6000)) {
           return fail("Talk did not acquire the microphone", await shot(phone, "voice-start"));
         }
         for (const pkg of apps) {
-          if (!await launch(phone, pkg)) { problems.push(`${pkg} did not open`); break; }
+          if (!await launch(phone, pkg, undefined, stillRecording)) { problems.push(`${pkg} did not open`); break; }
           await sleepMs(1500);
           if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
-          if (!(await state(phone))?.recording) { problems.push(`recording stopped over ${pkg}`); break; }
+          if (!(await current()).recording) { problems.push(`recording stopped over ${pkg}`); break; }
         }
+        await stillRecording();
         await pressKey(phone.adb, "HOME");
         await sleepMs(1500);
         if (await focusedWindow(phone.adb) !== launcher) problems.push("Home did not regain focus");
-        if (!(await state(phone))?.recording) problems.push("recording stopped on Home");
+        if (!(await current()).recording) problems.push("recording stopped on Home");
         file = await shot(phone, "voice-after-switches");
       } finally {
-        stopped = await stopRecording(phone);
+        stopped = await stopRecording(phone, current);
       }
       if (!stopped) problems.push("recording ended before Stop");
-      return hostResult(`Recorded over ${apps.join(", ")} and Home. Stop released the microphone.`, [], problems, file);
+      return hostResult(`The same recorder was active over ${apps.join(", ")} and Home. Stop released the microphone.`, [], problems, file);
     },
   },
 ];
@@ -1429,7 +1487,8 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   fs.mkdirSync(outDir, { recursive: true });
   const adb = adbFor(serial);
   if (live) {
-    if ((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
+    if (((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" && (await adb.shell("getprop ro.boot.qemu")).trim() !== "1")
+      || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
       || !await installed({ adb }, nativePackage(live.app))) {
       return { ok: false, message: "This journey needs a disposable API 36 emulator with native " + live.app + " installed." };
     }
@@ -1449,7 +1508,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     results.push(result);
     if (!ctx.json) ctx.io.writeErr(`[${result.verdict.toUpperCase()}] ${result.id}: ${result.evidence}${result.screenshot === undefined ? "" : ` (${result.screenshot})`}\n`);
   }
-  if (!live) await home(phone);
+  if (!live && picked.at(-1)?.id !== "voice-survives-app-switch") await home(phone);
   const counts = Object.fromEntries(VERDICTS.map((verdict) => [verdict, results.filter((result) => result.verdict === verdict).length])) as Record<NativeOutcome["verdict"], number>;
   const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
