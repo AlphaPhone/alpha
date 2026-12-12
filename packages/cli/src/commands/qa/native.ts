@@ -721,7 +721,14 @@ async function inFront(adb: Adb, app: LiveApp) {
 
 type DraftReview = { readonly title: string; readonly detail: string };
 
-async function liveWindow(adb: Adb, pkg: string, expected?: DraftReview) {
+class LivePrerequisite extends Error {}
+
+/** Shell UI automation can disconnect accessibility services, including the host of an open Ask Alpha sheet. */
+export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, expected?: DraftReview) {
+  const settings = await adb.shell("settings --user current get secure enabled_accessibility_services && settings --user current get secure accessibility_enabled");
+  if (!/^(?:null)?\r?\n(?:0|null)$/u.test(settings.trimEnd())) {
+    throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
+  }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   return parseLiveWindow(xml, pkg, expected);
 }
@@ -803,8 +810,6 @@ const clockSteps = [
     reply: /^(?=[\s\S]*Add city is open in Clock\.)(?=[\s\S]*Field [“"]Search cities[”"]\.)/u },
   { prompt: "Fill Search cities with London", after: london, reply: /^Done\.$/ },
 ] as const;
-
-class LivePrerequisite extends Error {}
 
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {

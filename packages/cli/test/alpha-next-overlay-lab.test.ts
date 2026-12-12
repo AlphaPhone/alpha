@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -425,6 +425,22 @@ test('the lock screen must conceal both Core windows (spec/app/assistant/entry.m
     expect(lockedOverlayResult(hidden + windowBlock(title)).verdict).toBe("fail");
     expect(lockedOverlayResult(locked + windowBlock(title, "")).verdict).toBe("fail");
   }
+});
+
+test('live inspection stops before it can disconnect an accessibility service (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const pkg = "ai.alphacompute.native.clock";
+  const dump = vi.fn(() => Promise.resolve(`<hierarchy><node package="${pkg}" text="World" bounds="[0,0][40,40]"/></hierarchy>`));
+  let services = "null\r\n0\r\n";
+  const adb = { shell: () => Promise.resolve(services), host: dump };
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
+  for (const state of [`${core}/ai.alphacompute.control.AlphaAccessibilityService\n1\n`, "other/.Reader\n0\n", "null\n1\n", ""]) {
+    services = state;
+    await expect(liveWindow(adb, core)).rejects.toThrow(/accessibility services/);
+    await expect(liveWindow(adb, pkg)).rejects.toThrow(/accessibility services/);
+  }
+  expect(dump).toHaveBeenCalledTimes(1);
+  services = "\n0\n";
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
 });
 
 test('live drafts require the exact host controls and an inert Continue (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {

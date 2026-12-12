@@ -1402,27 +1402,19 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 || "com.android.systemui:id/navigation_bar_view".equals(root.getViewIdResourceName()));
     }
 
-    public boolean isSingleAppDisplayForCapture() {
-        return captureTarget(true) != null;
-    }
-
-    boolean canCaptureTarget(String owner, int id, boolean wholeDisplay) {
+    public boolean canCaptureTarget(String owner, int id, boolean wholeDisplay) {
         return new CaptureTarget(owner, id).equals(captureTarget(wholeDisplay));
     }
 
-    /** Captures the foreground window, refusing any broader fallback on a window denial. */
-    public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
-        return captureTier1Screenshot(maxWidth, jpegQuality, null, -1);
-    }
-
-    ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality, String owner, int windowId) {
+    /** Captures only the requested foreground window, refusing any broader fallback on a window denial. */
+    public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality, String owner, int windowId) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
         }
         boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
         CaptureTarget target = captureTarget(wholeDisplay);
         if (target == null) return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
-        if (owner != null && !target.equals(new CaptureTarget(owner, windowId))) {
+        if (!target.equals(new CaptureTarget(owner, windowId))) {
             return new ScreenshotCapture(null, 0, 0, "SCREEN_CHANGED");
         }
         long now = SystemClock.elapsedRealtime();
@@ -2365,16 +2357,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String prev = previousPackage == null ? "" : previousPackage;
         String next = nextPackage == null ? "" : nextPackage;
         String curr = currentActivity == null ? "" : currentActivity;
-        if (eventClass != null && !eventClass.isEmpty()) {
-            if (next.equals(prev) && !curr.isEmpty() && isTransientWidgetClass(eventClass)) {
-                return curr;
-            }
-            return eventClass;
+        // A widget can arrive before the activity on a package switch. Naming it as
+        // the activity would make the first real name look like a second transition.
+        if (eventClass == null || eventClass.isEmpty() || isTransientWidgetClass(eventClass)) {
+            return next.equals(prev) ? curr : "";
         }
-        if (!next.equals(prev)) {
-            return "";
-        }
-        return curr;
+        return eventClass;
     }
 
     private static boolean isTransientWidgetClass(String className) {

@@ -315,8 +315,17 @@ checks the microphone handoff. After any interruption, check the reported
 consent and recording state before continuing. A changed account, window
 or draft can prevent safe cleanup.
 
-On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
-from the same Android foundation Core run, signed with one lab key.
+For the `live-*` journeys, use a separate disposable API 36 emulator
+with accessibility services off. Keep accessibility enabled for the
+overlay lab above.
+These journeys inspect the focused window with `uiautomator dump`, which
+can disconnect an accessibility service and close the sheet it hosts.
+The driver checks before each inspection and leaves those settings
+unchanged.
+
+Install Core, Alpha OS Settings and Clock from the same Android
+foundation Core run, signed with one lab key. Grant Core permission
+to display over other apps.
 Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
 `alpha-native-companion-debug` artifacts. Core needs the signed Settings
 provider to read the See screen preference. Finish Alpha's welcome setup

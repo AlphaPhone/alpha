@@ -144,9 +144,50 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
     ? seen : undefined
 }
 
+type PreferenceReview = (enabled: boolean) => Promise<boolean>
+const preferenceReviews = new WeakMap<Element, PreferenceReview>()
+
+/** The mounted Privacy page alone can offer the owner a review of its switch. */
+export function bindPreferenceReview(element: Element, open: PreferenceReview): () => void {
+  preferenceReviews.set(element, open)
+  return () => { if (preferenceReviews.get(element) === open) preferenceReviews.delete(element) }
+}
+
+function preferenceReviewCommand(text: string) {
+  const direction = /^(?:turn|switch) (on|off) (?:the )?Ask before Alpha acts(?: switch)?[.!]?$/iu.exec(text)?.[1]?.toLowerCase()
+  if (!direction) return undefined
+  const label = "Ask before Alpha acts"
+  const page = frontDocument()
+  const root = page?.querySelector("[data-alpha-shell-page] [data-ask-first-settings]")
+  const button = root?.querySelector<HTMLButtonElement>(`[role="switch"][data-screen-label="${label}"]`)
+  const visit = button && layerVisit(button)
+  const opposite = direction === "on" ? "off" : "on"
+  const open = effect (captured: CapturedScreen | undefined): boolean!! => {
+    if (!button || !root || visit == null || captured?.description.view !== "settings" || captured.description.truncated
+      || captured.place?.kind !== "dom" || captured.place.layer !== undefined || layerVisit(button) !== visit) return false
+    const current = named({ type: "screen_press", label }, screenVisit(captured, text))?.target
+    const before = captured.place.exposed.get(button)
+    const review = preferenceReviews.get(root)
+    if (!review || current?.element !== button || !current.near || current.control.role !== "toggle"
+      || current.control.value !== opposite || before?.control.value !== opposite || before.control.disabled
+      || current.control.disabled || current.control.consequence !== "outward") return false
+    return tryPromise(() => review(direction === "on")) catch () => false
+  }
+  return { open, success: `Review turning ${direction} Ask before Alpha acts in Privacy. Only you can confirm.`,
+    failure: "I couldn’t open the switch review. Check Ask before Alpha acts in Privacy." }
+}
+
+/** Local review commands never press the owner's confirmation button. */
+export function screenReviewCommand(text: string, view: string) {
+  if (view === "settings") return preferenceReviewCommand(text)
+  if (view !== "inbox") return undefined
+  const open = inboxReviewCommand(text)
+  return open && { open, success: "Review the draft in Inbox. Only you can send it.", failure: "I couldn’t open the send review. Check the draft in Inbox." }
+}
+
 // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 /** The typed request can only open the review for the draft in front at the start of the turn. */
-export function inboxReviewCommand(text: string) {
+function inboxReviewCommand(text: string) {
   if (!/^(?:press|tap|click) send(?: email)?[.!]?$/iu.test(text)) return undefined
   const element = inboxComposer()
   const draft = inboxDraftOnScreen()

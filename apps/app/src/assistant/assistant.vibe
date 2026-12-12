@@ -66,7 +66,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, inboxReviewCommand, nativeScreenShown, screenReadCommand, screenReadReply, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenReviewCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
@@ -1075,7 +1075,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   openFile: F | undefined,
   files: readonly { readonly id: string }[],
   captured: Parameters<typeof screenReadCommand>[1],
-  inboxReview: ReturnType<typeof inboxReviewCommand>,
+  review: ReturnType<typeof screenReviewCommand>,
 ) {
   const plainCommand = plainWords !== undefined && Conversation.canFinishCommand(current, ticket)
   const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
@@ -1087,7 +1087,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   const plainScreen = plainCommand && attachedPage === undefined && !attachesOpenFile
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
   const command = mode !== undefined ? { kind: "mode", mode } as const
-    : plainScreen && inboxReview !== undefined ? { kind: "inboxReview", open: inboxReview } as const
+    : plainScreen && review !== undefined ? { kind: "review", ...review } as const
     : screenRead === undefined ? undefined : { kind: "screen", read: screenRead } as const
   return { readableOpenFile, attachesOpenFile, command }
 }
@@ -1104,7 +1104,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const chats = try history.get()
     const known = board.known(chats.chosen)
     const text = (request?.text ?? board.outgoing).trim()
-    const inboxReview = request === undefined && viewOf(context.showing) === "inbox" ? inboxReviewCommand(text) : undefined
+    const localReview = request === undefined ? screenReviewCommand(text, viewOf(context.showing)) : undefined
     const composer = try (try Composer.Machine).get()
     const held = request === undefined ? composer.held : Composer.blankMessage
     const stage = board.staged
@@ -1168,7 +1168,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
     const { readableOpenFile, attachesOpenFile, command } = phoneCommandForTurn(
-      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured, inboxReview,
+      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured, localReview,
     )
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
@@ -1188,7 +1188,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       }
       const voiceAnswer = command.kind === "mode" ? (try executeVoiceModeCommand(command.mode, live)).text : undefined
       // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-      const openedReview = command.kind === "inboxReview" && enrolled !== undefined && current.observing
+      const openedReview = command.kind === "review" && enrolled !== undefined && current.observing
         && pendingBeforeTurn.summaries.length === 0 && (try live) && (try screenReadingAllowed(current.context)) && (try command.open(captured))
       if (!(try live)) {
         board.drop(pageTicket, mine)
@@ -1196,7 +1196,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       } else {
         const state = try conversation.get()
         const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
-          : command.kind === "inboxReview" ? openedReview ? "Review the draft in Inbox. Only you can send it." : "I couldn’t open the send review. Check the draft in Inbox."
+          : command.kind === "review" ? openedReview ? command.success : command.failure
           : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
         try ignore(reply.send({ type: "done", turn: ticket, units: answer.length }))

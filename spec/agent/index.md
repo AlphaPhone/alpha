@@ -195,10 +195,11 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The planner can recognize the explicit screen
-commands and Home editing requests above. For open-ended requests,
-the model chooses among the offered actions through tool calls. The system
-prompt is in `apps/agent/host/character.json`.
+outward review cards. The planner can recognize explicit requests for a
+view, a screen control, Home editing instructions or an Inbox draft.
+The model interprets other requests. The launch check requires the name
+Alpha and a nonempty system prompt. The prompt itself is in
+`apps/agent/host/character.json`.
 
 For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
 owner's phone. It copies supplied addresses or their masked references
@@ -787,10 +788,11 @@ chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
-The model chooses which view a request means, by one of
-these names; nothing matches the owner's words. Whether a prepared view
-opens is the phone's: an app the phone does not admit, or any app over a
-sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
+For an explicit request such as “Open Notes” or “Go Home”, the planner
+can match a declared view offered on this turn. Otherwise the model
+can choose a view by name. The phone decides whether to open it.
+An app the phone does not admit, or any app over a sensitive screen,
+stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
 
 ```quint
