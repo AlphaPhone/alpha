@@ -895,9 +895,9 @@ class SignalAppTest {
         }
         assertNull(SignalApiClient.formatTroubleMessage("Fine"))
 
-        // 2. All 12 real OpKind values have clean non-slop headings.
+        // 2. All 13 real OpKind values have clean non-slop headings.
         val allOpKinds = listOf(
-            "SendText", "ReplyText", "React", "EditMsg", "DeleteMsg", "SetTimer",
+            "SendText", "ReplyText", "ForwardMsg", "React", "EditMsg", "DeleteMsg", "SetTimer",
             "ManageChat", "ManageGroup", "VerifySafety", "LinkCompanion", "UnlinkDevice", "ChangePolicy",
         )
         for (op in allOpKinds) {
@@ -968,23 +968,23 @@ class SignalAppTest {
                     path == "/api/signal/account/reply" -> BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"message":{"id":102,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750200000,"out":true,"replyTo":101,"receiptStatus":"sent"}}""",
+                        """{"outcome":"delivered","message":{"id":102,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750200000,"out":true,"replyTo":101,"receiptStatus":"sent"}}""",
                     )
                     path == "/api/signal/account/react" -> {
                         reactCalled = true
-                        BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                        BrokerResponseFrame(frame.callId, 200, """{"outcome":"delivered"}""")
                     }
                     path == "/api/signal/account/edit" -> {
                         editCalled = true
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"message":{"id":101,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750100000,"out":true,"editCount":1,"editedAt":1764750250000,"receiptStatus":"delivered"}}""",
+                            """{"outcome":"delivered","message":{"id":101,"chat":"aci:hidden","senderId":"aci:self","senderName":"You","text":"${body?.stringOrNull("text")}","timestamp":1764750100000,"out":true,"editCount":1,"editedAt":1764750250000,"receiptStatus":"delivered"}}""",
                         )
                     }
                     path == "/api/signal/account/delete" -> {
                         deleteCalled = true
-                        BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                        BrokerResponseFrame(frame.callId, 200, """{"outcome":"delivered"}""")
                     }
                     path == "/api/signal/account/safety-number/aci%3Ahidden" -> BrokerResponseFrame(
                         frame.callId,
@@ -1046,9 +1046,9 @@ class SignalAppTest {
         store.startReply(msg)
         store.updateComposer("Replying now")
         assertTrue(store.sendMessage(userInitiatedTap = true))
-        assertTrue(store.uiState.value.messages.any { it.id == "102" && it.replyTo == 101L })
+        assertTrue(store.uiState.value.messages.any { it.id == "102" && it.replyTo == "101" })
 
-        assertTrue(store.reactToMessage(msg, "👍"))
+        assertTrue(store.reactToMessage(msg.id, "👍"))
         assertTrue(reactCalled)
 
         store.startEdit(msg)
@@ -1057,7 +1057,8 @@ class SignalAppTest {
         assertTrue(editCalled)
         assertTrue(store.uiState.value.messages.any { it.id == "101" && it.text == "Updated text" && it.isEdited })
 
-        assertTrue(store.deleteMessage(msg, forEveryone = true))
+        store.requestDeleteMessage(msg)
+        assertTrue(store.confirmDeleteMessage(forEveryone = true))
         assertTrue(deleteCalled)
 
         assertTrue(store.openSafetyNumber("aci:hidden"))
@@ -1080,5 +1081,146 @@ class SignalAppTest {
         assertNotNull(exported)
         assertEquals("shot.png", exported?.attachment?.fileName)
         assertNull(store.consumePendingExport())
+    }
+
+    @Test
+    fun expiredQrServerDisconnectCancelNamingConfirmAndSendErrorReasonWork() = runTest {
+        var stage = "SignedOut"
+        var trouble = "Fine"
+        var nowMs = 1_764_750_200_000L
+        var qrExpiresAt = 1_764_750_500_000L
+        var qrUri: String? = null
+        var failSendDelivery = false
+
+        val probe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val path = frame.path.substringBefore('?')
+                return when (path) {
+                    "/api/signal/account/status" -> {
+                        val qrField = qrUri?.let { ""","qrUri":"$it"""" } ?: ""
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"configured":true,"now":$nowMs,"auth":{"stage":"$stage","mode":"LinkedDevice","deviceId":${if (stage == "Authenticated") 2 else 0},"qrExpiresAt":$qrExpiresAt,"trouble":"$trouble"}$qrField}""",
+                        )
+                    }
+                    "/api/signal/account/sign-in/qr" -> {
+                        stage = "LinkSecondaryQr"
+                        trouble = "Fine"
+                        qrUri = "sgnl://linkdevice?uuid=exp-test&pub_key=Key123"
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"configured":true,"now":$nowMs,"auth":{"stage":"$stage","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":$qrExpiresAt,"trouble":"Fine"},"qrUri":"$qrUri"}""",
+                        )
+                    }
+                    "/api/signal/account/link/confirm" -> {
+                        stage = "Authenticated"
+                        qrUri = null
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"configured":true,"now":$nowMs,"auth":{"stage":"Authenticated","mode":"LinkedDevice","deviceId":2,"qrExpiresAt":0,"trouble":"Fine"}}""",
+                        )
+                    }
+                    "/api/signal/account/chats" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"chats":[],"unread":0}""",
+                    )
+                    "/api/signal/account/history" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"messages":[]}""",
+                    )
+                    "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                    "/api/signal/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
+                    "/api/signal/account/send" -> {
+                        if (failSendDelivery) {
+                            BrokerResponseFrame(
+                                frame.callId,
+                                200,
+                                """{"outcome":"not-delivered","reason":"Recipient session unavailable."}""",
+                            )
+                        } else {
+                            BrokerResponseFrame(
+                                frame.callId,
+                                200,
+                                """{"outcome":"delivered","message":{"id":900,"chat":"aci:other","senderId":"self","senderName":"You","timestamp":$nowMs,"text":"Hi","out":true}}""",
+                            )
+                        }
+                    }
+                    else -> BrokerResponseFrame(frame.callId, 404, """{}""")
+                }
+            }
+        }
+
+        val client = BinderResidentAgentClient(probe, "signal-recovery")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+
+        assertTrue(store.startDeviceLinking())
+        assertTrue(store.uiState.value.isLinkingFlow)
+        assertFalse(store.uiState.value.isQrExpired)
+
+        nowMs = qrExpiresAt + 5_000L
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertTrue(store.uiState.value.isQrExpired)
+
+        stage = "SignedOut"
+        trouble = "QrExpired"
+        qrUri = null
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertFalse(store.uiState.value.isLinkingFlow)
+        assertNull(store.uiState.value.activeLink)
+        assertNotNull(store.uiState.value.errorBanner)
+
+        nowMs = 1_764_750_200_000L
+        assertTrue(store.startDeviceLinking())
+        store.cancelDeviceLinking()
+        assertFalse(store.uiState.value.isLinkingFlow)
+        assertNull(store.uiState.value.activeLink)
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isLinkingFlow)
+
+        assertTrue(store.startDeviceLinking())
+        stage = "LinkSecondaryNaming"
+        trouble = "Fine"
+        qrUri = null
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.needsLinkNamingConfirmation)
+        store.cancelDeviceLinking()
+        assertFalse(store.uiState.value.needsLinkNamingConfirmation)
+        assertFalse(store.uiState.value.isLinkingFlow)
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.needsLinkNamingConfirmation)
+        assertFalse(store.uiState.value.isLinkingFlow)
+
+        assertTrue(store.startDeviceLinking())
+        stage = "LinkSecondaryNaming"
+        qrUri = null
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.needsLinkNamingConfirmation)
+        assertTrue(store.confirmDeviceLinking())
+        assertTrue(store.uiState.value.isLinked)
+
+        store.openChat("aci:other")
+        assertNotNull(store.uiState.value.activeChat)
+        assertEquals("aci:other", store.uiState.value.activeChat!!.id)
+
+        failSendDelivery = true
+        store.updateComposer("Check delivery")
+        assertFalse(store.sendMessage(userInitiatedTap = true))
+        assertEquals("Recipient session unavailable.", store.uiState.value.errorBanner)
+
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals("Recipient session unavailable.", store.uiState.value.errorBanner)
     }
 }

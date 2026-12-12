@@ -7,6 +7,8 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoResolver
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -988,5 +990,57 @@ class MessagesLogicTest {
         assertEquals(SmsProviderMappers.MESSAGE_TYPE_INBOX, inbox[0].type)
         assertEquals(0, inbox[0].read)
         assertEquals(0, inbox[0].seen)
+    }
+
+    @Test
+    fun invalidRecipientSendPreservesDraftWithErrorAndBlankLatestAddressFallsBackToThreadAddress() {
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.startOrOpenChat(
+            recipientName = "Alex",
+            phoneNumber = "",
+            initialMessage = "Check in",
+            userInitiatedSend = true,
+        )
+        assertTrue(provider.carrierSent.isEmpty())
+        assertEquals("Check in", store.uiState.value.composerText)
+        assertNotNull(store.uiState.value.lastSendError)
+
+        val nowMs = 1_764_750_000_000L
+        val threads = SmsProviderMappers.groupRowsIntoThreads(
+            rows = listOf(
+                RawSmsRow("1", "t-9", "+14155550199", "First", nowMs - 120_000L, SmsProviderMappers.MESSAGE_TYPE_INBOX, true),
+                RawSmsRow("2", "t-9", "   ", "Follow up", nowMs - 60_000L, SmsProviderMappers.MESSAGE_TYPE_SENT, true),
+            ),
+            resolveContactName = { addr -> if (addr == "+14155550199") "Maya Lin" else null },
+            nowEpochMs = nowMs,
+        )
+        assertEquals(1, threads.size)
+        assertEquals("+14155550199", threads.single().phoneNumber)
+        assertEquals("Maya Lin", threads.single().senderName)
+    }
+
+    @Test
+    fun messageThreadPeerPhotosDeduplicateAcrossFormattedAndE164PhoneNumbers() = runTest {
+        var fetchCalls = 0
+        val resolver = ContactPhotoResolver<String>(
+            fetcher = { query ->
+                fetchCalls += 1
+                if (query.phoneNumber?.filter(Char::isDigit)?.endsWith("4155550142") == true) {
+                    "maya-avatar-bitmap"
+                } else {
+                    null
+                }
+            },
+        )
+        val fromList = resolver.resolve(ContactPhotoQuery(phoneNumber = "+14155550142"))
+        val fromTopBar = resolver.peek(ContactPhotoQuery(phoneNumber = "(415) 555-0142"))
+        assertEquals("maya-avatar-bitmap", fromList)
+        assertEquals("maya-avatar-bitmap", fromTopBar)
+        assertEquals(1, fetchCalls)
+        assertNull(resolver.resolve(ContactPhotoQuery(phoneNumber = "")))
+        assertEquals(1, fetchCalls)
     }
 }

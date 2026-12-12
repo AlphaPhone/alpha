@@ -108,6 +108,8 @@ const signalModuleName = "@elizaos/plugin-signal"
 const workflowPluginName = "@elizaos/plugin-workflow"
 /** The bundled plugin whose Inbox read the entry configures for this phone. */
 const inboxPluginName = "@elizaos/plugin-inbox"
+/** The bundled plugin loaded before `@elizaos/agent/views` that registers Alpha's GUI `"back"` view. */
+const filesPluginName = "@elizaos/plugin-files"
 /** The bundled web search plugin whose credential-free edge export the entry loads. */
 const webSearchPluginName = "@elizaos/plugin-web-search"
 const hostedExports: Readonly<Record<string, string>> = {
@@ -307,7 +309,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withBackNavigationView, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
@@ -353,7 +355,8 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         ? `{ ...plugin${index}.webSearchEdgePlugin, name: ${JSON.stringify(webSearchPluginName)} }`
         : `plugin${index}.default ?? plugin${index}.plugin`
       const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
-        : name === inboxPluginName ? `withInboxReads(${plugin})` : plugin
+        : name === inboxPluginName ? `withInboxReads(${plugin})`
+        : name === filesPluginName ? `withBackNavigationView(${plugin})` : plugin
       return `    { packageName: ${JSON.stringify(name)}, plugin: ${wrapped} },`
     }),
     ...allHosted.map(({ name }) => `    { packageName: ${JSON.stringify(name)}, plugin: undefined },`),

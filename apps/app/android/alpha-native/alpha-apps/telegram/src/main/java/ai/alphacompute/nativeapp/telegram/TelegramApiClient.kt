@@ -1,13 +1,18 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.chatkit.AgentBinaryResult
 import ai.alphacompute.nativeapp.chatkit.AgentHttpResult
+import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
+import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.chatkit.JsonWriter
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftTurn
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.UUID
 
 sealed interface TelegramApiResult<out T> {
@@ -170,6 +175,300 @@ class TelegramApiClient(
         }
     }
 
+    suspend fun sendMedia(
+        chat: String,
+        media: TelegramPendingMedia,
+        caption: String? = null,
+        replyTo: Long? = null,
+        idempotencyKey: String = "native-tg-media-${UUID.randomUUID()}",
+    ): TelegramApiResult<TelegramMessage> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("kind", media.kind.wireValue)
+            put("mime", media.mime)
+            put("base64", Base64.getEncoder().encodeToString(media.bytes))
+            put("fileName", media.fileName)
+            caption?.trim()?.takeIf { it.isNotEmpty() }?.let { put("caption", it) }
+            if (replyTo != null && replyTo > 0L) put("replyTo", replyTo)
+            media.durationSec?.takeIf { it >= 0 }?.let { put("duration", it) }
+            put("key", idempotencyKey)
+        }
+        return when (val res = agent.post("$ROOT/send-media", body, MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed media send response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Attachment could not be sent."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm sending this attachment.")
+                }
+                val message = json.objectOrNull("message")?.let(::parseMessage)
+                    ?: return TelegramApiResult.Error("Media send succeeded without a message receipt.")
+                TelegramApiResult.Ok(message)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun editMessage(
+        chat: String,
+        messageId: Long,
+        text: String,
+    ): TelegramApiResult<TelegramMessage?> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("message", messageId)
+            put("text", text)
+        }
+        return when (val res = agent.post("$ROOT/edit", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed edit response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not edit message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm editing this message.")
+                }
+                TelegramApiResult.Ok(json.objectOrNull("message")?.let(::parseMessage))
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun deleteMessages(
+        chat: String,
+        messageIds: List<Long>,
+    ): TelegramApiResult<Unit> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            putArray("messages") {
+                messageIds.forEach { id -> add(JsonNumber(id.toString(), id.toDouble())) }
+            }
+        }
+        return when (val res = agent.post("$ROOT/delete", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                val outcome = json?.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not delete message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm deleting this message.")
+                }
+                TelegramApiResult.Ok(Unit)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun reactToMessage(
+        chat: String,
+        messageId: Long,
+        emoji: String,
+    ): TelegramApiResult<TelegramMessage?> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("message", messageId)
+            put("emoji", emoji)
+        }
+        return when (val res = agent.post("$ROOT/react", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed reaction response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not update reaction."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm this reaction.")
+                }
+                TelegramApiResult.Ok(json.objectOrNull("message")?.let(::parseMessage))
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun fetchChatPhotoBytes(chat: String, revision: String): ByteArray? {
+        val cleanChat = chat.trim()
+        val cleanRev = revision.trim()
+        if (cleanChat.isEmpty() || cleanRev.isEmpty()) return null
+        val path = UrlQueryCodec.buildPathWithQuery(
+            "$ROOT/photo",
+            listOf("chat" to cleanChat, "revision" to cleanRev),
+        )
+        return when (val res = agent.getBytes(path, MEDIA_TIMEOUT_MS)) {
+            is AgentBinaryResult.Success -> extractImagePayloadBytes(
+                rawBytes = res.bytes,
+                jsonField = "photo",
+                maxBytes = TelegramMediaPolicy.MAX_MEDIA_BYTES,
+            )
+            else -> null
+        }
+    }
+
+    suspend fun fetchMessageMediaBytes(chat: String, messageId: Long, mediaId: String): ByteArray? {
+        val cleanChat = chat.trim()
+        val cleanMediaId = mediaId.trim()
+        if (cleanChat.isEmpty() || messageId <= 0L || cleanMediaId.isEmpty()) return null
+        val path = UrlQueryCodec.buildPathWithQuery(
+            "$ROOT/media",
+            listOf(
+                "chat" to cleanChat,
+                "message" to messageId.toString(),
+                "id" to cleanMediaId,
+            ),
+        )
+        return when (val res = agent.getBytes(path, MEDIA_TIMEOUT_MS)) {
+            is AgentBinaryResult.Success -> extractImagePayloadBytes(
+                rawBytes = res.bytes,
+                jsonField = "media",
+                maxBytes = TelegramMediaPolicy.MAX_MEDIA_BYTES,
+            )
+            else -> null
+        }
+    }
+
+    suspend fun getProfile(
+        chat: String,
+        offset: Int = 0,
+        limit: Int = 50,
+    ): TelegramApiResult<TelegramPeerProfile> {
+        val path = UrlQueryCodec.buildPathWithQuery(
+            "$ROOT/profile",
+            listOf(
+                "chat" to chat.trim(),
+                "offset" to offset.coerceAtLeast(0).toString(),
+                "limit" to limit.coerceIn(1, 100).toString(),
+            ),
+        )
+        return when (val res = agent.get(path)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed profile response.")
+                val profile = parsePeerProfile(json)
+                    ?: return TelegramApiResult.Error("Incomplete Telegram profile response.")
+                TelegramApiResult.Ok(profile)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun updateMeProfile(
+        firstName: String? = null,
+        lastName: String? = null,
+        about: String? = null,
+        photo: TelegramProfilePhotoUpload? = null,
+        clearPhoto: Boolean = false,
+    ): TelegramApiResult<TelegramMeProfile> {
+        val body = JsonWriter.obj {
+            firstName?.let { put("firstName", it) }
+            lastName?.let { put("lastName", it) }
+            about?.let { put("about", it) }
+            if (photo != null) {
+                put(
+                    "photo",
+                    JsonWriter.obj {
+                        put("mime", photo.mime)
+                        put("base64", Base64.getEncoder().encodeToString(photo.bytes))
+                    }.let { raw -> JsonParser.parseObjectOrNull(raw)!! },
+                )
+            } else if (clearPhoto) {
+                put("clearPhoto", true)
+            }
+        }
+        return when (val res = agent.post("$ROOT/me/profile", body, MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed profile update response.")
+                val user = json.objectOrNull("user")?.let(::parseUser)
+                    ?: return TelegramApiResult.Error("Profile update succeeded without user data.")
+                TelegramApiResult.Ok(
+                    TelegramMeProfile(
+                        user = user,
+                        about = json.stringOrNull("about"),
+                    ),
+                )
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun forwardMessages(
+        fromChat: String,
+        toChat: String,
+        messageIds: List<Long>,
+        dropAuthor: Boolean = false,
+    ): TelegramApiResult<List<TelegramMessage>> {
+        val body = JsonWriter.obj {
+            put("fromChat", fromChat)
+            put("toChat", toChat)
+            putArray("messages") {
+                messageIds.forEach { id -> add(JsonNumber(id.toString(), id.toDouble())) }
+            }
+            if (dropAuthor) put("dropAuthor", true)
+        }
+        return when (val res = agent.post("$ROOT/forward", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed forward response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not forward message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm forwarding this message.")
+                }
+                val forwarded = json.arrayOrNull("messages")?.objects()?.mapNotNull(::parseMessage).orEmpty()
+                TelegramApiResult.Ok(forwarded)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun pinMessage(
+        chat: String,
+        messageId: Long,
+        unpin: Boolean = false,
+    ): TelegramApiResult<TelegramPinResult> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("message", messageId)
+            if (unpin) put("unpin", true)
+        }
+        return when (val res = agent.post("$ROOT/pin", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed pin response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not update pinned message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm updating pinned state.")
+                }
+                TelegramApiResult.Ok(
+                    TelegramPinResult(
+                        chat = json.nonBlankStringOrNull("chat") ?: chat,
+                        messageId = json.longOrNull("message") ?: messageId,
+                        pinned = json.boolOrNull("pinned") ?: !unpin,
+                    ),
+                )
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
     suspend fun markRead(chat: String, upTo: Long): TelegramApiResult<Unit> {
         val body = JsonWriter.obj {
             put("chat", chat)
@@ -245,7 +544,7 @@ class TelegramApiClient(
             ReplyDraftTurn(
                 direction = if (msg.out) "out" else "in",
                 dateEpochMs = msg.epochMs,
-                body = msg.text,
+                body = msg.previewText,
             )
         }
         return agent.requestReplyDraft(
@@ -275,6 +574,7 @@ class TelegramApiClient(
     companion object {
         const val ROOT = "/api/telegram/account"
         const val SIGN_IN_TIMEOUT_MS = 20_000L
+        const val MEDIA_TIMEOUT_MS = 30_000L
 
         internal fun parseStatus(json: JsonObject): TelegramAccountStatus {
             val authObj = json.objectOrNull("auth")
@@ -282,6 +582,9 @@ class TelegramApiClient(
             val trouble = authObj?.stringOrNull("trouble").orEmpty().ifBlank { "Fine" }
             val work = authObj?.stringOrNull("work").orEmpty().ifBlank { "Idle" }
             val qrExpiresAt = authObj?.longOrNull("qrExpiresAt") ?: 0L
+            val serverNowMs = json.longOrNull("now") ?: 0L
+            val floodUntil = authObj?.longOrNull("floodUntil") ?: 0L
+            val resendAt = authObj?.longOrNull("resendAt") ?: 0L
             val codeObj = json.objectOrNull("code")
             val codeHint = codeObj?.let {
                 TelegramCodeHint(
@@ -300,7 +603,50 @@ class TelegramApiClient(
                 passwordHint = json.nonBlankStringOrNull("passwordHint"),
                 qrUrl = json.nonBlankStringOrNull("qrUrl"),
                 qrExpiresAt = qrExpiresAt,
+                serverNowMs = serverNowMs,
+                floodUntil = floodUntil,
+                resendAt = resendAt,
             )
+        }
+
+        internal fun extractImagePayloadBytes(
+            rawBytes: ByteArray,
+            jsonField: String,
+            maxBytes: Int,
+        ): ByteArray? {
+            if (rawBytes.isEmpty()) return null
+            if (looksLikeRasterImage(rawBytes)) {
+                return rawBytes.takeIf { it.size <= maxBytes }
+            }
+            val text = String(rawBytes, StandardCharsets.UTF_8).trim()
+            if (!text.startsWith("{")) return null
+            val obj = JsonParser.parseObjectOrNull(text) ?: return null
+            val inner = obj.objectOrNull(jsonField) ?: return null
+            val b64 = inner.nonBlankStringOrNull("base64") ?: return null
+            val decoded = try {
+                Base64.getDecoder().decode(b64)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            return decoded.takeIf { it.isNotEmpty() && it.size <= maxBytes }
+        }
+
+        private fun looksLikeRasterImage(bytes: ByteArray): Boolean {
+            if (bytes.size < 4) return false
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            val isJpeg = b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF
+            val isPng = b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47
+            val isGif = b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38
+            val isWebp = bytes.size >= 12 &&
+                b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+                (bytes[8].toInt() and 0xFF) == 0x57 &&
+                (bytes[9].toInt() and 0xFF) == 0x45 &&
+                (bytes[10].toInt() and 0xFF) == 0x42 &&
+                (bytes[11].toInt() and 0xFF) == 0x50
+            return isJpeg || isPng || isGif || isWebp
         }
 
         internal fun parseUser(json: JsonObject): TelegramUser? {
@@ -312,6 +658,7 @@ class TelegramApiClient(
                 lastName = json.nonBlankStringOrNull("lastName"),
                 username = json.nonBlankStringOrNull("username"),
                 phone = json.nonBlankStringOrNull("phone"),
+                photoVersion = json.nonBlankStringOrNull("photoVersion"),
             )
         }
 
@@ -323,6 +670,7 @@ class TelegramApiClient(
                 title = title,
                 kind = json.nonBlankStringOrNull("kind") ?: "DirectMessage",
                 username = json.nonBlankStringOrNull("username"),
+                photoVersion = json.nonBlankStringOrNull("photoVersion"),
                 unread = (json.intOrNull("unread") ?: 0).coerceAtLeast(0),
                 mentions = (json.intOrNull("mentions") ?: 0).coerceAtLeast(0),
                 pinned = json.boolOrNull("pinned") ?: false,
@@ -336,17 +684,64 @@ class TelegramApiClient(
             )
         }
 
+        internal fun parseMedia(json: JsonObject): TelegramMessageMedia? {
+            val kind = json.nonBlankStringOrNull("kind") ?: return null
+            val id = json.nonBlankStringOrNull("id")
+                ?: json.longOrNull("id")?.toString()
+                ?: ""
+            val mime = json.nonBlankStringOrNull("mime")
+                ?: if (kind.equals("photo", ignoreCase = true)) "image/jpeg" else "application/octet-stream"
+            return TelegramMessageMedia(
+                kind = kind,
+                id = id,
+                mime = mime,
+                size = json.intOrNull("size")?.takeIf { it >= 0 },
+                width = json.intOrNull("width")?.takeIf { it > 0 },
+                height = json.intOrNull("height")?.takeIf { it > 0 },
+                name = json.nonBlankStringOrNull("name") ?: json.nonBlankStringOrNull("fileName"),
+            )
+        }
+
+        internal fun parsePeerProfile(json: JsonObject): TelegramPeerProfile? {
+            val chat = json.nonBlankStringOrNull("chat") ?: return null
+            val title = json.nonBlankStringOrNull("title") ?: chat
+            val members = json.arrayOrNull("members")?.objects()?.mapNotNull { item ->
+                val memberId = item.nonBlankStringOrNull("id") ?: return@mapNotNull null
+                val name = item.nonBlankStringOrNull("name") ?: memberId
+                TelegramProfileMember(
+                    id = memberId,
+                    name = name,
+                    username = item.nonBlankStringOrNull("username"),
+                    photoVersion = item.nonBlankStringOrNull("photoVersion"),
+                    role = item.nonBlankStringOrNull("role") ?: "member",
+                )
+            }.orEmpty()
+            return TelegramPeerProfile(
+                chat = chat,
+                kind = json.nonBlankStringOrNull("kind") ?: "DirectMessage",
+                title = title,
+                firstName = json.nonBlankStringOrNull("firstName"),
+                lastName = json.nonBlankStringOrNull("lastName"),
+                username = json.nonBlankStringOrNull("username"),
+                phone = json.nonBlankStringOrNull("phone"),
+                about = json.nonBlankStringOrNull("about"),
+                photoVersion = json.nonBlankStringOrNull("photoVersion"),
+                commonChatsCount = json.intOrNull("commonChatsCount")?.takeIf { it >= 0 },
+                memberCount = json.intOrNull("memberCount")?.takeIf { it >= 0 },
+                members = members,
+                nextMembersOffset = json.intOrNull("nextMembersOffset")?.takeIf { it >= 0 },
+                canViewMembers = json.boolOrNull("canViewMembers") ?: true,
+            )
+        }
+
         internal fun parseMessage(json: JsonObject): TelegramMessage? {
             val id = json.longOrNull("id") ?: return null
             val chat = json.nonBlankStringOrNull("chat") ?: return null
             val text = json.stringOrNull("text").orEmpty()
-            val mediaCaption = if (text.isEmpty()) {
-                val media = json.objectOrNull("media")
-                when (media?.stringOrNull("kind")) {
-                    "photo" -> "[Photo]"
-                    "document" -> media.nonBlankStringOrNull("name")?.let { "[$it]" } ?: "[File]"
-                    else -> ""
-                }
+            val mediaObj = json.objectOrNull("media") ?: json.objectOrNull("webPage")?.objectOrNull("photo")
+            val media = mediaObj?.let(::parseMedia)
+            val fallbackCaption = if (text.isEmpty() && media != null && !media.isInlineImage) {
+                "[${media.displayLabel}]"
             } else {
                 ""
             }
@@ -362,12 +757,15 @@ class TelegramApiClient(
                 id = id,
                 chat = chat,
                 dateSec = json.longOrNull("date") ?: 0L,
-                text = text.ifEmpty { mediaCaption },
+                text = text.ifEmpty { fallbackCaption },
                 out = json.boolOrNull("out") ?: false,
+                from = json.nonBlankStringOrNull("from"),
                 fromName = json.nonBlankStringOrNull("fromName"),
+                fromPhotoVersion = json.nonBlankStringOrNull("fromPhotoVersion"),
                 replyTo = json.longOrNull("replyTo"),
                 editDateSec = json.longOrNull("editDate"),
                 reactions = reactions,
+                media = media,
                 read = json.boolOrNull("read") ?: json.boolOrNull("seen"),
             )
         }

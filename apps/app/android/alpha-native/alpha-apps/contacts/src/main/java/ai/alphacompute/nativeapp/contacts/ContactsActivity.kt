@@ -6,6 +6,8 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
@@ -16,6 +18,7 @@ import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -26,6 +29,7 @@ import androidx.compose.runtime.setValue
 
 class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     private lateinit var systemProvider: AndroidContactsSystemProvider
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: ContactsStore
     private var isActivityResumed by mutableStateOf(false)
@@ -33,6 +37,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        contactPhotoLoader.clearAll()
         store.refreshFromSystemProvider()
     }
 
@@ -41,6 +46,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         enableAlphaEdgeToEdge()
 
         systemProvider = AndroidContactsSystemProvider(applicationContext)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "contacts")
         store = ContactsStore(systemProvider = systemProvider)
         store.refreshFromSystemProvider()
@@ -49,6 +55,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
+                CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
                 val uiState = store.uiState.collectAsState().value
                 val contextSnapshot = remember(uiState) { ContactsContextBuilder.fromState(uiState) }
 
@@ -92,10 +99,16 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                     onDraftEmailKindChange = store::updateDraftEmailKind,
                     onDraftToggleFavorite = store::toggleDraftFavorite,
                     onCloseDraft = { store.closeDraft(it) },
-                    onSaveDraft = { store.saveDraft(it) },
+                    onSaveDraft = {
+                        store.saveDraft(it)
+                        contactPhotoLoader.clearAll()
+                    },
                     onRequestDelete = { store.requestDeleteContact(it) },
                     onCancelDelete = store::cancelDeleteContact,
-                    onConfirmDelete = { store.confirmDeleteContact(it) },
+                    onConfirmDelete = {
+                        store.confirmDeleteContact(it)
+                        contactPhotoLoader.clearAll()
+                    },
                     onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
                     onDismissDisambiguation = store::dismissDisambiguation,
                     onCallNumber = { number -> ContactsActionLauncher.dialNumber(this, number) },
@@ -117,6 +130,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                 SideEffect {
                     screenRendered(currentScreen())
                 }
+                }
             }
         }
     }
@@ -124,6 +138,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        store.refreshFromSystemProvider()
         handleIntent(intent)
     }
 
@@ -135,6 +150,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         store.refreshFromSystemProvider()
     }
 
@@ -150,6 +166,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }

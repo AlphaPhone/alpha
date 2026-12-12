@@ -21,6 +21,7 @@
         <permission name="com.android.voicemail.permission.ADD_VOICEMAIL" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.messages">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
         <permission name="android.permission.READ_CONTACTS" fixed="false" />
         <permission name="android.permission.READ_SMS" fixed="false" />
         <permission name="android.permission.RECEIVE_MMS" fixed="false" />
@@ -44,6 +45,7 @@
     </exception>
     <exception package="ai.alphacompute.native.inbox">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.telegram">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
@@ -53,6 +55,7 @@
     </exception>
     <exception package="ai.alphacompute.native.signal">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.calendar">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />

@@ -246,7 +246,7 @@ fun AccountBillingScreen(
                                         state.profile != null -> state.profile.primaryContact
                                         state.signIn.userId != null -> "User ${state.signIn.userId}"
                                         !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
-                                        else -> "Sign in to manage plans, credits, referrals, and Google accounts."
+                                        else -> "Sign in to see your plan and manage your account."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -630,8 +630,8 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    if (plan?.lifetimePro != true) state.offers.forEach { offer ->
-                        val isCurrent = plan?.subscriptionPlanKey == offer.key
+                    if (plan != null && !plan.lifetimePro) state.offers.forEach { offer ->
+                        val isCurrent = plan.subscriptionPlanKey == offer.key
                         item {
                             SettingsActionRow(
                                 title = offer.name,
@@ -651,7 +651,7 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    if (plan?.lifetimePro != true) item {
+                    if (plan != null && !plan.lifetimePro) item {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

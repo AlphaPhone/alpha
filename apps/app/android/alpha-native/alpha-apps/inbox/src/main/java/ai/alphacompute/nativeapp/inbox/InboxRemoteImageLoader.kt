@@ -64,6 +64,47 @@ internal class InboxRemoteImageLoader(
         }
     }
 
+    suspend fun loadAvatarBitmap(
+        url: String,
+        maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
+        minDimensionPx: Int = AVATAR_MIN_DIMENSION_PX,
+    ): Bitmap? {
+        if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return null
+        val cacheKey = "avatar:$url"
+        cache.get(cacheKey)?.let { return it }
+        val started = generation.get()
+        return withContext(Dispatchers.IO) {
+            cache.get(cacheKey)?.let { return@withContext it }
+            val bytes = fetcher.fetch(url) ?: return@withContext null
+            val bitmap = decodeBoundedBitmap(
+                bytes = bytes,
+                maxDimensionPx = maxDimensionPx,
+                preserveAlpha = true,
+                minDimensionPx = minDimensionPx,
+            ) ?: return@withContext null
+            if (!InboxBrandLogoValidator.isUsableBitmap(bitmap)) {
+                bitmap.recycle()
+                return@withContext null
+            }
+            synchronized(cache) {
+                if (generation.get() != started) return@withContext null
+                cache.put(cacheKey, bitmap)
+            }
+            bitmap
+        }
+    }
+
+    internal fun decodeAvatarBitmap(
+        bytes: ByteArray,
+        maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
+        minDimensionPx: Int = 1,
+    ): Bitmap? = decodeBoundedBitmap(
+        bytes = bytes,
+        maxDimensionPx = maxDimensionPx,
+        preserveAlpha = true,
+        minDimensionPx = minDimensionPx,
+    )
+
     fun clear() {
         synchronized(cache) {
             generation.incrementAndGet()
@@ -71,17 +112,22 @@ internal class InboxRemoteImageLoader(
         }
     }
 
-    private fun decodeBoundedBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
+    private fun decodeBoundedBitmap(
+        bytes: ByteArray,
+        maxDimensionPx: Int,
+        preserveAlpha: Boolean = false,
+        minDimensionPx: Int = 1,
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth < minDimensionPx || bounds.outHeight < minDimensionPx) return null
         var sample = 1
         while (bounds.outWidth / sample > maxDimensionPx || bounds.outHeight / sample > maxDimensionPx) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = if (preserveAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         }
         return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
     }
@@ -89,6 +135,8 @@ internal class InboxRemoteImageLoader(
     companion object {
         private const val DEFAULT_CACHE_KB = 12 * 1024
         private const val MAX_DIMENSION_PX = 1_080
+        private const val AVATAR_MAX_DIMENSION_PX = 192
+        private const val AVATAR_MIN_DIMENSION_PX = InboxBrandLogoValidator.MIN_DIMENSION_PX
         private const val MAX_INLINE_BYTES = 4 * 1024 * 1024
     }
 }

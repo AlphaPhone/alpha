@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "4782884ad2aa",
+        "94b6bc62a95a",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -4294,21 +4294,21 @@
         "e74ec73b2f8e"
       ],
       "## Story: Let my agent see the screen in front and work its controls": [
-        "e1b8a82e361b"
+        "712b3333fd50"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "d341641c7594",
-        "357025e750fc",
+        "d58d0d3fe482",
+        "f10a85af8894",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
         "0fd349db66e8",
         "7a8a8092e880"
       ],
-      "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "68667400badc",
+      "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": [
+        "072ad4115d2b",
         "c64f79cef094",
-        "0e43c039a31a"
+        "1d6cca27a47a"
       ],
       "## Story: Keep reviewed email and voice-note context out of my request words": [
         "0e14bcc1cc84"
@@ -5137,7 +5137,7 @@
         "ec5e476badec"
       ],
       "Story: Understand why a reply did not finish / A failure refused before any output replaces the streamed text; any other failure is added after it": [
-        "387680e7a766",
+        "70a39e3ae1ff",
         "925b05fd05b3",
         "b019fa3cac77"
       ],
@@ -21251,8 +21251,8 @@
         "e1e3aae63683"
       ],
       "Story: Decide whether Alpha asks before it acts / Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts": [
-        "b9e815bad9a0",
-        "2438cc11ec5f"
+        "358c85dd9aec",
+        "c45c80350eb0"
       ],
       "Story: Decide whether Alpha asks before it acts / The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight": [
         "42869d9847fc",
@@ -21277,7 +21277,7 @@
       "Story: Decide whether Alpha asks before it acts / Alpha asks before it acts unless the phone read that the owner turned it off, and loads images only when the phone read that the owner turned it on": [
         "ce25a483023b",
         "6974865cb597",
-        "b743b627374a"
+        "0d7fde44025b"
       ],
       "Story: Decide whether Alpha asks before it acts / Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it": [
         "1d25f07e0062",
@@ -21307,7 +21307,7 @@
       "Story: Decide whether Alpha asks before it acts / Alpha stops asking first only when the phone has read or saved that the owner turned it off": [
         "e3b0c44298fc",
         "ad44bff48a29",
-        "e91a4f3834df"
+        "158b7347a8d9"
       ],
       "Story: Decide whether Alpha asks before it acts / When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again": [
         "18b02fe447fa",
@@ -21327,7 +21327,7 @@
       "Story: Decide whether Alpha asks before it acts / The owner can turn off asking first": [
         "e3b0c44298fc",
         "3202f21449d4",
-        "e91a4f3834df"
+        "158b7347a8d9"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can stop Alpha sharing the Browser page": [
         "e3b0c44298fc",
@@ -21337,7 +21337,7 @@
       "Story: Decide whether Alpha asks before it acts / The owner can let images load in Inbox": [
         "e3b0c44298fc",
         "f22317339d39",
-        "e91a4f3834df"
+        "158b7347a8d9"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can let the agent edit Calendar and not change Gmail": [
         "e3b0c44298fc",

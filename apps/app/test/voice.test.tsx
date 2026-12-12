@@ -1019,7 +1019,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
 /** Ask Alpha alone: the screen a spoken conversation from the composer draws. */
 const talkMounts: Mount[] = [{ at: "assistant", load: () => import("../src/assistant/index.tsx") }];
 
-const fundingLine = "You’re out of plan allowance and credits, so I couldn’t reply.";
+const fundingLine = "Alpha Cloud couldn’t authorize this reply.";
 
 /** How many messages in Ask Alpha's conversation read as the one out-of-funds line. */
 const fundingRows = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] article")].filter((row) => row.textContent?.includes(fundingLine)).length;

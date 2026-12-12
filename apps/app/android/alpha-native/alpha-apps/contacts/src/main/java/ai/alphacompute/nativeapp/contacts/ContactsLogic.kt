@@ -76,6 +76,8 @@ data class ContactRecord(
     val address: String = "",
     val notes: String = "",
     val isFavorite: Boolean = false,
+    val photoUri: String? = null,
+    val photoThumbnailUri: String? = null,
 ) {
     val primaryPhone: String?
         get() = phones.firstOrNull { it.number.isNotBlank() }?.number
@@ -932,7 +934,13 @@ object ContactsAgentOpenHandler {
                 val requested = target.secondSegment()
                     ?: target.queryOrPayload("id", "contactId", "q", "query", "name")
                 val resolved = requested?.let { store.resolveAndOpenContact(it) }
-                resolved != null && resolved !is ContactDisambiguationResult.None
+                if (resolved == null || resolved is ContactDisambiguationResult.None) {
+                    store.closeDetail()
+                    store.closeDraft()
+                    false
+                } else {
+                    true
+                }
             }
             else -> false
         }

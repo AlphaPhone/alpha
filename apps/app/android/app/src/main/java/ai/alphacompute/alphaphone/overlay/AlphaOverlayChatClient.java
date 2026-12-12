@@ -82,7 +82,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static final String AUTH_REQUIRED_ERROR =
         "AI authentication required. Sign in to Alpha Cloud or check your API key in Alpha Settings.";
     static final String OUT_OF_CREDITS_ERROR =
-        "Out of Alpha Cloud credits or plan allowance. Manage your plan or switch AI engines in Alpha Settings.";
+        "Cloud access is unavailable. Check your account in Alpha Settings.";
     static final String PROVIDER_ISSUE_ERROR =
         "The AI provider could not reply right now. Try again, or check your AI engine in Alpha Settings.";
     static final String RATE_LIMIT_ERROR =
@@ -2449,19 +2449,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String baseText = applyQuoteAndForkContext(prompt, quotedText, forkContext);
         String text = baseText;
-        if (shareScreen) {
-            String context = screen.summary == null ? "" : screen.summary;
-            if (isBrowserAppPackage(screen.packageName) && screen.browserPage != null
-                && screen.browserPage.text() != null && !screen.browserPage.text().isBlank()) {
-                String excerpt = truncate(screen.browserPage.text(), 1200);
-                if (!context.contains(excerpt)) {
-                    context += (context.isEmpty() ? "" : "\n") + "Page text: " + excerpt;
-                }
-            }
-            if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
-            if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
-        }
-        JSONObject payload = new JSONObject().put("text", text);
         JSONObject metadata = new JSONObject();
         if (shareScreen) {
             JSONObject meta = new JSONObject()
@@ -2471,7 +2458,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (screen.webUri != null && !screen.webUri.isBlank()) meta.put("webUri", screen.webUri);
             metadata.put("overlayContext", meta);
             attachBrowserPageMetadata(metadata, screen);
+
+            String context = screen.summary == null ? "" : screen.summary;
+            boolean includeInlinePageText = !metadata.has("browserPage")
+                || readingScreen
+                || shouldAttachScreenVisual(prompt, screen);
+            if (includeInlinePageText
+                && isBrowserAppPackage(screen.packageName)
+                && screen.browserPage != null
+                && screen.browserPage.text() != null
+                && !screen.browserPage.text().isBlank()) {
+                String excerpt = truncate(screen.browserPage.text(), 1200);
+                if (!context.contains(excerpt)) {
+                    context += (context.isEmpty() ? "" : "\n") + "Page text: " + excerpt;
+                }
+            }
+            if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
+            if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
         }
+        JSONObject payload = new JSONObject().put("text", text);
         if (quotedText != null && !quotedText.isBlank()) {
             metadata.put("quote", truncate(quotedText.trim(), 500));
         }
@@ -2905,6 +2910,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (devClient != null && !safeHeaders.isEmpty()) {
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview);
                             }
+                            if (reply.viewChannel != null && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
+                                AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                    appContext,
+                                    reply.viewChannel,
+                                    replyBody,
+                                    headlessViewClientId,
+                                    listener::onProposalReview
+                                );
+                            }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
                             if (coordinator != null) {
                                 extractUnaryReviewResultsIfMissing(replyBody, reply);
@@ -2974,6 +2988,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean sawToolOrMutation;
         boolean ready;
         boolean done;
+        boolean dispatchedPreparedView;
         AgentChannel viewChannel;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
@@ -3167,16 +3182,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }
             if (reply.viewChannel != null) {
+                String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope);
                 AlphaHeadlessViewOpenHandler.PreparedView preparedView =
-                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId);
+                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey);
                 if (preparedView != null) {
+                    reply.dispatchedPreparedView = true;
                     AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewChannel, preparedView);
                 }
                 AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen =
                     AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(
                         actionResults,
                         headlessViewClientId,
-                        AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope)
+                        turnKey
                     );
                 if (browserOpen != null) {
                     if (browserOpen.atOnce()) {
@@ -3811,13 +3828,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String formatHttpStatusError(int status, byte[] replyBody) {
+        if (status == 402) return OUT_OF_CREDITS_ERROR;
         String fromBody = extractFailureMessageFromJson(replyBody);
         if (fromBody != null && !TURN_FAILED.equals(fromBody)) {
             return fromBody;
         }
         return switch (status) {
             case 401 -> AUTH_REQUIRED_ERROR;
-            case 402 -> OUT_OF_CREDITS_ERROR;
             case 403 -> AUTH_REQUIRED_ERROR;
             case 429 -> RATE_LIMIT_ERROR;
             case 502, 503, 504 -> PROVIDER_ISSUE_ERROR;

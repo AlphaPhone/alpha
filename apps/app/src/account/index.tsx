@@ -329,7 +329,7 @@ function BrowserAccount({ open, reading, inbox, retry, close }: { open: boolean;
 }
 
 // spec/app/account/codes.md, "Story: Redeem a code"
-function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime">) {
+function AccountCodes({ runtime, showRedemption }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { showRedemption: boolean }) {
   const { state } = useCodes(runtime);
   const billing = useBilling(runtime).state;
   if (state === undefined || billing === undefined) return null;
@@ -344,33 +344,35 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
     : state.notice === "ReferralRefused" ? "Couldn’t apply referral"
     : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "";
   return (
-    <details className="rounded-lg border px-3 py-2">
-      <summary className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium">
-        <Ticket aria-hidden className="size-4" />Redeem code
-      </summary>
-      <form className="flex flex-col gap-3 pt-2" onSubmit={(event) => {
-        event.preventDefault();
-        const input = event.currentTarget.elements.namedItem("subscriptionCode");
-        if (!(input instanceof HTMLInputElement)) return;
-        const code = normalizeSubscriptionCode(input.value);
-        if (code === null) {
-          input.setCustomValidity("Enter a valid redemption code.");
-          input.reportValidity();
-          return;
-        }
-        const entered = input.value;
-        void runtime.runPromise(submitCode(code)).then((sent) => { if (sent && input.value === entered) input.value = ""; });
-      }}>
-        <label className="flex flex-col gap-1 text-sm">
-          Code
-          <Input aria-label="Redemption code" data-secret="" name="subscriptionCode" maxLength={64} autoComplete="off" spellCheck={false} required disabled={busy}
-            onInput={(event) => event.currentTarget.setCustomValidity("")} />
-        </label>
-        <Button type="submit" disabled={busy}>{sending ? "Redeeming…" : "Redeem"}</Button>
-        {message !== "" && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
-        {state.unsettled && <Button type="button" variant="ghost" onClick={() => runtime.runFork(checkCodePlan())}>Check plan</Button>}
-      </form>
-      <details className="mt-4 border-t pt-3">
+    <>
+      {showRedemption && <details className="rounded-lg border px-3 py-2">
+        <summary className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium">
+          <Ticket aria-hidden className="size-4" />Redeem code
+        </summary>
+        <form className="flex flex-col gap-3 pt-2" onSubmit={(event) => {
+          event.preventDefault();
+          const input = event.currentTarget.elements.namedItem("subscriptionCode");
+          if (!(input instanceof HTMLInputElement)) return;
+          const code = normalizeSubscriptionCode(input.value);
+          if (code === null) {
+            input.setCustomValidity("Enter a valid redemption code.");
+            input.reportValidity();
+            return;
+          }
+          const entered = input.value;
+          void runtime.runPromise(submitCode(code)).then((sent) => { if (sent && input.value === entered) input.value = ""; });
+        }}>
+          <label className="flex flex-col gap-1 text-sm">
+            Code
+            <Input aria-label="Redemption code" data-secret="" name="subscriptionCode" maxLength={64} autoComplete="off" spellCheck={false} required disabled={busy}
+              onInput={(event) => event.currentTarget.setCustomValidity("")} />
+          </label>
+          <Button type="submit" disabled={busy}>{sending ? "Redeeming…" : "Redeem"}</Button>
+        </form>
+      </details>}
+      {message !== "" && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
+      {state.unsettled && <Button type="button" variant="ghost" onClick={() => runtime.runFork(checkCodePlan())}>Check plan</Button>}
+      <details className="rounded-lg border px-3 py-2">
         <summary className="min-h-9 cursor-pointer rounded-sm text-sm font-medium">Referral</summary>
         {ownCode !== undefined ? <p className="select-all text-sm">Your referral code <strong>{ownCode}</strong></p> : (
           <Button type="button" variant="ghost" onClick={() => runtime.runFork(readReferral())} disabled={state.referral.status === "Loading"}>
@@ -389,7 +391,7 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
           <Button type="submit" variant="secondary" disabled={busy}>Apply referral</Button>
         </form>
       </details>
-    </details>
+    </>
   );
 }
 
@@ -424,6 +426,8 @@ function AccountSheetBody({ runtime, alpha, commerce, panel, open, onClose }: Sh
   const { state: settings } = useSettings(runtime);
   const { state: shell } = useShell(runtime);
   const shown = useStore(profile);
+  const plan = shown.tag === "Read" && shown.plan?.tag === "PlanRead" ? shown.plan : undefined;
+  const lifetimePlan = plan?.includedUsage === "lifetime";
   const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
   if (settingsAccount && alpha.slot("settings/account") != null) return null;
   if (settings?.told && !settings.phone && shown.tag !== "Read") {
@@ -436,12 +440,12 @@ function AccountSheetBody({ runtime, alpha, commerce, panel, open, onClose }: Sh
         : <AccountDetails profile={shown} />}
       {settingsAccount && commerce && shown.tag === "Read" ? <>
         {shown.purchase === "Matches" ? <PurchaseStatus runtime={commerce} /> : null}
-        <Plans runtime={commerce} shelf={profile}
-          lifetimePlan={shown.plan?.tag === "PlanRead" && shown.plan.includedUsage === "lifetime"}
-          canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
-          subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
-        />
-        {shown.codesAvailable ? <AccountCodes runtime={commerce} /> : null}
+        {plan && (!lifetimePlan || plan.subscription) ? <Plans runtime={commerce} shelf={profile}
+          lifetimePlan={lifetimePlan}
+          canSubscribe={plan.name === "No plan"}
+          subscription={plan.subscription}
+        /> : null}
+        {shown.codesAvailable ? <AccountCodes runtime={commerce} showRedemption={plan !== undefined && !plan.includedUsage} /> : null}
       </> : null}
     </AccountSheetFrame>
   );

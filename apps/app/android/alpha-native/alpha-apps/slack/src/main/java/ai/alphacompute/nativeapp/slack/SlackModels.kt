@@ -32,6 +32,8 @@ data class SlackConversation(
     val name: String,
     val title: String,
     val topic: String? = null,
+    val peer: String? = null,
+    val peerImage: String? = null,
     val latestTs: String = "",
     val lastRead: String = "",
     val unread: Int = 0,
@@ -55,15 +57,131 @@ data class SlackReaction(
     val mine: Boolean,
 )
 
+data class SlackFile(
+    val id: String,
+    val name: String,
+    val title: String? = null,
+    val mimeType: String? = null,
+    val size: Int = 0,
+) {
+    val displayName: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name.ifBlank { "File" }
+}
+
+data class SlackPendingUpload(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+) {
+    val sizeBytes: Int
+        get() = bytes.size
+
+    val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SlackPendingUpload) return false
+        return fileName == other.fileName && mimeType == other.mimeType && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = fileName.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+data class SlackUploadedFile(
+    val fileId: String,
+    val fileName: String,
+    val mimeType: String,
+    val size: Int,
+    val channelId: String,
+    val threadTs: String? = null,
+)
+
+object SlackUploadPolicy {
+    const val MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+
+    private val mimePattern = Regex("^[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}\$")
+
+    private val extensionMime = mapOf(
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "md" to "text/markdown",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "zip" to "application/zip",
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "ogg" to "audio/ogg",
+        "webm" to "audio/webm",
+    )
+
+    fun sanitizeFileName(raw: String?, fallback: String = "file"): String {
+        val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || base == "." || base == "..") return fallback
+        val clean = buildString {
+            for (ch in base) {
+                if (length >= 255) break
+                if (ch.code > 0x1F && ch.code != 0x7F) append(ch)
+            }
+        }
+        return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+    }
+
+    fun resolveMimeType(rawType: String?, fileName: String): String {
+        val base = rawType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (base == "image/jpg") return "image/jpeg"
+        if (mimePattern.matches(base) && base != "application/octet-stream") return base
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isNotEmpty()) {
+            extensionMime[ext]?.let { return it }
+        }
+        return if (mimePattern.matches(base)) base else "application/octet-stream"
+    }
+
+    fun formatSize(bytes: Int): String {
+        if (bytes <= 0) return ""
+        return when {
+            bytes < 1024 -> "$bytes B"
+            bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    fun validate(bytes: ByteArray, rawFileName: String?, rawMimeType: String?): Pair<SlackPendingUpload?, String?> {
+        if (bytes.isEmpty()) return null to "That file is empty."
+        if (bytes.size > MAX_UPLOAD_BYTES) return null to "Attachments must be 4 MB or smaller."
+        val safeName = sanitizeFileName(rawFileName, fallback = "file")
+        val mime = resolveMimeType(rawMimeType, safeName)
+        val resolvedName = if (rawFileName.isNullOrBlank() && mime.startsWith("image/")) "photo.jpg" else safeName
+        return SlackPendingUpload(
+            fileName = resolvedName,
+            mimeType = mime,
+            bytes = bytes,
+        ) to null
+    }
+}
+
 data class SlackMessage(
     val ts: String,
     val user: String,
     val userName: String,
+    val userImage: String? = null,
     val text: String,
     val threadTs: String? = null,
     val replyCount: Int = 0,
     val latestReply: String? = null,
     val reactions: List<SlackReaction> = emptyList(),
+    val files: List<SlackFile> = emptyList(),
     val edited: Boolean = false,
     val own: Boolean = false,
 ) {
@@ -75,6 +193,7 @@ data class SlackUser(
     val id: String,
     val name: String,
     val realName: String,
+    val image: String? = null,
 ) {
     val displayName: String
         get() = realName.ifBlank { name.ifBlank { id } }
@@ -108,6 +227,13 @@ data class SlackDraft(
 
 object SlackTextFormatter {
     private val tokenRegex = Regex("<([^<>]+)>")
+    private val standardMemberIdRegex = Regex("^[UW][A-Z0-9]{7,}$")
+    private val lookupableMemberIdRegex = Regex("^[UW][A-Z0-9]{2,}$")
+    private val directChannelIdRegex = Regex("^D[A-Z0-9]{6,}$")
+    private val knownSystemUsers = mapOf(
+        "USLACK" to "Slack",
+        "USLACKBOT" to "Slackbot",
+    )
     private val reactionGlyphs = mapOf(
         "+1" to "\uD83D\uDC4D",
         "thumbsup" to "\uD83D\uDC4D",
@@ -136,18 +262,178 @@ object SlackTextFormatter {
         return seconds * 1_000L
     }
 
-    fun formatTitle(conversation: SlackConversation): String {
+    fun knownSystemUserName(id: String?): String? {
+        val clean = id?.trim() ?: return null
+        if (clean.isEmpty()) return null
+        return knownSystemUsers[clean]
+    }
+
+    fun isRawSlackMemberId(value: String): Boolean {
+        val clean = value.trim()
+        if (clean in knownSystemUsers) return true
+        return standardMemberIdRegex.matches(clean) && clean.any { it.isDigit() }
+    }
+
+    fun isLookupableSlackMemberId(value: String): Boolean =
+        lookupableMemberIdRegex.matches(value.trim())
+
+    fun unresolvedPeerId(conversation: SlackConversation): String? {
+        if (conversation.kind != "direct") return null
+        val rawTitle = conversation.title.trim()
+        val isSelfSuffix = rawTitle.endsWith(" (you)")
+        val strippedTitle = if (isSelfSuffix) rawTitle.removeSuffix(" (you)").trim() else rawTitle
+        val candidatePeer = conversation.peer?.trim()?.takeIf { it.isNotEmpty() }
+            ?: strippedTitle.takeIf { isRawSlackMemberId(it) }
+            ?: conversation.name.trim().takeIf { isRawSlackMemberId(it) }
+            ?: return null
+        if (!isLookupableSlackMemberId(candidatePeer)) return null
+        val titleIsUnresolved = rawTitle.isEmpty() ||
+            rawTitle == conversation.id ||
+            directChannelIdRegex.matches(rawTitle) ||
+            rawTitle == candidatePeer ||
+            strippedTitle == candidatePeer ||
+            isRawSlackMemberId(rawTitle) ||
+            isRawSlackMemberId(strippedTitle)
+        return if (titleIsUnresolved) candidatePeer else null
+    }
+
+    fun resolvedDirectTitleOrNull(
+        conversation: SlackConversation,
+        directory: Map<String, SlackUser>,
+        activeAccount: SlackAccount? = null,
+    ): String? {
+        val peerId = unresolvedPeerId(conversation) ?: return null
+        val rawTitle = conversation.title.trim()
+        val isSelf = rawTitle.endsWith(" (you)") ||
+            (activeAccount != null && peerId == activeAccount.userId)
+        val directoryName = directory[peerId]
+            ?.displayName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != peerId && !isRawSlackMemberId(it) }
+        if (directoryName != null) {
+            return if (isSelf) "$directoryName (you)" else directoryName
+        }
+        if (isSelf) {
+            val selfName = activeAccount?.userName?.trim()?.takeIf { it.isNotEmpty() && !isRawSlackMemberId(it) }
+            if (selfName != null) {
+                return "$selfName (you)"
+            }
+        }
+        return null
+    }
+
+    fun formatTitle(
+        conversation: SlackConversation,
+        directory: Map<String, SlackUser> = emptyMap(),
+        activeAccount: SlackAccount? = null,
+    ): String {
         if (conversation.kind == "channel" || conversation.kind == "private") {
             return "#${conversation.name.trimStart('#')}"
         }
         if (conversation.kind == "group" && conversation.title.startsWith("mpdm-")) {
-            return conversation.title
-                .removePrefix("mpdm-")
-                .replace(Regex("-\\d+$"), "")
-                .split("--")
-                .joinToString(", ")
+            return formatMpdmSlug(conversation.title)
+        }
+        if (conversation.kind == "direct") {
+            return formatDirectTitle(conversation, directory, activeAccount)
         }
         return conversation.title.ifBlank { conversation.name.ifBlank { conversation.id } }
+    }
+
+    fun formatSearchChannelTitle(
+        match: SlackSearchMatch,
+        conversations: List<SlackConversation> = emptyList(),
+        directory: Map<String, SlackUser> = emptyMap(),
+        activeAccount: SlackAccount? = null,
+    ): String {
+        val existing = conversations.firstOrNull { it.id == match.channel }
+        if (existing != null) {
+            return formatTitle(existing, directory, activeAccount)
+        }
+        val cleaned = match.channelName.trimStart('#').trim()
+        if (cleaned.startsWith("mpdm-")) {
+            return formatMpdmSlug(cleaned)
+        }
+        if (match.channel.startsWith("D")) {
+            return formatDirectTitle(
+                SlackConversation(
+                    id = match.channel,
+                    kind = "direct",
+                    name = cleaned.ifBlank { match.channel },
+                    title = cleaned.ifBlank { match.channel },
+                ),
+                directory = directory,
+                activeAccount = activeAccount,
+            )
+        }
+        return "#${cleaned.ifBlank { match.channel }}"
+    }
+
+    private fun formatMpdmSlug(value: String): String =
+        value
+            .removePrefix("mpdm-")
+            .replace(Regex("-\\d+$"), "")
+            .split("--")
+            .joinToString(", ")
+
+    private fun formatDirectTitle(
+        conversation: SlackConversation,
+        directory: Map<String, SlackUser>,
+        activeAccount: SlackAccount?,
+    ): String {
+        val rawTitle = conversation.title.trim()
+        val isSelfSuffix = rawTitle.endsWith(" (you)")
+        val strippedTitle = if (isSelfSuffix) rawTitle.removeSuffix(" (you)").trim() else rawTitle
+        val candidatePeer = conversation.peer?.trim()?.takeIf { it.isNotEmpty() }
+            ?: strippedTitle.takeIf { isRawSlackMemberId(it) }
+            ?: conversation.name.trim().takeIf { isRawSlackMemberId(it) }
+        val isSelf = isSelfSuffix || (activeAccount != null && candidatePeer != null && candidatePeer == activeAccount.userId)
+        val titleIsUnresolved = rawTitle.isEmpty() ||
+            rawTitle == conversation.id ||
+            directChannelIdRegex.matches(rawTitle) ||
+            (candidatePeer != null && (rawTitle == candidatePeer || strippedTitle == candidatePeer)) ||
+            isRawSlackMemberId(rawTitle) ||
+            isRawSlackMemberId(strippedTitle)
+        if (!titleIsUnresolved) {
+            return rawTitle
+        }
+
+        val directoryName = candidatePeer?.let { directory[it] }
+            ?.displayName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != candidatePeer && !isRawSlackMemberId(it) }
+        if (directoryName != null) {
+            return if (isSelf) "$directoryName (you)" else directoryName
+        }
+
+        if (isSelf) {
+            val selfName = activeAccount?.userName?.trim()?.takeIf { it.isNotEmpty() && !isRawSlackMemberId(it) }
+            if (selfName != null) {
+                return "$selfName (you)"
+            }
+        }
+
+        val systemName = knownSystemUserName(candidatePeer)
+            ?: knownSystemUserName(strippedTitle)
+            ?: knownSystemUserName(conversation.name)
+        if (systemName != null) {
+            return systemName
+        }
+
+        val cleanName = conversation.name.trim().takeIf {
+            it.isNotEmpty() &&
+                it != conversation.id &&
+                it != candidatePeer &&
+                !directChannelIdRegex.matches(it) &&
+                !isRawSlackMemberId(it)
+        }
+        if (cleanName != null) {
+            return if (isSelf) "$cleanName (you)" else cleanName
+        }
+
+        if (rawTitle.isNotEmpty() && !directChannelIdRegex.matches(rawTitle) && !isRawSlackMemberId(rawTitle) && rawTitle != candidatePeer) {
+            return rawTitle
+        }
+        return "Direct message"
     }
 
     fun formatMessageText(
@@ -169,6 +455,7 @@ object SlackTextFormatter {
                     val uid = target.drop(1)
                     val resolved = directory[uid]?.displayName
                         ?: label?.takeIf { it.isNotBlank() }
+                        ?: knownSystemUserName(uid)
                         ?: "member"
                     "@${resolved.trimStart('@')}"
                 }
@@ -239,13 +526,15 @@ object SlackChannelGrouping {
         conversations: List<SlackConversation>,
         section: SlackSection,
         searchQuery: String = "",
+        directory: Map<String, SlackUser> = emptyMap(),
+        activeAccount: SlackAccount? = null,
     ): SlackChannelGroups {
         val needle = searchQuery.trim().lowercase(Locale.ROOT)
         val filtered = if (needle.isEmpty()) {
             conversations
         } else {
             conversations.filter { conv ->
-                conv.displayTitle.lowercase(Locale.ROOT).contains(needle) ||
+                SlackTextFormatter.formatTitle(conv, directory, activeAccount).lowercase(Locale.ROOT).contains(needle) ||
                     conv.name.lowercase(Locale.ROOT).contains(needle) ||
                     conv.title.lowercase(Locale.ROOT).contains(needle) ||
                     conv.topic?.lowercase(Locale.ROOT)?.contains(needle) == true

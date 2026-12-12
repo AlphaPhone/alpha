@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,8 +37,29 @@ data class TelegramUiState(
     val inChatSearchQuery: String = "",
     val inChatSearchHits: List<TelegramMessage> = emptyList(),
     val composerText: String = "",
+    val replyingToMessage: TelegramMessage? = null,
+    val editingMessage: TelegramMessage? = null,
+    val pendingDeleteMessage: TelegramMessage? = null,
+    val mutatingMessageId: Long? = null,
+    val pendingMedia: TelegramPendingMedia? = null,
+    val sendingMedia: Boolean = false,
     val sendingMessage: Boolean = false,
     val draftingReply: Boolean = false,
+    val profileTargetChat: String? = null,
+    val loadedProfile: TelegramPeerProfile? = null,
+    val profileLoading: Boolean = false,
+    val profileError: String? = null,
+    val editProfileOpen: Boolean = false,
+    val meAbout: String? = null,
+    val stagedProfilePhoto: TelegramProfilePhotoUpload? = null,
+    val clearProfilePhoto: Boolean = false,
+    val savingProfile: Boolean = false,
+    val editProfileError: String? = null,
+    val forwardingMessage: TelegramMessage? = null,
+    val forwardingToChatId: String? = null,
+    val forwardError: String? = null,
+    val pinnedMessageByChat: Map<String, Long> = emptyMap(),
+    val pinningMessage: Boolean = false,
     val pendingProposal: TelegramProposal? = null,
     val proposalBusy: Boolean = false,
     val newChatDialogOpen: Boolean = false,
@@ -55,6 +77,24 @@ data class TelegramUiState(
                 ?: searchResults?.chats?.firstOrNull { it.chat == id }
                 ?: openedFromChat?.takeIf { it.chat == id }
         }
+
+    val canSendMessage: Boolean
+        get() = when {
+            editingMessage != null -> composerText.isNotBlank() && !sendingMessage && mutatingMessageId == null
+            else -> (composerText.isNotBlank() || pendingMedia != null) && !sendingMessage && !sendingMedia
+        }
+
+    val activePinnedMessageId: Long?
+        get() = activeChatId?.let { pinnedMessageByChat[it] }
+
+    val activePinnedMessage: TelegramMessage?
+        get() = activePinnedMessageId?.let { pinnedId -> messages.firstOrNull { it.id == pinnedId } }
+
+    fun isSavedMessages(chat: TelegramChat): Boolean {
+        val ownerId = status?.user?.id
+        return (ownerId != null && ownerId > 0L && chat.chat == "user:$ownerId") ||
+            chat.title.equals("Saved Messages", ignoreCase = true)
+    }
 }
 
 class TelegramStore(
@@ -63,17 +103,19 @@ class TelegramStore(
     private val _uiState = MutableStateFlow(TelegramUiState())
     val uiState: StateFlow<TelegramUiState> = _uiState.asStateFlow()
 
-    suspend fun refreshStatusAndData() {
-        _uiState.update { it.copy(loadingStatus = true) }
+    suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingStatus = true) }
+        }
         when (val result = api.getStatus()) {
             is TelegramApiResult.Ok -> {
-                applyStatus(result.value)
+                applyStatus(result.value, preserveLocalError = isBackgroundPoll)
                 if (result.value.isSignedIn) {
-                    refreshChats()
+                    refreshChats(isBackgroundPoll = isBackgroundPoll)
                     refreshProposal()
                     val openChat = _uiState.value.activeChatId
                     if (openChat != null) {
-                        loadHistory(openChat, markAsRead = false)
+                        loadHistory(openChat, markAsRead = false, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
             }
@@ -87,6 +129,15 @@ class TelegramStore(
                         chats = emptyList(),
                         activeChatId = null,
                         messages = emptyList(),
+                        replyingToMessage = null,
+                        editingMessage = null,
+                        pendingDeleteMessage = null,
+                        pendingMedia = null,
+                        profileTargetChat = null,
+                        loadedProfile = null,
+                        editProfileOpen = false,
+                        forwardingMessage = null,
+                        pinnedMessageByChat = emptyMap(),
                         pendingProposal = null,
                     )
                 }
@@ -112,7 +163,14 @@ class TelegramStore(
     }
 
     fun selectCountry(country: TelegramCountry) {
-        _uiState.update { it.copy(selectedCountry = country, errorBanner = null) }
+        _uiState.update { state ->
+            val strippedPhone = TelegramPhoneNormalizer.stripCountryPrefix(state.phoneInput, state.selectedCountry.dial)
+            state.copy(
+                selectedCountry = country,
+                phoneInput = strippedPhone,
+                errorBanner = null,
+            )
+        }
     }
 
     fun updatePhoneInput(raw: String) {
@@ -137,6 +195,10 @@ class TelegramStore(
 
     suspend fun submitPhone(): Boolean {
         val state = _uiState.value
+        if (state.status?.configured == false) {
+            _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
+            return false
+        }
         val normalized = TelegramPhoneNormalizer.normalize(state.selectedCountry.dial, state.phoneInput)
             ?: run {
                 _uiState.update { it.copy(errorBanner = "Enter a valid phone number.") }
@@ -177,7 +239,13 @@ class TelegramStore(
         return ok
     }
 
-    suspend fun startQrSignIn(): Boolean = runAuthStep { api.startQrSignIn() }
+    suspend fun startQrSignIn(): Boolean {
+        if (_uiState.value.status?.configured == false) {
+            _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
+            return false
+        }
+        return runAuthStep { api.startQrSignIn() }
+    }
 
     suspend fun backToPhoneEntry(): Boolean {
         _uiState.update { it.copy(codeInput = "", passwordInput = "") }
@@ -200,6 +268,18 @@ class TelegramStore(
                     openedFromChat = null,
                     messages = emptyList(),
                     composerText = "",
+                    replyingToMessage = null,
+                    editingMessage = null,
+                    pendingDeleteMessage = null,
+                    pendingMedia = null,
+                    profileTargetChat = null,
+                    loadedProfile = null,
+                    editProfileOpen = false,
+                    meAbout = null,
+                    stagedProfilePhoto = null,
+                    clearProfilePhoto = false,
+                    forwardingMessage = null,
+                    pinnedMessageByChat = emptyMap(),
                     pendingProposal = null,
                     codeInput = "",
                     passwordInput = "",
@@ -232,27 +312,38 @@ class TelegramStore(
         }
         when (val res = api.search(query)) {
             is TelegramApiResult.Ok -> {
+                if (_uiState.value.searchQuery.trim() != query) return
                 _uiState.update { it.copy(searchResults = res.value, errorBanner = null) }
             }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+            is TelegramApiResult.Error -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                }
+            }
+            is TelegramApiResult.Unreachable -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                }
+            }
             TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
         }
     }
 
-    suspend fun refreshChats() {
+    suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
         val state = _uiState.value
         if (!state.isSignedIn) return
-        _uiState.update { it.copy(loadingChats = true) }
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingChats = true) }
+        }
         when (val res = api.listChats(filter = state.filter, query = state.searchQuery)) {
             is TelegramApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         chats = sorted,
                         loadingChats = false,
                         unreachable = false,
-                        errorBanner = null,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
             }
@@ -275,6 +366,12 @@ class TelegramStore(
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
+                replyingToMessage = null,
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingMedia = null,
+                profileTargetChat = null,
+                forwardingMessage = null,
                 errorBanner = null,
                 statusMessage = null,
             )
@@ -293,6 +390,12 @@ class TelegramStore(
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
                 composerText = "",
+                replyingToMessage = null,
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingMedia = null,
+                profileTargetChat = null,
+                forwardingMessage = null,
                 statusMessage = null,
             )
         }
@@ -303,9 +406,89 @@ class TelegramStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    fun startReply(message: TelegramMessage) {
+        _uiState.update {
+            it.copy(
+                replyingToMessage = message,
+                editingMessage = null,
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun cancelReply() {
+        _uiState.update { it.copy(replyingToMessage = null) }
+    }
+
+    fun startEdit(message: TelegramMessage) {
+        if (!message.out) return
+        _uiState.update {
+            it.copy(
+                editingMessage = message,
+                replyingToMessage = null,
+                pendingMedia = null,
+                composerText = message.text,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun cancelEdit() {
+        _uiState.update {
+            it.copy(
+                editingMessage = null,
+                composerText = "",
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun requestDeleteMessage(message: TelegramMessage) {
+        _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
+    }
+
+    fun dismissDeleteMessage() {
+        _uiState.update { it.copy(pendingDeleteMessage = null) }
+    }
+
+    fun stageMedia(media: TelegramPendingMedia): Boolean {
+        if (media.bytes.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "That file is empty.") }
+            return false
+        }
+        if (media.bytes.size > TelegramMediaPolicy.MAX_MEDIA_BYTES) {
+            _uiState.update { it.copy(errorBanner = "Attachments must be 4 MB or smaller.") }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                pendingMedia = media,
+                editingMessage = null,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+        return true
+    }
+
+    fun clearPendingMedia() {
+        _uiState.update { it.copy(pendingMedia = null, errorBanner = null) }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update { it.copy(errorBanner = message) }
+    }
+
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
+        if (state.editingMessage != null) {
+            return saveEditedMessage()
+        }
+        if (state.pendingMedia != null) {
+            return sendPendingMedia(userInitiatedTap = true)
+        }
         val chat = state.activeChat ?: return false
         if (!chat.canPost) {
             _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
@@ -313,38 +496,244 @@ class TelegramStore(
         }
         val text = state.composerText.trim()
         if (text.isEmpty() || state.sendingMessage) return false
+        val replyToId = state.replyingToMessage?.id
         _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
-        return when (val res = api.sendMessage(chat.chat, text)) {
-            is TelegramApiResult.Ok -> {
-                val sent = res.value
-                _uiState.update { current ->
-                    val merged = (current.messages.filterNot { it.id == sent.id } + sent)
-                        .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
-                    val updatedChats = current.chats.map { row ->
-                        if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+        return try {
+            when (val res = api.sendMessage(chat.chat, text, replyTo = replyToId)) {
+                is TelegramApiResult.Ok -> {
+                    val sent = res.value
+                    _uiState.update { current ->
+                        val merged = (current.messages.filterNot { it.id == sent.id } + sent)
+                            .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
+                        val updatedChats = current.chats.map { row ->
+                            if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+                        }
+                        current.copy(
+                            messages = merged,
+                            chats = sortChats(updatedChats),
+                            composerText = "",
+                            replyingToMessage = null,
+                            sendingMessage = false,
+                            errorBanner = null,
+                        )
                     }
-                    current.copy(
-                        messages = merged,
-                        chats = sortChats(updatedChats),
-                        composerText = "",
-                        sendingMessage = false,
-                        errorBanner = null,
-                    )
+                    true
                 }
-                true
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMessage = false, notOffered = true) }
+                    false
+                }
             }
-            is TelegramApiResult.Error -> {
-                _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(sendingMessage = false) }
+            throw cancelled
+        }
+    }
+
+    suspend fun saveEditedMessage(): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val target = state.editingMessage ?: return false
+        if (!chat.canPost) {
+            _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
+            return false
+        }
+        val newText = state.composerText.trim()
+        if (newText.isEmpty() || state.sendingMessage || state.mutatingMessageId != null) return false
+        _uiState.update { it.copy(sendingMessage = true, mutatingMessageId = target.id, errorBanner = null) }
+        return try {
+            when (val res = api.editMessage(chat.chat, target.id, newText)) {
+                is TelegramApiResult.Ok -> {
+                    val serverMsg = res.value
+                    val fallbackEditSec = System.currentTimeMillis() / 1_000L
+                    _uiState.update { current ->
+                        val updated = current.messages.map { msg ->
+                            if (msg.id == target.id) {
+                                serverMsg ?: msg.copy(text = newText, editDateSec = fallbackEditSec)
+                            } else {
+                                msg
+                            }
+                        }
+                        current.copy(
+                            messages = updated,
+                            editingMessage = null,
+                            composerText = "",
+                            sendingMessage = false,
+                            mutatingMessageId = null,
+                            statusMessage = "Message updated.",
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update {
+                        it.copy(
+                            sendingMessage = false,
+                            mutatingMessageId = null,
+                            unreachable = true,
+                            errorBanner = res.message,
+                        )
+                    }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, notOffered = true) }
+                    false
+                }
             }
-            is TelegramApiResult.Unreachable -> {
-                _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun confirmDeleteMessage(): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val target = state.pendingDeleteMessage ?: return false
+        if (state.mutatingMessageId != null) return false
+        _uiState.update { it.copy(pendingDeleteMessage = null, mutatingMessageId = target.id, errorBanner = null) }
+        return try {
+            when (val res = api.deleteMessages(chat.chat, listOf(target.id))) {
+                is TelegramApiResult.Ok -> {
+                    _uiState.update { current ->
+                        val wasEditing = current.editingMessage?.id == target.id
+                        current.copy(
+                            messages = current.messages.filterNot { it.id == target.id },
+                            replyingToMessage = if (current.replyingToMessage?.id == target.id) null else current.replyingToMessage,
+                            editingMessage = if (wasEditing) null else current.editingMessage,
+                            composerText = if (wasEditing) "" else current.composerText,
+                            mutatingMessageId = null,
+                            statusMessage = "Message deleted.",
+                            errorBanner = null,
+                        )
+                    }
+                    refreshChats(isBackgroundPoll = true)
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, notOffered = true) }
+                    false
+                }
             }
-            TelegramApiResult.NotOffered -> {
-                _uiState.update { it.copy(sendingMessage = false, notOffered = true) }
-                false
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(mutatingMessageId = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun reactToMessage(messageId: Long, emoji: String): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val cleanEmoji = emoji.trim()
+        if (cleanEmoji.isEmpty()) return false
+        return try {
+            when (val res = api.reactToMessage(chat.chat, messageId, cleanEmoji)) {
+                is TelegramApiResult.Ok -> {
+                    val updatedMsg = res.value
+                    if (updatedMsg != null) {
+                        _uiState.update { current ->
+                            current.copy(
+                                messages = current.messages.map { if (it.id == updatedMsg.id) updatedMsg else it },
+                                errorBanner = null,
+                            )
+                        }
+                    } else {
+                        loadHistory(chat.chat, markAsRead = false)
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(notOffered = true) }
+                    false
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+    }
+
+    suspend fun sendPendingMedia(userInitiatedTap: Boolean = true): Boolean {
+        if (!userInitiatedTap) return false
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        if (!chat.canPost) {
+            _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
+            return false
+        }
+        val media = state.pendingMedia ?: return false
+        if (state.sendingMedia || state.sendingMessage) return false
+        val caption = state.composerText.trim().takeIf { it.isNotEmpty() }
+        val replyToId = state.replyingToMessage?.id
+        _uiState.update { it.copy(sendingMedia = true, errorBanner = null, statusMessage = null) }
+        return try {
+            when (val res = api.sendMedia(chat.chat, media, caption = caption, replyTo = replyToId)) {
+                is TelegramApiResult.Ok -> {
+                    val sent = res.value
+                    _uiState.update { current ->
+                        val merged = (current.messages.filterNot { it.id == sent.id } + sent)
+                            .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
+                        val updatedChats = current.chats.map { row ->
+                            if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+                        }
+                        current.copy(
+                            messages = merged,
+                            chats = sortChats(updatedChats),
+                            pendingMedia = null,
+                            replyingToMessage = null,
+                            composerText = "",
+                            sendingMedia = false,
+                            statusMessage = "Sent ${media.fileName}.",
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMedia = false, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(sendingMedia = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMedia = false, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(sendingMedia = false) }
+            throw cancelled
         }
     }
 
@@ -393,6 +782,337 @@ class TelegramStore(
         }
     }
 
+    fun openForwardSheet(message: TelegramMessage) {
+        _uiState.update {
+            it.copy(
+                forwardingMessage = message,
+                forwardingToChatId = null,
+                forwardError = null,
+            )
+        }
+    }
+
+    fun closeForwardSheet() {
+        _uiState.update {
+            it.copy(
+                forwardingMessage = null,
+                forwardingToChatId = null,
+                forwardError = null,
+            )
+        }
+    }
+
+    suspend fun forwardMessageTo(targetChatId: String, dropAuthor: Boolean = false): Boolean {
+        val state = _uiState.value
+        val sourceChatId = state.activeChatId ?: return false
+        val targetMsg = state.forwardingMessage ?: return false
+        if (state.forwardingToChatId != null) return false
+        _uiState.update { it.copy(forwardingToChatId = targetChatId, forwardError = null) }
+        return try {
+            when (val res = api.forwardMessages(sourceChatId, targetChatId, listOf(targetMsg.id), dropAuthor = dropAuthor)) {
+                is TelegramApiResult.Ok -> {
+                    val destinationTitle = _uiState.value.chats.firstOrNull { it.chat == targetChatId }?.title ?: targetChatId
+                    _uiState.update {
+                        it.copy(
+                            forwardingMessage = null,
+                            forwardingToChatId = null,
+                            forwardError = null,
+                            statusMessage = "Forwarded to $destinationTitle.",
+                        )
+                    }
+                    refreshChats(isBackgroundPoll = true)
+                    if (_uiState.value.activeChatId == targetChatId) {
+                        loadHistory(targetChatId, markAsRead = false)
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(forwardingToChatId = null, forwardError = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(forwardingToChatId = null, unreachable = true, forwardError = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(forwardingToChatId = null, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(forwardingToChatId = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun pinMessage(messageId: Long, unpin: Boolean = false): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        if (state.pinningMessage) return false
+        _uiState.update { it.copy(pinningMessage = true, errorBanner = null) }
+        return try {
+            when (val res = api.pinMessage(chat.chat, messageId, unpin = unpin)) {
+                is TelegramApiResult.Ok -> {
+                    val result = res.value
+                    _uiState.update { current ->
+                        val nextPinned = if (result.pinned) {
+                            current.pinnedMessageByChat + (result.chat to result.messageId)
+                        } else {
+                            current.pinnedMessageByChat - result.chat
+                        }
+                        current.copy(
+                            pinnedMessageByChat = nextPinned,
+                            pinningMessage = false,
+                            statusMessage = if (result.pinned) "Message pinned." else "Message unpinned.",
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(pinningMessage = false, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(pinningMessage = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(pinningMessage = false, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(pinningMessage = false) }
+            throw cancelled
+        }
+    }
+
+    suspend fun openProfile(chatId: String, append: Boolean = false, offset: Int = 0): Boolean {
+        val cleanChat = chatId.trim()
+        if (cleanChat.isEmpty()) return false
+        _uiState.update { current ->
+            current.copy(
+                profileTargetChat = cleanChat,
+                loadedProfile = current.loadedProfile?.takeIf { it.chat == cleanChat },
+                profileLoading = true,
+                profileError = null,
+            )
+        }
+        return try {
+            when (val res = api.getProfile(cleanChat, offset = offset)) {
+                is TelegramApiResult.Ok -> {
+                    val loaded = res.value
+                    val ownerPeer = _uiState.value.status?.user?.peerKey
+                    _uiState.update { current ->
+                        if (current.profileTargetChat != cleanChat) {
+                            current.copy(profileLoading = false)
+                        } else {
+                            val merged = mergeProfileMembers(current.loadedProfile, loaded, cleanChat, append)
+                            current.copy(
+                                loadedProfile = merged,
+                                profileLoading = false,
+                                profileError = null,
+                                meAbout = if (ownerPeer != null && ownerPeer == cleanChat) {
+                                    loaded.about ?: current.meAbout ?: ""
+                                } else {
+                                    current.meAbout
+                                },
+                            )
+                        }
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { current ->
+                        if (current.profileTargetChat == cleanChat) {
+                            current.copy(profileLoading = false, profileError = res.message)
+                        } else {
+                            current.copy(profileLoading = false)
+                        }
+                    }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            profileLoading = false,
+                            unreachable = true,
+                            profileError = if (current.profileTargetChat == cleanChat) res.message else current.profileError,
+                        )
+                    }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(profileLoading = false, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(profileLoading = false) }
+            throw cancelled
+        }
+    }
+
+    suspend fun loadMoreProfileMembers(): Boolean {
+        val current = _uiState.value
+        val target = current.profileTargetChat ?: return false
+        val nextOffset = current.loadedProfile?.takeIf { it.chat == target }?.nextMembersOffset ?: return false
+        if (current.profileLoading) return false
+        return openProfile(target, append = true, offset = nextOffset)
+    }
+
+    fun closeProfile() {
+        _uiState.update {
+            it.copy(
+                profileTargetChat = null,
+                profileLoading = false,
+                profileError = null,
+            )
+        }
+    }
+
+    suspend fun openEditProfile() {
+        _uiState.update {
+            it.copy(
+                editProfileOpen = true,
+                stagedProfilePhoto = null,
+                clearProfilePhoto = false,
+                editProfileError = null,
+            )
+        }
+        val ownerPeer = _uiState.value.status?.user?.peerKey ?: return
+        if (_uiState.value.meAbout == null) {
+            try {
+                when (val res = api.getProfile(ownerPeer)) {
+                    is TelegramApiResult.Ok -> {
+                        _uiState.update { it.copy(meAbout = res.value.about ?: "") }
+                    }
+                    else -> Unit
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            }
+        }
+    }
+
+    fun closeEditProfile() {
+        _uiState.update {
+            it.copy(
+                editProfileOpen = false,
+                stagedProfilePhoto = null,
+                clearProfilePhoto = false,
+                savingProfile = false,
+                editProfileError = null,
+            )
+        }
+    }
+
+    fun stageProfilePhoto(upload: TelegramProfilePhotoUpload) {
+        _uiState.update {
+            it.copy(
+                stagedProfilePhoto = upload,
+                clearProfilePhoto = false,
+                editProfileError = null,
+            )
+        }
+    }
+
+    fun markClearProfilePhoto() {
+        _uiState.update {
+            it.copy(
+                stagedProfilePhoto = null,
+                clearProfilePhoto = true,
+                editProfileError = null,
+            )
+        }
+    }
+
+    fun reportEditProfileError(message: String) {
+        _uiState.update { it.copy(editProfileError = message) }
+    }
+
+    suspend fun saveMeProfile(firstName: String, lastName: String, about: String): Boolean {
+        val state = _uiState.value
+        if (state.savingProfile) return false
+        val owner = state.status?.user
+        val cleanFirst = firstName.trim()
+        val cleanLast = lastName.trim()
+        val cleanAbout = about.trim().take(140)
+        if (cleanFirst.isEmpty()) {
+            _uiState.update { it.copy(editProfileError = "First name is required.") }
+            return false
+        }
+        val firstParam = cleanFirst.takeIf { it != owner?.firstName.orEmpty() }
+        val lastParam = cleanLast.takeIf { it != owner?.lastName.orEmpty() }
+        val aboutParam = cleanAbout.takeIf { it != (state.meAbout ?: "") }
+        val photoParam = state.stagedProfilePhoto
+        val clearParam = state.clearProfilePhoto && photoParam == null
+        if (firstParam == null && lastParam == null && aboutParam == null && photoParam == null && !clearParam) {
+            closeEditProfile()
+            return true
+        }
+        _uiState.update { it.copy(savingProfile = true, editProfileError = null) }
+        return try {
+            when (
+                val res = api.updateMeProfile(
+                    firstName = firstParam,
+                    lastName = lastParam,
+                    about = aboutParam,
+                    photo = photoParam,
+                    clearPhoto = clearParam,
+                )
+            ) {
+                is TelegramApiResult.Ok -> {
+                    val updated = res.value
+                    _uiState.update { current ->
+                        current.copy(
+                            status = current.status?.copy(user = updated.user),
+                            meAbout = updated.about ?: cleanAbout,
+                            editProfileOpen = false,
+                            stagedProfilePhoto = null,
+                            clearProfilePhoto = false,
+                            savingProfile = false,
+                            editProfileError = null,
+                            statusMessage = "Telegram profile updated.",
+                        )
+                    }
+                    refreshStatusAndData(isBackgroundPoll = true)
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(savingProfile = false, editProfileError = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(savingProfile = false, unreachable = true, editProfileError = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(savingProfile = false, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(savingProfile = false) }
+            throw cancelled
+        }
+    }
+
+    private fun mergeProfileMembers(
+        previous: TelegramPeerProfile?,
+        loaded: TelegramPeerProfile,
+        chatId: String,
+        append: Boolean,
+    ): TelegramPeerProfile {
+        if (!append || previous == null || previous.chat != chatId || previous.members.isEmpty()) {
+            return loaded
+        }
+        val seen = previous.members.mapTo(HashSet()) { it.id }
+        val combined = previous.members + loaded.members.filter { seen.add(it.id) }
+        return loaded.copy(members = combined)
+    }
+
     suspend fun toggleMuteActiveChat() {
         val chat = _uiState.value.activeChat ?: return
         val nextMuted = !chat.isMuted
@@ -436,7 +1156,12 @@ class TelegramStore(
             return
         }
         when (val res = api.search(query, chat = chatId)) {
-            is TelegramApiResult.Ok -> _uiState.update { it.copy(inChatSearchHits = res.value.messages) }
+            is TelegramApiResult.Ok -> {
+                val now = _uiState.value
+                if (now.activeChatId == chatId && now.inChatSearchQuery.trim() == query) {
+                    _uiState.update { it.copy(inChatSearchHits = res.value.messages) }
+                }
+            }
             is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
             TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
@@ -565,17 +1290,24 @@ class TelegramStore(
         _uiState.update { it.copy(errorBanner = null, statusMessage = null) }
     }
 
-    private suspend fun loadHistory(chatId: String, markAsRead: Boolean) {
-        _uiState.update { it.copy(loadingMessages = true) }
+    private suspend fun loadHistory(chatId: String, markAsRead: Boolean, isBackgroundPoll: Boolean = false) {
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingMessages = true) }
+        }
         when (val res = api.getHistory(chatId)) {
             is TelegramApiResult.Ok -> {
-                if (_uiState.value.activeChatId != chatId) return
+                if (_uiState.value.activeChatId != chatId) {
+                    if (_uiState.value.activeChatId == null) {
+                        _uiState.update { it.copy(loadingMessages = false) }
+                    }
+                    return
+                }
                 val messages = res.value
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         messages = messages,
                         loadingMessages = false,
-                        errorBanner = null,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
                 val newestId = messages.maxOfOrNull { it.id } ?: 0L
@@ -619,14 +1351,20 @@ class TelegramStore(
         }
     }
 
-    private fun applyStatus(status: TelegramAccountStatus) {
+    private fun applyStatus(status: TelegramAccountStatus, preserveLocalError: Boolean = false) {
         _uiState.update { current ->
+            val serverTrouble = status.troubleMessage()
+            val nextError = when {
+                serverTrouble != null -> serverTrouble
+                preserveLocalError && !current.unreachable -> current.errorBanner
+                else -> null
+            }
             current.copy(
                 status = status,
                 notOffered = false,
                 unreachable = false,
                 loadingStatus = false,
-                errorBanner = status.troubleMessage(),
+                errorBanner = nextError,
             )
         }
     }

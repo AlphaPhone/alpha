@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,31 @@ sealed interface AgentHttpResult {
     data class Unreachable(
         val reason: String,
     ) : AgentHttpResult
+}
+
+sealed interface AgentBinaryResult {
+    data class Success(
+        val status: Int,
+        val bytes: ByteArray,
+    ) : AgentBinaryResult {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Success) return false
+            return status == other.status && bytes.contentEquals(other.bytes)
+        }
+
+        override fun hashCode(): Int = 31 * status + bytes.contentHashCode()
+    }
+
+    data class HttpError(
+        val status: Int,
+        val code: String,
+        val message: String,
+    ) : AgentBinaryResult
+
+    data class Unreachable(
+        val reason: String,
+    ) : AgentBinaryResult
 }
 
 data class ReplyDraftTurn(
@@ -124,6 +150,11 @@ interface ResidentAgentClient {
         timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
     ): AgentHttpResult
 
+    suspend fun getBytes(
+        path: String,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): AgentBinaryResult
+
     suspend fun post(
         path: String,
         bodyJson: String? = "{}",
@@ -203,6 +234,46 @@ class BinderResidentAgentClient(
     override suspend fun get(path: String, timeoutMs: Long): AgentHttpResult =
         execute(method = "GET", path = path, bodyJson = null, timeoutMs = timeoutMs)
 
+    override suspend fun getBytes(path: String, timeoutMs: Long): AgentBinaryResult {
+        if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
+            return AgentBinaryResult.Unreachable("Alpha service is not connected.")
+        }
+        val frame = BrokerRequestFrame(
+            callId = "$clientTag-${UUID.randomUUID().toString().take(8)}",
+            method = "GET",
+            path = path,
+            bodyJson = null,
+        )
+        val response = try {
+            probe.request(frame, timeoutMs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        } ?: return AgentBinaryResult.Unreachable("Alpha service did not respond in time.")
+        if (response.errorCode != null) {
+            val detail = humanizeTransportError(response.errorCode, response.errorMessage)
+            return AgentBinaryResult.Unreachable(detail)
+        }
+        if (response.status !in 200..299) {
+            val parsed = JsonParser.parseObjectOrNull(response.bodyJson)
+            val nestedError = parsed?.objectOrNull("error")
+            val code = nestedError?.nonBlankStringOrNull("code")
+                ?: parsed?.nonBlankStringOrNull("code")
+                ?: "HTTP_${response.status}"
+            val rawMessage = nestedError?.nonBlankStringOrNull("message")
+                ?: parsed?.nonBlankStringOrNull("message")
+                ?: parsed?.nonBlankStringOrNull("error")
+                ?: "Request failed (${response.status})."
+            val message = humanizeTransportError(code, rawMessage)
+            return AgentBinaryResult.HttpError(response.status, code, message)
+        }
+        return AgentBinaryResult.Success(
+            status = response.status,
+            bytes = response.rawBodyBytes(),
+        )
+    }
+
     override suspend fun post(path: String, bodyJson: String?, timeoutMs: Long): AgentHttpResult =
         execute(method = "POST", path = path, bodyJson = bodyJson, timeoutMs = timeoutMs)
 
@@ -260,8 +331,13 @@ class BinderResidentAgentClient(
             path = path,
             bodyJson = bodyJson,
         )
-        val response = runCatching { probe.request(frame, timeoutMs) }.getOrNull()
-            ?: return AgentHttpResult.Unreachable("Alpha service did not respond in time.")
+        val response = try {
+            probe.request(frame, timeoutMs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        } ?: return AgentHttpResult.Unreachable("Alpha service did not respond in time.")
         if (response.errorCode != null) {
             val detail = humanizeTransportError(response.errorCode, response.errorMessage)
             return AgentHttpResult.Unreachable(detail)

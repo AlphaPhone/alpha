@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
@@ -408,5 +409,75 @@ class ContactsLogicTest {
         assertEquals(true, actions.perform(caller, multiStore.uiState.value, shawLinId, ScreenInput.Press))
         assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
         assertNull(multiStore.uiState.value.pendingDisambiguation)
+    }
+
+    @Test
+    fun agentOpenFailedViewClearsPreviouslyOpenContactDetailAndDraft() {
+        val provider = FakeContactsProvider(
+            records = mutableListOf(
+                ContactRecord(
+                    id = "sys-7",
+                    displayName = "Sam Patel",
+                    phones = listOf(ContactPhone("(415) 555-0188")),
+                ),
+            ),
+        )
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        assertTrue(store.openContact("sys-7"))
+        assertEquals("sys-7", store.uiState.value.selectedContactId)
+
+        var errCode: String? = null
+        val missingView = VerifiedAgentOpen(
+            uri = "alpha://contacts/view?q=Nonexistent%20Person",
+            claimId = "c-missing",
+            ticket = 1,
+            nonce = "n-missing",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> errCode = err },
+        )
+        assertFalse(ContactsAgentOpenHandler.apply(store, missingView))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, errCode)
+        assertNull(store.uiState.value.selectedContactId)
+        assertNull(store.uiState.value.draft)
+    }
+
+    @Test
+    fun assembleContactsPreservesPhotoAndThumbnailUrisAndNormalizesBlankUrisToNull() {
+        val assembled = ContactsProviderMappers.assembleContacts(
+            baseRows = listOf(
+                RawContactBaseRow(
+                    contactId = "42",
+                    lookupKey = "k-42",
+                    displayName = "Maya Lin",
+                    starred = true,
+                    photoUri = "content://com.android.contacts/contacts/42/photo",
+                    photoThumbnailUri = "content://com.android.contacts/contacts/42/thumb",
+                ),
+                RawContactBaseRow(
+                    contactId = "43",
+                    lookupKey = "k-43",
+                    displayName = "Sam Patel",
+                    starred = false,
+                    photoUri = "   ",
+                    photoThumbnailUri = "",
+                ),
+            ),
+            phoneRows = listOf(
+                RawContactPhoneRow("42", "+14155550142", PhoneKind.MOBILE.androidType),
+                RawContactPhoneRow("43", "+14155550188", PhoneKind.MOBILE.androidType),
+            ),
+            emailRows = emptyList(),
+        )
+        assertEquals(2, assembled.size)
+        val maya = assembled.first { it.displayName == "Maya Lin" }
+        assertEquals(42L, maya.numericContactId)
+        assertEquals("content://com.android.contacts/contacts/42/photo", maya.photoUri)
+        assertEquals("content://com.android.contacts/contacts/42/thumb", maya.photoThumbnailUri)
+
+        val sam = assembled.first { it.displayName == "Sam Patel" }
+        assertEquals(43L, sam.numericContactId)
+        assertNull(sam.photoUri)
+        assertNull(sam.photoThumbnailUri)
     }
 }

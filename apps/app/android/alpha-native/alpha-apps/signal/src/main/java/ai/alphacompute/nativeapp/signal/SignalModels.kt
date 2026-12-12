@@ -81,6 +81,10 @@ data class SignalStatus(
     val resendAt: Long = 0L,
     val pinTriesLeft: Int = 0,
     val regLock: Boolean = false,
+    val configured: Boolean = true,
+    val qrExpiresAt: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val troubleCode: String? = null,
 ) {
     val parsedStage: SignalAuthStage?
         get() = SignalAuthStage.fromWire(authStage)
@@ -140,11 +144,6 @@ data class SignalChat(
     val isSafetyVerified: Boolean
         get() = safetyState.equals("Verified", ignoreCase = true)
 }
-
-data class SignalReaction(
-    val sender: String,
-    val emoji: String,
-)
 
 data class SignalAttachment(
     val id: String,
@@ -213,6 +212,18 @@ data class SignalAttachmentPayload(
     override fun hashCode(): Int = 31 * attachment.hashCode() + bytes.contentHashCode()
 }
 
+data class SignalReaction(
+    val emoji: String,
+    val count: Int,
+    val chosen: Boolean = false,
+)
+
+data class SignalQuote(
+    val id: String,
+    val author: String,
+    val text: String,
+)
+
 data class SignalMessage(
     val id: String,
     val chatId: String,
@@ -223,11 +234,11 @@ data class SignalMessage(
     val timestamp: Long,
     val read: Boolean,
     val attachments: List<SignalAttachment> = emptyList(),
-    val replyTo: Long = 0L,
-    val quoteText: String? = null,
-    val quoteAuthor: String? = null,
+    val replyTo: String? = null,
+    val quote: SignalQuote? = null,
     val editCount: Int = 0,
     val editedAt: Long = 0L,
+    val edited: Boolean = editCount > 0 || editedAt > 0L,
     val reactions: List<SignalReaction> = emptyList(),
     val expiresInSeconds: Int = 0,
     val receiptStatus: String = if (direction.equals("outbound", ignoreCase = true)) {
@@ -242,10 +253,16 @@ data class SignalMessage(
         get() = direction.equals("outbound", ignoreCase = true)
 
     val numericId: Long?
-        get() = id.toLongOrNull()
+        get() = id.trim().toLongOrNull()?.takeIf { it > 0L }
 
     val isEdited: Boolean
-        get() = editCount > 0 || editedAt > 0L
+        get() = edited || editCount > 0 || editedAt > 0L
+
+    val quoteText: String?
+        get() = quote?.text
+
+    val quoteAuthor: String?
+        get() = quote?.author
 
     val isDeleted: Boolean
         get() = deletedForEveryone || deletedForMe

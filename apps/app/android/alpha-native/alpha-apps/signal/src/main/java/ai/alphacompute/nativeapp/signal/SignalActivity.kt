@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -22,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,11 +40,13 @@ import kotlinx.coroutines.withContext
 class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var store: SignalStore
     private val frameCache = SignalScreenFrameCache()
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
+    private var pendingIntentVersion by mutableIntStateOf(0)
 
     private val photoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -83,8 +87,12 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         store = SignalStore(SignalApiClient(agentClient))
         pendingIntent = intent
+        if (intent != null) {
+            pendingIntentVersion += 1
+        }
 
         setContent {
             AlphaCommsTheme {
@@ -100,9 +108,23 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     }
                 }
 
+                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
                 LaunchedEffect(connectionState.mode) {
                     if (connectionState.mode == TransportMode.BINDER_LIVE) {
                         store.refreshStatusAndData()
+                        binderReadyForQueuedIntents = true
+                        pendingIntent?.let { queued ->
+                            pendingIntent = null
+                            handleIntent(queued)
+                        }
+                    } else {
+                        binderReadyForQueuedIntents = false
+                    }
+                }
+
+                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
+                    if (binderReadyForQueuedIntents) {
                         pendingIntent?.let { queued ->
                             pendingIntent = null
                             handleIntent(queued)
@@ -119,7 +141,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     }
                     while (isActive) {
                         delay(intervalMs)
-                        store.refreshStatusAndData()
+                        store.refreshStatusAndData(isBackgroundPoll = true)
                     }
                 }
 
@@ -130,15 +152,21 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.activeChatId != null) {
-                    lifecycleScope.launch { store.closeChat() }
+                    when {
+                        uiState.editingMessage != null -> store.cancelEdit()
+                        uiState.replyingToMessage != null -> store.cancelReply()
+                        else -> lifecycleScope.launch { store.closeChat() }
+                    }
                 }
 
                 SignalScreen(
                     uiState = uiState,
+                    contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
+                    onCancelLink = store::cancelDeviceLinking,
                     onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLink() } },
                     onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
                     onRegisterPhoneChange = store::updateRegisterPhone,
@@ -176,10 +204,17 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
                     onStartReply = store::startReply,
+                    onCancelReply = store::cancelReply,
                     onStartEdit = store::startEdit,
-                    onCancelReplyOrEdit = store::cancelReplyOrEdit,
-                    onReactMessage = { msg, emoji -> lifecycleScope.launch { store.reactToMessage(msg, emoji) } },
-                    onDeleteMessage = { msg, forEveryone -> lifecycleScope.launch { store.deleteMessage(msg, forEveryone) } },
+                    onCancelEdit = store::cancelEdit,
+                    onRequestDeleteMessage = store::requestDeleteMessage,
+                    onDismissDeleteMessage = store::dismissDeleteMessage,
+                    onConfirmDeleteMessage = { forEveryone ->
+                        lifecycleScope.launch { store.confirmDeleteMessage(forEveryone) }
+                    },
+                    onReactToMessage = { messageId, emoji ->
+                        lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
+                    },
                     onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
                     onPickPhoto = ::launchPhotoPicker,
                     onPickFile = ::launchFilePicker,
@@ -217,6 +252,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             lifecycleScope.launch { handleIntent(intent) }
         } else {
             pendingIntent = intent
+            pendingIntentVersion += 1
         }
     }
 
@@ -229,6 +265,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
             lifecycleScope.launch { store.refreshStatusAndData() }
         }
@@ -247,6 +284,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }

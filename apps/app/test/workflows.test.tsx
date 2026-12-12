@@ -952,7 +952,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
 
     await choose("Morning check-in");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded" && state.status === "Failed");
-    expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')?.textContent).toContain("Out of credits");
+    expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')?.textContent).toContain("The AI provider declined this run. Check your plan in Settings.");
     expect(button("Run now")).toBeUndefined();
     expect(button("Reopen")).toBeDefined();
 
@@ -966,7 +966,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Confirm Run now");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.fired === "DispatchFailed" && state.status === "Failed");
     expect(document.querySelectorAll('[aria-label="Automation controls"] [role="alert"]')).toHaveLength(1);
-    expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')?.textContent).toContain("Out of credits");
+    expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')?.textContent).toContain("The AI provider declined this run. Check your plan in Settings.");
 
     world.ask.canRespond = true;
     world.ask.lastCloudFailure = undefined;

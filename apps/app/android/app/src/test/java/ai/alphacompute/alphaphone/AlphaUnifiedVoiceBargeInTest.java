@@ -835,6 +835,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-402", "staging", "cred-1", "voice-a", false, true, false));
   assertTrue("Expected immediate 402 insufficient_credits on WS upgrade", err402.await(5, TimeUnit.SECONDS));
   assertEquals("insufficient_credits", err402Payload.get().getString("code"));
+  assertEquals("Alpha Cloud couldn’t authorize this voice session.", err402Payload.get().getString("message"));
   assertEquals(402, err402Payload.get().getInt("status"));
 
   sendUpgrade402.set(false);

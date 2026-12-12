@@ -86,12 +86,47 @@ object InboxSenderAvatarPalette {
         "outlook.com",
         "hotmail.com",
         "live.com",
+        "msn.com",
         "yahoo.com",
+        "ymail.com",
+        "aol.com",
         "proton.me",
         "protonmail.com",
         "pm.me",
         "fastmail.com",
         "hey.com",
+        "zoho.com",
+        "gmx.com",
+        "mail.com",
+    )
+
+    private val multiPartPublicSuffixes = setOf(
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "com.au",
+        "net.au",
+        "org.au",
+        "co.jp",
+        "ne.jp",
+        "or.jp",
+        "co.nz",
+        "com.br",
+        "co.in",
+        "co.kr",
+        "com.sg",
+        "com.mx",
+        "co.za",
+    )
+
+    private val canonicalBrandDomainAliases = mapOf(
+        "slackhq.com" to "slack.com",
+        "slack-mail.com" to "slack.com",
+        "dropboxmail.com" to "dropbox.com",
+        "facebookmail.com" to "facebook.com",
+        "makenotion.com" to "notion.so",
+        "discordapp.com" to "discord.com",
     )
 
     private val brandToneByDomain = mapOf(
@@ -113,9 +148,12 @@ object InboxSenderAvatarPalette {
     fun resolve(rawFrom: String, displayName: String): ResolvedSenderAvatar {
         val email = MailTextUtils.extractEmailAddress(rawFrom)?.lowercase(Locale.ROOT)
         val domain = email?.substringAfter('@')?.takeIf { it.isNotBlank() }
-        val rootDomain = domain?.let(::extractRootDomain)
+        val extractedRoot = domain?.let(::extractRootDomain)
+        val rootDomain = extractedRoot?.let { root ->
+            if (isPersonalDomain(root)) root else canonicalizeCorporateDomain(root)
+        }
         val seedKey = when {
-            rootDomain != null && rootDomain !in personalDomains -> rootDomain
+            rootDomain != null && !isPersonalDomain(rootDomain) -> rootDomain
             email != null -> email
             else -> displayName.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
         }
@@ -133,6 +171,35 @@ object InboxSenderAvatarPalette {
         )
     }
 
+    fun isPersonalDomain(rootDomain: String?): Boolean {
+        val cleaned = rootDomain?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return cleaned.isNotEmpty() && cleaned in personalDomains
+    }
+
+    fun corporateBrandDomain(rawFrom: String): String? {
+        val email = MailTextUtils.extractEmailAddress(rawFrom)?.lowercase(Locale.ROOT) ?: return null
+        val domain = email.substringAfter('@', missingDelimiterValue = "").trim().trimEnd('.')
+        if (domain.isEmpty() || !domain.contains('.') || domain.startsWith('.') || domain.contains("..")) return null
+        val tld = domain.substringAfterLast('.')
+        if (tld.isEmpty() || tld.all { it.isDigit() }) return null
+        if (MailRemoteImageParser.isBlockedHost(domain)) return null
+        val root = extractRootDomain(domain)
+        if (root.isEmpty() || root in multiPartPublicSuffixes || isPersonalDomain(root)) return null
+        if (MailRemoteImageParser.isBlockedHost(root)) return null
+        val canonical = canonicalizeCorporateDomain(root)
+        if (isPersonalDomain(canonical) || MailRemoteImageParser.isBlockedHost(canonical)) return null
+        return canonical
+    }
+
+    fun brandIconCandidateUrls(rawFrom: String): List<String> {
+        val rootDomain = corporateBrandDomain(rawFrom) ?: return emptyList()
+        return listOf(
+            "https://$rootDomain/apple-touch-icon.png",
+            "https://$rootDomain/favicon.png",
+            "https://$rootDomain/favicon.ico",
+        ).filter { MailRemoteImageParser.isSafeHttpsImageUrl(it) }
+    }
+
     fun computeInitials(displayName: String): String {
         val cleaned = displayName.trim().trim('"', '\'')
         if (cleaned.isEmpty()) return "?"
@@ -147,11 +214,18 @@ object InboxSenderAvatarPalette {
         return (words.first().take(1) + words.last().take(1)).uppercase(Locale.ROOT)
     }
 
-    private fun extractRootDomain(domain: String): String {
-        val parts = domain.trim('.').split('.').filter { it.isNotEmpty() }
-        if (parts.size <= 2) return domain
-        return "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+    internal fun extractRootDomain(domain: String): String {
+        val parts = domain.trim('.').lowercase(Locale.ROOT).split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        if (lastTwo in multiPartPublicSuffixes && parts.size >= 3) {
+            return "${parts[parts.size - 3]}.$lastTwo"
+        }
+        return lastTwo
     }
+
+    private fun canonicalizeCorporateDomain(rootDomain: String): String =
+        canonicalBrandDomainAliases[rootDomain] ?: rootDomain
 
     private fun stableHash(input: String): Int {
         var h = 0x811C9DC5.toInt()

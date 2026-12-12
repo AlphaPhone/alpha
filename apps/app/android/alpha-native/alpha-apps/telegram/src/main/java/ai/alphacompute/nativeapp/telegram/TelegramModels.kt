@@ -6,6 +6,7 @@ import java.util.Locale
 
 enum class TelegramAuthStage(val wireName: String) {
     SIGNED_OUT("SignedOut"),
+    SESSION_EXPIRED("SessionExpired"),
     PHONE_ENTRY("PhoneEntry"),
     CODE_PENDING("CodePending"),
     TWO_FACTOR_REQUIRED("TwoFactorRequired"),
@@ -82,6 +83,12 @@ object TelegramPhoneNormalizer {
         if (compact.length <= 1) return null
         return countriesByPrefix.firstOrNull { compact.startsWith(it.dial) }
     }
+
+    fun stripCountryPrefix(raw: String, dialCode: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith(dialCode)) return raw
+        return trimmed.removePrefix(dialCode).trimStart { it.isWhitespace() || it == '(' || it == ')' || it == '-' }
+    }
 }
 
 data class TelegramUser(
@@ -90,11 +97,15 @@ data class TelegramUser(
     val lastName: String? = null,
     val username: String? = null,
     val phone: String? = null,
+    val photoVersion: String? = null,
 ) {
     val displayName: String
         get() = listOfNotNull(firstName.takeIf { it.isNotBlank() }, lastName?.takeIf { it.isNotBlank() })
             .joinToString(" ")
             .ifBlank { username?.let { "@$it" } ?: "Telegram User" }
+
+    val peerKey: String
+        get() = "user:$id"
 }
 
 data class TelegramCodeHint(
@@ -113,9 +124,25 @@ data class TelegramAccountStatus(
     val passwordHint: String? = null,
     val qrUrl: String? = null,
     val qrExpiresAt: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val floodUntil: Long = 0L,
+    val resendAt: Long = 0L,
 ) {
     val isSignedIn: Boolean
         get() = stage.isSignedIn
+
+    val isQrExpired: Boolean
+        get() = stage == TelegramAuthStage.QR_PENDING &&
+            qrExpiresAt > 0L &&
+            serverNowMs > 0L &&
+            qrExpiresAt <= serverNowMs
+
+    val floodWaitSeconds: Long
+        get() = if (floodUntil > serverNowMs && serverNowMs > 0L) {
+            ((floodUntil - serverNowMs + 999L) / 1_000L).coerceAtLeast(1L)
+        } else {
+            0L
+        }
 
     fun troubleMessage(): String? = when (trouble) {
         "", "Fine" -> null
@@ -124,9 +151,250 @@ data class TelegramAccountStatus(
         "WrongPassword" -> "Two-step password did not match. Try again."
         "FloodWait" -> "Telegram temporarily rate-limited sign-in. Wait a moment and retry."
         "InvalidPhone" -> "Enter a valid phone number including country code."
+        "Unreachable" -> "Could not reach Telegram. Check your connection and try again."
+        "BotRefused" -> "Bot accounts cannot sign in here."
+        "SessionRevoked" -> "Telegram ended this sign-in session. Sign in again."
         else -> trouble
     }
 }
+
+enum class TelegramMediaKind(val wireValue: String, val label: String) {
+    PHOTO("photo", "Photo"),
+    FILE("file", "File"),
+    VOICE("voice", "Voice note"),
+}
+
+data class TelegramPendingMedia(
+    val kind: TelegramMediaKind,
+    val mime: String,
+    val fileName: String,
+    val bytes: ByteArray,
+    val durationSec: Int? = null,
+) {
+    val sizeBytes: Int
+        get() = bytes.size
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TelegramPendingMedia) return false
+        return kind == other.kind &&
+            mime == other.mime &&
+            fileName == other.fileName &&
+            durationSec == other.durationSec &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = kind.hashCode()
+        result = 31 * result + mime.hashCode()
+        result = 31 * result + fileName.hashCode()
+        result = 31 * result + (durationSec ?: 0)
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+object TelegramMediaPolicy {
+    const val MAX_MEDIA_BYTES = 4 * 1024 * 1024
+
+    private val photoMimes = setOf("image/jpeg", "image/png", "image/webp")
+    private val voiceMimes = setOf("audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/webm")
+    private val allAllowedMimes = photoMimes + voiceMimes + setOf(
+        "image/gif",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "application/json",
+    )
+
+    private val extToMime = mapOf(
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "ogg" to "audio/ogg",
+        "oga" to "audio/ogg",
+        "opus" to "audio/opus",
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "mp4" to "audio/mp4",
+        "webm" to "audio/webm",
+    )
+
+    fun normalizeMime(rawMime: String?, fileName: String?): String? {
+        val base = rawMime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (base == "image/jpg") return "image/jpeg"
+        if (base in allAllowedMimes) return base
+        val ext = fileName.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isEmpty()) return null
+        return extToMime[ext]
+    }
+
+    fun cleanFileName(raw: String?, kind: TelegramMediaKind): String {
+        val fallback = when (kind) {
+            TelegramMediaKind.PHOTO -> "photo.jpg"
+            TelegramMediaKind.VOICE -> "voice.ogg"
+            TelegramMediaKind.FILE -> "file"
+        }
+        val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || base == "." || base == "..") return fallback
+        val clean = buildString {
+            for (ch in base) {
+                if (length >= 255) break
+                if (ch.code > 0x1F && ch.code != 0x7F) append(ch)
+            }
+        }
+        return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+    }
+
+    fun formatSize(bytes: Int): String {
+        if (bytes <= 0) return ""
+        return when {
+            bytes < 1024 -> "$bytes B"
+            bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    fun validate(
+        bytes: ByteArray,
+        rawFileName: String?,
+        rawMime: String?,
+        requestedKind: TelegramMediaKind,
+        durationSec: Int? = null,
+    ): Pair<TelegramPendingMedia?, String?> {
+        if (bytes.isEmpty()) return null to "That file is empty."
+        if (bytes.size > MAX_MEDIA_BYTES) return null to "Attachments must be 4 MB or smaller."
+        val mime = normalizeMime(rawMime, rawFileName)
+            ?: return null to when (requestedKind) {
+                TelegramMediaKind.PHOTO -> "Choose a JPEG, PNG, or WebP photo."
+                TelegramMediaKind.VOICE -> "Choose an OGG, MP3, M4A, or WebM audio file."
+                TelegramMediaKind.FILE -> "Unsupported file type. Supported: PDF, text, CSV, JSON, images, and audio."
+            }
+        if (requestedKind == TelegramMediaKind.PHOTO && mime !in photoMimes) {
+            return null to "Photos must be JPEG, PNG, or WebP."
+        }
+        if (requestedKind == TelegramMediaKind.VOICE && mime !in voiceMimes) {
+            return null to "Voice notes must be OGG, Opus, MP3, M4A, or WebM audio."
+        }
+        val cleanName = cleanFileName(rawFileName, requestedKind)
+        return TelegramPendingMedia(
+            kind = requestedKind,
+            mime = mime,
+            fileName = cleanName,
+            bytes = bytes,
+            durationSec = durationSec?.coerceIn(0, 86_400),
+        ) to null
+    }
+
+    fun validateProfilePhoto(
+        bytes: ByteArray,
+        rawFileName: String?,
+        rawMime: String?,
+    ): Pair<TelegramProfilePhotoUpload?, String?> {
+        if (bytes.isEmpty()) return null to "That image file is empty."
+        if (bytes.size > MAX_MEDIA_BYTES) return null to "Profile photos must be 4 MB or smaller."
+        val mime = normalizeMime(rawMime, rawFileName)
+        if (mime == null || mime !in photoMimes) {
+            return null to "Choose a JPEG, PNG, or WebP image."
+        }
+        return TelegramProfilePhotoUpload(mime = mime, bytes = bytes) to null
+    }
+}
+
+data class TelegramProfilePhotoUpload(
+    val mime: String,
+    val bytes: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TelegramProfilePhotoUpload) return false
+        return mime == other.mime && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int = 31 * mime.hashCode() + bytes.contentHashCode()
+}
+
+data class TelegramMessageMedia(
+    val kind: String,
+    val id: String,
+    val mime: String,
+    val size: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val name: String? = null,
+) {
+    val isInlineImage: Boolean
+        get() = (kind.equals("photo", ignoreCase = true) || mime.startsWith("image/", ignoreCase = true)) &&
+            id.isNotBlank() &&
+            (size == null || size <= TelegramMediaPolicy.MAX_MEDIA_BYTES)
+
+    val displayLabel: String
+        get() = when {
+            kind.equals("photo", ignoreCase = true) -> "Photo"
+            mime.startsWith("audio/", ignoreCase = true) -> name?.takeIf { it.isNotBlank() } ?: "Voice note"
+            else -> name?.takeIf { it.isNotBlank() } ?: "File"
+        }
+}
+
+data class TelegramProfileMember(
+    val id: String,
+    val name: String,
+    val username: String? = null,
+    val photoVersion: String? = null,
+    val role: String = "member",
+) {
+    val roleBadge: String?
+        get() = when (role.lowercase(Locale.ROOT)) {
+            "creator" -> "Owner"
+            "admin" -> "Admin"
+            "restricted" -> "Restricted"
+            else -> null
+        }
+}
+
+data class TelegramPeerProfile(
+    val chat: String,
+    val kind: String,
+    val title: String,
+    val firstName: String? = null,
+    val lastName: String? = null,
+    val username: String? = null,
+    val phone: String? = null,
+    val about: String? = null,
+    val photoVersion: String? = null,
+    val commonChatsCount: Int? = null,
+    val memberCount: Int? = null,
+    val members: List<TelegramProfileMember> = emptyList(),
+    val nextMembersOffset: Int? = null,
+    val canViewMembers: Boolean = true,
+) {
+    val memberCountLabel: String?
+        get() {
+            val count = memberCount ?: return null
+            return if (kind.equals("BroadcastChannel", ignoreCase = true)) {
+                if (count == 1) "1 subscriber" else "$count subscribers"
+            } else {
+                if (count == 1) "1 member" else "$count members"
+            }
+        }
+}
+
+data class TelegramMeProfile(
+    val user: TelegramUser,
+    val about: String? = null,
+)
+
+data class TelegramPinResult(
+    val chat: String,
+    val messageId: Long,
+    val pinned: Boolean,
+)
 
 data class TelegramReaction(
     val emoji: String,
@@ -140,14 +408,20 @@ data class TelegramMessage(
     val dateSec: Long,
     val text: String,
     val out: Boolean,
+    val from: String? = null,
     val fromName: String? = null,
+    val fromPhotoVersion: String? = null,
     val replyTo: Long? = null,
     val editDateSec: Long? = null,
     val reactions: List<TelegramReaction> = emptyList(),
+    val media: TelegramMessageMedia? = null,
     val read: Boolean? = null,
 ) {
     val epochMs: Long
         get() = dateSec * 1_000L
+
+    val previewText: String
+        get() = text.ifBlank { media?.let { "[${it.displayLabel}]" }.orEmpty() }
 }
 
 data class TelegramChat(
@@ -155,6 +429,7 @@ data class TelegramChat(
     val title: String,
     val kind: String = "DirectMessage",
     val username: String? = null,
+    val photoVersion: String? = null,
     val unread: Int = 0,
     val mentions: Int = 0,
     val pinned: Boolean = false,
