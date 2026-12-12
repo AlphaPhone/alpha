@@ -1757,7 +1757,13 @@ When the owner's whole request names one offered button, tab or field,
 the planner can limit the proposal to that control and the exact text
 the owner supplied. It can resolve a role such as “the Keypad tab” or
 “the search field” only from a complete description with one matching
-control of that role. Masked contact values stay masked in the proposal.
+control of that role. A singular tab name can identify its unique
+plural label, such as Timer for **Timers**. Masked contact values stay
+masked in the proposal.
+When a literal press or fill names a missing, ambiguous or disabled
+control, the planner withholds every tool. The answer can explain that
+the control is unavailable, without proposing a substitute or sharing
+the draft value.
 The phone still checks the current view, any required review and the
 outcome before it reports a change.
 

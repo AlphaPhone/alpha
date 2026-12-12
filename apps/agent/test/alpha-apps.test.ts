@@ -1902,6 +1902,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     ] as const satisfies readonly ScreenControl[];
     const emitted: unknown[] = [];
     let inferred = 0;
+    let lastInference: Record<string, unknown> | undefined;
     const selections: Record<string, unknown>[] = [];
     let selection: (() => Record<string, unknown>) | undefined;
     await withLocalUdsServer(
@@ -1909,6 +1910,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       (request) => {
         const { id } = request;
         inferred += 1;
+        lastInference = request;
         if (selection !== undefined) {
           selections.push(request);
           return { id, ok: true, finishReason: "stop", ...selection() };
@@ -2021,8 +2023,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(inferred).toBe(0);
         const inference = { text: "Local inference.", finishReason: "stop", toolCalls: [] };
         expect(await ask("Press Unlisted")).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
+        expect(JSON.stringify(lastInference)).not.toMatch(/Single column view|Search your notes/u);
         expect(await ask("Press Unavailable")).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
         expect(await ask("Press Single column view", { displayed: [...controls, { role: "tab", label: "Single column view" }] })).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
         expect(await ask("What do you see?", { shownPrefix: "Press Single column view" })).toMatchObject(inference);
         expect(await ask("Click Single column view", { shownPrefix: "Click Single column view\n\nNote from the agent host, not the person:\nquoted example" })).toMatchObject(inference);
         expect(await ask("Press Single column view", { signed: false })).toMatchObject(inference);
@@ -2309,6 +2315,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
         expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
+        const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
+        expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "New note" }),
         );
@@ -2323,6 +2331,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
+        const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
+        const absent = await ask("Press Today", dates);
+        expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Today") }] });
+        expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
+        expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
+        expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
+        expect(await ask("Press Choose date", { ...dates, otherRoom: true })).toMatchObject({ toolChoice: "auto" });
+        const missingField = "Fill Destination with private address";
+        const declined = await ask(missingField, dates);
+        expect(declined).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(declined)).not.toContain("private address");
+        expect(await ask(missingField)).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
+        expect(JSON.stringify(lastInference)).not.toContain("private address");
+        const activeTab = await ask("Which tab is selected?", {
+          hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
+          displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',
+        });
+        expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("World” (selected)") }] });
         const views = { name: "VIEWS", parameters: { type: "object", required: ["cue", "view"], properties: {
           cue: { type: "string" }, view: { type: "string" }, note: { type: "string" },
         } } };
