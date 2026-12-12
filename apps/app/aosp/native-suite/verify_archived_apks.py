@@ -2,10 +2,11 @@
 import hashlib
 from io import BytesIO
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from struct import Struct, error as StructError, unpack_from
 import sys
+from tempfile import TemporaryFile
 from zipfile import ZipFile
 from zlib import adler32
 
@@ -131,6 +132,52 @@ def verify_launcher(apk):
         raise ValueError("Missing or ambiguous Launcher3 foreground controls")
 
 
+CORE = "PRODUCT/priv-app/AlphaPhone/AlphaPhone.apk"
+CORE_LIBS = "PRODUCT/priv-app/AlphaPhone/lib/arm64/"
+MAX_LIBRARY_BYTES = 256 << 20
+
+
+def digest_stream(stream, copy=None):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+        if copy is not None:
+            copy.write(chunk)
+    return digest.hexdigest()
+
+
+def core_libraries(apk, abi):
+    machine = {"arm64-v8a": 183, "x86_64": 62}[abi]
+    inventory = json.loads((Path(__file__).resolve().parents[1] / "headless-runtime.json").read_bytes())
+    if (not {"resident", "voiceJni", "inference", "sharedRuntime"}.issubset(inventory)
+            or len(set(inventory.values())) != len(inventory)
+            or not all(re.fullmatch(r"lib[A-Za-z0-9_.+-]+\.so", name) for name in inventory.values())):
+        raise ValueError("Invalid Headless Core runtime inventory")
+    prefix = f"lib/{abi}/"
+    result = {}
+    with ZipFile(apk) as core:
+        for member in core.infolist():
+            if not (member.filename.startswith(prefix) and member.filename.endswith(".so")):
+                continue
+            name = member.filename[len(prefix):]
+            if (not re.fullmatch(r"lib[A-Za-z0-9_.+-]+\.so", name) or name in result
+                    or member.file_size > MAX_LIBRARY_BYTES):
+                raise ValueError(f"Invalid or duplicate Headless Core library {member.filename}")
+            with core.open(member) as stream:
+                header = stream.read(64)
+                if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
+                        or unpack_from("<H", header, 18)[0] != machine):
+                    raise ValueError(f"Invalid {abi} ELF in {member.filename}")
+                digest = hashlib.sha256(header)
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                result[name] = digest.hexdigest()
+    for name in inventory.values():
+        if name not in result:
+            raise ValueError(f"Headless Core requires exactly one {prefix}{name}")
+    return result
+
+
 def verify(archive, expected):
     """Require one copy in the assigned partition for every approved module."""
     by_name = {PurePosixPath(path).name: path for path in expected}
@@ -138,9 +185,18 @@ def verify(archive, expected):
         raise ValueError("Empty or ambiguous Pixel suite")
     by_name[PurePosixPath(LAUNCHER).name] = LAUNCHER
     seen = set()
+    embedded = {}
+    installed = {}
     with ZipFile(archive) as target:
         for member in target.infolist():
             path = member.filename
+            if path.startswith(CORE_LIBS) and not member.is_dir():
+                name = path[len(CORE_LIBS):]
+                if name in installed or member.file_size > MAX_LIBRARY_BYTES:
+                    raise ValueError(f"Duplicate or invalid installed Headless Core library {path}")
+                with target.open(member) as stream:
+                    installed[name] = digest_stream(stream)
+                continue
             wanted = by_name.get(PurePosixPath(path).name)
             if wanted is None:
                 continue
@@ -151,20 +207,25 @@ def verify(archive, expected):
                     if member.file_size > MAX_LAUNCHER_BYTES:
                         raise ValueError("Oversized Launcher3 APK")
                     verify_launcher(BytesIO(apk.read()))
-                else:
-                    digest = hashlib.sha256()
-                    for chunk in iter(lambda: apk.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                    if digest.hexdigest() != expected[path]:
-                        raise ValueError(f"Suite APK digest mismatch for {path}")
+                elif path == CORE:
+                    with TemporaryFile() as copy:
+                        if digest_stream(apk, copy) != expected[path]:
+                            raise ValueError(f"Suite APK digest mismatch for {path}")
+                        embedded = core_libraries(copy, "arm64-v8a")
+                elif digest_stream(apk) != expected[path]:
+                    raise ValueError(f"Suite APK digest mismatch for {path}")
             seen.add(path)
     missing = set(by_name.values()) - seen
     if missing:
         raise ValueError(f"Missing suite APKs {sorted(missing)}")
+    if not embedded or installed != embedded:
+        raise ValueError("Installed arm64 Headless Core libraries differ from the admitted APK")
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--launcher-only":
         verify_launcher(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--core-only":
+        core_libraries(sys.argv[2], sys.argv[3])
     else:
         verify(sys.argv[1], json.load(sys.stdin))

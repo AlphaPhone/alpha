@@ -13,6 +13,7 @@ import {
   HEADLESS_CORE_APK_NAME,
   PIXEL_NATIVE_SUITE_ENTRIES,
   readSingleApkSignerSha256,
+  verifyHeadlessRuntime,
   verifySuiteChecksums,
 } from "./pixel-native-suite.ts";
 
@@ -158,15 +159,7 @@ function verifyInputs(flags: GcpAospFlags, ctx: CliContext, target: GcpAospTarge
   for (const { asset, id } of SUITE) verifyPackage(path.join(selected, asset), id, signer, aapt, apksigner, development);
   assertHeadlessCoreManifest(core, aapt);
   const abi = pixel ? "arm64-v8a" : "x86_64";
-  const entries = execFileSync("unzip", ["-Z1", core], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  const inventory = readRecord(path.join(ctx.rootDir, "apps/app/aosp/headless-runtime.json"));
-  const names = Object.values(inventory).map((name) => checked(name, /^lib[A-Za-z0-9_.+-]+\.so$/, "Headless Core runtime library"));
-  if (!names.length || new Set(names).size !== names.length) throw new Error("Invalid Headless Core runtime inventory");
-  const files = entries.split("\n");
-  for (const name of names) {
-    const entry = `lib/${abi}/${name}`;
-    if (files.filter((file) => file === entry).length !== 1) throw new Error(`Headless Core requires exactly one ${entry}`);
-  }
+  verifyHeadlessRuntime(ctx.rootDir, core, abi);
   if (pixel) prepareLauncher(flags, ctx, inputs, signer, aapt, apksigner);
   return { sourceCommit: source, abi, apkCount: SUITE.length, signerSha256: signer };
 }

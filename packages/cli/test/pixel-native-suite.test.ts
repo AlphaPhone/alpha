@@ -25,6 +25,7 @@ import {
   verifyPixelNativeApks,
 } from "../src/commands/pixel-native-suite.ts";
 import { pixelReleaseCommand } from "../src/commands/pixel-release.ts";
+import { libraryBytes, runtimeEntries } from "./fakes/headless-runtime.ts";
 import { runCli } from "../src/runner.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -63,15 +64,20 @@ function makeZipApk(targetPath: string, entries: Readonly<Record<string, string 
   return createHash("sha256").update(readFileSync(targetPath)).digest("hex");
 }
 
+const coreEntries = Object.fromEntries(runtimeEntries("arm64-v8a").map((entry) => [entry, libraryBytes(entry)]));
+
 describe("presigned split apps in Pixel target files", () => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-  const core = sha("headless");
+  const coreFile = path.join(makeTemp("alpha-core-"), HEADLESS_CORE_APK_NAME);
+  const core = makeZipApk(coreFile, coreEntries);
   const admission = [`${core}  ${HEADLESS_CORE_APK_NAME}`];
   const launcher = "SYSTEM_EXT/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
   const controlApk = (mode: string) => execFileSync("python3", [
     path.join(repoRoot, "packages/cli/test/fakes/launcher_controls_apk.py"), mode,
   ]);
-  const entries: Record<string, string> = { "PRODUCT/priv-app/AlphaPhone/AlphaPhone.apk": "headless" };
+  const base = "PRODUCT/priv-app/AlphaPhone/";
+  const entries: Record<string, string | Buffer> = { [base + "AlphaPhone.apk"]: readFileSync(coreFile) };
+  for (const [name, data] of Object.entries(coreEntries)) entries[base + "lib/arm64/" + path.basename(name)] = data;
   for (const { moduleName, signedAsset } of PIXEL_NATIVE_SUITE_ENTRIES) {
     admission.push(`${sha(moduleName)}  ${signedAsset}`);
     const dir = ["AlphaOsSettings", "AlphaOverlay"].includes(moduleName) ? "SYSTEM_EXT/priv-app" : "PRODUCT/app";
@@ -87,6 +93,27 @@ describe("presigned split apps in Pixel target files", () => {
     verify({ ...entries, "META/misc_info.txt": "unrelated" });
     expect(() => verify(entries, admission.slice(0, -1).join("\n"))).toThrow(/Missing or ambiguous/);
     expect(() => verify(entries, admission.join("\n").replace(core, sha("different")))).toThrow(/Headless Core/);
+  });
+
+  it("checks installed runtime bytes independently of the admitted archive digest", () => {
+    const library = base + "lib/arm64/libparadeevoicejni.so";
+    const missing = { ...entries };
+    delete missing[library];
+    expect(() => verify(missing)).toThrow(/Installed arm64/);
+    expect(() => verify({ ...entries, [library]: "replaced" })).toThrow(/Installed arm64/);
+    expect(() => verify({ ...missing, [base + "lib/x86_64/libparadeevoicejni.so"]: entries[library] })).toThrow(/Installed arm64/);
+    expect(() => verify({ ...entries, [base + "lib/arm64/libextra.so"]: "unadmitted" })).toThrow(/Installed arm64/);
+  });
+
+  it("rejects a relabelled ELF even when the APK and staged file hashes agree", () => {
+    const wrong = libraryBytes("lib/x86_64/libeliza_node.so");
+    const file = path.join(makeTemp("wrong-abi-"), HEADLESS_CORE_APK_NAME);
+    const digest = makeZipApk(file, { ...coreEntries, "lib/arm64-v8a/libeliza_node.so": wrong });
+    const archive = path.join(makeTemp("wrong-target-"), "signed-target_files.zip");
+    makeZipApk(archive, { ...entries, [base + "AlphaPhone.apk"]: readFileSync(file),
+      [base + "lib/arm64/libeliza_node.so"]: wrong, [launcher]: controlApk("multidex") });
+    expect(() => verifyPixelNativeApks(repoRoot, archive, admission.join("\n").replace(core, digest), digest, { PATH: process.env.PATH }))
+      .toThrow(/Invalid arm64-v8a ELF/);
   });
 
   it("rejects a changed, missing, duplicated or misplaced APK even when Core still matches", () => {
@@ -166,6 +193,7 @@ function makeBasePixelStage(stagedDir: string): void {
     path.join(stagedDir, "brand/image-features/product.mk"),
     [
       "PRODUCT_PACKAGES += AlphaImageCapabilityOverlay",
+      "include vendor/alphaphone/brand/image-features/require-system-updater.mk",
       "alpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults",
       "PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay",
       "",
@@ -220,8 +248,28 @@ function makeBasePixelStage(stagedDir: string): void {
     path.join(stagedDir, "provisioning/overlay/frameworks/base/core/res/res/values/config.xml"),
     '<resources><string name="config_defaultAssistant">ai.alphacompute.alphaphone</string></resources>\n',
   );
-  writeFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"),
-    "$(call inherit-product, vendor/alphaphone/product.mk)\n$(call inherit-product, vendor/alphaphone/brand/image-features/product.mk)\n");
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+  const vendor = "vendor/alphaphone/";
+  const before = ["product.mk", "brand/image-features/product.mk", "system-updater/product.mk"]
+    .map((file) => `$(call inherit-product, ${vendor}${file})\n`).join("");
+  const after = before + "\n$(call inherit-product, vendor/alphaphone/system-update-enrollment/enrollment.mk)\n";
+  mkdirSync(path.join(stagedDir, "system-updater"));
+  writeFileSync(path.join(stagedDir, "system-updater/product.mk"), "PRODUCT_PACKAGES += ElizaSystemUpdater\n");
+  cpSync(path.join(repoRoot, "apps/app/aosp/branding/require-system-updater.mk"),
+    path.join(stagedDir, "brand/image-features/require-system-updater.mk"));
+  writeFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), after);
+  const files: Record<string, string> = {};
+  for (const name of ["enrollment.mk", "releasekey.x509.pem", "overlay/vendor/alphaphone/system-updater/res/values/config.xml"]) {
+    const relative = "system-update-enrollment/" + name;
+    const file = path.join(stagedDir, relative);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, name);
+    files[vendor + relative] = sha(name);
+  }
+  writeFileSync(path.join(stagedDir, "enrollment.json"), JSON.stringify({
+    schema: 1, outcome: "EnrollmentWritten", product: "alpha_stallion_phone", device: "stallion", files,
+    productMakefile: vendor + "alpha_stallion_phone.mk", productMakefileBefore: sha(before), productMakefileAfter: sha(after),
+  }));
   writeFileSync(
     path.join(stagedDir, "physical-product.json"),
     `${JSON.stringify({
@@ -239,7 +287,7 @@ function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
   const digests = new Map<string, string>();
   const coreSha = makeZipApk(path.join(suiteDir, HEADLESS_CORE_APK_NAME), {
     "AndroidManifest.xml": "headless-core",
-    "lib/arm64-v8a/libeliza_node.so": "node-runtime-binary",
+    ...coreEntries,
   });
   digests.set(HEADLESS_CORE_APK_NAME, coreSha);
   checksumLines.push(`${coreSha}  ${HEADLESS_CORE_APK_NAME}`);
@@ -411,6 +459,36 @@ describe("Launcher3 foreground action staging", () => {
 });
 
 describe("pixel-native-suite", () => {
+  it("requires the updater, enrollment receipt, enrolled makefile and build guard before any native mutation", () => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-updater-");
+    const stage = () => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools });
+    for (const name of ["enrollment.json", "system-updater/product.mk", "brand/image-features/require-system-updater.mk",
+      "brand/image-features/product.mk", "system-update-enrollment/enrollment.mk", "system-update-enrollment/releasekey.x509.pem",
+      "system-update-enrollment/overlay/vendor/alphaphone/system-updater/res/values/config.xml", "alpha_stallion_phone.mk"]) {
+      const file = path.join(stagedDir, name);
+      const original = readFileSync(file);
+      if (name === "enrollment.json" || name === "system-updater/product.mk") rmSync(file);
+      else writeFileSync(file, "stale");
+      expect(stage, name).toThrow(/updater/);
+      expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+      writeFileSync(file, original);
+    }
+  });
+
+  it("rejects a signed core containing only a different ABI for voice before replacing the launcher", () => {
+    const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-voice-abi-");
+    const file = path.join(suiteDir, HEADLESS_CORE_APK_NAME);
+    const wrong = { ...coreEntries };
+    delete wrong["lib/arm64-v8a/libelizainference.so"];
+    wrong["lib/x86_64/libelizainference.so"] = libraryBytes("lib/x86_64/libelizainference.so");
+    rmSync(file);
+    const hash = makeZipApk(file, wrong);
+    const sums = path.join(suiteDir, "SHA256SUMS.txt");
+    writeFileSync(sums, readFileSync(sums, "utf8").replace(digests.get(HEADLESS_CORE_APK_NAME)!, hash));
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/libelizainference.so/);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+  });
+
   it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
     const enrolledProduct = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
@@ -453,6 +531,7 @@ describe("pixel-native-suite", () => {
 
     const stallionMk = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
     expect(stallionMk).toBe(enrolledProduct);
+    expect(imageFeaturesMk).toContain("include vendor/alphaphone/brand/image-features/require-system-updater.mk");
     expect(imageFeaturesMk).toContain("$(call inherit-product, vendor/alphaphone/alpha-next-suite/alpha-suite.mk)");
 
     const suiteMk = readFileSync(path.join(stagedDir, "alpha-next-suite/alpha-suite.mk"), "utf8");

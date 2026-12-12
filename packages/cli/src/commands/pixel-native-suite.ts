@@ -558,6 +558,11 @@ function readThinSuiteApps(repoRoot: string): { readonly active: readonly ThinSu
   return { active, skippedIds };
 }
 
+export function verifyHeadlessRuntime(root: string, apk: string, abi: "arm64-v8a" | "x86_64"): void {
+  const verifier = path.join(root, "apps/app/aosp/native-suite/verify_archived_apks.py");
+  execFileSync("python3", [verifier, "--core-only", apk, abi], { stdio: ["ignore", "ignore", "pipe"] });
+}
+
 /** Check each presigned app in place against the independently admitted release checksums. */
 export function verifyPixelNativeApks(repoRoot: string, archive: string, checksums: string, launcher: string, env: NodeJS.ProcessEnv): void {
   const admitted = parseSuiteChecksums(checksums);
@@ -1163,6 +1168,42 @@ export function applyNativeSuitePatches(repoRoot: string, aospRoot: string | und
   };
 }
 
+function requirePixelEnrollment(repoRoot: string, staged: string): void {
+  const vendor = "vendor/alphaphone/";
+  const product = "alpha_stallion_phone.mk";
+  const features = "brand/image-features/";
+  const guard = "require-system-updater.mk";
+  const enrollment = "system-update-enrollment/";
+  const file = (name: string) => {
+    const source = path.join(staged, name);
+    if (!existsSync(source) || !lstatSync(source).isFile()) throw new Error(`Missing Pixel updater input: ${name}`);
+    return source;
+  };
+  const make = readFileSync(file(product), "utf8");
+  const include = `\n$(call inherit-product, ${vendor}${enrollment}enrollment.mk)\n`;
+  const receipt = readJsonRecord(file("enrollment.json"), "Pixel enrollment receipt");
+  file("system-updater/product.mk");
+  if (receipt.schema !== 1 || receipt.outcome !== "EnrollmentWritten" || receipt.product !== "alpha_stallion_phone" ||
+      receipt.device !== "stallion" || receipt.productMakefile !== vendor + product ||
+      !make.split("\n").includes(`$(call inherit-product, ${vendor}${features}product.mk)`) ||
+      !make.split("\n").includes(`$(call inherit-product, ${vendor}system-updater/product.mk)`) ||
+      !make.endsWith(include) || receipt.productMakefileAfter !== sha256Bytes(Buffer.from(make)) ||
+      receipt.productMakefileBefore !== sha256Bytes(Buffer.from(make.slice(0, -include.length)))) {
+    throw new Error("Missing or stale Pixel updater enrollment");
+  }
+  const files = receipt.files;
+  const expected = ["enrollment.mk", "releasekey.x509.pem", "overlay/vendor/alphaphone/system-updater/res/values/config.xml"];
+  if (!isRecord(files) || Object.keys(files).length !== expected.length ||
+      expected.some((name) => files[vendor + enrollment + name] !== sha256File(file(enrollment + name)))) {
+    throw new Error("Pixel updater files differ from the enrollment receipt");
+  }
+  const policy = readFileSync(file(features + "product.mk"), "utf8");
+  if (!policy.split("\n").includes("include " + vendor + features + guard) ||
+      sha256File(file(features + guard)) !== sha256File(path.join(repoRoot, "apps/app/aosp/branding", guard))) {
+    throw new Error("Staged Pixel is missing the reviewed updater build guard");
+  }
+}
+
 /** Stages verified Headless Core, Launcher3, all 21 pure-native APKs, and SystemUI branding onto Pixel 10a. */
 export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): PixelNativeSuiteStageResult {
   const signerFile = path.join(options.repoRoot, "apps/app/aosp/signing/release-signer.json");
@@ -1204,6 +1245,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
+  requirePixelEnrollment(options.repoRoot, options.stagedDir);
+  verifyHeadlessRuntime(options.repoRoot, headlessCoreApk, "arm64-v8a");
   const patches = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);

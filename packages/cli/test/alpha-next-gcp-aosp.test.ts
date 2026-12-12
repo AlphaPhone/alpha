@@ -7,6 +7,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { runGcpAosp, type GcpAospFlags, type GcpAospTarget } from "../src/commands/alpha-next-gcp-aosp.ts";
 import { digest, pinDevelopmentServiceSigner } from "../src/commands/alpha-next-gcp-inputs.ts";
 import { HEADLESS_CORE_APK_NAME, PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
+import { libraryBytes, runtimeEntries } from "./fakes/headless-runtime.ts";
 import { createRecorder } from "./helpers.ts";
 
 const releaseSigner = "edbfcacb1da689008bf4e7d675176c302decf83161a877eb8b1de4ffae0445ed";
@@ -19,8 +20,6 @@ function failure(result: ReturnType<typeof runGcpAosp>): string {
   return result.message;
 }
 
-const runtimeEntries = (...abis: string[]) => abis.flatMap((abi) =>
-  ["libeliza_node.so", "libparadeevoicejni.so", "libelizainference.so", "libc++_shared.so"].map((name) => `lib/${abi}/${name}`));
 const universalEntries = runtimeEntries("arm64-v8a", "x86_64");
 
 function fixture(target: GcpAospTarget = "pixel10a") {
@@ -31,7 +30,7 @@ function fixture(target: GcpAospTarget = "pixel10a") {
   const ctx = { rootDir: cwd, cwd, io: createRecorder().io, json: true };
   for (const name of [
     ".eliza/packages/os/aosp/aosp.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
-    "apps/app/aosp/headless-runtime.json", "apps/app/aosp/cuttlefish.json", "apps/app/aosp/sandboxed-play/gmscompat-pin.json", "apps/app/aosp/signing/release-signer.json",
+    "apps/app/aosp/native-suite/verify_archived_apks.py", "apps/app/aosp/headless-runtime.json", "apps/app/aosp/cuttlefish.json", "apps/app/aosp/sandboxed-play/gmscompat-pin.json", "apps/app/aosp/signing/release-signer.json",
   ]) {
     fs.mkdirSync(path.dirname(file(name)), { recursive: true });
     fs.copyFileSync(path.join(root, name), file(name));
@@ -74,11 +73,20 @@ esac`);
       schema: "alpha-update/v1", variant: "launcher", apkUrl: "https://example.invalid/launcher.apk",
       versionCode: 1234, sizeBytes: core.length, sha256: digest(file("launcher.apk")), signerSha256: releaseSigner,
     }));
+    const fixtureApk = file("mock-core");
+    fs.mkdirSync(fixtureApk);
+    fs.writeFileSync(path.join(fixtureApk, "AndroidManifest.xml"), core);
+    for (const entry of entries) {
+      const name = path.join(fixtureApk, entry);
+      fs.mkdirSync(path.dirname(name), { recursive: true });
+      fs.writeFileSync(name, libraryBytes(entry));
+    }
     const sums = apks.map(({ signedAsset, applicationId }) => {
       const debugName = applicationId === core ? "app-core-debug.apk"
         : applicationId.includes(".os.") ? signedAsset.replace("-release.apk", "-debug.apk") : applicationId.split(".").at(-1)! + "-debug.apk";
       const apk = file("suite/" + (development ? debugName : signedAsset));
-      fs.writeFileSync(apk, applicationId);
+      if (applicationId === core) execFileSync("zip", ["-q", "-0", "-r", apk, "."], { cwd: fixtureApk });
+      else fs.writeFileSync(apk, applicationId);
       return digest(apk) + "  " + signedAsset + "\n";
     });
     fs.writeFileSync(file("suite/SHA256SUMS.txt"), sums.join(""));
@@ -87,9 +95,9 @@ esac`);
       fs.unlinkSync(file("suite/SHA256SUMS.txt"));
       vi.stubEnv("FIXTURE_DEBUG", "1");
     }
-    binary("unzip", entries.map((entry) => `echo '${entry}'`).join("\n"));
     binary("aapt2", String.raw`if [ "$2" = badging ]; then
-  echo "package: name='$(cat "$3")' versionCode='1234'"
+  package=$(unzip -p "$3" AndroidManifest.xml 2>/dev/null || cat "$3")
+  echo "package: name='$package' versionCode='1234'"
   if [ -n "${'${'}FIXTURE_DEBUG:-}" ]; then echo application-debuggable; fi
 elif [ "$(basename "$3")" = launcher.apk ]; then echo android.intent.category.HOME
 else echo '"ai.alphacompute.alphaphone" android.permission.BIND_AUTOFILL_SERVICE'; fi`);
@@ -125,10 +133,11 @@ test("native preflight rejects the wrong commit, APK checksum, launcher version 
   expect(failure(run())).toContain("commit");
   fs.writeFileSync(manifest, original);
   const core = file("suite/" + HEADLESS_CORE_APK_NAME);
+  const originalCore = fs.readFileSync(core);
   fs.appendFileSync(core, "x");
   expect(failure(run())).toContain("SHA-256 mismatch");
   expect(calls()).toBe("");
-  fs.writeFileSync(core, "ai.alphacompute.alphaphone");
+  fs.writeFileSync(core, originalCore);
   const published = file("published.json");
   const baseline = fs.readFileSync(published, "utf8");
   fs.writeFileSync(published, baseline.replace("1234", "4321"));
