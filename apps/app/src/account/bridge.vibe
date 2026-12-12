@@ -387,7 +387,6 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   ], { concurrency: "unbounded" })
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
-    if (replying.get()()) return false
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
       if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false

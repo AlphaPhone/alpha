@@ -1321,15 +1321,12 @@ function IOSOnDevicePanel({
   const appleIntelligenceActive = activeMode === "on-device" && !activeChatModelId;
 
   const ensureOnDeviceRouting = async (modelLabel: string) => {
-    if (turn.replying()) return;
     if (directLlmEnabled) {
       await iosDirectKeyStore.saveLlmConfig({ enabled: false });
     }
     if (hostMode === "remote") {
-      if (turn.replying()) return;
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (turn.replying()) return;
     await setAccountAiMode(runtime, "local", modelLabel);
     onActivatedOnDevice();
   };
@@ -1510,11 +1507,10 @@ function IOSApiKeyPanel({
       model: effectiveModel.trim(),
       ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
     });
-    if (!ok || turn.replying()) return;
+    if (!ok) return;
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (turn.replying()) return;
     await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
     setApiKeyInput("");
     setProviderOverride(undefined);
@@ -1973,10 +1969,8 @@ function IOSCloudPanel({
         await iosDirectKeyStore.saveLlmConfig({ enabled: false });
       }
       if (hostMode === "remote") {
-        if (turn.replying()) return;
         await iosHostStore.disconnect(remoteUrl);
       }
-      if (turn.replying()) return;
       await setAccountAiMode(runtime, "cloud");
       if (canUseCloud) {
         onUseCloud();
@@ -3031,7 +3025,7 @@ function LocalModelsSection({
                         loading={busy}
                         {...turn.change(() => {
                           void localLlm.activate(model.id).then((ok) => {
-                            if (ok && !turn.replying()) void setAccountAiMode(runtime, "local", model.id);
+                            if (ok) void setAccountAiMode(runtime, "local", model.id);
                           });
                         }, busy)}
                       >
