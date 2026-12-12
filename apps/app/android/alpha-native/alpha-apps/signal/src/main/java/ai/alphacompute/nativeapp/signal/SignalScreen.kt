@@ -2448,7 +2448,7 @@ private fun SignalMessageBubble(
         val metaParts = listOfNotNull(
             timeLabel.takeIf { it.isNotBlank() },
             if (message.edited && !message.isDeleted) "edited" else null,
-            if (fromMe && !message.isDeleted) "E2EE" else null,
+            if (fromMe && !message.isDeleted) message.receiptIndicator else null,
         )
         if (showMeta && metaParts.isNotEmpty()) {
             Text(
