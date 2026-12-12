@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -98,7 +99,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
     private val foregroundVisit = MutableStateFlow<Any?>(null)
     private val navigation = ScreenPlacements<CalendarPanel>(CalendarPanel.Closed) { currentScreen() }
-    private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
+    private class PlacedDraftControl(
+        val visit: Long,
+        val coordinates: LayoutCoordinates,
+        val current: () -> Boolean,
+    )
+    private val placedDraftControls = mutableMapOf<CalendarDraftControl, PlacedDraftControl>()
     private var draftViewport: Pair<Long, LayoutCoordinates>? = null
     private data class PlacedEventRow(
         val owner: CalendarUiState,
@@ -244,8 +250,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                             openMeetingUrl(url)
                         }
                     },
-                    onDraftControlPlaced = { control, coordinates ->
-                        uiState.draft?.let { placedDraftControls[control] = it.visit to coordinates }
+                    onDraftControlPlaced = { control, coordinates, current ->
+                        uiState.draft?.let { placedDraftControls[control] = PlacedDraftControl(it.visit, coordinates, current) }
                         currentScreen()
                     },
                     onDraftViewportPlaced = { coordinates ->
@@ -345,6 +351,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     override fun currentScreen(): CalendarScreenFrame? {
+        placedDraftControls.values.removeAll { !it.coordinates.isAttached }
         placedEventRows.values.removeAll { !it.coordinates.isAttached }
         val frame = displayedCalendar?.takeIf {
             isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
@@ -353,33 +360,31 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val viewport = draftViewport?.takeIf { (visit, coordinates) ->
                 state.draft?.visit == visit && coordinates.isAttached
             }?.second?.boundsInWindow()
-            val visible = placedDraftControls.filterValues { (visit, coordinates) ->
-                if (viewport == null || state.draft?.visit != visit || !coordinates.isAttached) return@filterValues false
-                val bounds = coordinates.boundsInWindow()
-                !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
-                    bounds.left >= viewport.left && bounds.top >= viewport.top &&
-                    bounds.right <= viewport.right && bounds.bottom <= viewport.bottom
-            }.keys
-            val controls = if (state.draft == null && state.selectedEvent == null) {
-                navigation.visible(state.panel)
-            } else emptySet()
             val availableBottom = keyboardViewportBottom()
             val rowBottom = rowViewportBottom()
             fun fullyVisible(coordinates: LayoutCoordinates, bounds: Rect, bottom: Float): Boolean =
                 !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                     bounds.height + 1 >= coordinates.size.height && bounds.bottom <= bottom
-            val rows = if (!state.canOpenVisibleEventRows()) emptyList() else {
-                val placed = placedEventRows.filterValues { it.owner === state && it.current() }
-                val bounds = placed.mapValues { (_, row) -> row.coordinates.boundsInWindow() }
-                val timeline = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
-                placed.mapNotNull { (position, row) ->
-                    val area = bounds.getValue(position)
-                    if (!fullyVisible(row.coordinates, area, rowBottom) ||
-                        (timeline && bounds.any { (later, other) -> later > position && !other.isEmpty && area.overlaps(other) })
-                    ) return@mapNotNull null
-                    CalendarEventRow(position, row.event, row.coordinates)
-                }.sortedBy { it.position }
-            }
+            val visible = placedDraftControls.filterValues { control ->
+                if (viewport == null || state.draft?.visit != control.visit || !control.current()) return@filterValues false
+                val area = control.coordinates.boundsInWindow()
+                fullyVisible(control.coordinates, area, rowBottom) && viewport.containsScreenRow(area, rowBottom)
+            }.keys
+            val placed = if (state.canOpenVisibleEventRows()) {
+                placedEventRows.filterValues { it.owner === state && it.current() }
+            } else emptyMap()
+            val bounds = placed.mapValues { (_, row) -> row.coordinates.boundsInWindow() }
+            val timeline = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
+            val controls = if (state.draft == null) navigation.visible(state.panel) { label, area ->
+                area.bottom <= rowBottom && (label !in calendarHourLabels || bounds.values.none { !it.isEmpty && area.overlaps(it) })
+            } else emptySet()
+            val rows = placed.mapNotNull { (position, row) ->
+                val area = bounds.getValue(position)
+                if (!fullyVisible(row.coordinates, area, rowBottom) ||
+                    (timeline && bounds.any { (later, other) -> later > position && !other.isEmpty && area.overlaps(other) })
+                ) return@mapNotNull null
+                CalendarEventRow(position, row.event, row.coordinates)
+            }.sortedBy { it.position }
             val detail = state.selectedEvent?.takeIf {
                 placedEventDetail?.let { (owner, coordinates) ->
                     owner === state && coordinates.isAttached &&

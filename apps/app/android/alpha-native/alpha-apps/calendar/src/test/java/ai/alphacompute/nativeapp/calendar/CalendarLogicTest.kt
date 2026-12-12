@@ -263,7 +263,8 @@ class CalendarLogicTest {
         assertTrue(store.updateDraftField(editVisit, CalendarDraftField.TITLE, "Kernel Sync v2"))
         assertTrue(store.adjustDraftDuration(editVisit, 30))
         val owner = Any()
-        val steps = CalendarTimeStep.entries.toSet()
+        val tomorrow = CalendarDraftControl.QuickDate(fixedToday.plusDays(1))
+        val steps = CalendarTimeStep.entries.toSet<CalendarDraftControl>() + tomorrow
         val frame = CalendarScreenFrame(store.uiState.value, fixedToday, steps)
         val actions = ScreenActions<Any, CalendarScreenFrame> {
             store.calendarScreenSurface(it) { matches ->
@@ -276,6 +277,11 @@ class CalendarLogicTest {
         assertEquals(true, actions.perform(owner, frame, later.id, ScreenInput.Press))
         assertEquals(15, store.uiState.value.draft?.startMinute)
         assertEquals(45, store.uiState.value.draft?.endMinute)
+        val editDay = CalendarScreenFrame(store.uiState.value, fixedToday, setOf(tomorrow))
+        val date = requireNotNull(actions.offer(owner, editDay)).targets.single { it.label == "Choose date 2026-12-09" }
+        assertEquals(true, actions.perform(owner, editDay, date.id, ScreenInput.Press))
+        assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.startDate)
+        assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.endDate)
         assertEquals(1, broadcaster.count)
         val updated = requireNotNull(store.saveDraft(editVisit))
         assertEquals("Kernel Sync v2", updated.title)
@@ -564,7 +570,8 @@ class CalendarLogicTest {
         val caller = Any()
         var visibleControls = emptySet<CalendarDraftControl>()
         var days = emptySet<LocalDate>()
-        fun rendered() = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls, days.mapTo(mutableSetOf()) { it.toString() })
+        var hours = emptySet<String>()
+        fun rendered() = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls, days.map { it.toString() }.toSet() + hours)
         var mounted = rendered()
         val actions = ScreenActions<Any, CalendarScreenFrame> {
             store.calendarScreenSurface(it) { matches ->
@@ -581,6 +588,39 @@ class CalendarLogicTest {
         val dayOffer = offer()
         assertEquals("calendar-day", dayOffer.layer)
         assertFalse(dayOffer.targets.any { it.label == CalendarViewMode.AGENDA.label || it.label == NEXT_PERIOD_LABEL })
+        hours = setOf("New event at 23:00", "11 PM", "New event at 22:00", "12 AM")
+        mounted = rendered()
+        val late = offer().targets.single { it.label.startsWith("New event at ") }
+        hours = emptySet()
+        mounted = rendered()
+        assertEquals(false, actions.perform(caller, mounted, late.id, ScreenInput.Press))
+        assertNull(store.uiState.value.draft)
+        hours = setOf("New event at 23:00", "11 PM")
+        mounted = rendered()
+        visibleControls = setOf(CalendarDraftField.TITLE)
+        assertEquals(true, press("New event at 23:00"))
+        val overnight = requireNotNull(store.uiState.value.draft)
+        assertEquals(23, overnight.startHour)
+        assertEquals(0, overnight.endHour)
+        assertEquals(fixedToday.plusDays(1), overnight.endDate)
+        val lastDate = fixedToday.plusDays(13)
+        val chip = CalendarDraftControl.QuickDate(lastDate)
+        visibleControls = setOf(chip, CalendarDraftControl.QuickDate(fixedToday), CalendarDraftControl.QuickDate(lastDate.plusDays(1)))
+        mounted = rendered()
+        val day = offer().targets.single { it.label.startsWith("Choose date ") }
+        visibleControls = emptySet()
+        mounted = rendered()
+        assertEquals(false, actions.perform(caller, mounted, day.id, ScreenInput.Press))
+        assertEquals(overnight, store.uiState.value.draft)
+        visibleControls = setOf(chip)
+        mounted = rendered()
+        assertEquals(true, press("Choose date 2026-12-21"))
+        assertEquals(overnight.copy(startDate = lastDate, endDate = lastDate.plusDays(1)), store.uiState.value.draft)
+        assertFalse(offer().targets.any { it.label.startsWith("Choose date ") })
+        hours = emptySet()
+        visibleControls = emptySet()
+        assertEquals(true, press(CANCEL_EVENT_DRAFT_LABEL))
+        assertTrue(store.uiState.value.events.isEmpty())
         val yearEnd = LocalDate.of(2026, 12, 31)
         val nextYear = yearEnd.plusDays(1)
         store.selectDate(yearEnd)
@@ -1419,6 +1459,21 @@ class CalendarLogicTest {
         val store = CalendarStore(remoteSyncClient = remote, zoneProvider = { utc }, todayProvider = { fixedToday })
         store.syncRemoteSources()
         val creating = store.openNewEventDraft(prefillTitle = "Chosen")
+        val caller = Any()
+        val choices = setOf(CalendarDraftControl.Destination(1, first), CalendarDraftControl.Destination(2, second),
+            CalendarDraftControl.Destination(3, second), CalendarDraftControl.Destination(2, first))
+        fun frame() = CalendarScreenFrame(store.uiState.value, fixedToday, choices)
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches -> true.takeIf { matches(frame()) } }
+        }
+        val visible = frame()
+        val destinations = requireNotNull(actions.offer(caller, visible)).targets
+        assertEquals(setOf("Select calendar in position 2", CANCEL_EVENT_DRAFT_LABEL), destinations.map { it.label }.toSet())
+        val choose = destinations.single { it.label == "Select calendar in position 2" }
+        assertEquals(true, actions.perform(caller, visible, choose.id, ScreenInput.Press))
+        assertTrue(requireNotNull(store.uiState.value.draft).matchesCalendar(second))
+        assertTrue(saves.isEmpty())
+        assertTrue(store.selectDraftCalendar(creating, first))
         assertTrue(store.selectDraftCalendar(creating, second))
         assertFalse(requireNotNull(store.uiState.value.draft).requiresProviderWrite)
         assertTrue(requireNotNull(store.uiState.value.draft).matchesCalendar(second))
@@ -1427,10 +1482,15 @@ class CalendarLogicTest {
         assertEquals("b", saves.single().grantId)
         val edit = requireNotNull(store.openEditEventDraft("remote-id"))
         assertFalse(store.selectDraftCalendar(edit, first))
+        assertTrue(requireNotNull(actions.offer(caller, frame())).targets.none { it.label.startsWith("Select calendar") })
         val lost = store.openNewEventDraft(prefillTitle = "Keep draft")
+        val before = frame()
+        val revoked = requireNotNull(actions.offer(caller, before)).targets.single { it.label == choose.label }
         assertTrue(store.selectDraftCalendar(lost, second))
         calendars = listOf(first)
         store.syncRemoteSources()
+        assertEquals(false, actions.perform(caller, before, revoked.id, ScreenInput.Press))
+        assertTrue(requireNotNull(actions.offer(caller, frame())).targets.none { it.label == choose.label })
         assertNull(store.saveDraft(lost))
         assertEquals(1, saves.size)
         assertNotNull(store.uiState.value.draft?.errorMessage)
@@ -1616,8 +1676,22 @@ class CalendarLogicTest {
         assertEquals("Revised", store.uiState.value.draft?.title)
         assertNotNull(store.uiState.value.draft?.errorMessage)
         assertTrue(cache.readEvents(0L, Long.MAX_VALUE).isEmpty())
+        val caller = Any()
+        fun frame(visible: Boolean) = CalendarScreenFrame(store.uiState.value, fixedToday, emptySet(),
+            if (visible) setOf(DISMISS_CALENDAR_STATUS_LABEL) else emptySet())
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches -> true.takeIf { matches(frame(false)) } }
+        }
         assertTrue(store.requestDeleteEvent(created.id))
+        assertNull(actions.offer(caller, frame(true)))
         assertFalse(store.confirmDeleteEvent(created.id))
+        assertTrue(store.closeDraft(edit))
+        assertNotNull(store.uiState.value.statusBanner)
+        assertTrue(requireNotNull(actions.offer(caller, frame(false))).targets.none { it.label == DISMISS_CALENDAR_STATUS_LABEL })
+        val shown = frame(true)
+        val dismiss = requireNotNull(actions.offer(caller, shown)).targets.single { it.label == DISMISS_CALENDAR_STATUS_LABEL }
+        assertEquals(true, actions.perform(caller, shown, dismiss.id, ScreenInput.Press))
+        assertNull(store.uiState.value.statusBanner)
         assertEquals("Original", store.uiState.value.events.single().title)
     }
 
@@ -1636,6 +1710,16 @@ class CalendarLogicTest {
         val device = requireNotNull(store.uiState.value.draft)
         assertEquals("On this device", device.destination(choices))
         assertTrue(device.hasOtherDestination(choices))
+        val owner = Any()
+        val picker = CalendarScreenFrame(store.uiState.value, fixedToday, setOf(CalendarDraftControl.Destination(1, calendar)))
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                true.takeIf { matches(CalendarScreenFrame(store.uiState.value, fixedToday, setOf(CalendarDraftControl.DestinationSummary))) }
+            }
+        }
+        val choose = requireNotNull(actions.offer(owner, picker)).targets.single { it.label == "Select calendar in position 1" }
+        assertEquals(true, actions.perform(owner, picker, choose.id, ScreenInput.Press))
+        assertTrue(requireNotNull(store.uiState.value.draft).matchesCalendar(calendar))
         assertTrue(store.selectDraftCalendar(visit, calendar))
         val selected = requireNotNull(store.uiState.value.draft)
         assertEquals("Google · Family · person@example.org", selected.destination(choices))

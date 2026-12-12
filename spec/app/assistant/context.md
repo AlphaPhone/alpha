@@ -570,8 +570,14 @@ when drawn. Search notes opens the search field. Close search clears it
 and brings the toolbar back. Notes options offers the drawn menu choices.
 With notes to show, Grid view or List view changes the layout and confirms
 when the list returns. Select opens selection. Ask Alpha can press Done
-while the selection is empty. Recently deleted exposes only the panel
-heading, without counts or contents. New folder opens a local draft while
+while the selection is empty. Recently deleted offers **Close recently deleted**
+when drawn, otherwise only its heading, without counts or contents.
+The list can offer **Open folder in position 2** for a fully visible folder
+in the current strip, **Clear folder filter** on its active chip, and
+**Show all notes** in an empty folder. Neither the folder name nor its
+identifier travels with a control. The editor and its options can open
+**Move to folder**. Only **Close move to folder** is offered there.
+Choosing a destination stays with the owner. New folder opens a local draft while
 there is room for a folder. The owner reviews filling **Folder name** or
 pressing **Cancel** on that same draft. A fill confirms only when the
 dialog draws the requested name. The description omits the name. The
@@ -1001,6 +1007,13 @@ The press uses the owner's row handler, and succeeds only after the matching
 event details are drawn in the same visit. Changing the view or moving the
 row out of sight retires its offer. The visible Day button in Schedule returns
 to the selected day's timeline.
+In Day, pressing a visible free hour such as **New event at 09:00** opens a
+draft for that hour. **Dismiss** closes a visible status banner only.
+In an event draft, **Choose date** names a visible date in the two-week
+strip in year-month-day order. A new event can offer a writable destination
+by its position in the calendar strip. The owner reviews the destination
+change. Calendar confirms each choice on the redrawn draft. No calendar
+name, account or identifier is shared. Saving stays with the owner.
 
 In a new or edited alarm draft, native Clock names the seven repeat buttons
 by full day, such as **Repeat on Monday**, and reports whether each visible
@@ -1037,7 +1050,10 @@ Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing
-a scan or media path. Photos can search, switch tabs, open a visible
+a scan or media path. In the Photo and Video previews the visible timer
+button cycles from Off to 3s, then 10s and back to Off. A press confirms
+the new timer on the same preview without taking a picture or starting
+a recording. Photos can search, switch tabs, open a visible
 item by position, navigate the viewer, operate playback and inspect or
 close the information panel without disclosing the media or its details.
 In the native viewer, **Video position** takes seconds to one decimal
