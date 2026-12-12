@@ -73,6 +73,10 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -283,7 +287,7 @@ fun BrowserScreen(
                 } else {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx) },
-                        update = { container -> webViewPool.attachTabToContainer(container, activeTab) },
+                        update = { container -> webViewPool.attachTabToContainer(container, activeTab, uiState.findState) },
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -323,7 +327,7 @@ fun BrowserScreen(
                     )
                 }
 
-                if (uiState.statusBanner != null) {
+                if (uiState.statusBanner != null && uiState.activeSheet != BrowserSheet.MENU) {
                     StatusNoticePill(
                         palette = palette,
                         message = uiState.statusBanner,
@@ -360,10 +364,7 @@ fun BrowserScreen(
                     onDismissSheet()
                 },
                 onOpenLibrary = { onOpenSheet(BrowserSheet.BOOKMARKS) },
-                onOpenFindInPage = {
-                    onDismissSheet()
-                    onOpenFindInPage()
-                },
+                onOpenFindInPage = onOpenFindInPage,
                 onSharePage = {
                     onDismissSheet()
                     onSharePage(reviewedPage)
@@ -842,9 +843,7 @@ private fun BrowserOverflowMenuOverlay(
             ),
         )
         add(BrowserOverflowItem(label = "Library", icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
-        if (hasPage) {
-            add(BrowserOverflowItem(label = "Find in page", icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
-        }
+        add(BrowserOverflowItem(label = "Find in page", icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
         add(
             BrowserOverflowItem(
                 label = "Share",
@@ -895,6 +894,14 @@ private fun BrowserOverflowMenuOverlay(
                     .verticalScroll(rememberScrollState())
                     .padding(6.dp),
             ) {
+                uiState.statusBanner?.let { message ->
+                    Text(
+                        text = message,
+                        color = palette.foreground,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 for (item in items) {
                     val alpha = if (item.enabled) 1f else 0.38f
                     Row(
@@ -1862,10 +1869,10 @@ private fun FindInPageOverlayBar(
                         fontSize = 15.5.sp,
                     ),
                     cursorBrush = SolidColor(palette.alpha),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Find in page" },
                 )
             }
-            if (findState.query.isNotEmpty()) {
+            if (findState.query.isNotBlank() && !findState.searching) {
                 Text(
                     text = "${findState.activeMatchOrdinal}/${findState.numberOfMatches}",
                     color = palette.mutedForeground,
@@ -1873,7 +1880,7 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
-            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onPrev, enabled = findState.numberOfMatches > 0, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronUp,
                     contentDescription = "Previous match",
@@ -1881,7 +1888,7 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onNext, enabled = findState.numberOfMatches > 0, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronDown,
                     contentDescription = "Next match",
@@ -1889,7 +1896,7 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.Close,
                     contentDescription = "Close find in page",

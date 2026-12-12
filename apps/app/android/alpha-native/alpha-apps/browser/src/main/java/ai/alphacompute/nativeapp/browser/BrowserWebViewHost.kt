@@ -130,7 +130,7 @@ class BrowserWebViewPool(
     private val onTitleChanged: (tabId: String, title: String) -> Unit,
     private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onNavigationError: (tabId: String, description: String) -> Unit,
-    private val onFindMatches: (activeOrdinal: Int, totalMatches: Int) -> Unit,
+    private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
@@ -140,6 +140,7 @@ class BrowserWebViewPool(
         val isPrivate: Boolean,
         var isDesktopMode: Boolean = false,
         var lastExecutedCommandSeq: Long = 0L,
+        var findSeq: Long? = null,
         var navigationGen: Long = 0L,
     )
 
@@ -185,7 +186,7 @@ class BrowserWebViewPool(
         }
     }
 
-    fun attachTabToContainer(container: FrameLayout, tab: BrowserTab) {
+    fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
         val managed = entries.getOrPut(tab.id) {
             createManagedWebView(tab) ?: run {
                 container.removeAllViews()
@@ -207,10 +208,11 @@ class BrowserWebViewPool(
             )
         }
 
+        if (!find.active || find.query.isBlank()) clearFind(managed)
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(managed.webView, cmd.action)
+            executeCommand(tab.id, managed, cmd, find)
         }
     }
 
@@ -339,13 +341,6 @@ class BrowserWebViewPool(
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             }
 
-            setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
-                if (isDoneCounting) {
-                    val ordinal = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
-                    onFindMatches(ordinal, numberOfMatches)
-                }
-            }
-
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     if (entries[tab.id]?.webView === view) onProgressChanged(tab.id, newProgress)
@@ -392,6 +387,7 @@ class BrowserWebViewPool(
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     current.navigationGen += 1L
+                    clearFind(current)
                     if (!url.isNullOrBlank()) {
                         onPageStarted(tab.id, url)
                     }
@@ -470,8 +466,16 @@ class BrowserWebViewPool(
         managed.webView.settings.userAgentString = targetUa
     }
 
-    private fun executeCommand(webView: WebView, action: BrowserNavAction) {
-        when (action) {
+    private fun clearFind(managed: ManagedWebView) {
+        if (managed.findSeq == null) return
+        managed.findSeq = null
+        managed.webView.setFindListener(null)
+        managed.webView.clearMatches()
+    }
+
+    private fun executeCommand(tabId: String, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
+        val webView = managed.webView
+        when (val action = command.action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
                 webView.loadUrl(safe)
@@ -480,19 +484,19 @@ class BrowserWebViewPool(
             BrowserNavAction.GoForward -> if (webView.canGoForward()) webView.goForward()
             BrowserNavAction.Reload -> webView.reload()
             BrowserNavAction.Stop -> webView.stopLoading()
-            is BrowserNavAction.FindInPage -> {
-                if (action.query.isBlank()) {
-                    webView.clearMatches()
-                    onFindMatches(0, 0)
-                } else {
-                    webView.findAllAsync(action.query)
+            BrowserNavAction.FindInPage, is BrowserNavAction.FindNext -> {
+                if (!find.active || find.query.isBlank()) return
+                if (action == BrowserNavAction.FindInPage) clearFind(managed)
+                managed.findSeq = command.seq
+                webView.setFindListener { index, count, complete ->
+                    if (complete && entries[tabId] === managed && managed.findSeq == command.seq) {
+                        onFindMatches(tabId, command.seq, if (count > 0) index + 1 else 0, count)
+                    }
                 }
+                if (action is BrowserNavAction.FindNext) webView.findNext(action.forward)
+                else webView.findAllAsync(find.query)
             }
-            is BrowserNavAction.FindNext -> webView.findNext(action.forward)
-            BrowserNavAction.ClearFind -> {
-                webView.clearMatches()
-                onFindMatches(0, 0)
-            }
+            BrowserNavAction.ClearFind -> clearFind(managed)
         }
     }
 
@@ -543,6 +547,7 @@ class BrowserWebViewPool(
 
     private fun destroyManaged(managed: ManagedWebView) {
         managed.navigationGen += 1L
+        clearFind(managed)
         (managed.webView.parent as? ViewGroup)?.removeView(managed.webView)
         managed.webView.stopLoading()
         if (managed.isPrivate) {

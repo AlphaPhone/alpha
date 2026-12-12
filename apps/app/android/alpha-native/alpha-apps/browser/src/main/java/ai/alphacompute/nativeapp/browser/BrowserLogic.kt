@@ -24,7 +24,7 @@ sealed interface BrowserNavAction {
     data object GoForward : BrowserNavAction
     data object Reload : BrowserNavAction
     data object Stop : BrowserNavAction
-    data class FindInPage(val query: String) : BrowserNavAction
+    data object FindInPage : BrowserNavAction
     data class FindNext(val forward: Boolean) : BrowserNavAction
     data object ClearFind : BrowserNavAction
 }
@@ -86,11 +86,14 @@ enum class BrowserSheet {
     MENU,
 }
 
+private const val FIND_NEEDS_PAGE = "Load a page before using Find in page."
+
 data class FindInPageState(
     val active: Boolean = false,
     val query: String = "",
     val activeMatchOrdinal: Int = 0,
     val numberOfMatches: Int = 0,
+    val searching: Boolean = false,
 )
 
 data class BrowserUiState(
@@ -236,6 +239,7 @@ class BrowserStore(
                     }
                 },
                 omniboxText = safeUrl,
+                findState = FindInPageState(),
                 isEditingOmnibox = false,
                 activeSheet = BrowserSheet.NONE,
                 statusBanner = null,
@@ -377,6 +381,7 @@ class BrowserStore(
                     }
                 },
                 activeSheet = BrowserSheet.NONE,
+                findState = FindInPageState(),
                 statusBanner = if (nextDesktop) "Desktop site enabled." else "Mobile site enabled.",
             )
         }
@@ -410,6 +415,7 @@ class BrowserStore(
             state.copy(
                 tabs = updated,
                 omniboxText = if (shouldUpdateOmnibox) safeUrl else state.omniboxText,
+                findState = if (state.activeTabId == tabId) FindInPageState() else state.findState,
             )
         }
     }
@@ -418,6 +424,7 @@ class BrowserStore(
         val clamped = progress.coerceIn(0, 100)
         _uiState.update { state ->
             state.copy(
+                findState = if (state.activeTabId == tabId && clamped < 100) FindInPageState() else state.findState,
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
                         tab.copy(progress = clamped, isLoading = clamped < 100)
@@ -512,7 +519,13 @@ class BrowserStore(
             state.copy(
                 tabs = updatedTabs,
                 history = updatedHistory,
+                statusBanner = state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE && state.activeTabId == tabId },
                 omniboxText = if (shouldSyncOmnibox) effectiveUrl else state.omniboxText,
+                findState = if (state.activeTabId == tabId && (effectiveUrlChanged || safeUrl == null)) {
+                    FindInPageState()
+                } else {
+                    state.findState
+                },
             )
         }
         persistNormalTabs()
@@ -522,6 +535,7 @@ class BrowserStore(
         val message = description.trim().ifEmpty { "Unable to load page." }
         _uiState.update { state ->
             state.copy(
+                findState = if (state.activeTabId == tabId) FindInPageState() else state.findState,
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
                         tab.copy(
@@ -682,6 +696,7 @@ class BrowserStore(
         _uiState.update { state ->
             state.copy(
                 activeSheet = sheet,
+                statusBanner = state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE },
                 librarySearchQuery = if (sheet == BrowserSheet.NONE) "" else state.librarySearchQuery,
                 tabSwitcherPrivateFilter = if (sheet == BrowserSheet.TABS) {
                     state.activeTab?.isPrivate == true
@@ -706,38 +721,56 @@ class BrowserStore(
 
     fun openFindInPage() {
         _uiState.update { state ->
+            if (state.activeTab?.shareable != true) {
+                return@update state.copy(statusBanner = FIND_NEEDS_PAGE)
+            }
             state.copy(
                 activeSheet = BrowserSheet.NONE,
-                findState = FindInPageState(active = true, query = ""),
+                findState = if (state.findState.active) state.findState else FindInPageState(active = true),
+                statusBanner = null,
             )
         }
     }
 
     fun updateFindQuery(query: String) {
-        _uiState.update { state ->
-            state.copy(findState = state.findState.copy(active = true, query = query))
-        }
-        dispatchActiveCommand(BrowserNavAction.FindInPage(query))
+        val find = _uiState.value.findState
+        if (!find.active || query == find.query) return
+        dispatchActiveCommand(
+            if (query.isBlank()) BrowserNavAction.ClearFind else BrowserNavAction.FindInPage,
+            FindInPageState(active = true, query = query, searching = query.isNotBlank()),
+        )
     }
 
     fun findNext(forward: Boolean) {
-        dispatchActiveCommand(BrowserNavAction.FindNext(forward))
+        val find = _uiState.value.findState
+        if (!find.active || find.numberOfMatches <= 0) return
+        dispatchActiveCommand(BrowserNavAction.FindNext(forward), find)
     }
 
-    fun onFindMatchesUpdated(activeOrdinal: Int, totalMatches: Int) {
+    fun onFindMatchesUpdated(tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) {
+        if (activeOrdinal !in 1..totalMatches && !(totalMatches == 0 && activeOrdinal == 0)) return
         _uiState.update { state ->
+            val find = state.findState
+            val tab = state.activeTab ?: return@update state
+            val command = tab.lastCommand ?: return@update state
+            if (tab.id != tabId || !tab.shareable || !find.active || command.seq != commandSeq) return@update state
+            when (command.action) {
+                BrowserNavAction.FindInPage -> if (!find.searching) return@update state
+                is BrowserNavAction.FindNext -> if (totalMatches != find.numberOfMatches || totalMatches == 0) return@update state
+                else -> return@update state
+            }
             state.copy(
-                findState = state.findState.copy(
+                findState = find.copy(
                     activeMatchOrdinal = activeOrdinal,
                     numberOfMatches = totalMatches,
+                    searching = false,
                 ),
             )
         }
     }
 
     fun closeFindInPage() {
-        _uiState.update { it.copy(findState = FindInPageState()) }
-        dispatchActiveCommand(BrowserNavAction.ClearFind)
+        if (_uiState.value.findState.active) dispatchActiveCommand(BrowserNavAction.ClearFind)
     }
 
     fun dismissStatusBanner() {
@@ -797,11 +830,12 @@ class BrowserStore(
         return opened
     }
 
-    private fun dispatchActiveCommand(action: BrowserNavAction) {
+    private fun dispatchActiveCommand(action: BrowserNavAction, findState: FindInPageState = FindInPageState()) {
         val activeId = _uiState.value.activeTab?.id ?: return
         val cmd = BrowserNavCommand(nextCommandSeq(), action)
         _uiState.update { state ->
             state.copy(
+                findState = findState,
                 tabs = state.tabs.map { tab ->
                     if (tab.id == activeId) tab.copy(lastCommand = cmd) else tab
                 },
