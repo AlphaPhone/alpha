@@ -3529,7 +3529,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const root = withoutSignOff(await copyOfProject("spec/index.md", (s) => s.replace("Every unit costs the same", "Each unit has one price")));
     const before = ledger(root);
     const frozen = await run(root, "frozen");
-    assert.deepEqual([frozen.failed, ledger(root), frozen.said("review", /^spec\/index\.md: 1 item\(s\) to reconcile, which a check with --frozen does not record: run `pnpm check` and commit spec\/lock\.json\n[\s\S]*Each unit has one price/)?.ok, /without --frozen/.test(frozen.next)],
+    assert.deepEqual([frozen.failed, ledger(root), frozen.said("review", /^spec\/index\.md: 1 item\(s\) to reconcile, which a check with --frozen does not record: run `pnpm exec vibestack check` and commit spec\/lock\.json\n[\s\S]*Each unit has one price/)?.ok, /without --frozen/.test(frozen.next)],
       [["review"], before, false, true], frozen.text + frozen.next);
     const recorded = await run(root);
     assert.deepEqual(recorded.failed, [], recorded.text);
@@ -3665,7 +3665,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const before = await run(root);
     assert.deepEqual(before.failed, ["review"], before.text);
     assert.ok(before.said("review", /story changed/) && before.said("review", /src\/ledger\.ts\n\s+contract changed/), before.text);
-    assert.match(before.next, /pnpm accept/);
+    assert.match(before.next, /Run `pnpm exec vibestack accept` only if every change clearly matches an explicit user request/);
     await run(root, "reviews");
     const after = await run(root);
     assert.deepEqual(after.failed, [], after.text);
@@ -7849,7 +7849,9 @@ function eachCheck() {
       const checked = answer((await cli(parent, "check", "a project", "--json")).stdout);
       assert.deepEqual([...new Set(checked.results.filter((r: Result) => !r.ok).map((r: Result) => r.stage))], ["review"], JSON.stringify(checked, null, 2));
       for (const stage of ["model", "always", "sometimes", "replay", "proof"]) assert.ok(checked.results.some((r: Result) => r.stage === stage && r.ok), stage);
-      assert.match(checked.next, /pnpm accept/);
+      assert.match(checked.next, /Run `vibestack accept` only if every change clearly matches an explicit user request/);
+      assert.match(checked.next, /Run commands from "a project"/);
+      assert.doesNotMatch(checked.next, /pnpm accept/, "the bare project has no package scripts");
       assert.ok(fs.existsSync(path.join(root, "gen/tally.ts")));
       assert.ok(!fs.existsSync(path.join(parent, "gen")));
       const accepted = await cli(parent, "accept", root);
@@ -10796,7 +10798,7 @@ await win.close();
     assert.equal(exploreRes.status, 0, exploreRes.stdout + exploreRes.stderr);
   });
 
-  test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, and invalidate cache", verifyEmulateAndQaCli);
+  test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, run, and invalidate cache", verifyEmulateAndQaCli);
 }
 
 const LANES = process.env.CI ? Math.max(4, Math.min(6, os.availableParallelism() * 2)) : Math.max(4, Math.min(8, os.availableParallelism()));
