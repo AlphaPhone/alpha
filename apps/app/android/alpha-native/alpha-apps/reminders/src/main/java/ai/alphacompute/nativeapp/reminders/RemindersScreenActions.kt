@@ -100,7 +100,7 @@ internal fun RemindersStore.remindersScreenSurface(
     confirm: suspend ((RemindersScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!sourceCurrent() || uiState.value !== state || state.listDraft != null) return null
+    if (!sourceCurrent() || uiState.value !== state) return null
     val controls = mutableListOf<ScreenControl>()
     fun button(label: String, press: suspend () -> Boolean?) {
         if (label in frame.visibleControls) controls += ScreenControl.Button(label, press)

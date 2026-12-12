@@ -317,6 +317,10 @@ class WorkflowsLogicTest {
         assertEquals(WJson.Bool(false), created.entries["enabled"])
         assertEquals(WJson.Str("inject_now"), created.entries["wakeMode"])
         assertTrue(store.openEditTriggerEditor("evening-wrap"))
+        val frames = WorkflowsScreenFrames()
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val visible = WorkflowEditorField.entries.map { it.label }.toSet() + setOf("Close editor", "Review workflow")
+        assertNull(actions.offer(Any(), frames.capture(store.uiState.value, visible)))
         store.updateEditorDraft {
             it.copy(
                 displayName = "Evening wrap v2",
@@ -339,7 +343,7 @@ class WorkflowsLogicTest {
         val schedule = RoutineItem("quiet", AutomationKind.SCHEDULED_TASK, "Evening", "", enabled = false)
         val cache = InMemoryWorkflowsCachePersistence().apply {
             saveRoutines(listOf(schedule, schedule.copy(id = "active", enabled = true),
-                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER)))
+                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER, cronExpression = "0 9 * * *")))
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
@@ -517,10 +521,10 @@ class WorkflowsLogicTest {
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.isEmpty())
 
-        assertTrue(store.openEditTriggerEditor("prompt"))
-        render(timing)
-        assertNull(actions.offer(assistant, frame()))
-        store.closeEditor()
+        assertNotNull(WorkflowScheduleCodec.editor(store.uiState.value.routines.single { it.id == "prompt" }))
+        assertFalse(store.openEditTriggerEditor("prompt"))
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(probe.requests.isEmpty())
         render(home)
 
         var openedId: String? = null
