@@ -47,6 +47,7 @@ class TelegramAppTest {
         var draftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var searchReply: String? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var replyDraftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
         var userId = 7
         var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
@@ -104,6 +105,7 @@ class TelegramAppTest {
             if (path.endsWith("/reply-draft")) draftGate?.await()
             if (path.endsWith("/history")) historyGate?.await()
             if (path.endsWith("/search")) searchReply?.let { return BrokerResponseFrame(frame.callId, 200, it) }
+            if (path == "/api/messages/reply-draft") replyDraftGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
@@ -664,6 +666,55 @@ class TelegramAppTest {
         assertEquals("Login code 123456", last.text)
         assertEquals(TelegramChatFilter.UNREAD, state.filter)
         assertTrue(state.canOfferScreen())
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun delayedReplyCannotCrossAProtectedSearchOrAnInterruptedTelegramVisit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "draft-visit")))
+        store.refreshStatusAndData()
+        store.openChat("user:2")
+        store.updateComposer("My own draft")
+        store.setInChatSearchOpen(true)
+        store.updateInChatSearchQuery("code")
+        val search = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.searchGate = search
+        val searching = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.runInChatSearch() }
+        val draft = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = draft
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        search.complete(Unit)
+        assertTrue(searching.await())
+        assertTrue(store.uiState.value.needsSecureWindow())
+        draft.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(store.uiState.value.draftingReply)
+        assertEquals("My own draft", store.uiState.value.composerText)
+        store.setInChatSearchOpen(false)
+
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = first
+        val interrupted = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        store.setResumed(false)
+        assertFalse(store.uiState.value.draftingReply)
+        store.setResumed(true)
+        assertFalse(store.generateAiDraftReply())
+        store.refreshStatusAndData()
+        val second = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.replyDraftGate = second
+        val current = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        first.complete(Unit)
+        assertFalse(interrupted.await())
+        assertTrue(store.uiState.value.draftingReply)
+        assertEquals("My own draft", store.uiState.value.composerText)
+        second.complete(Unit)
+        assertTrue(current.await())
+        assertFalse(store.uiState.value.draftingReply)
+        assertEquals(probe.replyDraft, store.uiState.value.composerText)
     }
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
