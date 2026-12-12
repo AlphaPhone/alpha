@@ -46,7 +46,10 @@ data class PhotoItem(
     val bucketId: String = "default",
     val bucketName: String = "Library",
     val relativePath: String = "",
-)
+    val modifiedVersion: Long = 0,
+) {
+    internal fun bitmapKey(px: Int): String = "$px:$modifiedVersion:$sizeBytes:$uriString"
+}
 
 data class PhotoAlbum(
     val bucketId: String,
@@ -100,6 +103,7 @@ data class PhotosUiState(
     val isInfoSheetOpen: Boolean = false,
     val activeExif: PhotoExifMetadata? = null,
     val isLoadingExif: Boolean = false,
+    val infoRequest: Long = 0,
     val isLoadingLibrary: Boolean = false,
     val permissionState: PhotosPermissionState = PhotosPermissionState.DENIED,
     val permissionPermanentlyDenied: Boolean = false,
@@ -131,8 +135,7 @@ data class PhotosUiState(
         get() {
             val uri = activeViewerUri ?: return null
             if (externalViewItem?.uriString == uri) return externalViewItem
-            return visibleItems.firstOrNull { it.uriString == uri }
-                ?: items.firstOrNull { it.uriString == uri }
+            return items.firstOrNull { it.uriString == uri }
         }
 }
 
@@ -302,11 +305,29 @@ class PhotosStore(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<PhotosUiState> = _uiState.asStateFlow()
 
-    fun setPermissionState(state: PhotosPermissionState, permanentlyDenied: Boolean = false) {
-        _uiState.update {
-            it.copy(
+    internal var navigationRevision = 0L
+        private set
+
+    fun setPermissionState(
+        state: PhotosPermissionState,
+        permanentlyDenied: Boolean = false,
+        externalReadGranted: Boolean = false,
+    ) {
+        _uiState.update { current ->
+            val reduced = state != PhotosPermissionState.FULL
+            val external = current.externalViewItem?.takeIf { externalReadGranted && it.uriString == current.activeViewerUri }
+            val clean = if (reduced) PhotosUiState(
+                selectedTab = current.selectedTab,
+                isPickMode = current.isPickMode,
+                activeViewerUri = external?.uriString,
+                externalViewItem = external,
+                infoRequest = current.infoRequest,
+            ) else if (current.externalViewItem != null && !externalReadGranted) {
+                current.copy(activeViewerUri = null, externalViewItem = null, activeExif = null, isInfoSheetOpen = false, isLoadingExif = false)
+            } else current
+            clean.copy(
                 permissionState = state,
-                permissionPermanentlyDenied = if (state == PhotosPermissionState.DENIED) permanentlyDenied else false,
+                permissionPermanentlyDenied = state == PhotosPermissionState.DENIED && permanentlyDenied,
             )
         }
     }
@@ -317,19 +338,25 @@ class PhotosStore(
 
     fun replaceItems(items: List<PhotoItem>) {
         _uiState.update { state ->
+            if (state.permissionState == PhotosPermissionState.DENIED) return@update state
             val currentViewer = state.activeViewerUri
             val stillValid = currentViewer == null ||
                 state.externalViewItem?.uriString == currentViewer ||
-                items.any { it.uriString == currentViewer }
+                state.activeViewerItem?.let { it in items } == true
             state.copy(
                 items = items.sortedByDescending { it.dateTakenMs },
                 isLoadingLibrary = false,
                 activeViewerUri = if (stillValid) currentViewer else null,
+                activeExif = if (stillValid) state.activeExif else null,
+                isInfoSheetOpen = stillValid && state.isInfoSheetOpen,
+                isLoadingExif = stillValid && state.isLoadingExif,
+                selectedAlbumId = state.selectedAlbumId?.takeIf { id -> items.any { it.bucketId == id } },
             )
         }
     }
 
     fun selectTab(tab: PhotosTab) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 selectedTab = tab,
@@ -340,6 +367,7 @@ class PhotosStore(
     }
 
     fun openAlbum(bucketId: String) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 selectedTab = PhotosTab.ALBUMS,
@@ -350,55 +378,68 @@ class PhotosStore(
     }
 
     fun closeAlbum() {
+        navigationRevision++
         _uiState.update { it.copy(selectedAlbumId = null) }
     }
 
     fun setToolsOpen(open: Boolean) {
+        navigationRevision++
         _uiState.update { it.copy(toolsOpen = open) }
     }
 
     fun setSearchExpanded(expanded: Boolean) {
+        navigationRevision++
         _uiState.update { it.copy(toolsOpen = false, searchExpanded = expanded, searchQuery = if (expanded) it.searchQuery else "") }
     }
 
     fun updateSearch(query: String) {
+        navigationRevision++
         _uiState.update { it.copy(searchQuery = query) }
     }
 
     fun openViewer(uriString: String) {
+        navigationRevision++
         _uiState.update {
+            if (it.items.none { item -> item.uriString == uriString }) return@update it
             it.copy(
+                externalViewItem = null,
                 activeViewerUri = uriString,
                 toolsOpen = false,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
     }
 
     fun openExternalViewItem(item: PhotoItem) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 externalViewItem = item,
                 activeViewerUri = item.uriString,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
     }
 
     fun closeViewer() {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 activeViewerUri = null,
                 externalViewItem = null,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
     }
 
     fun stepViewer(delta: Int): PhotoItem? {
+        navigationRevision++
         val state = _uiState.value
         val activeUri = state.activeViewerUri ?: return null
         val list = state.visibleItems
@@ -409,8 +450,10 @@ class PhotosStore(
         val nextItem = list[nextIdx]
         _uiState.update {
             it.copy(
+                externalViewItem = null,
                 activeViewerUri = nextItem.uriString,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
@@ -418,6 +461,7 @@ class PhotosStore(
     }
 
     fun setPickMode(enabled: Boolean) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 isPickMode = enabled,
@@ -428,16 +472,22 @@ class PhotosStore(
     }
 
     fun setInfoSheetOpen(open: Boolean) {
+        navigationRevision++
         _uiState.update {
             it.copy(
-                isInfoSheetOpen = open,
-                isLoadingExif = if (open) true else false,
+                infoRequest = it.infoRequest + 1,
+                activeExif = null,
+                isInfoSheetOpen = open && it.activeViewerItem != null,
+                isLoadingExif = open && it.activeViewerItem != null,
             )
         }
     }
 
-    fun setLoadedExif(metadata: PhotoExifMetadata?) {
+    fun setLoadedExif(request: Long, uri: String, metadata: PhotoExifMetadata?) {
         _uiState.update {
+            if (!it.isLoadingExif || !it.isInfoSheetOpen || it.infoRequest != request || it.activeViewerUri != uri) {
+                return@update it
+            }
             it.copy(
                 activeExif = metadata,
                 isLoadingExif = false,
@@ -446,13 +496,14 @@ class PhotosStore(
     }
 
     fun removeDeletedItem(uriString: String) {
+        navigationRevision++
         _uiState.update { state ->
             val currentList = state.visibleItems
             val deletedIdx = currentList.indexOfFirst { it.uriString == uriString }
             val remaining = state.items.filterNot { it.uriString == uriString }
             val nextViewerUri = when {
                 state.activeViewerUri != uriString -> state.activeViewerUri
-                currentList.size <= 1 -> null
+                deletedIdx < 0 || currentList.size <= 1 -> null
                 deletedIdx >= currentList.lastIndex -> currentList.getOrNull(deletedIdx - 1)?.uriString
                 else -> currentList.getOrNull(deletedIdx + 1)?.uriString
             }
@@ -461,6 +512,7 @@ class PhotosStore(
                 activeViewerUri = nextViewerUri,
                 externalViewItem = state.externalViewItem?.takeUnless { it.uriString == uriString },
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
                 statusMessage = "Deleted from library",
             )
@@ -494,7 +546,15 @@ object PhotosContextBuilder {
 }
 
 object PhotosAgentOpenHandler {
-    fun apply(store: PhotosStore, verified: VerifiedAgentOpen): Boolean {
+    fun apply(
+        store: PhotosStore,
+        verified: VerifiedAgentOpen,
+        expectedRevision: Long = store.navigationRevision,
+    ): Boolean {
+        if (store.navigationRevision != expectedRevision) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "photos")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -529,7 +589,7 @@ object PhotosAgentOpenHandler {
                 store.closeViewer()
                 store.openAlbum(match.bucketId)
             }
-            "item", "photo" -> {
+            "item", "photo", "viewer" -> {
                 val idQuery = target.secondSegment() ?: target.queryOrPayload("id", "uri")
                 val match = store.uiState.value.items.firstOrNull { item ->
                     idQuery != null && (item.id.toString() == idQuery || item.uriString == idQuery)
@@ -556,6 +616,11 @@ object PhotosAgentOpenHandler {
                     return false
                 }
                 store.openViewer(match.uriString)
+            }
+            null, "search" -> Unit
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
             }
         }
         target.queryOrPayload("search", "q")?.let { q ->

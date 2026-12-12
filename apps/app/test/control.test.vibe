@@ -2,6 +2,8 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { TestClock } from "effect/testing"
+import * as Profile from "../gen/app__control__profile.effect.vibe"
+import type { ProfileState, SettingSlot } from "../gen/app__control__profile.effect.vibe"
 import * as Overlay from "../gen/app__control__overlay.effect.vibe"
 import type { Overlay as State } from "../gen/app__control__overlay.effect.vibe"
 import type { LeaseStatus } from "../gen/app__control.effect.vibe"
@@ -36,7 +38,7 @@ interface FakeControlAgent {
   readonly layer: Layer.Layer<Overlay.Machine>
 }
 
-function fakeControlAgent(): FakeControlAgent {
+function fakeControlAgent(recentReceipts: ReadonlyArray<ProfileState> = []): FakeControlAgent {
   const leases: FakeControlAgent["leases"] = []
   const stops: Array<string> = []
   let leaseId = 0
@@ -56,7 +58,7 @@ function fakeControlAgent(): FakeControlAgent {
     pending,
     lastResult: "done",
     killed,
-    recentReceipts: [],
+    recentReceipts,
   })
 
   const agent = agentAnswering((request) => {
@@ -211,3 +213,31 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
     }
   })
 })
+
+const slots: ReadonlyArray<SettingSlot> = ["SlotOne", "SlotTwo"]
+for (const slot of slots) {
+  it.effect(`Preserves a manual edit in ${slot} through repeated restore and keeps its values off the overlay (spec/app/control/profile.md, "Story: Enforce reversible profile invariants")`, () => effect {
+    const preview = Profile.step(Profile.initial, { type: "previewProfile" })
+    expect(preview).toEqual(Profile.initial)
+    const applied = Profile.step(preview, { type: "applyProfile", target1: "ValProfile", target2: "ValProfile" })
+    expect(applied).toMatchObject({ live1: "ValProfile", live2: "ValProfile", receiptCount: 1 })
+    const edited = Profile.step(applied, { type: "manualEdit", slot, nextVal: "ValManual" })
+    const restored = Profile.step(edited, { type: "restoreProfile" })
+    expect([restored.live1, restored.live2]).toEqual(slot === "SlotOne" ? ["ValManual", "ValBase"] : ["ValBase", "ValManual"])
+    expect(restored.phase).toBe("ProfileRestored")
+    expect(Profile.step(restored, { type: "restoreProfile" })).toEqual(restored)
+    expect(Profile.stepReversibleProfileInvariants(edited, "restoreProfile", restored)).toBe(true)
+    const agent = fakeControlAgent([restored])
+    provide agent.layer {
+      agent.acts()
+      const active = try polled()
+      expect(active.shown.acting).toBe(true)
+      expect(active.shown.usedOps).toBe(1)
+      expect(active.shown).not.toHaveProperty("recentReceipts")
+      agent.settles()
+      const idle = try polled()
+      expect(idle.shown.acting).toBe(false)
+      expect(idle.shown).not.toHaveProperty("recentReceipts")
+    }
+  })
+}

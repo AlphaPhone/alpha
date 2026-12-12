@@ -73,6 +73,14 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     }
     expect(mainManifest).toContain('<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />');
 
+    const bootReceiver = mainManifest.match(/<receiver\b[^>]*android:name="\.overlay\.AlphaBootReceiver"[^>]*>[\s\S]*?<\/receiver>/)?.[0];
+    expect(bootReceiver).toContain('android:exported="false"');
+    expect(bootReceiver).not.toContain('android:directBootAware="true"');
+    expect(bootReceiver).not.toContain("android.intent.action.LOCKED_BOOT_COMPLETED");
+    for (const action of ["BOOT_COMPLETED", "USER_UNLOCKED", "MY_PACKAGE_REPLACED"]) {
+      expect(bootReceiver).toContain('android:name="android.intent.action.' + action + '"');
+    }
+
     const cleanEnv = environment({
       ELIZA_DEV_ALLOW_TEST_MOCKS: "1",
       ALPHA_FAKES: "phone",

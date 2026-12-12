@@ -5,7 +5,10 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.first
 
 internal const val BROWSER_HOME_SEARCH = "Search Google or type a URL"
@@ -22,9 +25,9 @@ internal const val BROWSER_HISTORY = "History"
 internal const val BROWSER_BACK_TO_PAGE = "Back to page"
 internal const val BROWSER_NEW_TAB = "New tab"
 internal const val BROWSER_FIND = "Find in page"
+internal const val BROWSER_CLOSE_FIND = "Close find in page"
 internal const val BROWSER_PREVIOUS_MATCH = "Previous match"
 internal const val BROWSER_NEXT_MATCH = "Next match"
-internal const val BROWSER_CLOSE_FIND = "Close find in page"
 
 internal enum class BrowserScreenLayer(val key: String) {
     HOME("browser-home"),
@@ -51,6 +54,32 @@ internal class BrowserScreenFrames {
     private var renderedState: BrowserUiState? = null
     private val covers = mutableSetOf<Any>()
 
+    private class LibraryDraw(val state: BrowserUiState) {
+        val drawn = CompletableDeferred<BrowserScreenFrame?>()
+    }
+    private var waiting: LibraryDraw? = null
+
+    suspend fun awaitLibrary(state: BrowserUiState): Boolean? {
+        if (!foreground || waiting != null || covers.isNotEmpty() || state.libraryStatus != BrowserLibraryStatus.READY ||
+            (state.activeSheet != BrowserSheet.BOOKMARKS && state.activeSheet != BrowserSheet.HISTORY)
+        ) return null
+        val request = LibraryDraw(state)
+        waiting = request
+        return try {
+            val frame = withTimeoutOrNull(750L) { request.drawn.await() } ?: return null
+            yield()
+            true.takeIf { mounted.value === frame }
+        } finally {
+            waiting = null
+        }
+    }
+
+    fun libraryDrawn(state: BrowserUiState) {
+        val request = waiting ?: return
+        val rendered = mounted.value ?: return
+        if (state === request.state && state === rendered.state) request.drawn.complete(rendered)
+    }
+
     private val home = SearchPillFrames<BrowserUiState> { it.activeTab?.homeQuery.orEmpty() }
     private var homeTabId: String? = null
     private var foreground = false
@@ -67,9 +96,10 @@ internal class BrowserScreenFrames {
         updateFrame()
     }
 
-    fun rendered(state: BrowserUiState) {
+    fun capture(state: BrowserUiState?): BrowserScreenFrame? {
         renderedState = state
         updateFrame()
+        return mounted.value
     }
 
     fun coverChanged(token: Any, mounted: Boolean) {
@@ -77,27 +107,25 @@ internal class BrowserScreenFrames {
         updateFrame()
     }
 
-    fun current(state: BrowserUiState): BrowserScreenFrame? {
-        if (state !== renderedState) return null
-        if (mounted.value?.layer == BrowserScreenLayer.HOME) updateFrame()
-        return mounted.value
-    }
+    fun current(frame: BrowserScreenFrame): Boolean = mounted.value === frame
 
     suspend fun confirm(
         origin: BrowserVisit,
         destination: BrowserVisit,
         matches: (BrowserScreenFrame) -> Boolean,
     ): Boolean? {
-        val observed = mounted.first { frame ->
-            frame == null || (frame.visit != origin && frame.visit != destination) ||
-                (frame.visit == destination && matches(frame))
-        }
-        return if (observed != null && observed.visit == destination && matches(observed)) true else null
+        val observed = withTimeoutOrNull(1_000L) {
+            mounted.first { frame ->
+                frame == null || (frame.visit != origin && frame.visit != destination) ||
+                    (frame.visit == destination && matches(frame))
+            }
+        } ?: return null
+        return true.takeIf { mounted.value === observed && observed.visit == destination && matches(observed) }
     }
 
     suspend fun confirmFindStep(origin: BrowserScreenFrame, seq: Long, ordinal: Int): Boolean? {
         val session = findSession
-        val expected = origin.state.findState.copy(activeMatchOrdinal = ordinal, settledCommand = seq)
+        val expected = origin.state.findState.copy(activeMatchOrdinal = ordinal, resultSequence = seq)
         val result = mounted.first { frame ->
             frame !== origin && (frame == null || session !== findSession || frame.visit != origin.visit ||
                 frame.state.activeTab?.lastCommand?.seq != seq || frame.state.findState != origin.state.findState)
@@ -117,14 +145,17 @@ internal class BrowserScreenFrames {
         ) findSession = Any()
         if (next == null) home.capture(null)
         mounted.value = next
+        waiting?.let { if (it.state !== next?.state) it.drawn.complete(null) }
     }
 
     private fun screenFrame(state: BrowserUiState): BrowserScreenFrame? {
         val tab = state.activeTab ?: return null
-        if (tab.isPrivate || tab.isLoading || tab.errorMessage != null || tab.pageTextSensitive ||
-            (!tab.isBlank && (!tab.isSecure || tab.committedVisit == null || tab.classifiedVisit != tab.committedVisit ||
-                BrowserUrlEngine.isSensitivePageUrl(tab.url))) ||
-            (state.activeSheet == BrowserSheet.TABS && state.tabSwitcherPrivateFilter)
+        if (state.clearing || tab.isPrivate || tab.isLoading || tab.errorMessage != null || tab.pageTextSensitive ||
+            (!tab.isBlank && !tab.canAskAlpha) ||
+            (state.activeSheet == BrowserSheet.TABS && state.tabSwitcherPrivateFilter) ||
+            (state.isEditingOmnibox && BrowserPageTextSanitizer.sensitiveDraft(state.omniboxText)) ||
+            (state.findState.active && BrowserPageTextSanitizer.sensitiveDraft(state.findState.query)) ||
+            (tab.isBlank && BrowserPageTextSanitizer.sensitiveDraft(tab.homeQuery))
         ) return null
         val layer = when (state.activeSheet) {
             BrowserSheet.TABS -> BrowserScreenLayer.TABS
@@ -140,33 +171,37 @@ internal class BrowserScreenFrames {
         }
         val search = home.capture(state.takeIf { layer == BrowserScreenLayer.HOME && tab.id == homeTabId })
         return mounted.value?.takeIf { it.state === state && it.search === search }
-            ?: BrowserScreenFrame(state, BrowserVisit(tab.id, tab.committedVisit), layer, search)
+            ?: BrowserScreenFrame(state, BrowserVisit(tab.id, tab.navigationGeneration.takeIf { tab.committed }), layer, search)
     }
 }
 
 internal fun BrowserStore.browserScreenSurface(
     frame: BrowserScreenFrame,
     frames: BrowserScreenFrames,
-    openSheet: (BrowserSheet) -> Unit,
-    openNormalTab: () -> String,
-): ScreenSurface {
+): ScreenSurface? {
+    fun current() = frames.current(frame) && frame.state === uiState.value
+    if (!current()) return null
+
     suspend fun confirm(test: (BrowserScreenFrame) -> Boolean): Boolean? = frames.confirm(frame.visit, frame.visit, test)
 
     fun layerButton(label: String, layer: BrowserScreenLayer, action: () -> Unit) =
         ScreenControl.Button(label) {
+            if (!current()) return@Button false
             action()
             confirm { it.layer == layer }
         }
 
     fun sheetButton(label: String, layer: BrowserScreenLayer, sheet: BrowserSheet) =
-        layerButton(label, layer) { openSheet(sheet) }
+        layerButton(label, layer) { setActiveSheet(sheet) }
 
     fun newTabButton() = ScreenControl.Button(BROWSER_NEW_TAB) {
-        val newTabId = openNormalTab()
+        if (!current()) return@Button false
+        val newTabId = openNewTab(editAddress = true) ?: return@Button false
         frames.confirm(frame.visit, BrowserVisit(newTabId, null)) { it.layer == BrowserScreenLayer.ADDRESS }
     }
 
     fun findStep(label: String, forward: Boolean) = ScreenControl.Button(label) {
+        if (!current()) return@Button false
         val find = frame.state.findState
         val ordinal = when {
             forward && find.activeMatchOrdinal == find.numberOfMatches -> 1
@@ -176,7 +211,7 @@ internal fun BrowserStore.browserScreenSurface(
         }
         findNext(forward)
         val command = uiState.value.activeTab?.lastCommand
-        if (command != null && command.action == BrowserNavAction.FindNext(forward) && command.seq != find.settledCommand) {
+        if (command != null && command.action == BrowserNavAction.FindNext(forward) && command.seq != find.resultSequence) {
             frames.confirmFindStep(frame, command.seq, ordinal)
         } else null
     }
@@ -199,23 +234,28 @@ internal fun BrowserStore.browserScreenSurface(
         }
         BrowserScreenLayer.ADDRESS -> buildList {
             add(ScreenControl.Field(BROWSER_ADDRESS_FIELD) { value ->
+                if (!current() || BrowserPageTextSanitizer.sensitiveDraft(value)) return@Field false
                 updateOmniboxText(value)
                 confirm { it.layer == BrowserScreenLayer.ADDRESS && it.state.omniboxText == value }
             })
             if (frame.state.omniboxText.isNotEmpty()) {
                 add(ScreenControl.Button(BROWSER_CLEAR_ADDRESS) {
+                    if (!current()) return@Button false
                     updateOmniboxText("")
                     confirm { it.layer == BrowserScreenLayer.ADDRESS && it.state.omniboxText.isEmpty() }
                 })
             }
             add(ScreenControl.Button(BROWSER_CANCEL_EDITING) {
+                if (!current()) return@Button false
                 setEditingOmnibox(false)
                 confirm { !it.state.isEditingOmnibox }
             })
         }
         BrowserScreenLayer.MENU -> buildList {
             add(sheetButton(BROWSER_CLOSE_MENU, uncovered, BrowserSheet.NONE))
-            add(sheetButton(BROWSER_LIBRARY, BrowserScreenLayer.BOOKMARKS, BrowserSheet.BOOKMARKS))
+            val section = frame.state.librarySection
+            val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
+            add(sheetButton(BROWSER_LIBRARY, layer, section))
             add(newTabButton())
             if (frame.visit.committed != null) {
                 add(layerButton(BROWSER_FIND, BrowserScreenLayer.FIND) { openFindInPage() })
@@ -225,13 +265,19 @@ internal fun BrowserStore.browserScreenSurface(
             sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE),
             newTabButton(),
         )
-        BrowserScreenLayer.BOOKMARKS, BrowserScreenLayer.HISTORY -> listOf(
-            sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE),
-            sheetButton(BROWSER_BOOKMARKS, BrowserScreenLayer.BOOKMARKS, BrowserSheet.BOOKMARKS),
-            sheetButton(BROWSER_HISTORY, BrowserScreenLayer.HISTORY, BrowserSheet.HISTORY),
-        )
+        BrowserScreenLayer.BOOKMARKS, BrowserScreenLayer.HISTORY -> buildList {
+            add(sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE))
+            add(sheetButton(BROWSER_BOOKMARKS, BrowserScreenLayer.BOOKMARKS, BrowserSheet.BOOKMARKS))
+            add(sheetButton(BROWSER_HISTORY, BrowserScreenLayer.HISTORY, BrowserSheet.HISTORY))
+            if (frame.state.libraryStatus == BrowserLibraryStatus.FAILED) {
+                add(ScreenControl.Button("Retry") {
+                    if (current()) retryLibraryControl(frame.state, frames) else false
+                })
+            }
+        }
         BrowserScreenLayer.FIND -> buildList {
             add(ScreenControl.Field(BROWSER_FIND) { value ->
+                if (!current() || value.isBlank() || BrowserPageTextSanitizer.sensitiveDraft(value)) return@Field false
                 updateFindQuery(value)
                 confirm { it.layer == BrowserScreenLayer.FIND && it.state.findState.query == value }
             })
@@ -242,5 +288,8 @@ internal fun BrowserStore.browserScreenSurface(
             add(layerButton(BROWSER_CLOSE_FIND, page, ::closeFindInPage))
         }
     }
-    return ScreenSurface(view = "browser", layer = frame.layer.key, controls = controls)
+    val layer = if (frame.state.libraryStatus == BrowserLibraryStatus.FAILED &&
+        (frame.layer == BrowserScreenLayer.BOOKMARKS || frame.layer == BrowserScreenLayer.HISTORY)
+    ) "browser-library" else frame.layer.key
+    return ScreenSurface(view = "browser", layer = layer, controls = controls)
 }

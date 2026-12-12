@@ -16,7 +16,7 @@ import type { Machine as Prefs } from "../../gen/app__settings__preferences.effe
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { Cloud, type Device, cloudDriveClient } from "../platform/index.vibe";
 import { From, type Time } from "../runtime/index.vibe";
-import { DriveStore, type DriveStoreSnapshot } from "./store.vibe";
+import { DriveStore, type DriveStoreSnapshot, driveStoreFor } from "./store.vibe";
 
 /** Full service environment provided to the Drive area screens. */
 export type DriveServices =
@@ -107,9 +107,10 @@ export function runWithDriveClient(
 ): void {
   void runtime.runPromise(Effect.gen(function* () {
     const cloud = yield* Cloud;
-    const store = yield* DriveStore;
-    const acc = store.accountByNumber(accountNum);
-    const scope: DriveScopeContext = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" } : { side: "owner" };
+    const store = driveStoreFor(yield* DriveStore, accountNum);
+    const acc = store?.accountByNumber(accountNum);
+    if (!store || !acc?.connectionId) return;
+    const scope: DriveScopeContext = { grantId: acc.connectionId, side: "owner" };
     yield* fn({ client: cloudDriveClient(cloud), scope, store });
   }).pipe(Effect.ignore));
 }

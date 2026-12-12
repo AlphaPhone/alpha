@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 internal const val FILES_SEARCH_LABEL = "Search files"
+internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"

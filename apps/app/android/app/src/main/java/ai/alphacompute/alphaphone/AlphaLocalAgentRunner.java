@@ -1,11 +1,10 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
-import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
+import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.AgentSocketClient;
@@ -16,8 +15,6 @@ import ai.eliza.os.agent.PayloadCheck;
 import ai.eliza.plugins.agent.runtime.AndroidRuntimeDirectories;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.net.LocalSocket;
-import android.net.LocalSocketAddress;
 import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -37,6 +34,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,7 +55,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -79,9 +76,8 @@ public final class AlphaLocalAgentRunner {
   private static final long READY_TIMEOUT_MS = 120_000L;
   private static final long READY_POLL_MS = 400L;
   private static final long STOP_GRACE_MS = 3_000L;
-  private static final long WATCHDOG_INTERVAL_MS = 30_000L;
   private static final long MAX_LOG_BYTES = 1024L * 1024L;
-  private static final int MAX_RESTART_ATTEMPTS = 5;
+  private static final long[] RESTART_DELAYS_MS = { 3_000L, 10_000L, 30_000L, 60_000L };
   private static final Set<PosixFilePermission> DIR_PRIVATE = PosixFilePermissions.fromString("rwx------");
   private static final Set<PosixFilePermission> FILE_PRIVATE = PosixFilePermissions.fromString("rw-------");
 
@@ -97,10 +93,14 @@ public final class AlphaLocalAgentRunner {
     return thread;
   });
 
+  private static final ScheduledThreadPoolExecutor PROBES = createSerialExecutor("AlphaLocalAgentHealth");
+
   private final Context appContext;
   private final AgentSocketClient socketClient = AgentSocketClient.android();
-  private final ScheduledThreadPoolExecutor serial = createSerialExecutor();
-  private final AtomicLong nextEpoch = new AtomicLong(1_000L);
+  private final ScheduledThreadPoolExecutor serial = createSerialExecutor("AlphaLocalAgentRunner");
+  private static final String LAST_LOCAL_EPOCH = "last-local-epoch";
+  private static final long MAX_SAFE_EPOCH = 9_007_199_254_740_991L;
+  private long lastEpoch;
   private final Object lifecycleLock = new Object();
 
   private record Status(Phase phase, long epoch, String failure, String detail) {
@@ -110,6 +110,7 @@ public final class AlphaLocalAgentRunner {
   private volatile Status status = STOPPED;
   private long handoffEpoch;
   private volatile long childEpoch;
+  private volatile long bridgeEpoch;
   private Path activeSocket;
   private Process childProcess;
   private ScheduledFuture<?> watchdogTask;
@@ -122,6 +123,19 @@ public final class AlphaLocalAgentRunner {
   private volatile long activeDirectLlmVersion;
   private volatile long activeDirectVoiceUpdatedAtMs;
   private int restartAttempt;
+  private volatile AlphaAgentCredentials.Owner activeOwner;
+  private volatile AlphaAgentCredentials.Owner publishedOwner;
+  private HealthPolicy.HealthWatch health = HealthPolicy.HealthWatch.FRESH;
+
+  boolean matchesOwner(AlphaAgentCredentials.Owner owner) {
+    return owner != null && owner.equals(activeOwner);
+  }
+
+  AlphaAgentCredentials.Owner servingOwner(long epoch) {
+    Status snapshot = status;
+    var owner = publishedOwner;
+    return snapshot.phase() == Phase.RUNNING && snapshot.epoch() == epoch && snapshot == status ? owner : null;
+  }
 
   private AlphaLocalAgentRunner(Context context) {
     this.appContext = context.getApplicationContext();
@@ -168,6 +182,10 @@ public final class AlphaLocalAgentRunner {
     return current.phase() == Phase.RUNNING && AgentService.channel().policy().servingEpoch() == current.epoch();
   }
 
+  boolean exhausted() {
+    return status.phase() == Phase.FAILED && restartAttempt >= RESTART_DELAYS_MS.length;
+  }
+
   /** Returns the active launch mode ({@code own-key} or {@code local}) owned by this runner. */
   public String activeLaunchMode() {
     return activeMode;
@@ -212,7 +230,10 @@ public final class AlphaLocalAgentRunner {
   private long beginLaunch(boolean handoff) {
     var policy = AgentService.channel().policy();
     if (handoff) handoffEpoch = policy.servingEpoch();
-    long epoch = nextEpoch.updateAndGet(current -> policy.firstOpenable(current + 1L));
+    var store = appContext.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+    long previous = Math.max(lastEpoch, store.getLong(LAST_LOCAL_EPOCH, 0L));
+    long epoch = policy.firstOpenable(Math.max(System.currentTimeMillis(), previous + 1L));
+    lastEpoch = epoch;
     status = Status.starting(epoch);
     notifyObservers();
     return epoch;
@@ -231,30 +252,7 @@ public final class AlphaLocalAgentRunner {
     Map<String, String> secretEnv,
     long directVoiceUpdatedAtMs
   ) {
-    Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
-    Map<String, String> secretCopy = secretEnv == null ? Map.of() : Map.copyOf(secretEnv);
-    AlphaDirectConfigStore.LlmConfig activeDirect = directLlm != null && directLlm.isUsable() ? directLlm : null;
-    synchronized (lifecycleLock) {
-      activeMode = activeDirect != null ? "own-key" : "local";
-      activeDirectLlmVersion = activeDirect != null ? activeDirect.version() : 0L;
-      activeDirectVoiceUpdatedAtMs = directVoiceUpdatedAtMs;
-      if (status.phase() != Phase.STARTING && status.phase() != Phase.RUNNING) {
-        beginLaunch(true);
-      }
-      long targetEpoch = status.epoch();
-      serial.execute(() -> {
-        if (status.epoch() != targetEpoch) return;
-        lastEnvironment = envCopy;
-        lastConsent = consent;
-        lastDirectLlm = activeDirect;
-        lastSecretEnv = secretCopy;
-        restartAttempt = 0;
-        cancelRestartLocked();
-        if (childProcess != null && childEpoch == targetEpoch) return;
-        teardownChildLocked();
-        launchLocked(targetEpoch, envCopy, consent, activeDirect, secretCopy);
-      });
-    }
+    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, false);
   }
 
   /** Restarts the local Node 26 agent with updated environment and consent. */
@@ -270,10 +268,25 @@ public final class AlphaLocalAgentRunner {
     Map<String, String> secretEnv,
     long directVoiceUpdatedAtMs
   ) {
+    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, true);
+  }
+
+  private void requestLaunch(
+    Map<String, String> environment,
+    AgentConfig.GoogleConsent consent,
+    AlphaDirectConfigStore.LlmConfig directLlm,
+    Map<String, String> secretEnv,
+    long directVoiceUpdatedAtMs,
+    boolean restart
+  ) {
+    var owner = AlphaAgentCredentials.owner(appContext);
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     Map<String, String> secretCopy = secretEnv == null ? Map.of() : Map.copyOf(secretEnv);
     AlphaDirectConfigStore.LlmConfig activeDirect = directLlm != null && directLlm.isUsable() ? directLlm : null;
     synchronized (lifecycleLock) {
+      if (!restart && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
+        && Objects.equals(activeOwner, owner)) return;
+      activeOwner = owner;
       activeMode = activeDirect != null ? "own-key" : "local";
       activeDirectLlmVersion = activeDirect != null ? activeDirect.version() : 0L;
       activeDirectVoiceUpdatedAtMs = directVoiceUpdatedAtMs;
@@ -298,13 +311,17 @@ public final class AlphaLocalAgentRunner {
     synchronized (lifecycleLock) {
       serving = childEpoch;
       handoffEpoch = 0L;
+      activeOwner = null;
       activeMode = "local";
       activeDirectLlmVersion = 0L;
       activeDirectVoiceUpdatedAtMs = 0L;
       status = STOPPED;
+      publishedOwner = null;
       notifyObservers();
       teardown = serial.submit(() -> {
         restartAttempt = 0;
+        lastEnvironment = Map.of();
+        lastConsent = null;
         lastDirectLlm = null;
         lastSecretEnv = Map.of();
         cancelRestartLocked();
@@ -359,6 +376,22 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
+  // Native providers read launch.environment. Mint on the serial worker, never in
+  // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
+  Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
+    var environment = new LinkedHashMap<>(base);
+    bridgeEpoch = epoch;
+    AlphaAgentService.injectResidentBridges(appContext, environment, owner, epoch,
+      () -> bridgeEpoch == epoch && status.epoch() == epoch && matchesOwner(owner));
+    return environment;
+  }
+
+  private void retireProviders(long epoch) {
+    if (epoch <= 0L || bridgeEpoch != epoch) return;
+    bridgeEpoch = 0L;
+    AlphaAgentService.retireStaleBridges();
+  }
+
   private void launchLocked(
     long epoch,
     Map<String, String> environment,
@@ -381,14 +414,14 @@ public final class AlphaLocalAgentRunner {
       return;
     }
 
-    environment = new LinkedHashMap<>(environment);
-    AlphaAgentService.configureSpeechHost(appContext, environment, () -> status.epoch() == epoch);
-    if (status.epoch() != epoch) return;
-
     AgentConfig config;
+    Map<String, String> processEnvironment;
     try {
+      processEnvironment = AlphaAgentService.localProcessEnvironment(appContext, environment, activeOwner,
+        () -> status.epoch() == epoch);
+      if (status.epoch() != epoch) return;
       config = AgentService.config(appContext);
-    } catch (AgentConfig.Refused | IOException refused) {
+    } catch (AgentConfig.Refused | IOException | RuntimeException refused) {
       failLocked(epoch, "config", refused.getMessage());
       return;
     }
@@ -428,13 +461,22 @@ public final class AlphaLocalAgentRunner {
     String token = LaunchFrame.newToken();
 
     try {
-      Path stateDir = ensurePrivateDir(appContext.getFilesDir().toPath().resolve("local-state").resolve("device"));
+      var owner = activeOwner;
+      if (owner == null || !owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isUnlockedForegroundUser(appContext)) {
+        failLocked(epoch, "owner", "Resident owner unavailable");
+        return;
+      }
+      Path stateDir = ensurePrivateDir(appContext.getFilesDir().toPath().resolve("local-state")
+        .resolve(owner.localDirectory()));
       Path tmpDir = ensurePrivateDir(stateDir.resolve("tmp"));
       Path ipcDir = ensurePrivateDir(appContext.getFilesDir().toPath().resolve("ipc"));
       Path socketPath = ipcDir.resolve(SOCKET_NAME);
       Files.deleteIfExists(socketPath);
 
-      String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), environment, consent, directLlm);
+      if (!Objects.equals(consent, AlphaAgentService.kept(appContext, owner))) consent = null;
+      var launchEnvironment = providerEnvironment(epoch, owner, processEnvironment);
+      String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), launchEnvironment, consent, directLlm,
+        AlphaAgentCredentials.localAccount(appContext, owner));
       Path launchFile = writePrivateFile(directories.runtime(), LAUNCH_FILE_NAME, launchJson);
       Path logFile = directories.runtime().resolve(LOG_FILE_NAME);
       rotateLog(logFile);
@@ -442,7 +484,6 @@ public final class AlphaLocalAgentRunner {
       LaunchFrame.Credential credential = (directLlm != null && directLlm.isUsable())
         ? new LaunchFrame.Credential(directLlm.version(), directLlm.apiKey())
         : null;
-      byte[] frame = LaunchFrame.first(token, epoch, credential, null).encode();
       ProcessBuilder builder = new ProcessBuilder(List.of(
         prepared.node().toAbsolutePath().toString(),
         prepared.bundleDir().resolve(AGENT_SCRIPT).toAbsolutePath().toString(),
@@ -457,11 +498,7 @@ public final class AlphaLocalAgentRunner {
       procEnv.put("HOME", stateDir.toAbsolutePath().toString());
       procEnv.put("TMPDIR", tmpDir.toAbsolutePath().toString());
       procEnv.put("ELIZA_STATE_DIR", stateDir.toAbsolutePath().toString());
-      for (Map.Entry<String, String> entry : environment.entrySet()) {
-        if (entry.getKey() != null && entry.getValue() != null) {
-          procEnv.put(entry.getKey(), entry.getValue());
-        }
-      }
+      procEnv.putAll(processEnvironment);
       if (secretEnv != null) {
         for (Map.Entry<String, String> entry : secretEnv.entrySet()) {
           if (entry.getKey() != null && entry.getValue() != null && !entry.getKey().isEmpty()) {
@@ -469,22 +506,23 @@ public final class AlphaLocalAgentRunner {
           }
         }
       }
-      if (!procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_URL)
-          || !procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_TOKEN)) {
-        AlphaSignalBridge.injectEnvironment(appContext, procEnv);
-      }
-      if (!procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_URL)
-          || !procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN)) {
-        AlphaContactsBridge.injectEnvironment(appContext, procEnv);
-      }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
       if (status.epoch() != epoch) return;
+      if (!owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isUnlockedForegroundUser(appContext)) {
+        failLocked(epoch, "owner", "Resident owner changed before launch");
+        return;
+      }
       Process spawned = builder.start();
       try (OutputStream stdin = spawned.getOutputStream()) {
-        stdin.write(frame);
+        byte[] frame = LaunchFrame.first(token, epoch, credential, null).encode();
+        try {
+          stdin.write(frame);
+        } finally {
+          Arrays.fill(frame, (byte) 0);
+        }
         stdin.flush();
-      } catch (IOException writeFailed) {
+      } catch (IOException | RuntimeException writeFailed) {
         spawned.destroyForcibly();
         throw writeFailed;
       }
@@ -505,7 +543,10 @@ public final class AlphaLocalAgentRunner {
       Thread readyWatcher = new Thread(() -> awaitChildReady(spawned, epoch, socketPath, token), "AlphaLocalAgentReady");
       readyWatcher.setDaemon(true);
       readyWatcher.start();
-    } catch (IOException | JSONException | RuntimeException failed) {
+    } catch (IOException failed) {
+      Log.e(TAG, "Local agent launch I/O failed", failed);
+      failOrScheduleRestartLocked(epoch, "spawn", "Local agent launch I/O failed");
+    } catch (JSONException | RuntimeException failed) {
       Log.e(TAG, "Failed to spawn zero-cloud local agent", failed);
       failLocked(epoch, "spawn", failed.getMessage() == null ? "Local agent failed to spawn" : failed.getMessage());
     }
@@ -541,6 +582,18 @@ public final class AlphaLocalAgentRunner {
   }
 
   private boolean publishReadyChannel(long epoch, Path socketPath, String token) {
+    Status snapshot = status;
+    if (snapshot.epoch() != epoch || snapshot.phase() != Phase.STARTING) return false;
+    var store = appContext.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+    if (epoch <= store.getLong(LAST_LOCAL_EPOCH, 0L) || epoch > MAX_SAFE_EPOCH
+        || !store.edit().putLong(LAST_LOCAL_EPOCH, epoch).commit()) {
+      failLocked(epoch, "storage", "Could not reserve local agent epoch");
+      return false;
+    }
+    if (!AlphaAgentService.isUnlockedForegroundUser(appContext) || !matchesOwner(AlphaAgentCredentials.owner(appContext))) {
+      failLocked(epoch, "owner", "Resident owner changed before readiness");
+      return false;
+    }
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
       AgentChannel channel = AgentService.channel();
@@ -550,6 +603,7 @@ public final class AlphaLocalAgentRunner {
         return false;
       }
       handoffEpoch = 0L;
+      publishedOwner = activeOwner;
       status = new Status(Phase.RUNNING, epoch, null, null);
       return true;
     }
@@ -561,23 +615,24 @@ public final class AlphaLocalAgentRunner {
       teardownChildLocked();
       return;
     }
-    restartAttempt = 0;
     Log.i(TAG, "Zero-cloud local agent ready epoch=" + epoch);
-    startWatchdogLocked(process, epoch, socketPath);
+    startWatchdogLocked(process, epoch, socketPath, token);
     notifyObservers();
     notifyReadyObservers();
   }
 
   private void watchExit(Process process, long epoch) {
     int exitCode;
+    boolean interrupted = false;
     while (true) {
       try {
         exitCode = process.waitFor();
         break;
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
+      } catch (InterruptedException retry) {
+        interrupted = true;
       }
     }
+    if (interrupted) Thread.currentThread().interrupt();
     int code = exitCode;
     serial.execute(() -> {
       if (childProcess != process) return;
@@ -591,22 +646,38 @@ public final class AlphaLocalAgentRunner {
     });
   }
 
-  private void startWatchdogLocked(Process process, long epoch, Path socketPath) {
+  private void startWatchdogLocked(Process process, long epoch, Path socketPath, String token) {
     cancelWatchdogLocked();
-    watchdogTask = serial.scheduleWithFixedDelay(() -> {
-      if (childProcess != process || status.epoch() != epoch || status.phase() != Phase.RUNNING) return;
-      if (!process.isAlive() || !socketAccepts(socketPath)) {
-        Log.w(TAG, "Local agent watchdog detected dead process/socket for epoch=" + epoch);
-        teardownChildLocked();
-        failOrScheduleRestartLocked(epoch, "unhealthy", "Local agent stopped accepting connections");
-      }
-    }, WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    health = HealthPolicy.HealthWatch.FRESH;
+    long started = System.nanoTime();
+    long interval = HealthPolicy.CONNECT_CHECK_INTERVAL_MS;
+    watchdogTask = PROBES.scheduleWithFixedDelay(() -> {
+      if (status.epoch() != epoch || !process.isAlive()) return;
+      var probe = new HealthPolicy.Probed(probeHealth(socketPath, token, process::isAlive));
+      serial.execute(() -> {
+        if (childProcess == process) observeProbe(epoch, probe, System.nanoTime() - started);
+      });
+    }, interval, interval, TimeUnit.MILLISECONDS);
+  }
+
+  private void observeProbe(long epoch, HealthPolicy.Probed probe, long uptimeNanos) {
+    if (status.epoch() != epoch || status.phase() != Phase.RUNNING) return;
+    var verdict = HealthPolicy.verdict(health, probe, epoch);
+    health = HealthPolicy.afterObservation(health, probe, epoch);
+    if (verdict == HealthPolicy.Verdict.RESTART) {
+      teardownChildLocked();
+      failOrScheduleRestartLocked(epoch, "unhealthy", "Local agent stopped responding");
+    } else if (HealthPolicy.classify(probe.reply(), epoch) == HealthPolicy.Probe.OK
+        && uptimeNanos >= TimeUnit.MILLISECONDS.toNanos(HealthPolicy.STABLE_RUN_MS)) {
+      restartAttempt = 0;
+    }
   }
 
   private void failOrScheduleRestartLocked(long epoch, String reason, String detail) {
+    retireProviders(epoch);
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch) return;
-      if (restartAttempt >= MAX_RESTART_ATTEMPTS) {
+      if (restartAttempt >= RESTART_DELAYS_MS.length) {
         failLocked(epoch, reason, detail);
         return;
       }
@@ -620,11 +691,12 @@ public final class AlphaLocalAgentRunner {
           next = beginLaunch(false);
         }
         launchLocked(next, lastEnvironment, lastConsent, lastDirectLlm, lastSecretEnv);
-      }, HealthPolicy.restartDelay(restartAttempt++), TimeUnit.MILLISECONDS);
+      }, RESTART_DELAYS_MS[restartAttempt++], TimeUnit.MILLISECONDS);
     }
   }
 
   private void failLocked(long epoch, String reason, String detail) {
+    retireProviders(epoch);
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch) return;
       cancelWatchdogLocked();
@@ -634,6 +706,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   private void teardownChildLocked() {
+    retireProviders(bridgeEpoch);
     cancelWatchdogLocked();
     long retiringEpoch = childEpoch;
     Process stopping = childProcess;
@@ -679,12 +752,13 @@ public final class AlphaLocalAgentRunner {
     Optional<PayloadCheck.WorkflowWorker> workflowWorker,
     Map<String, String> environment,
     AgentConfig.GoogleConsent consent,
-    AlphaDirectConfigStore.LlmConfig directLlm
+    AlphaDirectConfigStore.LlmConfig directLlm,
+    AgentCredentials.Account account
   ) throws IOException, JSONException {
     JSONObject host = readJsonAsset(AgentConfig.HOST_ASSET);
     JSONObject character = readJsonAsset(AgentConfig.CHARACTER_ASSET);
     JSONObject rawPolicy = readJsonAsset(AgentConfig.POLICY_ASSET);
-    return buildLocalLaunchDocument(host, character, rawPolicy, workflowWorker, environment, consent, directLlm);
+    return buildLocalLaunchDocument(host, character, rawPolicy, workflowWorker, environment, consent, directLlm, account);
   }
 
   static String buildLocalLaunchDocument(
@@ -694,7 +768,8 @@ public final class AlphaLocalAgentRunner {
     Optional<PayloadCheck.WorkflowWorker> workflowWorker,
     Map<String, String> environment,
     AgentConfig.GoogleConsent consent,
-    AlphaDirectConfigStore.LlmConfig directLlm
+    AlphaDirectConfigStore.LlmConfig directLlm,
+    AgentCredentials.Account account
   ) throws JSONException {
 
     JSONObject actionsRaw = rawPolicy.getJSONObject("actions");
@@ -720,6 +795,9 @@ public final class AlphaLocalAgentRunner {
     doc.put("schema", 1);
     doc.put("character", character);
     doc.put("policy", cleanPolicy);
+    if (account != null) {
+      doc.put("account", new JSONObject().put("userId", account.userId()).put("organizationId", account.organizationId()));
+    }
     if (directLlm != null && directLlm.isUsable()) {
       doc.put("model", new JSONObject()
         .put("backend", "own-key")
@@ -754,7 +832,8 @@ public final class AlphaLocalAgentRunner {
     if (consent != null) {
       doc.put("google", new JSONObject()
         .put("gmailChanges", consent.gmailChanges())
-        .put("calendarEdits", consent.calendarEdits()));
+        .put("calendarEdits", consent.calendarEdits())
+        .put("driveChanges", consent.driveChanges()));
     } else if (host.has("google")) {
       doc.put("google", host.getJSONObject("google"));
     }
@@ -878,16 +957,6 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private static boolean socketAccepts(Path socketPath) {
-    if (socketPath == null) return false;
-    try (LocalSocket probe = new LocalSocket()) {
-      probe.connect(new LocalSocketAddress(socketPath.toString(), LocalSocketAddress.Namespace.FILESYSTEM));
-      return true;
-    } catch (IOException refused) {
-      return false;
-    }
-  }
-
   private static void rotateLog(Path logFile) throws IOException {
     File file = logFile.toFile();
     if (Files.isRegularFile(logFile, LinkOption.NOFOLLOW_LINKS) && file.length() > MAX_LOG_BYTES) {
@@ -907,9 +976,9 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private static ScheduledThreadPoolExecutor createSerialExecutor() {
+  private static ScheduledThreadPoolExecutor createSerialExecutor(String name) {
     ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> {
-      Thread thread = new Thread(task, "AlphaLocalAgentRunner");
+      Thread thread = new Thread(task, name);
       thread.setDaemon(true);
       return thread;
     });

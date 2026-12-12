@@ -4,7 +4,7 @@
  * it which of {@link AlphaInCallService}'s calls are live, their state and connect time, and an
  * {@code ongoingCall} event on each change. It reports no number or name.
  *
- * Its two actions are the call screen's own: {@code showCall} opens {@link AlphaCallActivity} on the
+ * Its actions are the call screen's own: {@code showCall} opens {@link AlphaCallActivity} on the
  * call, as the call notice does, and {@code endCall} declines a ringing call or disconnects any other,
  * as the call screen's Decline and End do. Both act only on a call Telecom still has; nothing here
  * places a call. Registered only on the verified image, with the dialer role's InCallService.
@@ -72,6 +72,20 @@ public final class AlphaOngoingCallPlugin extends Plugin {
     @PluginMethod public void ongoingCall(PluginCall call) {
         if (AlphaImageCapability.verified(getContext())) call.resolve(snapshot());
         else call.reject(AlphaImageCapability.UNAVAILABLE, "unavailable");
+    }
+
+    /** Answer or decline only the active incoming call selected by the owner. */
+    @PluginMethod public void respondToRing(PluginCall call) {
+        var host = getActivity();
+        if (host == null) {
+            call.resolve(new JSObject().put("accepted", false));
+            return;
+        }
+        host.runOnUiThread(() -> {
+            boolean accepted = getActivity() == host && AlphaImageCapability.verified(host) && AlphaRingResponse.respond(
+                host, call.getData().opt("id"), call.getData().opt("accept"), AlphaInCallService.callIds(), AlphaInCallService::call);
+            call.resolve(new JSObject().put("accepted", accepted));
+        });
     }
 
     /** Opens the call screen on the call, as its notice does. */

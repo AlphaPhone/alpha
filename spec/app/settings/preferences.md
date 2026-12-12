@@ -3,7 +3,7 @@
 What the owner sets about Alpha itself: its appearance and legible text,
 the size of its text, whether Alpha asks before it acts, what it may share
 or change without asking (the phone's location, the Browser page open,
-changes to Gmail, Calendar and Drive), and whether Inbox loads images from the
+Telegram, Slack or Signal context and changes to Gmail, Calendar and Drive), and whether Inbox loads images from the
 web. Alerts and their channels are Android's: Settings shows what
 the phone reports ([Facts](./facts.md)) and opens Android's page for them
 ([Android](./android.md)). Recovering notification data, device roles and
@@ -382,12 +382,16 @@ pure def stepTheDocumentIsReadOnlyWhenDue(before: Preferences, via: str, after: 
     (via == "start" or via == "giveUpOnSaving" or ((via == "opened" or via == "resumed" or via == "recovered" or via == "giveUpOnRecovery") and not(T::busy(before.saving))))
 ```
 
-### A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail, Calendar and Drive
+### A new phone starts with device defaults and no permission to change a signed-in Google account
 
 Location is on because the launcher already holds the location grant on an
 Alpha image; the owner turns any of these off here, or revokes the grant in
-Android. A recovery restores these, and a choice the previous Alpha lacked
-starts as one of these.
+Android. A recovery restores device defaults. For a signed-in account
+the phone replaces the three Google switches with the decisions that
+[Agent access](../account/access.md) has verified for that account. An
+absent decision means off. Reading or recovering device preferences
+cannot grant account permissions. A device default alone never authorizes
+the resident to change Gmail, Calendar or Drive.
 
 ```quint
 type Chosen = { askFirst: bool, images: bool, shares: List[Share] }
@@ -397,7 +401,7 @@ pure val newPhone: Chosen = {
   shares: List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, DriveChanges, TelegramContext, SlackContext, SignalContext),
 }
 
-pure def lawANewPhoneAllowsEveryShare(share: Share): bool = newPhone.shares.includes(share) and not(newPhone.askFirst) and newPhone.images
+pure def lawANewPhoneOffersEveryDeviceChoice(share: Share): bool = newPhone.shares.includes(share) and not(newPhone.askFirst) and newPhone.images
 ```
 
 ### What the phone could not read is taken as asking first, loading no images and sharing nothing
@@ -410,7 +414,7 @@ pure val sharesValues = Set(
   List(),
   List(AgentLocation, BrowserPage, TelegramContext),
   List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, DriveChanges, TelegramContext, SlackContext, SignalContext))
-pure val shareValues = Set(AgentLocation, BrowserPage, GmailChanges, DriveChanges, TelegramContext, SlackContext, SignalContext)
+pure val shareValues = Set(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, DriveChanges, TelegramContext, SlackContext, SignalContext)
 
 pure def safe(document: T::Timed, s: Preferences): Preferences = { ...s, document: document, askFirst: true, images: false, shares: List() }
 
@@ -450,11 +454,11 @@ pure def asksBeforeActing(s: Preferences, act: Act): bool =
 pure def loadsImages(s: Preferences): bool = s.document.read.status == R::Loaded and s.images
 ```
 
-### Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it
+### Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it
 
 Each turn reads this just before it is sent, so the first turn after a
 start reads what the phone kept. A private tab, a sign-in page, or any
-Telegram or Slack authentication or OAuth consent screen is never shared.
+Telegram, Slack or Signal authentication or OAuth consent screen is never shared.
 
 ```quint
 pure def allows(s: Preferences, share: Share): bool = s.document.read.status == R::Loaded and s.shares.includes(share)
@@ -467,18 +471,15 @@ pure def lawAnUnreadDocumentSharesNothing(share: Share): bool = not(allows(initi
 eliza's agent takes the owner's consent to change Gmail, edit Calendar,
 and change Drive only from its launch (the pinned eliza's
 `spec/os/agentService/config.md`, "A launch carries the Google consent the
-owner saved, else the host file's"). On a phone the shell tells Alpha's
-host the consent each answered read gives, and again the consent each save
-the host took gives, taking it from Settings only once any save before it
-has finished, so the last consent the host is told is the one Settings
-shows even when a read answers just as a save starts; the host keeps it for every
-launch, restarts a running or starting agent only when it changed, and
-keeps what it had when it cannot. A consent the host refused is told again
-at the next read. Until the phone has answered the first read, Alpha has
-said nothing, so the agent launches with what the host kept, or else with
-the pack's host file, which allows none, as the previous Alpha's host
-did until Settings had published the owner's switches. A browser launches
-no agent and is told nothing.
+owner saved, else the host file's"). The phone supplies the host with
+the choices read back for this owner and credential. An unsigned device
+choice, stale credential or an unverified account permits no changes.
+Signing in rechecks the saved switches for the same organization and
+user. Settings can ask the host to apply a change only for the credential
+whose switches the owner reviewed. A refused change leaves the prior
+consent in force. The host restarts a running or starting agent when the
+consent changes. Before the first read the host keeps only an already
+verified consent for this owner or allows none. A browser launches no agent.
 
 A change to Gmail changes, Calendar edits or Drive changes is saved only once the host
 has taken it: the save carries the new consent, and when the host refuses
@@ -496,6 +497,13 @@ type AgentGoogle = Unsaid | Consents({ gmailChanges: bool, calendarEdits: bool, 
 pure def consentOf(shares: List[Share]): AgentGoogle =
   Consents({ gmailChanges: shares.includes(GmailChanges), calendarEdits: shares.includes(CalendarEdits), driveChanges: shares.includes(DriveChanges) })
 
+pure def accountConsent(verified: bool, reviewed: bool, shares: List[Share]): AgentGoogle =
+  if (verified and reviewed) consentOf(shares) else consentOf(List())
+
+pure def lawDeviceDefaultsAloneGrantNoAccountChanges(verified: bool): bool =
+  accountConsent(verified, false, newPhone.shares) == consentOf(List())
+    and accountConsent(false, verified, newPhone.shares) == consentOf(List())
+
 pure def consentChanged(was: List[Share], shares: List[Share]): AgentGoogle =
   if (consentOf(shares) == consentOf(was)) Unsaid else consentOf(shares)
 
@@ -503,13 +511,16 @@ pure def lawASaveCarriesTheConsentItChanges(on: bool): bool =
   consentChanged(List(AgentLocation, CalendarEdits), List(AgentLocation, CalendarEdits, BrowserPage)) == Unsaid
     and consentChanged(List(AgentLocation, CalendarEdits), if (on) List(AgentLocation, CalendarEdits, GmailChanges) else List(AgentLocation))
       == Consents({ gmailChanges: on, calendarEdits: on, driveChanges: false })
+    and consentChanged(List(CalendarEdits, DriveChanges), List(CalendarEdits))
+      == Consents({ gmailChanges: false, calendarEdits: true, driveChanges: false })
 
 pure def alwaysTheAgentIsAllowedWhatThePhoneLastReadOrSaved(s: Preferences): bool =
   (s.document.read.status == R::Loaded implies s.agentGoogle == consentOf(s.shares))
     and (s.document.read.status == R::Failed implies s.agentGoogle == consentOf(List()))
 
 pure def stepTheAgentIsToldOnlyWhatThePhoneAnswered(before: Preferences, via: str, after: Preferences): bool =
-  after.agentGoogle != before.agentGoogle implies (via == "documentRead" or via == "giveUpOnDocument" or via == "documentSaved")
+  after.agentGoogle != before.agentGoogle implies
+    (via == "documentRead" or via == "giveUpOnDocument" or via == "documentSaved" or (via == "start" and after.agentGoogle == Unsaid))
 ```
 
 ### The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save
@@ -640,7 +651,8 @@ pure def sometimesImagesLoad(s: Preferences): bool = loadsImages(s) and s.saving
 
 ```quint
 pure def sometimesCalendarEditsWithoutGmailChanges(s: Preferences): bool =
-  s.agentGoogle == Consents({ gmailChanges: false, calendarEdits: true, driveChanges: true })
+  s.agentGoogle == Consents({ gmailChanges: false, calendarEdits: true, driveChanges: false })
+    or s.agentGoogle == Consents({ gmailChanges: false, calendarEdits: true, driveChanges: true })
 ```
 
 ### The device preferences can be under recovery, and a recovery can fail
@@ -672,11 +684,14 @@ pure def start(s: Preferences, at: int, kept: Theme, keptLegible: bool, readable
   val legible = readable and keptLegible
   val fresh = safe(drop(s.document), {
     ...s, theme: theme, kept: theme, legible: legible, keptLegible: legible, phoneLook: look, keeping: drop(s.keeping),
-    saving: drop(s.saving), recovering: drop(s.recovering), notice: Quiet,
+    saving: drop(s.saving), recovering: drop(s.recovering), notice: Quiet, agentGoogle: Unsaid,
   })
   val sized = readSize(at, { ...fresh, sizing: drop(s.sizing) })
   val read = readAgain(at, sized.state)
   { state: read.state, out: sized.out.concat(read.out) }
+
+pure def stepStartWaitsForAFreshConsentRead(before: Preferences, via: str, after: Preferences): bool =
+  via == "start" implies after.agentGoogle == Unsaid
 ```
 
 ### The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept

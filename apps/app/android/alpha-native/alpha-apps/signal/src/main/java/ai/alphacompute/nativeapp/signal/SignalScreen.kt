@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.chatkit.ChatTimeFormatter
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
+import ai.alphacompute.nativeapp.chatkit.QrCodeCanvas
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
@@ -59,6 +60,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Reply
@@ -132,6 +134,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,7 +151,7 @@ internal fun SignalScreen(
     uiState: SignalUiState,
     contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
-    onSyncFromPhone: () -> Unit = onRetryStatus,
+    onSyncFromPhone: () -> Unit,
     onSelectOnboardingChoice: (SignalOnboardingChoice) -> Unit = {},
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -202,6 +206,7 @@ internal fun SignalScreen(
     onReactToMessage: (String, String) -> Unit = { _, _ -> },
     onPickPhoto: () -> Unit = {},
     onPickFile: () -> Unit = {},
+    onRecordVoice: () -> Unit = {},
     onRemovePendingAttachment: (String) -> Unit = {},
     onLoadAttachment: (String) -> Unit = {},
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit = { _, _ -> },
@@ -214,6 +219,7 @@ internal fun SignalScreen(
     onOpenSettings: (Boolean) -> Unit = {},
     onUnlinkCompanionDevice: (Int) -> Unit = {},
     onUpdatePolicy: (SignalAgentPolicy) -> Unit = {},
+    onEditProposal: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onUnlinkConfirmChange: (Boolean) -> Unit,
@@ -222,7 +228,7 @@ internal fun SignalScreen(
 ) {
     val activeChat = uiState.activeChat
     when {
-        uiState.notOffered -> {
+        uiState.notOffered || uiState.status?.configured == false -> {
             SignalUnavailableScreen(
                 title = "Signal unavailable",
                 subtitle = "Signal is not configured on this device yet.",
@@ -303,12 +309,14 @@ internal fun SignalScreen(
                 onReactToMessage = onReactToMessage,
                 onPickPhoto = onPickPhoto,
                 onPickFile = onPickFile,
+                onRecordVoice = onRecordVoice,
                 onRemovePendingAttachment = onRemovePendingAttachment,
                 onLoadAttachment = onLoadAttachment,
                 onSaveAttachment = onSaveAttachment,
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
                 onRunInChatSearch = onRunInChatSearch,
+                onEditProposal = onEditProposal,
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
                 onDismissBanner = onDismissBanner,
@@ -328,6 +336,7 @@ internal fun SignalScreen(
                 onCreateGroup = onCreateGroup,
                 onSyncFromPhone = onSyncFromPhone,
                 onOpenSettings = { onOpenSettings(true) },
+                onEditProposal = onEditProposal,
                 onRequestUnlink = { onUnlinkConfirmChange(true) },
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
@@ -540,7 +549,7 @@ private fun SignalOnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (uiState.onboardingChoice != SignalOnboardingChoice.HUB) {
-                    IconButton(onClick = { onSelectChoice(SignalOnboardingChoice.HUB) }) {
+                    IconButton(onClick = onCancelLink, enabled = !uiState.linkingBusy) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
@@ -769,6 +778,7 @@ private fun SignalOnboardingScreen(
                 }
                 else -> {
                     SignalOnboardingHub(
+                        linkedDeviceOnly = uiState.linkedDeviceOnly,
                         onChooseCreate = { onSelectChoice(SignalOnboardingChoice.REGISTER) },
                         onChooseLink = { onSelectChoice(SignalOnboardingChoice.LINK) },
                         onChooseMigrate = { onSelectChoice(SignalOnboardingChoice.MIGRATE) },
@@ -781,6 +791,7 @@ private fun SignalOnboardingScreen(
 
 @Composable
 private fun SignalOnboardingHub(
+    linkedDeviceOnly: Boolean,
     onChooseCreate: () -> Unit,
     onChooseLink: () -> Unit,
     onChooseMigrate: () -> Unit,
@@ -788,7 +799,10 @@ private fun SignalOnboardingHub(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SignalOnboardingOptionCard(
             title = "Create new account",
-            subtitle = "Register with your phone number",
+            subtitle = if (linkedDeviceOnly) {
+                "Create your account on your primary phone, then link this device."
+            } else "Register with your phone number",
+            enabled = !linkedDeviceOnly,
             icon = Icons.Outlined.PersonAdd,
             onClick = onChooseCreate,
         )
@@ -800,7 +814,10 @@ private fun SignalOnboardingHub(
         )
         SignalOnboardingOptionCard(
             title = "Transfer or restore",
-            subtitle = "Recover with your Signal PIN, transfer from another phone, or import a backup.",
+            subtitle = if (linkedDeviceOnly) {
+                "Restore on your primary Signal phone before linking this device."
+            } else "Recover with your Signal PIN, transfer from another phone, or import a backup.",
+            enabled = !linkedDeviceOnly,
             icon = Icons.Outlined.Restore,
             onClick = onChooseMigrate,
         )
@@ -812,12 +829,13 @@ private fun SignalOnboardingOptionCard(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     HairlineCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(
             modifier = Modifier
@@ -829,7 +847,7 @@ private fun SignalOnboardingOptionCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = AlphaBrandBlue,
+                tint = if (enabled) AlphaBrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(26.dp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -874,6 +892,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerCaptchaInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onCaptchaChange,
                         label = { Text("CAPTCHA token") },
                         singleLine = true,
@@ -897,6 +917,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerCodeInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         onValueChange = onCodeChange,
                         label = { Text("6-digit code") },
                         singleLine = true,
@@ -927,6 +949,8 @@ private fun SignalRegisterCard(
                     )
                     OutlinedTextField(
                         value = uiState.registerPinInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPinChange,
                         label = { Text("Signal PIN") },
                         singleLine = true,
@@ -1011,6 +1035,8 @@ private fun SignalMigrateCard(
                     Text("Enter your Signal PIN", style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(
                         value = uiState.migratePinInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPinChange,
                         label = { Text("Signal PIN") },
                         singleLine = true,
@@ -1028,6 +1054,10 @@ private fun SignalMigrateCard(
                 SignalAuthStage.MIGRATE_DEVICE_TRANSFER -> {
                     Text("Verify transfer code", style = MaterialTheme.typography.titleLarge)
                     val sas = uiState.status?.transferSasCode.orEmpty()
+                    uiState.status?.transferUri?.takeIf { it.startsWith("sgnl://transfer?") }?.let { uri ->
+                        Text("Scan this code from your previous phone.")
+                        QrCodeCanvas(payload = uri, modifier = Modifier.size(200.dp).align(Alignment.CenterHorizontally))
+                    }
                     if (sas.isNotBlank()) {
                         Text(
                             text = sas,
@@ -1038,14 +1068,14 @@ private fun SignalMigrateCard(
                         )
                     }
                     Text(
-                        "Confirm that this code matches your other phone.",
+                        if (sas.isBlank()) "Waiting for a transfer code." else "Confirm that this code matches your other phone.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onConfirmSas(true) },
-                            enabled = !uiState.linkingBusy,
+                            enabled = sas.isNotBlank() && !uiState.linkingBusy,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AlphaBrandBlue, contentColor = Color.White),
                         ) {
@@ -1060,6 +1090,8 @@ private fun SignalMigrateCard(
                     Text("Restore from backup", style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(
                         value = uiState.migratePassphraseInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onPassphraseChange,
                         label = { Text("30-digit passphrase") },
                         singleLine = true,
@@ -1067,6 +1099,8 @@ private fun SignalMigrateCard(
                     )
                     OutlinedTextField(
                         value = uiState.migrateBackupPayloadInput,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onValueChange = onBackupPayloadChange,
                         label = { Text("Backup data") },
                         maxLines = 4,
@@ -1138,6 +1172,7 @@ private fun SignalChatsListScreen(
     onCreateGroup: (String, List<String>) -> Unit,
     onSyncFromPhone: () -> Unit,
     onOpenSettings: () -> Unit,
+    onEditProposal: () -> Unit,
     onRequestUnlink: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
@@ -1196,6 +1231,7 @@ private fun SignalChatsListScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text(SIGNAL_SYNC_LABEL) },
+                                enabled = !uiState.syncingFromPhone,
                                 onClick = {
                                     onOverlayChange(null)
                                     onSyncFromPhone()
@@ -1214,6 +1250,13 @@ private fun SignalChatsListScreen(
                                             SignalChatFilter.ARCHIVED
                                         },
                                     )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(SignalChatFilter.NOTE_TO_SELF.label) },
+                                onClick = {
+                                    onOverlayChange(null)
+                                    onFilterChange(SignalChatFilter.NOTE_TO_SELF)
                                 },
                             )
                             DropdownMenuItem(
@@ -1265,8 +1308,8 @@ private fun SignalChatsListScreen(
                             else -> 0
                         }
                     },
-                    onSelect = onFilterChange,
                     itemModifier = { Modifier.screenPlacement(mounts.buttons, Unit, it.label) },
+                    onSelect = onFilterChange,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -1278,8 +1321,8 @@ private fun SignalChatsListScreen(
                 .padding(innerPadding),
             contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
         ) {
-            if (uiState.filter == SignalChatFilter.ARCHIVED) {
-                item(key = "sig-archived-hdr") {
+            if (uiState.filter !in railFilters) {
+                item(key = "sig-off-rail-hdr") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1288,7 +1331,7 @@ private fun SignalChatsListScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Archived chats",
+                            text = if (uiState.filter == SignalChatFilter.ARCHIVED) "Archived chats" else uiState.filter.label,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1296,6 +1339,11 @@ private fun SignalChatsListScreen(
                             Text("All chats")
                         }
                     }
+                }
+            }
+            if (uiState.errorBanner == null && !uiState.statusMessage.isNullOrBlank()) {
+                item(key = "sig-info") {
+                    StatusInfoBanner(message = uiState.statusMessage, isError = false, onDismiss = onDismissBanner)
                 }
             }
             if (!uiState.errorBanner.isNullOrBlank()) {
@@ -1314,6 +1362,8 @@ private fun SignalChatsListScreen(
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
+                        onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
+                        approveLabel = proposal.approveLabel,
                         onApprove = onApproveProposal,
                         onDecline = onDeclineProposal,
                     )
@@ -1521,14 +1571,11 @@ private fun rememberSignalContactPhoto(
     val cachedNow = remember(photoLoader, query, epoch) {
         if (photoLoader != null && query != null) photoLoader.peek(query)?.asImageBitmap() else null
     }
-    var loaded by remember(photoLoader, query) { mutableStateOf(cachedNow) }
+    var loaded by remember(photoLoader, query, epoch) { mutableStateOf(cachedNow) }
     LaunchedEffect(photoLoader, query, epoch) {
         if (photoLoader == null || query == null) {
             loaded = null
             return@LaunchedEffect
-        }
-        if (cachedNow != null && loaded == null) {
-            loaded = cachedNow
         }
         val resolved = photoLoader.load(query)
         if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect
@@ -1566,12 +1613,14 @@ private fun SignalConversationScreen(
     onReactToMessage: (String, String) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
+    onRecordVoice: () -> Unit,
     onRemovePendingAttachment: (String) -> Unit,
     onLoadAttachment: (String) -> Unit,
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: (SignalSearchEdit) -> Unit,
+    onEditProposal: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -1806,6 +1855,9 @@ private fun SignalConversationScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
+                        if (uiState.canRecordVoice) {
+                            TextButton(onClick = onRecordVoice) { Text("Voice") }
+                        }
                         Spacer(modifier = Modifier.weight(1f))
                         if (uiState.pendingAttachments.isNotEmpty()) {
                             Text(
@@ -1829,10 +1881,10 @@ private fun SignalConversationScreen(
                     placeholder = placeholder,
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,
-                    onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
+                    onRequestAiDraft = onRequestAiDraft.takeIf { uiState.canRequestAiDraft || uiState.draftingReply },
                     isDraftLoading = uiState.draftingReply,
                     isSending = uiState.sendingMessage,
-                    sendEnabled = uiState.canSendMessage && !chat.isSafetyChanged && !chat.blocked,
+                    sendEnabled = uiState.canSendMessage,
                     aiDraftLabel = SIGNAL_AI_DRAFT_LABEL,
                 )
             }
@@ -1917,6 +1969,8 @@ private fun SignalConversationScreen(
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
+                        onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
+                        approveLabel = proposal.approveLabel,
                         onApprove = onApproveProposal,
                         onDecline = onDeclineProposal,
                     )
@@ -2004,12 +2058,12 @@ private fun SignalConversationScreen(
                         groupedWithNext = groupedNext,
                         showMeta = !groupedNext,
                         onLongPress = {
-                            if (!msg.deletedForEveryone) {
+                            if (!msg.isDeleted) {
                                 onActionTarget(msg)
                             }
                         },
                         onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
-                        footerContent = if (msg.deletedForEveryone || msg.attachments.isEmpty()) {
+                        footerContent = if (msg.isDeleted || msg.attachments.isEmpty()) {
                             null
                         } else {
                             {
@@ -2045,7 +2099,7 @@ private fun SignalConversationScreen(
         )
     }
 
-    uiState.actionTarget?.let { target ->
+    uiState.actionTarget?.takeIf { it in uiState.messages && !it.isDeleted }?.let { target ->
         val quickEmojis = listOf(
             "\uD83D\uDC4D",
             "\u2764\uFE0F",
@@ -2139,6 +2193,10 @@ private fun SignalConversationScreen(
 
     previewPhoto?.let { (att, bytes) ->
         DisposableEffect(Unit) { onDispose { onPhotoViewerChange(false) } }
+        if (!uiState.containsAttachment(att, bytes)) {
+            LaunchedEffect(att, bytes) { previewPhoto = null }
+            return@let
+        }
         SignalFullscreenPhotoDialog(
             attachment = att,
             bytes = bytes,
@@ -2154,7 +2212,7 @@ private fun SignalDisappearingTimerDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val options = listOf(0 to "Off", 30 to "30 seconds", 300 to "5 minutes", 3600 to "1 hour", 86400 to "1 day", 604800 to "1 week")
+    val options = listOf(0 to "Off", 30 to "30 seconds", 300 to "5 minutes", 3600 to "1 hour", 86400 to "1 day", 604800 to "1 week", 2419200 to "4 weeks")
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2236,6 +2294,27 @@ private fun SignalSettingsDialog(
     onDismiss: () -> Unit,
 ) {
     val policy = uiState.agentPolicy
+    var unlink by remember(uiState.linkedDevices) { mutableStateOf<SignalLinkedDevice?>(null) }
+    unlink?.let { device ->
+        AlertDialog(
+            onDismissRequest = { unlink = null },
+            title = { Text("Unlink this companion?") },
+            text = { Text(device.name) },
+            confirmButton = {
+                TextButton(
+                    enabled = !uiState.settingsBusy,
+                    onClick = {
+                        unlink = null
+                        onUnlinkCompanionDevice(device.id)
+                    },
+                ) {
+                    Text("Unlink")
+                }
+            },
+            dismissButton = { TextButton(onClick = { unlink = null }) { Text("Cancel") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2249,6 +2328,7 @@ private fun SignalSettingsDialog(
                     Text(phone, style = MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                 }
+                uiState.errorBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text("Ask Alpha", style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2260,6 +2340,7 @@ private fun SignalSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Switch(
+                        enabled = uiState.policyReady && !uiState.settingsBusy,
                         checked = policy.mode == "AutoReplyAllowlist",
                         onCheckedChange = { auto ->
                             onUpdatePolicy(policy.copy(mode = if (auto) "AutoReplyAllowlist" else "ProposalOnly"))
@@ -2281,7 +2362,7 @@ private fun SignalSettingsDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             if (!dev.isPrimary && !dev.isCurrent) {
-                                TextButton(onClick = { onUnlinkCompanionDevice(dev.id) }) {
+                                TextButton(enabled = !uiState.settingsBusy, onClick = { unlink = dev }) {
                                     Text("Unlink", color = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -2289,7 +2370,7 @@ private fun SignalSettingsDialog(
                     }
                 }
                 HorizontalDivider()
-                TextButton(onClick = onUnlinkThisDevice, modifier = Modifier.fillMaxWidth()) {
+                TextButton(enabled = !uiState.settingsBusy, onClick = onUnlinkThisDevice, modifier = Modifier.fillMaxWidth()) {
                     Text("Unlink this device", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -2305,11 +2386,7 @@ private fun SignalFullscreenPhotoDialog(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val fullBitmap by produceState<ImageBitmap?>(initialValue = null, attachment.id, bytes.size) {
-        value = withContext(Dispatchers.Default) {
-            decodeScaledPreviewBitmap(bytes, maxDim = 2048)
-        }
-    }
+    val fullBitmap = rememberSignalPreview(bytes, maxDim = 2048)
     var scale by remember(attachment.id) { mutableFloatStateOf(1f) }
     var offset by remember(attachment.id) { mutableStateOf(Offset.Zero) }
 
@@ -2469,7 +2546,7 @@ private fun SignalMessageBubble(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (quote != null && !message.deletedForEveryone) {
+                if (quote != null && !message.isDeleted) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2505,22 +2582,22 @@ private fun SignalMessageBubble(
                     }
                 }
                 val body = when {
-                    message.deletedForEveryone && message.isOutbound -> "You deleted this message."
-                    message.deletedForEveryone -> "This message was deleted."
+                    message.isDeleted && message.isOutbound -> "You deleted this message."
+                    message.isDeleted -> "This message was deleted."
                     else -> message.text.ifBlank { message.previewLabel }
                 }
                 if (body.isNotBlank()) {
                     Text(
                         text = body,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontStyle = if (message.deletedForEveryone) FontStyle.Italic else FontStyle.Normal,
-                        color = if (message.deletedForEveryone) mutedColor else contentColor,
+                        fontStyle = if (message.isDeleted) FontStyle.Italic else FontStyle.Normal,
+                        color = if (message.isDeleted) mutedColor else contentColor,
                     )
                 }
                 if (footerContent != null) {
                     footerContent()
                 }
-                if (!message.deletedForEveryone && message.reactions.isNotEmpty()) {
+                if (!message.isDeleted && message.reactions.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2548,8 +2625,8 @@ private fun SignalMessageBubble(
         }
         val metaParts = listOfNotNull(
             timeLabel.takeIf { it.isNotBlank() },
-            if (message.edited && !message.deletedForEveryone) "edited" else null,
-            if (fromMe && !message.deletedForEveryone) message.receiptIndicator else null,
+            if (message.edited && !message.isDeleted) "edited" else null,
+            if (fromMe && !message.isDeleted) message.receiptIndicator else null,
         )
         if (showMeta && metaParts.isNotEmpty()) {
             Text(
@@ -2637,13 +2714,7 @@ private fun SignalPendingAttachmentsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(attachments, key = { it.localId }) { item ->
-            val preview by produceState<ImageBitmap?>(initialValue = null, item.localId, item.bytes.size) {
-                value = if (item.isImage) {
-                    withContext(Dispatchers.Default) { decodeScaledPreviewBitmap(item.bytes, maxDim = 256) }
-                } else {
-                    null
-                }
-            }
+            val preview = rememberSignalPreview(if (item.isImage) item.bytes else null, maxDim = 256)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2727,12 +2798,7 @@ private fun SignalMessageAttachmentsFooter(
                         onLoadAttachment(att.id)
                     }
                 }
-                val bitmap by produceState<ImageBitmap?>(initialValue = null, att.id, payload?.bytes?.size) {
-                    value = payload?.bytes?.let { bytes ->
-                        withContext(Dispatchers.Default) { decodeScaledPreviewBitmap(bytes, maxDim = 960) }
-                    }
-                }
-                val decoded = bitmap
+                val decoded = rememberSignalPreview(payload?.bytes, maxDim = 960)
                 if (decoded != null && payload != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Image(
@@ -2841,7 +2907,7 @@ private fun SignalAttachmentActionCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = att.displayName,
+                    text = if (att.isVoiceMessage) "Voice message" else att.displayName,
                     style = MaterialTheme.typography.labelLarge,
                     color = fg,
                     maxLines = 1,
@@ -2874,6 +2940,19 @@ private fun SignalAttachmentActionCard(
                 )
             }
         }
+    }
+}
+
+private val previewDispatcher = Dispatchers.Default.limitedParallelism(2)
+
+@Composable
+private fun rememberSignalPreview(bytes: ByteArray?, maxDim: Int): ImageBitmap? {
+    if (bytes == null) return null
+    return androidx.compose.runtime.key(bytes, maxDim) {
+        val bitmap by produceState<ImageBitmap?>(initialValue = null, bytes, maxDim) {
+            value = withContext(previewDispatcher) { decodeScaledPreviewBitmap(bytes, maxDim) }
+        }
+        bitmap
     }
 }
 

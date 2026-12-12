@@ -298,16 +298,13 @@ public final class AvfTerminalBridge {
 
         @Override public int vmCapabilities() {
             try {
-                Object manager = appContext.getSystemService("virtualmachine");
-                if (manager == null) {
-                    Class<?> vmClass = Class.forName("android.system.virtualmachine.VirtualMachineManager");
-                    manager = appContext.getSystemService(vmClass);
-                }
+                Class<?> vmClass = Class.forName("android.system.virtualmachine.VirtualMachineManager");
+                Object manager = appContext.getSystemService(vmClass);
                 if (manager == null) return 0;
                 Method getCapabilities = manager.getClass().getMethod("getCapabilities");
                 Object result = getCapabilities.invoke(manager);
                 return result instanceof Integer ? (Integer) result : 0;
-            } catch (Throwable unavailable) {
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
                 return 0;
             }
         }

@@ -15,6 +15,7 @@ internal const val CLOSE_SEARCH_LABEL = "Close search"
 internal const val CLOSE_EVENT_LABEL = "Close event"
 internal const val EDIT_EVENT_LABEL = "Edit event"
 internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
+internal const val CLOSE_CALENDAR_APPROVAL_LABEL = "Done"
 
 class CalendarScreenFrame(
     val state: CalendarUiState,
@@ -27,7 +28,7 @@ internal fun CalendarStore.calendarScreenSurface(
     confirm: suspend ((CalendarScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (state.pendingDeleteEventId != null) return null
+    if (uiState.value !== state || state.pendingDeletion != null || state.draft?.approvalPending == true) return null
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
 
     state.draft?.let { draft ->
@@ -77,7 +78,7 @@ internal fun CalendarStore.calendarScreenSurface(
                 closeEventDetail()
                 confirmState { it.selectedEventId == null && it.draft == null && it.panel == state.panel }
             })
-            if (selected.editable) {
+            if (selected.supportsEditing && (!selected.fromProvider || state.permissions.writeCalendar)) {
                 add(ScreenControl.Button(EDIT_EVENT_LABEL) {
                     val visit = openEditEventDraft(selected.id) ?: return@Button false
                     confirmState { it.draft?.let { current -> current.visit == visit && current.editingEvent?.id == selected.id } == true }
@@ -103,8 +104,9 @@ internal fun CalendarStore.calendarScreenSurface(
                 })
             }
             for ((label, delta) in listOf(PREV_PERIOD_LABEL to -1, NEXT_PERIOD_LABEL to 1)) {
+                val expected = state.selectedDate.plusMonths(delta.toLong())
+                if (!CalendarDateMath.supports(expected)) continue
                 add(ScreenControl.Button(label) {
-                    val expected = state.selectedDate.plusMonths(delta.toLong())
                     shiftMonthPicker(delta)
                     confirmState { isLanding(it) && it.panel == CalendarPanel.Month && it.selectedDate == expected }
                 })

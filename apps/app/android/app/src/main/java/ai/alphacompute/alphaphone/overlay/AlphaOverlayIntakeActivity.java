@@ -1,9 +1,12 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
+import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
@@ -57,14 +60,15 @@ public final class AlphaOverlayIntakeActivity extends Activity {
     public static StagedAttachment takePendingAttachment() {
         StagedAttachment staged = pendingAttachment.getAndSet(null);
         if (staged == null) return null;
-        if (System.currentTimeMillis() - staged.stagedAt() > STAGED_TTL_MS) return null;
+        long age = System.currentTimeMillis() - staged.stagedAt();
+        if (age < 0 || age > STAGED_TTL_MS) return null;
         return staged;
     }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
-            handleIntake(getIntent());
+            if (savedInstanceState == null) handleIntake(getIntent());
         } finally {
             finish();
         }
@@ -80,6 +84,12 @@ public final class AlphaOverlayIntakeActivity extends Activity {
         if (metaJson != null && metaJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return;
         }
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            if (!AlphaIpcContract.isInteractiveAndUnlocked(this)) return;
+            Intent draft = draftIntent(intent);
+            if (draft != null) openDraft(draft);
+            return;
+        }
         Uri clipUri = extractClipUri(intent);
         if ("file".equals(kind) && clipUri == null) return;
         StagedAttachment staged = new StagedAttachment(
@@ -93,6 +103,54 @@ public final class AlphaOverlayIntakeActivity extends Activity {
         Bundle args = new Bundle();
         args.putString(AlphaVoiceInteractionService.EXTRA_ENTRY_SOURCE, "attachment-intake:" + kind);
         AlphaVoiceInteractionService.showOverlay(this, args);
+    }
+
+    private void openDraft(Intent draft) {
+        for (String target : new String[] { AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE, AlphaWidgetTheme.NATIVE_ASSISTANT_PACKAGE }) {
+            if (!AlphaIpcContract.hasCoreSignature(this, target)) continue;
+            draft.setClassName(target, target + ".AlphaTrustedAsk");
+            try {
+                var info = getPackageManager().getActivityInfo(draft.getComponent(), 0);
+                if (!info.exported || !AlphaIpcContract.PERMISSION_AGENT_IPC.equals(info.permission)) continue;
+                startActivity(draft);
+                return;
+            } catch (PackageManager.NameNotFoundException | android.content.ActivityNotFoundException | SecurityException unavailable) {
+                continue;
+            }
+        }
+    }
+
+    static Intent draftIntent(Intent source) {
+        if (!AlphaIpcContract.ACTION_STAGE_ATTACHMENT.equals(source.getAction())) return null;
+        String kind = source.getStringExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND);
+        if (kind == null || !ALLOWED_KINDS.contains(kind)) return null;
+        String raw = source.getStringExtra(AlphaIpcContract.EXTRA_ATTACHMENT_META);
+        JSONObject meta;
+        try {
+            if (raw != null && raw.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) return null;
+            meta = raw == null ? new JSONObject() : new JSONObject(raw);
+        } catch (JSONException malformed) {
+            return null;
+        }
+        Intent draft = new Intent(Intent.ACTION_SEND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        ClipData clip = source.getClipData();
+        Uri uri = extractClipUri(source);
+        if ("file".equals(kind)) {
+            if ((source.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+                || (clip != null && (clip.getItemCount() != 1 || clip.getItemAt(0).getUri() == null))
+                || (source.getData() != null && !source.getData().equals(uri))
+                || uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null || uri.getAuthority().isBlank()) return null;
+            draft.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            draft.setClipData(ClipData.newRawUri("", uri));
+            return draft.setType(source.getType() == null ? "*/*" : source.getType()).putExtra(Intent.EXTRA_STREAM, uri);
+        }
+        if (uri != null) return null;
+        CharSequence shared = source.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (shared == null && meta.opt("transcript") instanceof String transcript) shared = transcript;
+        if (shared == null && meta.opt("text") instanceof String text) shared = text;
+        if (shared == null || shared.toString().isBlank()
+            || shared.toString().getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) return null;
+        return draft.setType("text/plain").putExtra(Intent.EXTRA_TEXT, shared.toString());
     }
 
     private String resolveVerifiedSuiteCaller() {

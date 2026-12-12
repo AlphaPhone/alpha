@@ -42,11 +42,15 @@ public final class SignalAttachmentMediaTest {
     @Before
     public void setUp() throws Exception {
         tempDir = Files.createTempDirectory("alpha-signal-media-test");
+        store = openStore();
+    }
+
+    private SignalEncryptedStore openStore() throws Exception {
         byte[] key32 = new byte[32];
         for (int i = 0; i < 32; i++) {
             key32[i] = (byte) (i + 31);
         }
-        store = new SignalEncryptedStore(tempDir.resolve("store.enc"), SignalEncryptedStore.aesGcmCipher(key32));
+        return new SignalEncryptedStore(tempDir.resolve("store.enc"), SignalEncryptedStore.aesGcmCipher(key32));
     }
 
     @After
@@ -275,8 +279,12 @@ public final class SignalAttachmentMediaTest {
             0L,
             keyB64,
             digestB64,
-            1_765_000_000_000L
+            1_765_000_000_000L,
+            false
         );
+        JSONObject legacy = att.toStorageJson();
+        legacy.remove("voiceNote");
+        assertFalse(SignalEncryptedStore.AttachmentRecord.fromStorageJson(legacy).voiceNote());
         writer.putAttachmentBlob(att.id(), rawBytes);
         SignalEncryptedStore.MessageRecord saved = writer.recordMessage(
             "alice-aci",
@@ -462,8 +470,7 @@ public final class SignalAttachmentMediaTest {
         }
     }
 
-    @Test
-    public void engineMockCdnUploadIngestVerifiedDownloadAndTamperRejection() throws Exception {
+    private void saveLinkedAccount() throws Exception {
         store.saveAccount(new SignalEncryptedStore.AccountState(
             "11111111-1111-4111-8111-111111111111",
             null,
@@ -478,7 +485,47 @@ public final class SignalAttachmentMediaTest {
             null,
             1_765_000_000_000L
         ));
+    }
 
+    @Test
+    public void voiceNoteFlagSurvivesWireIngestAndEncryptedHistoryWithoutMarkingOrdinaryAudio() throws Exception {
+        saveLinkedAccount();
+        SignalClientEngine.LibSignalClientEngine engine =
+            new SignalClientEngine.LibSignalClientEngine(store, new InMemoryCdnClient());
+        try {
+            byte[] data = "test-audio".getBytes(StandardCharsets.UTF_8);
+            List<SignalClientEngine.OutboundAttachment> items = List.of(
+                new SignalClientEngine.OutboundAttachment("audio/ogg", "note.ogg", data, 0, 0, null, true),
+                new SignalClientEngine.OutboundAttachment("audio/ogg", "clip.ogg", data, 0, 0, null, false)
+            );
+            var keys = List.of("note", "clip").iterator();
+            var uploaded = engine.prepareAndUploadAttachments(items, () -> new SignalAttachmentCdnClient.UploadForm(
+                3, keys.next(), 0L, "https://cdn3.signal.org/upload/mock", Map.of()
+            ));
+            assertTrue(uploaded.records().get(0).voiceNote());
+            assertFalse(uploaded.records().get(1).voiceNote());
+            long time = 1_765_000_500_000L;
+            var decoded = SignalProtoWire.decodeContent(SignalProtoWire.encodeDataContent(null, time, uploaded.pointers()));
+            assertEquals(1, decoded.dataMessage().attachments().get(0).flags());
+            assertEquals(0, decoded.dataMessage().attachments().get(1).flags());
+            String sender = "22222222-2222-4222-8222-222222222222";
+            engine.ingestDecodedContent(store.account(), decoded, sender, "+14155550122", "srv-guid-voice", time);
+            JSONArray received = engine.listMessages(sender, 10, 0L)
+                .getJSONArray("messages").getJSONObject(0).getJSONArray("attachments");
+            assertTrue(received.getJSONObject(0).getBoolean("voiceNote"));
+            assertFalse(received.getJSONObject(1).getBoolean("voiceNote"));
+            SignalEncryptedStore reopened = openStore();
+            assertTrue(reopened.findAttachment(received.getJSONObject(0).getString("id")).voiceNote());
+            assertFalse(reopened.findAttachment(received.getJSONObject(1).getString("id")).voiceNote());
+            assertEquals("[Voice message]", reopened.listChats(1).get(0).lastMessage());
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    public void engineMockCdnUploadIngestVerifiedDownloadAndTamperRejection() throws Exception {
+        saveLinkedAccount();
         InMemoryCdnClient mockCdn = new InMemoryCdnClient();
         SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
         try {
@@ -489,7 +536,8 @@ public final class SignalAttachmentMediaTest {
                 photoPlain,
                 800,
                 600,
-                "View from lab"
+                "View from lab",
+                false
             );
 
             SignalClientEngine.LibSignalClientEngine.UploadedAttachmentBundle uploaded = engine.prepareAndUploadAttachments(
@@ -579,6 +627,31 @@ public final class SignalAttachmentMediaTest {
     }
 
     @Test
+    public void bridgePreservesExplicitVoiceNoteAndRejectsNonAudioOrMistypedVoiceFlags() throws Exception {
+        AlphaSignalBridge bridge = new AlphaSignalBridge(new FakeMediaBackend(store));
+        try {
+            AlphaSignalBridge.Session session = bridge.startSession();
+            String host = "127.0.0.1:" + session.port();
+            String auth = "Bearer " + session.bearerToken();
+            JSONObject audio = new JSONObject()
+                .put("contentType", "audio/aac")
+                .put("voiceNote", "true")
+                .put("dataBase64", "YWJj");
+            JSONObject request = new JSONObject().put("chatId", "alice-aci").put("attachments", new JSONArray().put(audio));
+            assertEquals(400, sendRaw(session.port(), buildHttp("POST", "/send-media", host, auth, null, request.toString())).status);
+            audio.put("voiceNote", true).put("contentType", "image/png");
+            assertEquals(400, sendRaw(session.port(), buildHttp("POST", "/send-media", host, auth, null, request.toString())).status);
+            audio.put("contentType", "audio/aac");
+            RawReply reply = sendRaw(session.port(), buildHttp("POST", "/send-media", host, auth, null, request.toString()));
+            assertEquals(200, reply.status);
+            JSONObject attachment = new JSONObject(reply.body).getJSONObject("message").getJSONArray("attachments").getJSONObject(0);
+            assertTrue(attachment.getBoolean("voiceNote"));
+        } finally {
+            bridge.stop();
+        }
+    }
+
+    @Test
     public void bridgeMediaEndpointsEnforceAuthPathSafetyAndBounds() throws Exception {
         FakeMediaBackend backend = new FakeMediaBackend(store);
         AlphaSignalBridge bridge = new AlphaSignalBridge(backend);
@@ -611,6 +684,7 @@ public final class SignalAttachmentMediaTest {
             JSONObject attMeta = sentJson.getJSONObject("message").getJSONArray("attachments").getJSONObject(0);
             String attId = attMeta.getString("id");
             assertEquals("roadmap.pdf", attMeta.getString("fileName"));
+            assertFalse(attMeta.getBoolean("voiceNote"));
 
             RawReply fetched = sendRaw(session.port(), buildHttp("GET", "/attachments/" + attId, host, auth, null, null));
             assertEquals(200, fetched.status);
@@ -826,7 +900,8 @@ public final class SignalAttachmentMediaTest {
                 0L,
                 null,
                 null,
-                1_765_000_000_000L
+                1_765_000_000_000L,
+                first.voiceNote()
             );
             SignalEncryptedStore.MessageRecord saved = store.recordMessage(
                 chatId,

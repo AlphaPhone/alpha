@@ -108,7 +108,7 @@ function createCommsState() {
       smsNewBody: "",
       smsThreads: [
         {
-          id: "s1", name: "Maya Chen", addresses: ["+1 (415) 555-0183"], group: false, hue: 264,
+          id: "s1", ...(P.nativeSuite ? { systemThread: true } : {}), name: "Maya Chen", addresses: ["+1 (415) 555-0183"], group: false, hue: 264,
           time: "9:35 AM", unread: true,
           messages: [
             { id: "sm1", dir: "in", sender: "Maya Chen", body: "Prototype batch cleared customs and landed at Studio B.", time: "9:22 AM", date: "Today", status: "sent" },
@@ -117,14 +117,14 @@ function createCommsState() {
           ],
         },
         {
-          id: "s2", name: "Elena Rostova", addresses: ["+1 (415) 555-0148"], group: false, hue: 150,
+          id: "s2", ...(P.nativeSuite ? { systemThread: true } : {}), name: "Elena Rostova", addresses: ["+1 (415) 555-0148"], group: false, hue: 150,
           time: "8:50 AM", unread: true,
           messages: [
             { id: "sm4", dir: "in", sender: "Elena Rostova", body: "Pilot carrier SIM activated cleanly on build 412.", time: "8:50 AM", date: "Today", status: "sent", attachments: 1 },
           ],
         },
         {
-          id: "s3", name: "Hardware Pilot", addresses: ["+1 (415) 555-0183", "+1 (650) 555-0122"], group: true, hue: 30,
+          id: "s3", ...(P.nativeSuite ? { systemThread: true } : {}), name: "Hardware Pilot", addresses: ["+1 (415) 555-0183", "+1 (650) 555-0122"], group: true, hue: 30,
           time: "Yesterday", unread: false,
           messages: [
             { id: "sm5", dir: "in", sender: "Marcus Vance", body: "OTA signature verified on both Pixel test units.", time: "4:12 PM", date: "Yesterday", status: "sent" },
@@ -142,7 +142,7 @@ function createCommsState() {
       contactsConfirmDelete: false,
       contactsEditor: null, // null | { mode: "Adding"|"Changing", id?, givenName, familyName, phones:[], emails:[], notes, notable: true, problem: null }
       contactsList: [
-        { id: "ct1", givenName: "Daniel", familyName: "Park", name: "Daniel Park", hue: 210, phones: [{ number: "+1 (415) 555-0194", type: "Mobile" }], emails: [{ address: "daniel@forma.studio", type: "Work" }], notes: "Design partner at Forma Studio" },
+        { id: "ct1", ...(P.nativeSuite ? { favorite: true } : {}), givenName: "Daniel", familyName: "Park", name: "Daniel Park", hue: 210, phones: [{ number: "+1 (415) 555-0194", type: "Mobile" }], emails: [{ address: "daniel@forma.studio", type: "Work" }], notes: "Design partner at Forma Studio" },
         { id: "ct2", givenName: "Elena", familyName: "Rostova", name: "Elena Rostova", hue: 150, phones: [{ number: "+1 (415) 555-0148", type: "Mobile" }], emails: [{ address: "elena@alphacompute.ai", type: "Work" }], notes: "Hardware & RF lead" },
         { id: "ct3", givenName: "Marcus", familyName: "Vance", name: "Marcus Vance", hue: 30, phones: [{ number: "+1 (650) 555-0122", type: "Work" }], emails: [{ address: "marcus@alphacompute.ai", type: "Work" }], notes: "Kernel & OTA releases" },
         { id: "ct4", givenName: "Maya", familyName: "Chen", name: "Maya Chen", hue: 264, phones: [{ number: "+1 (415) 555-0183", type: "Mobile" }, { number: "+1 (415) 555-0199", type: "Work" }], emails: [{ address: "maya@alphacompute.ai", type: "Work" }], notes: "Product lead" },
@@ -207,12 +207,31 @@ function callBarWords(call) {
   return `On call · ${fmtClock(call.seconds)}`;
 }
 
+function currentRing(S, el) {
+  const call = S.comms.call;
+  return S.assistantDetent === "Sheet" && P.COMMS_VIEWS.has(S.view) &&
+    call?.phase === "Incoming" && call.emergency === false && call.id === el.dataset.id;
+}
+
 function renderCallStrip(S, stage = false) {
   const call = S.comms.call;
   if (!call) return "";
   const isComms = P.COMMS_VIEWS.has(S.view);
   if (stage && !isComms) return "";
   if (!stage && isComms) return "";
+  if (call.phase === "Incoming") {
+    if (!stage || S.assistantDetent !== "Sheet" || call.emergency !== false) return "";
+    const attrs = {
+      "data-id": call.id,
+      "data-story": 'spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"',
+      "data-quint": "ringChosen",
+    };
+    return `<div class="call-stage-card" role="group" aria-label="Incoming call" data-screen-withheld>
+      <span>Incoming call</span>
+      ${ui.button({ label: "Decline", variant: "outline", act: "call-decline", id: "call-decline-btn", attrs })}
+      ${ui.button({ label: "Answer", variant: "primary", act: "call-answer", id: "call-answer-btn", attrs })}
+    </div>`;
+  }
   const ended = call.phase === "Ended";
   const held = call.phase === "Held";
   const words = callBarWords(call);
@@ -232,9 +251,7 @@ function renderCallStrip(S, stage = false) {
         <div style="font-weight:600;font-size:var(--text-md)" class="truncate">${esc(call.name)}</div>
         <div style="font-size:var(--text-caption);color:var(--muted-foreground)" class="tabular">${esc(call.number)} · ${esc(words)}</div>
       </div>
-      ${call.phase === "Incoming"
-        ? ui.button({ label: "Answer", size: "sm", variant: "primary", act: "call-answer", id: "call-answer-btn" })
-        : ui.statusDot({ status: held ? "warn" : "ok", label: held ? "Held" : "Connected" })}
+      ${ui.statusDot({ status: held ? "warn" : "ok", label: held ? "Held" : "Connected" })}
     </div>
     <div class="call-stage-controls">
       <button type="button" class="call-ctrl-btn${call.muted ? " active" : ""}" data-act="call-toggle-mute" aria-pressed="${call.muted}" data-proto-id="call-mute-btn">
@@ -255,7 +272,79 @@ function renderCallStrip(S, stage = false) {
   return `<div class="call-strip-stage" data-proto-id="phone-stage">${stripHtml}${controls}</div>`;
 }
 
-function renderPhoneTabs(S, activeTab, rightActions = "") {
+function nativeCommsSearch(label, value, input, clear, offered) {
+  return `<div class="prod-wrap" style="padding:0 1rem 0.5rem">
+    <input class="field" style="flex:1;min-width:0" type="search" aria-label="${esc(label)}" placeholder="${esc(label)}" value="${esc(value)}"
+      data-input="${input}" data-proto-id="${input}-search"${offered ? ` data-native-control="${esc(label)}"` : ""} />
+    ${value ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: clear, attrs: ui.native(offered && "Clear search"), id: clear }) : ""}
+  </div>`;
+}
+
+function nativeCommsField(label, key, value, type = "text", attrs = "") {
+  const props = `class="field" id="${key}" data-input="${key}" data-proto-id="${key}" data-native-control="${label}"${attrs}`;
+  return `<label class="prod-field-group" for="${key}">
+    <span class="prod-field-label">${label}</span>
+    ${type === "multiline" ? `<textarea ${props} rows="3">${esc(value)}</textarea>` : `<input ${props} type="${type}" value="${esc(value)}">`}
+  </label>`;
+}
+
+function nativePhoneContacts(C, offered, empty) {
+  const q = C.phoneQuery.trim().toLowerCase();
+  const contacts = C.contactsAccess !== "granted" || empty ? [] : C.contactsList
+    .filter(c => c.name.toLowerCase().includes(q) || c.phones.some(p => p.number.includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const section = (rows, favorite) => rows.length ? ui.listGroup({
+    heading: favorite ? "Favorites" : "Contacts",
+    rows: rows.map((c, i) => ui.listRow({
+      title: esc(c.name), leading: svgAvatar(initialsOf(c.name), c.hue), act: "phone-contact-details",
+      attrs: { "data-id": c.id, ...ui.native(offered && i < 60 && `Open ${favorite ? "favorite " : ""}contact in position ${i + 1}`) },
+      id: `phone-${favorite ? "favorite" : "contact"}-${i + 1}`,
+    })),
+  }) : "";
+  return `<div class="screen-pad">
+    ${ui.button({ label: "New contact", icon: "plus", act: "phone-new-contact", attrs: ui.native(offered && "New contact"), id: "phone-contact-add" })}
+    ${!q ? section(contacts.filter(c => c.favorite), true) : ""}
+    ${section(contacts, false) || ui.emptyState({ icon: "contacts", title: C.contactsAccess === "granted" ? "No contacts" : "Contacts off" })}
+  </div>`;
+}
+
+function nativePhoneModal(C) {
+  const draft = C.phoneContactDraft;
+  if (draft) return ui.dialog({
+    title: "New contact", id: "phone-new-contact", scrimAct: "phone-close-contact",
+    body: `<div class="screen-pad" data-native-title="New contact">
+      ${nativeCommsField("Name", "phone-contact-name", draft.name)}
+      ${nativeCommsField("Phone", "phone-contact-phone", draft.phone, "tel")}
+      ${nativeCommsField("Label (optional)", "phone-contact-label", draft.label)}
+    </div>`,
+    actions: ui.button({ label: "Cancel", act: "phone-close-contact", attrs: ui.native("Cancel"), variant: "outline" }) +
+      ui.button({ label: "Save", act: "phone-save-contact", disabled: !draft.name.trim() || !draft.phone.trim() }),
+  });
+  const contact = C.contactsAccess === "granted" && C.contactsList.find(c => c.id === C.phoneContactId);
+  if (!contact) return "";
+  return ui.sheet({
+    title: "Contact details", id: "phone-contact-details", scrimAct: "phone-close-contact",
+    closeAct: "phone-close-contact", closeAttrs: ui.native("Close contact details"),
+    body: `<div class="screen-pad" data-native-title="Contact details">
+      <strong>${esc(contact.name)}</strong>
+      ${contact.phones.map(p => ui.listRow({ title: esc(p.number), detail: esc(p.type) })).join("")}
+    </div>`,
+  });
+}
+
+function nativeRecentActions(C, row, offered) {
+  const contact = C.contactsAccess === "granted" && C.contactsList.find(c =>
+    c.phones.some(p => p.number.replace(/\D/g, "") === row.number.replace(/\D/g, "")));
+  return `<div class="prod-wrap" style="padding:0 1rem 0.5rem">
+    ${ui.button({ label: "Call", icon: "phone", act: "phone-dial-recent", attrs: { "data-id": row.id } })}
+    ${contact ? ui.button({ label: "Contact", act: "phone-contact-details",
+      attrs: { "data-id": contact.id, ...ui.native(offered && "Contact") } }) :
+      row.number.trim() ? ui.button({ label: "Save", act: "phone-new-contact",
+        attrs: { "data-id": row.id, ...ui.native(offered && "Save") } }) : ""}
+  </div>`;
+}
+
+function renderPhoneTabs(S, activeTab, rightActions = "", offered = false) {
   const C = S.comms;
   const unheard = C.voicemails.some((v) => !v.heard);
   const items = [
@@ -269,7 +358,7 @@ function renderPhoneTabs(S, activeTab, rightActions = "") {
     <div class="phone-tabs-center">
       <h1 class="sr-only">${esc(activeTab)}</h1>
       <div class="phone-icon-tabs" role="tablist" aria-label="Phone" data-proto-id="phone-tabs-list">
-        ${items.map((t) => `<button type="button" class="phone-icon-tab${activeTab === t.id ? " active" : ""}" role="tab" aria-selected="${activeTab === t.id}" aria-label="${esc(t.label)}" data-act="phone-pick-tab" data-tab="${esc(t.id)}" data-proto-id="phone-tab-${esc(t.id.toLowerCase())}">
+        ${items.map((t) => `<button type="button" class="phone-icon-tab${activeTab === t.id ? " active" : ""}" role="tab" aria-selected="${activeTab === t.id}" aria-label="${esc(t.label)}" data-act="phone-pick-tab" data-tab="${esc(t.id)}"${offered ? ` data-native-control="${t.label}"` : ""} data-proto-id="phone-tab-${esc(t.id.toLowerCase())}">
           ${icon(t.ico, "ico")}
           ${t.dot ? `<span class="phone-icon-tab-dot" aria-label="Unheard voicemail"></span>` : ""}
         </button>`).join("")}
@@ -280,7 +369,7 @@ function renderPhoneTabs(S, activeTab, rightActions = "") {
 }
 
 function renderCommsBar(S, opts = {}) {
-  if (S.assistantDetent === "Sheet" || S.assistantDetent === "Full") return "";
+  if (!opts.keepComposer && (S.assistantDetent === "Sheet" || S.assistantDetent === "Full")) return "";
   const { placeholder = "Ask Alpha", value = "", inputKey = "comms-dock-query", enterAct = "comms-dock-ask", person = null, customInner = "" } = opts;
   const inner = customInner || `
     <input class="comms-dock-input" type="text" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" value="${esc(value)}" data-input="${esc(inputKey)}" data-enter="${esc(enterAct)}" data-proto-id="comms-dock-input" />
@@ -302,6 +391,10 @@ function renderPhone(S) {
   const isLoading = S.scenario === "loading";
   const isOffline = S.scenario === "offline";
   const tab = C.phoneTab;
+  const available = P.nativeSuite && !C.call && !C.contactRequest && !C.voicemailConfirmDelete;
+  const modal = available && nativePhoneModal(C);
+  const offered = available && !modal;
+  const title = { Recents: "Recent calls", Contacts: "Phone contacts", Keypad: "Keypad", Voicemail: "Voicemail" }[tab];
 
   let body = "";
   if (tab === "Recents") {
@@ -348,47 +441,54 @@ function renderPhone(S) {
       });
     } else {
       body = filtersHtml + `<div role="group" aria-label="Recent calls" data-proto-id="phone-recents-list">
-        ${list.map((r) => `<button type="button" class="phone-row" data-act="phone-dial-recent" data-id="${esc(r.id)}" data-proto-id="phone-recent-${esc(r.id)}">
+        ${list.map((r, i) => `<button type="button" class="phone-row" data-act="${P.nativeSuite ? "phone-expand-recent" : "phone-dial-recent"}"${P.nativeSuite ? ` aria-expanded="${r.id === C.phoneExpanded}"` : ""}${offered && i < 60 ? ` data-native-control="${r.id === C.phoneExpanded ? "Collapse" : "Expand"} recent call in position ${i + 1}"` : ""} data-id="${esc(r.id)}" data-proto-id="phone-recent-${esc(r.id)}">
           ${svgAvatar(initialsOf(r.name), r.hue)}
           <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.125rem">
             <span class="phone-row-title truncate${r.type === "missed" ? " missed" : ""}">${esc(r.name)}</span>
             <span class="phone-row-meta">${icon(r.type === "outgoing" ? "phoneOutgoing" : r.type === "missed" ? "phoneMissed" : "phoneIncoming", "ico-xs")}<span>${esc(r.time)}</span></span>
           </span>
-          ${icon("phone", "ico-sm")}
-        </button>`).join("")}
+          ${icon(P.nativeSuite ? (r.id === C.phoneExpanded ? "chevronUp" : "chevronDown") : "phone", "ico-sm")}
+        </button>${P.nativeSuite && r.id === C.phoneExpanded ? nativeRecentActions(C, r, offered) : ""}`).join("")}
       </div>`;
     }
+  } else if (P.nativeSuite && tab === "Contacts") {
+    body = nativePhoneContacts(C, offered, isEmpty);
   } else if (tab === "Keypad") {
     const num = C.phoneNumber;
     const digitsOnly = num.replace(/\D/g, "");
-    const matched = digitsOnly.length >= 3
-      ? C.contactsList.find((c) => c.phones.some((p) => p.number.replace(/\D/g, "").includes(digitsOnly)))
-      : null;
+    const matched = P.nativeSuite
+      ? C.contactsAccess === "granted" && digitsOnly && C.contactsList.find(c =>
+          c.phones.some(p => p.number.replace(/\D/g, "").includes(digitsOnly)) ||
+          c.name.toUpperCase().split("").map(letter => KEYPAD_KEYS.find(([, chars]) => chars.includes(letter))?.[0] || "").join("").includes(digitsOnly))
+      : digitsOnly.length >= 3 && C.contactsList.find(c => c.phones.some(p => p.number.replace(/\D/g, "").includes(digitsOnly)));
     const dialable = num.trim().length > 0;
     const isEmergency = digitsOnly === "911" || digitsOnly === "112";
     body = `<div class="keypad-wrap" data-proto-id="phone-keypad">
       <div class="keypad-display">
-        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input" />
+        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input"${P.nativeSuite ? ' maxlength="16"' : ""} />
         ${matched ? `<button type="button" class="keypad-match-pill" data-act="phone-dial-matched" data-number="${esc(matched.phones[0].number)}" data-name="${esc(matched.name)}" data-proto-id="phone-keypad-match">
           <strong>${esc(matched.name)}</strong><span style="color:var(--muted-foreground)" class="tabular">${esc(matched.phones[0].number)}</span>
         </button>` : ""}
+        ${P.nativeSuite && dialable && !matched && !isEmergency ? ui.button({ label: "Add to contacts", act: "phone-new-contact",
+          attrs: ui.native(offered && "Add to contacts"), variant: "outline", size: "sm", id: "phone-keypad-add" }) : ""}
         ${C.phoneCarrier === "emergency-only" && !isEmergency ? `<p role="status" style="margin:0;font-size:var(--text-sm);color:var(--muted-foreground)" data-proto-id="phone-emergency-only">Emergency calls only</p>` : ""}
         ${isEmergency ? `<p role="status" style="margin:0;font-size:var(--text-sm);color:var(--destructive)" data-proto-id="phone-emergency-hint">Emergency number · owner dials directly</p>` : ""}
       </div>
       <div class="keypad-grid" role="group" aria-label="Keypad">
-        ${KEYPAD_KEYS.map(([d, letters]) => `<button type="button" class="keypad-key" data-act="phone-digit" data-digit="${esc(d)}" aria-label="${esc(d)}" data-proto-id="keypad-key-${d === "*" ? "star" : d === "#" ? "hash" : d}">
+        ${KEYPAD_KEYS.map(([d, letters]) => `<button type="button" class="keypad-key" data-act="phone-digit" data-digit="${esc(d)}"${P.nativeSuite && num.length >= 16 ? " disabled" : offered ? ` data-native-control="${d}"` : ""} aria-label="${esc(d)}" data-proto-id="keypad-key-${d === "*" ? "star" : d === "#" ? "hash" : d}">
           <span class="keypad-digit">${esc(d)}</span>
           <span class="keypad-letters">${esc(letters)}</span>
         </button>`).join("")}
       </div>
       <div class="keypad-foot">
         <button type="button" class="keypad-dial-btn" data-act="phone-dial-typed" aria-label="Call" ${!dialable ? "disabled" : ""} data-proto-id="phone-dial-btn">${icon("phone", "ico-md")}</button>
-        ${num ? ui.iconBtn({ icon: "x", ariaLabel: "Delete digit", act: "phone-bksp", id: "phone-bksp-btn", cls: "keypad-bksp-btn" }) : ""}
+        ${num ? ui.iconBtn({ icon: "x", ariaLabel: "Delete digit", act: "phone-bksp", attrs: ui.native(offered && "Backspace"), id: "phone-bksp-btn", cls: "keypad-bksp-btn" }) : ""}
       </div>
     </div>`;
   } else {
     // Voicemail tab
-    const vms = isEmpty ? [] : C.voicemails;
+    const vms = isEmpty ? [] : C.voicemails.filter(v => !P.nativeSuite ||
+      [v.name, v.number, v.transcript].some(text => text?.toLowerCase().includes(C.phoneQuery.trim().toLowerCase())));
     const vmBannerHtml = C.voicemailBanner ? `<div style="padding:0 1rem 0.5rem">${ui.banner({
       variant: C.voicemailBanner === "not-deleted" ? "destructive" : C.voicemailBanner === "unconfirmed" ? "warn" : "info",
       text: C.voicemailBanner === "queued" ? "Deletion queued" : C.voicemailBanner === "kept" ? "Voicemail kept" : C.voicemailBanner === "unconfirmed" ? "Deletion unconfirmed" : "Not deleted",
@@ -452,16 +552,18 @@ function renderPhone(S) {
     }
   }
 
-  return `<div class="view-layer" data-proto-id="view-phone">
-    ${renderPhoneTabs(S, tab)}
+  return `<div class="view-layer" data-proto-id="view-phone"${offered && title ? ` data-native-title="${title}"` : ""}>
+    ${renderPhoneTabs(S, tab, "", offered)}
+    ${P.nativeSuite && tab !== "Keypad" ? nativeCommsSearch("Search contacts & places", C.phoneQuery, "phone-bar-query", "phone-clear-query", offered) : ""}
     ${C.phoneDialBanner ? `<div style="padding:0 1rem 0.5rem">${ui.banner({ variant: C.phoneDialBanner === "failed" ? "destructive" : "warn", text: C.phoneDialBanner === "failed" ? "Couldn’t open dialer" : "Call status unconfirmed", id: "phone-dial-banner" })}</div>` : ""}
     <div class="screen-scroll no-dock-pad">${body}</div>
-    ${renderCommsBar(S, {
+    ${P.nativeSuite ? renderCommsBar(S, { value: C.phoneAsk || "", inputKey: "phone-ask", enterAct: "phone-ask" }) : renderCommsBar(S, {
       placeholder: "Call or ask",
       value: C.phoneQuery,
       inputKey: "phone-bar-query",
       enterAct: "phone-bar-ask",
     })}
+    ${modal || ""}
   </div>`;
 }
 
@@ -500,9 +602,9 @@ function renderPhoneDetails(S) {
       id: "phone-details-apps",
       rows: [
         ui.listRow({ title: "Calls", trailing: D.phoneAlpha ? "Alpha" : "System Phone", id: "phone-role-calls" }),
-        !D.phoneAlpha ? ui.listRow({ title: "Set as default phone app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "phone" }, id: "phone-role-set-phone" }) : "",
+        !D.phoneAlpha ? ui.listRow({ title: "Set as default phone app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "phone", "data-story": 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"', "data-quint": "roleAsked" }, id: "phone-role-set-phone" }) : "",
         ui.listRow({ title: "Texts", trailing: D.smsAlpha ? "Alpha" : "Google Messages", id: "phone-role-texts" }),
-        !D.smsAlpha ? ui.listRow({ title: "Set as default SMS app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "sms" }, id: "phone-role-set-sms" }) : "",
+        !D.smsAlpha ? ui.listRow({ title: "Set as default SMS app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "sms", "data-story": 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"', "data-quint": "roleAsked" }, id: "phone-role-set-sms" }) : "",
         ui.listRow({ title: "Voicemail", trailing: D.voicemailSetup === "VoicemailOn" ? "Set up" : D.voicemailSetup === "VoicemailNotSetUp" ? "Not set up" : "Not offered", id: "phone-role-vm" }),
         ui.listRow({ title: "IMEI", trailing: "In Android settings", id: "phone-details-imei" }),
       ],
@@ -517,13 +619,107 @@ function renderPhoneDetails(S) {
   </section>`;
 }
 
+let smsVisit = 0;
+
+function ordinarySmsThread(t) {
+  if (!t?.id || t.isVerificationOtp || !Array.isArray(t.messages) || !t.addresses?.length) return false;
+  const short = t.addresses.some(a => /^\d{3,6}$/.test(a.replace(/\D/g, "")));
+  const credential = /(?:one[- ]?time|verification|passcode|password|secret|security code|sign[- ]?in|login code|reset link|\botp\b|\bpin\b|\b2fa\b|sgnl:\/\/|signalcaptcha:\/\/|tg:\/\/login|[?&](?:token|code|key)=)/i;
+  const code = /(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})/u;
+  return [t.name, t.notificationDigestHint, ...t.messages.flatMap(m => [m.sender, m.body])].every(text =>
+    !text || (!credential.test(text) && !(code.test(text) && (short || /code|verify|auth/i.test(text)))));
+}
+
+function nativeSmsAddresses(C) {
+  const value = C.smsNewNumber?.trim() || C.smsNewQuery.trim();
+  const numbers = value.replace(/[\s().-]/g, "").split(/[,;]/);
+  return value.length <= 512 && numbers.length <= 10 && new Set(numbers).size === numbers.length &&
+    numbers.every(n => /^\+?\d{3,15}$/.test(n)) ? numbers : [];
+}
+
+function nativeNewChat(C) {
+  return ui.dialog({
+    id: "sms-new-conversation", title: "New conversation", scrimAct: "sms-close-sub",
+    body: `<div class="screen-pad" data-native-title="New conversation">
+      ${nativeCommsField("Recipient", "sms-new-query", C.smsNewQuery)}
+      ${nativeCommsField("Phone number", "sms-new-number", C.smsNewNumber || "", "tel")}
+      ${nativeCommsField("Message (optional)", "sms-new-body", C.smsNewBody, "multiline",
+        ` data-native-review="true" data-native-visit="${C.smsVisit}"`)}
+    </div>`,
+    actions: ui.button({ label: "Cancel", act: "sms-close-sub", attrs: ui.native("Cancel"), variant: "outline" }) +
+      ui.button({ label: "Start", act: "sms-start-draft", disabled: !nativeSmsAddresses(C).length, id: "sms-start-draft" }),
+  });
+}
+
+function closeSmsPane(C) {
+  if (P.nativeSuite) {
+    C.smsVisit = ++smsVisit;
+    C.smsOptions = false;
+    C.smsNewQuery = C.smsNewNumber = C.smsNewBody = "";
+    if (C.smsPane === "Conversation" && C.smsOpenThreadId) {
+      C.smsSavedAttachments ??= {};
+      C.smsSavedAttachments[C.smsOpenThreadId] = C.smsAttachments;
+      C.smsAttachments = [];
+    }
+    C.smsOpenThreadId = null;
+    C.smsSendStatus = null;
+  }
+  C.smsPane = "Threads";
+  C.smsPeopleSheetOpen = false;
+  C.smsSelectedMsgId = null;
+  C.smsDictating = false;
+}
+
+function openSmsThread(S, thread) {
+  const C = S.comms;
+  if (P.nativeSuite) {
+    closeSmsPane(C);
+    C.smsAttachments = C.smsSavedAttachments?.[thread.id] || [];
+  }
+  thread.unread = false;
+  C.smsPane = "Conversation";
+  C.smsOpenThreadId = thread.id;
+  C.smsSelectedMsgId = null;
+  syncCommsBadges(S);
+}
+
+function openAddressedSms(S, el, ctx) {
+  const C = S.comms;
+  const num = el.dataset.number || "";
+  const existing = C.smsThreads.find(t => !t.group && t.addresses[0] === num);
+  if (P.nativeSuite) {
+    if (C.smsPane === "New" && C.smsNewBody) {
+      ctx.showToast("Finish or cancel your unsent draft first.");
+    } else if (existing) {
+      openSmsThread(S, existing);
+    } else {
+      closeSmsPane(C);
+      C.smsPane = "New";
+      C.smsNewQuery = el.dataset.name || "";
+      C.smsNewNumber = num;
+    }
+  } else if (existing) {
+    C.smsPane = "Conversation";
+    C.smsOpenThreadId = existing.id;
+  } else {
+    C.smsPane = "New";
+    C.smsNewTo = [{ label: el.dataset.name || num, number: num }];
+  }
+  ctx.navTo("Messages");
+  return false;
+}
+
 function renderMessages(S) {
   const C = S.comms;
   const isEmpty = S.scenario === "empty";
   const isLoading = S.scenario === "loading";
   const isOffline = S.scenario === "offline";
 
-  if (C.smsPane === "New") {
+  const available = P.nativeSuite && !C.call && !C.contactRequest;
+  const newChat = P.nativeSuite && C.smsPane === "New";
+  const listOffered = available && C.smsPane === "Threads";
+
+  if (!P.nativeSuite && C.smsPane === "New") {
     const q = C.smsNewQuery.trim().toLowerCase();
     const matches = C.contactsList.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)));
     const typedDigits = C.smsNewQuery.trim();
@@ -565,9 +761,20 @@ function renderMessages(S) {
   }
 
   if (C.smsPane === "Conversation") {
-    const thread = C.smsThreads.find((t) => t.id === C.smsOpenThreadId) || C.smsThreads[0];
+    const thread = C.smsThreads.find(t => t.id === C.smsOpenThreadId) || (!P.nativeSuite && C.smsThreads[0]);
     if (!thread) return "";
     const draftText = C.smsDrafts[thread.id] || "";
+    const ordinary = available && C.smsAccess === "granted" && !thread.unread && !C.smsDictating &&
+      !C.smsPeopleSheetOpen && !C.smsSelectedMsgId && !C.smsDraftConflict && ordinarySmsThread(thread);
+    const offered = ordinary && !C.smsOptions;
+    const composerLabel = thread.transport === "RCS" ? "RCS message" : "Text message";
+    const options = P.nativeSuite && C.smsOptions ? ui.sheet({
+      id: "sms-attachment-options", title: "Attachments", closeAct: "sms-close-options", scrimAct: "sms-close-options",
+      closeAttrs: ui.native(ordinary && "Close attachments"),
+      body: `<div class="screen-pad"${ordinary ? ' data-native-title="Attachments"' : ""}>
+        ${ui.button({ label: "Choose a picture", icon: "photos", act: "sms-attach-pic", disabled: C.smsAttachments.length >= 5 })}
+      </div>`,
+    }) : "";
     const alphaDraft = C.smsAlphaDraft && C.smsAlphaDraft.threadId === thread.id ? C.smsAlphaDraft : null;
     const canSend = (draftText.trim().length > 0 || C.smsAttachments.length > 0) && C.smsSendAccess === "granted";
     let lastDate = "";
@@ -619,20 +826,24 @@ function renderMessages(S) {
       ${ui.iconBtn({ icon: "x", ariaLabel: "Discard transcription", act: "sms-dictate-cancel", id: "sms-dictate-cancel" })}
       ${ui.iconBtn({ icon: "square", ariaLabel: "Stop recording", act: "sms-dictate-stop", variant: "primary", id: "sms-dictate-stop" })}
     </div>` : `
-      ${ui.iconBtn({ icon: "photos", ariaLabel: "Attach a picture", act: "sms-attach-pic", id: "sms-attach-btn" })}
-      <input class="comms-dock-input" type="text" aria-label="Message ${esc(thread.name)}" placeholder="Message ${esc(thread.name)}" value="${esc(draftText)}" data-input="sms-draft" data-enter="sms-send" data-proto-id="sms-composer-input" />
+      ${ui.iconBtn({ icon: "photos", ariaLabel: P.nativeSuite ? "Attach" : "Attach a picture",
+        act: P.nativeSuite ? "sms-open-options" : "sms-attach-pic", attrs: ui.native(offered && "Attach"), id: "sms-attach-btn" })}
+      ${P.nativeSuite ? `<textarea class="comms-dock-input" rows="1" aria-label="${composerLabel}" placeholder="${composerLabel}" data-input="sms-draft"
+        data-proto-id="sms-composer-input"${offered ? ` data-native-control="${composerLabel}" data-native-review="true" data-native-visit="${C.smsVisit}"` : ""}>${esc(draftText)}</textarea>`
+        : `<input class="comms-dock-input" type="text" aria-label="Message ${esc(thread.name)}" placeholder="Message ${esc(thread.name)}" value="${esc(draftText)}" data-input="sms-draft" data-enter="sms-send" data-proto-id="sms-composer-input" />`}
       ${canSend
         ? ui.iconBtn({ icon: C.smsSendStatus === "unconfirmed" ? "refresh" : "arrowUp", ariaLabel: C.smsSendStatus === "unconfirmed" ? "Check send status" : "Send", act: "sms-send", variant: "primary", id: "sms-send-btn" })
         : ui.iconBtn({ icon: "mic", ariaLabel: `Dictate a text to ${thread.name}`, act: "sms-dictate-start", id: "sms-dictate-btn" })}
     `;
 
-    return `<div class="view-layer" data-proto-id="view-messages-conversation">
+    return `<div class="view-layer" data-proto-id="view-messages-conversation"${offered ? ' data-native-title="Conversation"' : ""}>
       ${ui.header({
         title: thread.name,
         detail: true,
         back: true,
         backAct: "sms-close-sub",
         backLabel: "Back to messages",
+        backAttrs: offered ? { ...ui.native("Back", true), "data-native-visit": C.smsVisit } : {},
         titleControl: `<button type="button" style="display:flex;align-items:center;gap:0.5rem;min-height:2.75rem;text-align:left;max-width:100%" data-act="sms-open-people" data-proto-id="sms-conv-title">
           ${thread.group ? `<span class="faces-stack"><span class="face-a">${svgAvatar("MC", 264, "avatar")}</span><span class="face-b">${svgAvatar("MV", 30, "avatar")}</span></span>` : svgAvatar(initialsOf(thread.name), thread.hue)}
           <span class="truncate" style="font-weight:600;font-size:var(--text-md)">${esc(thread.name)}</span>
@@ -668,8 +879,9 @@ function renderMessages(S) {
           ${["SIM 1", "SIM 2"].map((sim) => ui.chip({ label: sim, active: C.smsSelectedSim === sim, act: "sms-pick-sim", attrs: { "data-sim": sim }, id: `sms-sim-${sim.replace(/\s+/g, "").toLowerCase()}` })).join("")}
         </div>` : ""}
       </div>
-      ${renderCommsBar(S, { person: { label: thread.name }, customInner: msgComposer })}
+      ${renderCommsBar(S, { person: { label: thread.name }, customInner: msgComposer, keepComposer: P.nativeSuite })}
       ${peopleSheet}
+      ${options}
     </div>`;
   }
 
@@ -682,7 +894,12 @@ function renderMessages(S) {
     return true;
   });
 
-  const headerHtml = C.smsSearchOpen
+  const headerHtml = P.nativeSuite
+    ? ui.header({ title: "Messages", view: "Messages", id: "sms-header",
+        actions: ui.button({ label: "Start chat", icon: "pencil", size: "sm", act: "sms-open-new",
+          attrs: ui.native(listOffered && "Start chat"), id: "sms-new-btn" }) }) +
+      nativeCommsSearch("Search messages", C.smsQuery, "sms-query", "sms-clear-query", listOffered)
+    : C.smsSearchOpen
     ? `<header class="inbox-search-header" data-proto-id="sms-search-header">
         ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back to messages", act: "sms-close-search", id: "sms-search-back" })}
         <div class="search-wrap" style="flex:1;margin:0">
@@ -728,9 +945,10 @@ function renderMessages(S) {
       body = chips + ui.emptyState({ icon: "messages", title: q ? "No matches" : "No conversations", id: "sms-empty" });
     } else {
       body = chips + `<div role="list" aria-label="Conversations" data-proto-id="sms-thread-list">
-        ${threads.map((t) => {
+        ${threads.map((t, i) => {
           const last = t.messages[t.messages.length - 1];
-          return `<button type="button" class="phone-row" data-act="sms-open-thread" data-id="${esc(t.id)}" data-proto-id="sms-thread-${esc(t.id)}">
+          const eligible = listOffered && i < 60 && t.systemThread && !t.unread && ordinarySmsThread(t);
+          return `<button type="button" class="phone-row" data-act="sms-open-thread" data-id="${esc(t.id)}"${eligible ? ` data-native-control="Open conversation in position ${i + 1}"` : ""} data-proto-id="sms-thread-${esc(t.id)}">
             ${t.group ? `<span class="faces-stack"><span class="face-a">${svgAvatar("MC", 264, "avatar")}</span><span class="face-b">${svgAvatar("MV", 30, "avatar")}</span></span>` : svgAvatar(initialsOf(t.name), t.hue)}
             <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.125rem">
               <span style="display:flex;align-items:center;gap:0.375rem">
@@ -746,34 +964,61 @@ function renderMessages(S) {
     }
   }
 
-  return `<div class="view-layer" data-proto-id="view-messages">
+  return `<div class="view-layer" data-proto-id="view-messages"${listOffered ? ' data-native-title="Messages"' : ""}>
     ${headerHtml}
     <div class="screen-scroll no-dock-pad">${body}</div>
-    ${renderCommsBar(S, {
+    ${P.nativeSuite ? renderCommsBar(S, { value: C.smsAsk || "", inputKey: "sms-ask", enterAct: "sms-ask" }) : renderCommsBar(S, {
       placeholder: "Search or ask",
       value: C.smsQuery,
       inputKey: "sms-query",
       enterAct: "sms-bar-ask",
     })}
+    ${newChat && available ? nativeNewChat(C) : ""}
   </div>`;
+}
+
+function nativeContactFields(ed) {
+  const fields = [
+    ["givenName", "Name"], ["phones", "Phone", 0], ["phones", "Second phone (optional)", 1],
+    ["emails", "Email", 0], ["company", "Company"], ["jobTitle", "Job title"],
+    ["address", "Address"], ["notes", "Notes"],
+  ];
+  return fields.map(([field, label, slot]) => {
+    const id = `ct-draft-${field}${slot ?? ""}`;
+    const value = esc((slot == null ? ed[field] : ed[field][slot]) || "");
+    const type = field === "phones" ? "tel" : field === "emails" ? "email" : "text";
+    const attrs = `class="field" id="${id}" data-input="ct-draft" data-field="${field}"${slot == null ? "" : ` data-slot="${slot}"`} data-native-control="${label}" data-proto-id="${id}"`;
+    const kind = label === "Phone" ? "phoneKind" : label === "Email" ? "emailKind" : null;
+    const choices = kind === "phoneKind" ? ["Mobile", "Home", "Work", "Other"] : ["Personal", "Work", "Other"];
+    return `<label class="prod-field-group" for="${id}">
+      <span class="prod-field-label">${label}</span>
+      ${field === "notes" ? `<textarea ${attrs} rows="3">${value}</textarea>` : `<input ${attrs} type="${type}" value="${value}">`}
+    </label>
+    ${kind ? `<div class="prod-wrap" role="group" aria-label="${label} type">${choices.map(option =>
+      ui.chip({ label: option, active: (ed[kind] || choices[0]) === option,
+        act: "ct-choose-kind", attrs: { "data-kind": kind, "data-val": option } })).join("")}</div>` : ""}`;
+  }).join("") + ui.button({
+    label: ed.favorite ? "Remove from favorites" : "Add to favorites",
+    act: "ct-draft-favorite", variant: "secondary", icon: "star",
+  });
 }
 
 function renderContactEditor(S) {
   const ed = S.comms.contactsEditor;
   if (!ed) return "";
   const title = ed.mode === "Changing" ? "Edit contact" : "New contact";
-  return `<div class="full-overlay-pane" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-proto-id="ct-editor-screen">
+  return `<div class="full-overlay-pane" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-proto-id="ct-editor-screen"${P.nativeSuite ? ` data-native-title="${title}"` : ""}>
     ${ui.header({
       title,
       detail: true,
-      leading: ui.iconBtn({ icon: "x", ariaLabel: "Cancel", act: "ct-close-editor", id: "ct-editor-cancel" }),
+      leading: ui.iconBtn({ icon: "x", ariaLabel: "Cancel", act: "ct-close-editor", attrs: ui.native("Cancel", true), id: "ct-editor-cancel" }),
       actions: ui.button({ label: "Save", icon: "check", size: "sm", variant: "primary", act: "ct-save", id: "ct-editor-save" }),
       id: "ct-editor-header",
     })}
     <div class="screen-scroll no-dock-pad">
       <div class="screen-pad">
         ${ed.problem ? ui.alert({ variant: "destructive", text: esc(ed.problem), id: "ct-editor-problem" }) : ""}
-        <input class="field" aria-label="First name" placeholder="First name" value="${esc(ed.givenName)}" data-input="ct-draft" data-field="givenName" data-proto-id="ct-draft-first" />
+        ${P.nativeSuite ? nativeContactFields(ed) : `<input class="field" aria-label="First name" placeholder="First name" value="${esc(ed.givenName)}" data-input="ct-draft" data-field="givenName" data-proto-id="ct-draft-first" />
         <input class="field" aria-label="Last name" placeholder="Last name" value="${esc(ed.familyName)}" data-input="ct-draft" data-field="familyName" data-proto-id="ct-draft-last" />
         ${ed.phones.map((val, i) => `<div style="display:flex;gap:0.375rem;align-items:center">
           <input class="field" type="tel" aria-label="${i === 0 ? "Phone" : `Phone ${i + 1}`}" placeholder="${i === 0 ? "Phone" : `Phone ${i + 1}`}" value="${esc(val)}" data-input="ct-draft" data-field="phones" data-slot="${i}" data-proto-id="ct-draft-phone-${i}" />
@@ -789,7 +1034,7 @@ function renderContactEditor(S) {
         <div style="display:flex;gap:0.5rem">
           ${ed.phones.length < 32 ? ui.button({ label: "Add phone", variant: "ghost", size: "sm", act: "ct-add-field", attrs: { "data-field": "phones" }, id: "ct-add-phone" }) : ""}
           ${ed.emails.length < 32 ? ui.button({ label: "Add email", variant: "ghost", size: "sm", act: "ct-add-field", attrs: { "data-field": "emails" }, id: "ct-add-email" }) : ""}
-        </div>
+        </div>`}
       </div>
     </div>
   </div>`;
@@ -804,15 +1049,16 @@ function renderContacts(S) {
 
   if (open) {
     const compact = S.assistantDetent === "Sheet";
-    return `<div class="view-layer" data-proto-id="view-contact-detail">
+    return `<div class="view-layer" data-proto-id="view-contact-detail"${P.nativeSuite && !C.contactsConfirmDelete ? ' data-native-title="Contact details"' : ""}>
       ${ui.header({
         title: compact ? open.name : "",
         detail: true,
         back: true,
         backAct: "ct-close",
         backLabel: "Back to contacts",
+        backAttrs: !C.contactsConfirmDelete && ui.native("Back to contacts"),
         actions: [
-          ui.iconBtn({ icon: "pencil", ariaLabel: "Edit contact", act: "ct-edit-open", attrs: { "data-id": open.id }, id: "ct-edit-btn" }),
+          ui.iconBtn({ icon: "pencil", ariaLabel: "Edit contact", act: "ct-edit-open", attrs: { "data-id": open.id, ...(!C.contactsConfirmDelete && ui.native("Edit contact")) }, id: "ct-edit-btn" }),
           ui.iconBtn({ icon: "trash", ariaLabel: "Delete contact", act: "ct-ask-delete", id: "ct-del-btn" }),
         ].join(""),
         id: "ct-detail-header",
@@ -837,6 +1083,8 @@ function renderContacts(S) {
             rows: [
               ...open.phones.map((p, i) => ui.listRow({ title: esc(p.number), detail: esc(p.type), leading: icon("phone", "ico-sm"), act: "ct-reach-call", attrs: { "data-number": p.number }, id: `ct-phone-row-${i}` })),
               ...open.emails.map((e, i) => ui.listRow({ title: esc(e.address), detail: esc(e.type), leading: icon("inbox", "ico-sm"), act: "ct-reach-email", attrs: { "data-email": e.address }, id: `ct-email-row-${i}` })),
+              ...(P.nativeSuite ? [["Company", open.company], ["Job title", open.jobTitle], ["Address", open.address]]
+                .filter(([, value]) => value).map(([label, value]) => ui.listRow({ title: esc(value), detail: label })) : []),
               open.notes ? ui.listRow({ title: esc(open.notes), detail: "Notes", leading: icon("fileText", "ico-sm"), id: "ct-notes-row" }) : "",
             ],
           })}
@@ -854,8 +1102,9 @@ function renderContacts(S) {
   }
 
   const q = C.contactsFilter.trim().toLowerCase();
-  const list = isEmpty ? [] : C.contactsList.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)) || c.emails.some((e) => e.address.toLowerCase().includes(q)));
-  const addAction = ui.iconBtn({ icon: "plus", ariaLabel: "New contact", act: "ct-new-open", id: "ct-add-btn" });
+  const directory = P.nativeSuite && C.favoritesOnly ? C.contactsList.filter(c => c.favorite) : C.contactsList;
+  const list = isEmpty ? [] : directory.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)) || c.emails.some((e) => e.address.toLowerCase().includes(q)));
+  const addAction = ui.iconBtn({ icon: "plus", ariaLabel: "New contact", act: "ct-new-open", attrs: C.contactsAccess === "granted" && ui.native("New contact"), id: "ct-add-btn" });
   const headerHtml = C.contactsFromPhone
     ? renderPhoneTabs(S, "Contacts", addAction)
     : ui.header({ title: "Contacts", view: "Contacts", actions: addAction, id: "ct-header" });
@@ -864,7 +1113,7 @@ function renderContacts(S) {
   if (C.contactsAccess !== "granted") {
     body = ui.emptyState({
       icon: "users",
-      title: "Contacts access",
+      title: P.nativeSuite ? "Contacts off" : "Contacts access",
       action: ui.button({ label: C.contactsAccess === "ask" ? "Allow" : "Open Settings", variant: "solid", act: "ct-allow-access", id: "ct-allow-btn" }),
       id: "ct-access-empty",
     });
@@ -881,25 +1130,35 @@ function renderContacts(S) {
     body = ui.emptyState({ icon: "users", title: q ? "No matches" : "No contacts", id: "ct-empty" });
   } else {
     body = `<div class="screen-pad">
-      ${q ? `<div>${ui.chip({ label: `${q} · ${list.length}`, clearAct: "ct-clear-filter", id: "ct-filter-chip" })}</div>` : ""}
+      ${!P.nativeSuite && q ? `<div>${ui.chip({ label: `${q} · ${list.length}`, clearAct: "ct-clear-filter", id: "ct-filter-chip" })}</div>` : ""}
       ${ui.listGroup({
         plain: true,
         id: "ct-list",
-        rows: list.map((c) => ui.listRow({
+        rows: list.map((c, index) => ui.listRow({
           title: `<strong>${esc(c.name)}</strong>`,
           leading: svgAvatar(initialsOf(c.name), c.hue),
           act: "ct-open",
-          attrs: { "data-id": c.id },
+          attrs: { "data-id": c.id, ...(index < 60 && ui.native(`Open contact in position ${index + 1}`)) },
           id: `ct-row-${c.id}`,
         })),
       })}
     </div>`;
   }
 
-  return `<div class="view-layer" data-proto-id="view-contacts">
+  return `<div class="view-layer" data-proto-id="view-contacts"${P.nativeSuite ? ` data-native-title="${C.contactsAccess === "granted" ? "Contacts" : "Contacts off"}"` : ""}>
     ${headerHtml}
+    ${P.nativeSuite && C.contactsAccess === "granted" ? `<div class="screen-pad">
+      <div class="prod-row">
+        <input class="field" aria-label="Search contacts" placeholder="Search contacts" data-native-control="Search contacts" data-input="ct-filter-query" value="${esc(C.contactsFilter)}" data-proto-id="ct-directory-search">
+        ${C.contactsFilter ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "ct-clear-filter", attrs: ui.native("Clear search") }) : ""}
+      </div>
+      ${ui.tabs({
+        items: ["All", "Favorites"].map(label => [label, label, "", ui.native(label)]),
+        active: C.favoritesOnly ? "Favorites" : "All", act: "ct-directory-tab", ariaLabel: "Contact list", id: "ct-directory-tabs",
+      })}
+    </div>` : ""}
     <div class="screen-scroll no-dock-pad">${body}</div>
-    ${renderCommsBar(S, {
+    ${P.nativeSuite ? "" : renderCommsBar(S, {
       placeholder: "Search or ask",
       value: C.contactsFilter,
       inputKey: "ct-filter-query",
@@ -1059,10 +1318,9 @@ P.registerDomain("comms", {
     "home-open-messages": (S, el, ctx) => {
       const unread = S.comms.smsThreads.filter((t) => t.unread);
       if (unread.length === 1) {
-        S.comms.smsPane = "Conversation";
-        S.comms.smsOpenThreadId = unread[0].id;
-        unread[0].unread = false;
+        openSmsThread(S, unread[0]);
       } else {
+        if (P.nativeSuite) closeSmsPane(S.comms);
         S.comms.smsPane = "Threads";
         S.comms.smsFilter = "UnreadThreads";
       }
@@ -1074,7 +1332,8 @@ P.registerDomain("comms", {
     "comms-dock-talk": (S, el, ctx) => { ctx.applyScenario("voice"); },
     "phone-pick-tab": (S, el, ctx) => {
       const tab = el.dataset.tab;
-      if (tab === "Contacts") {
+      if (P.nativeSuite) S.comms.phoneExpanded = null;
+      if (!P.nativeSuite && tab === "Contacts") {
         S.comms.contactsFromPhone = true;
         ctx.navTo("Contacts");
         return false;
@@ -1086,14 +1345,60 @@ P.registerDomain("comms", {
         return false;
       }
     },
-    "phone-filter": (S, el) => { S.comms.phoneFilter = el.dataset.filter; },
-    "phone-clear-query": (S) => { S.comms.phoneQuery = ""; },
+    "phone-filter": (S, el) => {
+      S.comms.phoneFilter = el.dataset.filter;
+      if (P.nativeSuite) S.comms.phoneExpanded = null;
+    },
+    "phone-clear-query": (S) => {
+      S.comms.phoneQuery = "";
+      if (P.nativeSuite) S.comms.phoneExpanded = null;
+    },
+    "phone-expand-recent": (S, el) => {
+      const C = S.comms;
+      if (C.phoneLogAccess !== "granted" || C.call) return;
+      C.phoneExpanded = C.phoneExpanded === el.dataset.id ? null : el.dataset.id;
+    },
+    "phone-contact-details": (S, el) => {
+      if (S.comms.contactsAccess === "granted" && !S.comms.call) S.comms.phoneContactId = el.dataset.id;
+    },
+    "phone-new-contact": (S, el) => {
+      const C = S.comms;
+      if (C.call || C.phoneContactDraft || C.phoneContactId) return;
+      let phone = "";
+      if (C.phoneTab === "Keypad") phone = C.phoneNumber;
+      if (C.phoneTab === "Recents") {
+        if (C.phoneLogAccess !== "granted" || C.phoneExpanded !== el.dataset.id) return;
+        phone = C.recents.find(r => r.id === C.phoneExpanded)?.number;
+        if (!phone) return;
+      }
+      C.phoneExpanded = null;
+      C.phoneTab = "Contacts";
+      C.phoneContactDraft = { name: "", phone, label: "" };
+    },
+    "phone-close-contact": (S) => {
+      S.comms.phoneContactId = null;
+      S.comms.phoneContactDraft = null;
+    },
+    "phone-save-contact": (S, el, ctx) => {
+      const C = S.comms, draft = C.phoneContactDraft;
+      if (!draft?.name.trim() || !draft.phone.trim()) return;
+      if (C.contactsAccess !== "granted") { ctx.showToast("Contacts access needed"); return; }
+      C.contactsList.push({ id: `ct${Date.now()}`, name: draft.name.trim(), givenName: draft.name.trim(), familyName: "",
+        hue: 210, phones: [{ number: draft.phone.trim(), type: draft.label.trim() || "Mobile" }], emails: [], notes: "" });
+      C.phoneContactDraft = null;
+      ctx.showToast("Contact saved");
+    },
+    "phone-ask": (S) => {
+      S.assistantDraft = S.comms.phoneAsk || "";
+      S.comms.phoneAsk = "";
+      S.assistantDetent = "Sheet";
+    },
     "phone-allow-log": (S, el, ctx) => {
       S.comms.phoneLogAccess = "granted";
       ctx.showToast("Call log access allowed");
     },
     "phone-digit": (S, el) => {
-      if (S.comms.phoneNumber.length < 40) S.comms.phoneNumber += el.dataset.digit || "";
+      if (S.comms.phoneNumber.length < (P.nativeSuite ? 16 : 40)) S.comms.phoneNumber += el.dataset.digit || "";
     },
     "phone-bksp": (S) => { S.comms.phoneNumber = S.comms.phoneNumber.slice(0, -1); },
     "phone-dial-recent": (S, el) => {
@@ -1133,8 +1438,13 @@ P.registerDomain("comms", {
     "call-demo-incoming": (S) => {
       S.comms.call = { id: `c${Date.now()}`, name: "Maya Chen", number: "+1 (415) 555-0183", phase: "Incoming", seconds: 0, muted: false, speaker: false, expanded: true, emergency: false };
     },
-    "call-answer": (S) => {
-      if (S.comms.call) { S.comms.call.phase = "Active"; S.comms.call.seconds = 0; }
+    "call-answer": (S, el) => {
+      if (!currentRing(S, el)) return;
+      S.comms.call.phase = "Active";
+      S.comms.call.seconds = 0;
+    },
+    "call-decline": (S, el) => {
+      if (currentRing(S, el)) S.comms.call = null;
     },
     "call-toggle-stage": (S, el, ctx) => {
       if (!S.comms.call || S.comms.call.phase === "Ended") return;
@@ -1181,19 +1491,7 @@ P.registerDomain("comms", {
       S.comms.phoneNumber = el.dataset.number || "";
       S.comms.phoneTab = "Keypad";
     },
-    "vm-message": (S, el, ctx) => {
-      const num = el.dataset.number || "";
-      const existing = S.comms.smsThreads.find((t) => !t.group && t.addresses[0] === num);
-      if (existing) {
-        S.comms.smsPane = "Conversation";
-        S.comms.smsOpenThreadId = existing.id;
-      } else {
-        S.comms.smsPane = "New";
-        S.comms.smsNewTo = [{ label: el.dataset.name || num, number: num }];
-      }
-      ctx.navTo("Messages");
-      return false;
-    },
+    "vm-message": openAddressedSms,
     "vm-ask-delete": (S) => { S.comms.voicemailPlaying = false; S.comms.voicemailConfirmDelete = true; },
     "vm-cancel-delete": (S) => { S.comms.voicemailConfirmDelete = false; },
     "vm-confirm-delete": (S, el, ctx) => {
@@ -1235,22 +1533,42 @@ P.registerDomain("comms", {
     "sms-close-search": (S) => { S.comms.smsSearchOpen = false; S.comms.smsQuery = ""; },
     "sms-clear-query": (S) => { S.comms.smsQuery = ""; },
     "sms-filter": (S, el) => { S.comms.smsFilter = el.dataset.filter; },
-    "sms-open-new": (S) => { S.comms.smsPane = "New"; S.comms.smsNewTo = []; S.comms.smsNewQuery = ""; S.comms.smsNewBody = ""; },
+    "sms-ask": (S) => {
+      S.assistantDraft = S.comms.smsAsk || "";
+      S.comms.smsAsk = "";
+      S.assistantDetent = "Sheet";
+    },
+    "sms-open-new": (S) => {
+      const C = S.comms;
+      if (P.nativeSuite) closeSmsPane(C);
+      C.smsPane = "New";
+      C.smsNewTo = [];
+      C.smsNewQuery = C.smsNewBody = "";
+    },
+    "sms-start-draft": (S, el, ctx) => {
+      const C = S.comms;
+      const numbers = nativeSmsAddresses(C);
+      if (!P.nativeSuite || C.smsPane !== "New" || !numbers.length) return;
+      const body = C.smsNewBody;
+      let thread = C.smsThreads.find(t => t.addresses.length === numbers.length &&
+        t.addresses.every(a => numbers.includes(a.replace(/[\s().-]/g, ""))));
+      if (thread && body && C.smsDrafts[thread.id] && C.smsDrafts[thread.id] !== body) {
+        ctx.showToast("This conversation already has an unsent draft.");
+        return;
+      }
+      if (!thread) {
+        thread = { id: `local-${C.smsVisit}`, name: C.smsNewQuery.trim() || numbers.join(", "), addresses: numbers,
+          group: numbers.length > 1, hue: 240, time: "Now", unread: false, messages: [] };
+        C.smsThreads.unshift(thread);
+      }
+      openSmsThread(S, thread);
+      if (body) C.smsDrafts[thread.id] = body;
+    },
     "sms-open-thread": (S, el) => {
-      const t = S.comms.smsThreads.find((x) => x.id === el.dataset.id);
-      if (!t) return;
-      t.unread = false;
-      S.comms.smsPane = "Conversation";
-      S.comms.smsOpenThreadId = t.id;
-      S.comms.smsSelectedMsgId = null;
-      syncCommsBadges(S);
+      const t = S.comms.smsThreads.find(x => x.id === el.dataset.id);
+      if (t) openSmsThread(S, t);
     },
-    "sms-close-sub": (S) => {
-      S.comms.smsPane = "Threads";
-      S.comms.smsPeopleSheetOpen = false;
-      S.comms.smsSelectedMsgId = null;
-      S.comms.smsDictating = false;
-    },
+    "sms-close-sub": (S) => { closeSmsPane(S.comms); },
     "sms-open-people": (S) => { S.comms.smsPeopleSheetOpen = true; },
     "sms-close-people": (S) => { S.comms.smsPeopleSheetOpen = false; },
     "sms-open-person": (S, el, ctx) => {
@@ -1299,7 +1617,10 @@ P.registerDomain("comms", {
       });
       return false;
     },
+    "sms-open-options": (S) => { S.comms.smsOptions = true; },
+    "sms-close-options": (S) => { S.comms.smsOptions = false; },
     "sms-attach-pic": (S, el, ctx) => {
+      if (P.nativeSuite) S.comms.smsOptions = false;
       if (S.comms.smsAttachments.length >= 5) { ctx.showToast("Up to 5 pictures per message"); return; }
       S.comms.smsAttachments.push(`photo-${S.comms.smsAttachments.length + 1}.jpg`);
     },
@@ -1382,6 +1703,7 @@ P.registerDomain("comms", {
 
     // Contacts actions
     "ct-allow-access": (S, el, ctx) => { S.comms.contactsAccess = "granted"; ctx.showToast("Contacts access allowed"); },
+    "ct-directory-tab": (S, el) => { S.comms.favoritesOnly = el.dataset.tab === "Favorites"; },
     "ct-clear-filter": (S) => { S.comms.contactsFilter = ""; },
     "ct-open": (S, el) => { S.comms.contactsOpenId = el.dataset.id; S.comms.contactsConfirmDelete = false; },
     "ct-close": (S) => { S.comms.contactsOpenId = null; S.comms.contactsConfirmDelete = false; },
@@ -1392,19 +1714,7 @@ P.registerDomain("comms", {
       ctx.navTo("Phone");
       return false;
     },
-    "ct-reach-message": (S, el, ctx) => {
-      const num = el.dataset.number || "";
-      const existing = S.comms.smsThreads.find((t) => !t.group && t.addresses[0] === num);
-      if (existing) {
-        S.comms.smsPane = "Conversation";
-        S.comms.smsOpenThreadId = existing.id;
-      } else {
-        S.comms.smsPane = "New";
-        S.comms.smsNewTo = [{ label: el.dataset.name || num, number: num }];
-      }
-      ctx.navTo("Messages");
-      return false;
-    },
+    "ct-reach-message": openAddressedSms,
     "ct-reach-email": (S, el, ctx) => {
       if (S.inbox) {
         S.inbox.composeOpen = true;
@@ -1428,11 +1738,24 @@ P.registerDomain("comms", {
       const ct = S.comms.contactsList.find((c) => c.id === el.dataset.id);
       if (!ct) return;
       S.comms.contactsEditor = {
-        mode: "Changing", id: ct.id, givenName: ct.givenName, familyName: ct.familyName,
+        mode: "Changing", id: ct.id, givenName: P.nativeSuite ? ct.name : ct.givenName, familyName: P.nativeSuite ? "" : ct.familyName,
+        ...(P.nativeSuite ? {
+          company: ct.company, jobTitle: ct.jobTitle, address: ct.address, favorite: ct.favorite,
+          phoneKind: ct.phones[0]?.type, emailKind: ct.emails[0]?.type,
+        } : {}),
         phones: ct.phones.length ? ct.phones.map((p) => p.number) : [""],
         emails: ct.emails.length ? ct.emails.map((e) => e.address) : [""],
         notes: ct.notes || "", notable: true, problem: null,
       };
+    },
+    "ct-draft-favorite": (S) => {
+      const ed = S.comms.contactsEditor;
+      if (P.nativeSuite && ed) ed.favorite = !ed.favorite;
+    },
+    "ct-choose-kind": (S, el) => {
+      const ed = S.comms.contactsEditor;
+      const { kind, val } = el.dataset;
+      if (P.nativeSuite && ed && (kind === "phoneKind" || kind === "emailKind")) ed[kind] = val;
     },
     "ct-close-editor": (S) => { S.comms.contactsEditor = null; },
     "ct-add-field": (S, el) => {
@@ -1450,22 +1773,31 @@ P.registerDomain("comms", {
     "ct-save": (S, el, ctx) => {
       const ed = S.comms.contactsEditor;
       if (!ed) return;
-      const phones = ed.phones.map((v) => v.trim()).filter(Boolean).map((number) => ({ number, type: "Mobile" }));
-      const emails = ed.emails.map((v) => v.trim()).filter(Boolean).map((address) => ({ address, type: "Home" }));
+      const original = P.nativeSuite ? S.comms.contactsList.find(c => c.id === ed.id) : null;
+      const phones = ed.phones.map((v, index) => ({
+        number: v.trim(), type: (index === 0 ? ed.phoneKind : original?.phones[index]?.type) || "Mobile",
+      })).filter(p => p.number);
+      const emails = ed.emails.map((v, index) => ({
+        address: v.trim(), type: (index === 0 ? ed.emailKind : original?.emails[index]?.type) || (P.nativeSuite ? "Personal" : "Home"),
+      })).filter(e => e.address);
       const name = `${ed.givenName.trim()} ${ed.familyName.trim()}`.trim() || phones[0]?.number || emails[0]?.address || "";
       if (!name) { ed.problem = "Add a name, number, or email."; return; }
+      const extra = P.nativeSuite ? {
+        company: ed.company?.trim(), jobTitle: ed.jobTitle?.trim(), address: ed.address?.trim(), favorite: ed.favorite,
+      } : {};
       if (ed.mode === "Changing" && ed.id) {
         const ct = S.comms.contactsList.find((c) => c.id === ed.id);
         if (ct) {
           ct.givenName = ed.givenName.trim();
           ct.familyName = ed.familyName.trim();
           ct.name = name;
+          Object.assign(ct, extra);
           ct.phones = phones;
           ct.emails = emails;
           ct.notes = ed.notes.trim();
         }
       } else {
-        S.comms.contactsList.push({ id: `ct${Date.now()}`, givenName: ed.givenName.trim(), familyName: ed.familyName.trim(), name, hue: 200, phones, emails, notes: ed.notes.trim() });
+        S.comms.contactsList.push({ id: `ct${Date.now()}`, givenName: ed.givenName.trim(), familyName: ed.familyName.trim(), name, hue: 200, phones, emails, notes: ed.notes.trim(), ...extra });
       }
       S.comms.contactsEditor = null;
       ctx.showToast("Contact saved");
@@ -1514,10 +1846,19 @@ P.registerDomain("comms", {
   },
 
   inputs: {
-    "phone-bar-query": (S, el) => { S.comms.phoneQuery = el.value; },
+    "phone-bar-query": (S, el) => {
+      S.comms.phoneQuery = el.value;
+      if (P.nativeSuite) S.comms.phoneExpanded = null;
+    },
+    "phone-ask": (S, el) => { S.comms.phoneAsk = el.value; },
+    "phone-contact-name": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.name = el.value; },
+    "phone-contact-phone": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.phone = el.value; },
+    "phone-contact-label": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.label = el.value; },
     "phone-number": (S, el) => { S.comms.phoneNumber = el.value; },
     "vm-seek": (S, el) => { S.comms.voicemailPos = Number(el.value) || 0; },
     "sms-query": (S, el) => { S.comms.smsQuery = el.value; },
+    "sms-ask": (S, el) => { S.comms.smsAsk = el.value; },
+    "sms-new-number": (S, el) => { S.comms.smsNewNumber = el.value; },
     "sms-draft": (S, el) => { if (S.comms.smsOpenThreadId) S.comms.smsDrafts[S.comms.smsOpenThreadId] = el.value; },
     "sms-new-query": (S, el) => { S.comms.smsNewQuery = el.value; },
     "sms-new-body": (S, el) => { S.comms.smsNewBody = el.value; },
@@ -1528,7 +1869,8 @@ P.registerDomain("comms", {
       if (!ed) return false;
       const f = el.dataset.field;
       if (f === "phones" || f === "emails") ed[f][Number(el.dataset.slot)] = el.value;
-      else if (f === "givenName" || f === "familyName" || f === "notes") ed[f] = el.value;
+      else if (f === "givenName" || f === "familyName" || f === "notes" ||
+          (P.nativeSuite && ["company", "jobTitle", "address"].includes(f))) ed[f] = el.value;
       ed.problem = null;
       return false;
     },
@@ -1548,6 +1890,7 @@ P.registerDomain("comms", {
         emergency: false,
       };
       S.view = "Phone";
+      S.assistantDetent = "Sheet";
     },
     "contact-request": (S) => {
       S.comms.contactRequest = buildSampleContactRequest("ChangeContact");
@@ -1605,8 +1948,18 @@ P.registerDomain("comms", {
     }
     if (S.view === "Messages") {
       if (S.comms.smsPeopleSheetOpen) { S.comms.smsPeopleSheetOpen = false; return true; }
-      if (S.comms.smsPane !== "Threads") { S.comms.smsPane = "Threads"; S.comms.smsSelectedMsgId = null; return true; }
+      if (P.nativeSuite && S.comms.smsOptions) { S.comms.smsOptions = false; return true; }
+      if (S.comms.smsPane !== "Threads") {
+        if (P.nativeSuite) closeSmsPane(S.comms);
+        else { S.comms.smsPane = "Threads"; S.comms.smsSelectedMsgId = null; }
+        return true;
+      }
       if (S.comms.smsSearchOpen) { S.comms.smsSearchOpen = false; S.comms.smsQuery = ""; return true; }
+    }
+    if (P.nativeSuite && S.view === "Phone" && (S.comms.phoneContactDraft || S.comms.phoneContactId)) {
+      S.comms.phoneContactDraft = null;
+      S.comms.phoneContactId = null;
+      return true;
     }
     if (S.view === "Phone" && S.comms.openVoicemailId) {
       S.comms.openVoicemailId = null;

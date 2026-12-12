@@ -88,6 +88,13 @@
 /* ============================================================================
    Root Shell Layout
    ============================================================================ */
+.phone-frame[data-alpha-view="Drive"] .phone-main:not([data-native-suite]) > .top-alerts-slot:has([data-proto-id="startup-connection-banner"]) {
+  position: relative;
+  top: auto;
+  order: -1;
+  padding-block-start: max(0.5rem, var(--alpha-safe-top));
+}
+
 .drive-root {
   position: relative;
   flex: 1;
@@ -2244,3 +2251,24 @@
   font-size: 0.84375rem;
   line-height: 1.4;
 }
+
+.drv-native .drv-scroll {
+  padding: 0.5rem 0.875rem 6.25rem;
+  overflow-wrap: anywhere;
+}
+
+.drv-native .drv-appbar { padding: 0.25rem 0; }
+.drv-native .drv-appbar-title { text-align: start; }
+.drv-native .drv-appbar-title small { display: block; font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; }
+.drv-native .drv-appbar .chip-row { min-width: 0; flex: 1; }
+.drv-native .drv-search-pill { display: flex; margin: 0.625rem 0; }
+.drv-native .drv-native-options { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.625rem 0; }
+.drv-native .drv-native-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.drv-native .drv-native-preview svg { display: block; width: 100%; }
+.drv-native .drv-icon-btn, .drv-native .btn { min-height: 3rem; }
+.drv-native .chip-row { align-items: center; padding-inline: 0; }
+.drv-native .chip-row > * { flex-shrink: 0; white-space: nowrap; }
+.drv-native .chip, .drv-native .icon-btn { min-height: 3rem; min-width: 3rem; }
+.drv-native .dialog-box { max-height: 100%; overflow-wrap: anywhere; }
+.drv-native .dialog-actions { position: sticky; bottom: 0; background: var(--popover); }
+.drv-native .drv-search-pill:focus-within { outline: 2px solid var(--drv-fg); }

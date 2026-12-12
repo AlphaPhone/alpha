@@ -503,8 +503,8 @@ class SandboxedPlayDownloader(
                     SandboxedPlayPolicy.GMS_COMPAT_PACKAGE,
                     PackageManager.MATCH_SYSTEM_ONLY,
                 )
-                info?.longVersionCode ?: 1000L
-            }.getOrDefault(1000L)
+                info?.longVersionCode ?: 0L
+            }.getOrDefault(0L)
             return GraphenePlayRepository.DeviceProfile(
                 sdkInt = Build.VERSION.SDK_INT,
                 primaryAbi = supportedAbis.first(),
@@ -529,7 +529,6 @@ class SandboxedPlayDownloader(
         }
 
         private fun displayNameForPackage(packageName: String): String = when (packageName) {
-            SandboxedPlayPolicy.PACKAGE_GSF -> "Google Services Framework"
             SandboxedPlayPolicy.PACKAGE_GMS -> "Google Play Services"
             SandboxedPlayPolicy.PACKAGE_VENDING -> "Google Play Store"
             else -> packageName

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -171,18 +172,19 @@ internal fun WorkflowsScreen(
     onRefresh: () -> Unit,
     onOpenRoutine: (String) -> Unit,
     onCloseRoutine: () -> Unit,
-    onToggleRoutine: (String) -> Unit,
-    onRunNow: (String) -> Unit,
+    onReviewRoutine: (RoutineAction) -> Unit,
+    onConfirmRoutine: (RoutineReview) -> Unit,
+    onChangeTask: () -> Unit,
     onStopExecution: (String, String) -> Unit,
-    onDecideApproval: (String, Boolean) -> Unit,
+    onReview: (PendingApprovalItem) -> Unit,
+    onDismissReview: () -> Unit,
+    onDecideApproval: (ApprovalReview, Boolean) -> Unit,
     onOpenNewTrigger: () -> Unit,
     onOpenDigestEditor: () -> Unit,
     onOpenClockAlarms: () -> Unit,
     onOpenPhoneReminders: () -> Unit,
     onOpenEditTrigger: (String) -> Unit,
-    onDeleteTrigger: (String) -> Unit,
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
-    onSaveDraft: () -> Unit,
     onCloseEditor: () -> Unit,
     onClearNotice: () -> Unit,
 ) {
@@ -220,17 +222,21 @@ internal fun WorkflowsScreen(
                 routine = selected,
                 logs = uiState.selectedRoutineLogs,
                 approvals = uiState.approvals.filter { it.workflowId == selected.id },
-                isLoadingDetail = uiState.isLoadingDetail,
+                isLoadingDetail = uiState.isLoadingDetail || uiState.isLoading,
+                unavailable = selected.kind in uiState.unavailableKinds,
                 busyIds = uiState.busyItemIds,
                 palette = palette,
                 snackbarHostState = snackbarHostState,
                 onBack = onCloseRoutine,
-                onToggleEnabled = { onToggleRoutine(selected.id) },
-                onRunNow = { onRunNow(selected.id) },
+                onToggleEnabled = {
+                    if (selected.kind == AutomationKind.SCHEDULED_TASK) onChangeTask()
+                    else onReviewRoutine(RoutineAction.POWER)
+                },
+                onRunNow = { onReviewRoutine(RoutineAction.RUN) },
                 onStopExecution = { runId -> onStopExecution(runId, selected.id) },
-                onDecideApproval = onDecideApproval,
+                onReview = onReview,
                 onEditTrigger = { onOpenEditTrigger(selected.id) },
-                onDeleteTrigger = { onDeleteTrigger(selected.id) },
+                onDeleteTrigger = { onReviewRoutine(RoutineAction.DELETE) },
             )
             showAddPage -> OgAddToWorkflowsView(
                 palette = palette,
@@ -251,7 +257,7 @@ internal fun WorkflowsScreen(
                 onSelectTab = onSelectTab,
                 onOpenRoutine = onOpenRoutine,
                 onStopExecution = onStopExecution,
-                onDecideApproval = onDecideApproval,
+                onReview = onReview,
             )
         }
 
@@ -273,13 +279,83 @@ internal fun WorkflowsScreen(
             )
         }
 
+        uiState.routineReview?.let { review ->
+            val row = review.routine
+            val draft = review.draft
+            AlertDialog(
+                onDismissRequest = onDismissReview,
+                title = { Text(review.label) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(draft?.displayName?.trim() ?: row?.name.orEmpty(), fontWeight = FontWeight.SemiBold)
+                        if (row != null) {
+                            Text(when (row.kind) {
+                                AutomationKind.WORKFLOW -> "Workflow ${row.id} · Version ${row.versionId}"
+                                AutomationKind.TRIGGER -> "Schedule ${row.id} · Revision ${row.revision}"
+                                AutomationKind.SCHEDULED_TASK -> "Task ${row.id}"
+                            })
+                        }
+                        Text(review.timing)
+                        Text(draft?.instructions?.trim() ?: row?.instructions?.ifBlank { row.description }.orEmpty())
+                        row?.steps?.forEach { Text(it.label) }
+                        if (review.action == RoutineAction.DELETE) Text("This removes the saved schedule.")
+                        if (draft?.editingTriggerId != null) {
+                            Text(if (draft.enabled) "The schedule stays enabled." else "The schedule stays paused.")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissReview) { Text("Cancel") }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onConfirmRoutine(review) }) { Text(review.label) }
+                },
+            )
+        }
+
+        uiState.review?.let { review ->
+            val item = review.item
+            val busy = item.id in uiState.busyItemIds
+            AlertDialog(
+                onDismissRequest = onDismissReview,
+                title = { Text(item.title.ifBlank { "Review request" }) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item.runId?.let { Text("Run $it") }
+                        Text(item.summary)
+                        Text(item.operation)
+                        Text(item.target)
+                        Text("Account ${item.account}")
+                        item.expiresAtMs?.let { Text("Expires ${WorkflowScheduleCodec.formatTimestamp(it.toString())}") }
+                        if (!item.supported) Text("This action cannot be approved here.")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onDecideApproval(review, false) }, enabled = !busy) { Text("Deny") }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onDecideApproval(review, true) }, enabled = !busy && item.supported) {
+                        Text("Approve")
+                    }
+                },
+            )
+        }
+
         val draft = uiState.editorDraft
         if (draft != null) {
             OgScheduledWorkflowEditorOverlay(
                 draft = draft,
+                saving = uiState.savingEditor,
+                notice = uiState.statusNotice,
                 palette = palette,
                 onUpdateDraft = onUpdateDraft,
-                onSave = onSaveDraft,
+                onSave = { onReviewRoutine(RoutineAction.SAVE) },
                 onCancel = onCloseEditor,
             )
         }
@@ -296,7 +372,7 @@ private fun OgWorkflowsHomeView(
     onSelectTab: (WorkflowsTab) -> Unit,
     onOpenRoutine: (String) -> Unit,
     onStopExecution: (String, String) -> Unit,
-    onDecideApproval: (String, Boolean) -> Unit,
+    onReview: (PendingApprovalItem) -> Unit,
 ) {
     val kindFilter = uiState.filters.kind
     val statusFilter = uiState.filters.status
@@ -401,6 +477,13 @@ private fun OgWorkflowsHomeView(
                 }
             }
 
+            if (uiState.incomplete && !uiState.isLoading) {
+                Text(
+                    "Some data is unavailable. Refresh to check for changes.",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    color = palette.warn,
+                )
+            }
             if (uiState.isLoading) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -495,7 +578,7 @@ private fun OgWorkflowsHomeView(
                     if (uiState.approvals.isEmpty()) {
                         OgWorkflowsEmptyState(
                             icon = Icons.Outlined.NotificationsNone,
-                            title = "No pending approvals",
+                            title = if (uiState.incomplete) "Approval list incomplete" else "No pending approvals",
                             actionLabel = null,
                             palette = palette,
                             onAction = {},
@@ -516,10 +599,9 @@ private fun OgWorkflowsHomeView(
                             items(uiState.approvals, key = { it.id }) { approval ->
                                 OgApprovalPanel(
                                     item = approval,
-                                    isBusy = approval.id in uiState.busyItemIds,
+                                    isBusy = approval.busy(uiState.busyItemIds),
                                     palette = palette,
-                                    onApprove = { onDecideApproval(approval.id, true) },
-                                    onDeny = { onDecideApproval(approval.id, false) },
+                                    onReview = { onReview(approval) },
                                 )
                             }
                         }
@@ -551,7 +633,7 @@ private fun OgWorkflowsHomeView(
                                     log = log,
                                     isBusy = log.id in uiState.busyItemIds,
                                     palette = palette,
-                                    onStop = if (!log.finished && log.automationKind == AutomationKind.WORKFLOW) {
+                                    onStop = if (log.canStop) {
                                         { onStopExecution(log.id, log.automationId) }
                                     } else {
                                         null
@@ -645,6 +727,7 @@ private fun OgRoutineDetailView(
     logs: List<WorkflowExecutionLog>,
     approvals: List<PendingApprovalItem>,
     isLoadingDetail: Boolean,
+    unavailable: Boolean,
     busyIds: Set<String>,
     palette: OgWorkflowsPalette,
     snackbarHostState: SnackbarHostState,
@@ -652,11 +735,11 @@ private fun OgRoutineDetailView(
     onToggleEnabled: () -> Unit,
     onRunNow: () -> Unit,
     onStopExecution: (String) -> Unit,
-    onDecideApproval: (String, Boolean) -> Unit,
+    onReview: (PendingApprovalItem) -> Unit,
     onEditTrigger: () -> Unit,
     onDeleteTrigger: () -> Unit,
 ) {
-    val isBusy = routine.id in busyIds
+    val isBusy = routine.id in busyIds || isLoadingDetail || unavailable
     val isRoutineSteps = routine.kind == AutomationKind.WORKFLOW
 
     Scaffold(
@@ -727,6 +810,13 @@ private fun OgRoutineDetailView(
                 }
             }
 
+            if (unavailable) {
+                Text(
+                    "Saved details. Refresh before making changes.",
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    color = palette.warn,
+                )
+            }
             if (isLoadingDetail) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -845,7 +935,8 @@ private fun OgRoutineDetailView(
                         ) {
                             Surface(
                                 onClick = onRunNow,
-                                enabled = !isBusy,
+                                enabled = !isBusy && (routine.kind != AutomationKind.SCHEDULED_TASK ||
+                                    routine.status == "scheduled"),
                                 shape = CircleShape,
                                 color = palette.foreground,
                                 modifier = Modifier.size(44.dp),
@@ -863,6 +954,7 @@ private fun OgRoutineDetailView(
                             Box {
                                 Surface(
                                     onClick = { onMenu(true) },
+                                    enabled = !isBusy,
                                     shape = CircleShape,
                                     color = palette.secondary,
                                     modifier = Modifier.size(44.dp),
@@ -884,7 +976,12 @@ private fun OgRoutineDetailView(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = if (routine.enabled) "Pause" else "Enable",
+                                                text = when {
+                                                    routine.kind == AutomationKind.SCHEDULED_TASK ->
+                                                        if (routine.status == "scheduled") "Skip" else "Reopen"
+                                                    routine.enabled -> "Pause"
+                                                    else -> "Enable"
+                                                },
                                                 color = palette.foreground,
                                             )
                                         },
@@ -935,10 +1032,9 @@ private fun OgRoutineDetailView(
                     items(approvals, key = { it.id }) { apr ->
                         OgApprovalPanel(
                             item = apr,
-                            isBusy = apr.id in busyIds,
+                            isBusy = apr.busy(busyIds),
                             palette = palette,
-                            onApprove = { onDecideApproval(apr.id, true) },
-                            onDeny = { onDecideApproval(apr.id, false) },
+                            onReview = { onReview(apr) },
                         )
                     }
                 }
@@ -956,7 +1052,7 @@ private fun OgRoutineDetailView(
                             log = log,
                             isBusy = log.id in busyIds,
                             palette = palette,
-                            onStop = if (!log.finished && log.automationKind == AutomationKind.WORKFLOW) {
+                            onStop = if (log.canStop) {
                                 { onStopExecution(log.id) }
                             } else {
                                 null
@@ -1127,8 +1223,7 @@ private fun OgApprovalPanel(
     item: PendingApprovalItem,
     isBusy: Boolean,
     palette: OgWorkflowsPalette,
-    onApprove: () -> Unit,
-    onDeny: () -> Unit,
+    onReview: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -1161,40 +1256,13 @@ private fun OgApprovalPanel(
                     color = palette.mutedForeground,
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Button(
+                onClick = onReview,
+                enabled = !isBusy,
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Button(
-                    onClick = onDeny,
-                    enabled = !isBusy,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.background,
-                        contentColor = palette.foreground,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                ) {
-                    Text("Deny", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Button(
-                    onClick = onApprove,
-                    enabled = !isBusy && item.supported,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaElectricBlue,
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                ) {
-                    Text("Approve", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Text("Review request", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1226,7 +1294,7 @@ private fun OgExecutionLogRow(
     } else {
         log.automationName
     }
-    val detailText = log.error?.takeIf { it.isNotBlank() }
+    val detailText = if (log.cancellationRequested && !log.finished) "Cancellation requested" else log.error?.takeIf { it.isNotBlank() }
         ?: log.output.takeIf { it.isNotBlank() }
         ?: log.status.replaceFirstChar { it.uppercase() }
 
@@ -1497,11 +1565,16 @@ private fun OgWorkflowsFilterSheetOverlay(
 @Composable
 private fun OgScheduledWorkflowEditorOverlay(
     draft: ScheduledWorkflowDraft,
+    saving: Boolean,
+    notice: String?,
     palette: OgWorkflowsPalette,
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val timingError = draft.timingError(System.currentTimeMillis())
+        ?: if (draft.instructions.length > 2_000) "Limit instructions to 2,000 characters" else null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1620,12 +1693,16 @@ private fun OgScheduledWorkflowEditorOverlay(
                     OgWorkflowTextField(WorkflowEditorField.TIME, draft, onUpdateDraft, palette)
 
                     Text(
-                        text = "Timezone: ${draft.timezone}",
+                        text = "Time zone ${draft.timezone}" +
+                            if (draft.editingTriggerId == null) ". New schedules start paused." else "",
                         fontSize = 12.sp,
                         color = palette.mutedForeground,
                     )
                 }
 
+                (timingError ?: notice)?.let {
+                    Text(it, color = palette.warn, modifier = Modifier.padding(horizontal = 20.dp))
+                }
                 HorizontalDivider(color = palette.border.copy(alpha = 0.5f), thickness = 0.75.dp)
 
                 Row(
@@ -1648,9 +1725,11 @@ private fun OgScheduledWorkflowEditorOverlay(
                             color = palette.foreground,
                         )
                     }
+                    val canReview = !saving && timingError == null &&
+                        draft.displayName.isNotBlank() && draft.instructions.isNotBlank()
                     Button(
                         onClick = onSave,
-                        enabled = draft.displayName.isNotBlank() && draft.instructions.isNotBlank() && draft.validTiming,
+                        enabled = canReview,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AlphaElectricBlue,
@@ -1659,11 +1738,12 @@ private fun OgScheduledWorkflowEditorOverlay(
                             disabledContentColor = palette.mutedForeground,
                         ),
                         modifier = Modifier
+                            .workflowControl(WorkflowLayer.EDITOR, "Review workflow", canReview)
                             .weight(1f)
                             .height(50.dp),
                     ) {
                         Text(
-                            text = "Save",
+                            text = if (saving) "Saving…" else "Review",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )

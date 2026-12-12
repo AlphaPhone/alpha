@@ -34,7 +34,7 @@ type VoiceNote = {
   listen: R::Read, asked: int, heard: int, deaf: bool, quiet: bool, added: int, review: V::Review,
   summarising: R::Read, upTo: int, summary: int,
   sharing: bool, handoff: R::Read, shareNotice: ShareNotice,
-  writing: A::Attempt, part: Part, writeUpTo: int, play: R::Read, from: int, halting: bool, unconfirmed: bool,
+  writing: A::Attempt, writtenNote: int, part: Part, writeUpTo: int, play: R::Read, from: int, halting: bool, unconfirmed: bool,
 }
 
 pure val initial: VoiceNote = {
@@ -42,7 +42,7 @@ pure val initial: VoiceNote = {
   listen: R::unread, asked: 0, heard: 0, deaf: false, quiet: false, added: 0, review: V::unreviewed,
   summarising: R::unread, upTo: 0, summary: 0,
   sharing: false, handoff: R::unread, shareNotice: NoShareNotice,
-  writing: A::plan(0), part: Transcript, writeUpTo: 0, play: R::unread, from: 0, halting: false, unconfirmed: false,
+  writing: A::plan(0), writtenNote: 0, part: Transcript, writeUpTo: 0, play: R::unread, from: 0, halting: false, unconfirmed: false,
 }
 
 pure def busy(v: VoiceNote): bool = A::inFlight(v.writing)
@@ -205,7 +205,7 @@ pure def showTranscript(v: VoiceNote, by: Actor): VoiceNote = { ...v, review: V:
 
 pure def write(part: Part, upTo: int, v: VoiceNote): Moved =
   val attempt = A::dispatch(A::record(A::plan(v.writing.id + 1)))
-  { state: { ...v, writing: attempt, part: part, writeUpTo: upTo },
+  { state: { ...v, writing: attempt, writtenNote: v.note, part: part, writeUpTo: upTo },
     out: List(Writes({ ticket: attempt.id, owner: v.owner, note: v.note, base: v.revision, part: part, upTo: upTo })) }
 
 pure def canAddTranscript(v: VoiceNote, by: Actor): bool =
@@ -298,7 +298,7 @@ pure def stepOnlyTheAddedTranscriptLeaves(before: VoiceNote, via: str, after: Vo
     | Summarises(x) => x.upTo == before.added and x.note == before.note
     | Transcribes(t) => t.upTo == before.segments and before.listen.status != R::Loading
     | Writes(w) => not(busy(before)) and w.base == before.revision and w.note == before.note and w.owner == before.owner
-        and w.ticket == before.writing.id + 1 and isOwner(w.owner)
+        and w.ticket == before.writing.id + 1 and isOwner(w.owner) and after.writtenNote == w.note
         and (if (w.part == Transcript) via == "addTranscript" and V::canConfirm(before.review) and w.upTo == before.heard
           else if (w.part == Summary) via == "summarised" and w.upTo == before.upTo
           else via == "setPinned" and before.showing and not(before.review.showing) and w.upTo == 0)
@@ -540,7 +540,7 @@ pure def ownerChanged(v: VoiceNote, owner: int, by: Actor): Moved =
 
 pure def stepNoAnswerForAFormerOwner(before: VoiceNote, via: str, after: VoiceNote): bool =
   via == "ownerChanged" implies and {
-    after.note == 0, not(busy(after)), after.listen.status != R::Loading, after.summarising.status != R::Loading,
+    after.note == 0, after.writtenNote == 0, not(busy(after)), after.listen.status != R::Loading, after.summarising.status != R::Loading,
     after.play.status == R::Loading implies (after.halting or after.unconfirmed),
   }
 ```
@@ -562,6 +562,11 @@ pure def alwaysTheVoiceNoteIsTheOwners(v: VoiceNote): bool =
 
 ### Only the phone restarts a voice note: a restart closes it, ends its playing, drops what was asked and not answered, and leaves a write cut off unknown
 
+When the same owner returns to the list, “Voice note change unconfirmed”
+reports that interrupted write. In a voice note the warning belongs only to
+the note that was being changed. A change of owner clears that association.
+No recording, transcript or summary text enters the restart record.
+
 ```quint
 pure def canRestart(v: VoiceNote, by: Actor): bool = by == Phone
 
@@ -570,5 +575,10 @@ pure def restart(v: VoiceNote, by: Actor): VoiceNote =
     halting: false, unconfirmed: false, review: V::dismiss(v.review), writing: A::cutOff(v.writing) }
 
 pure def stepNoLateAnswerAfterRestart(before: VoiceNote, via: str, after: VoiceNote): bool =
-  via == "restart" implies (not(busy(after)) and after.listen.status != R::Loading and after.added == before.added)
+  via == "restart" implies and {
+    not(busy(after)), after.listen.status != R::Loading, after.added == before.added,
+    not(after.showing), not(after.sharing), after.play.status == R::Idle,
+    after.writing.id == before.writing.id, after.writtenNote == before.writtenNote,
+    busy(before) implies after.writing.outcome == A::Unknown,
+  }
 ```

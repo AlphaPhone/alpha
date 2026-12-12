@@ -215,9 +215,11 @@ returns to the same Workflows list, discards the unapplied choices, and
 restores focus to **Filter workflows**. The press starts no new list read
 and never changes a workflow.
 
-On the native sheet Ask Alpha can pick a visible type, Approvals or Run
-history. It can pick a visible status while filtering routines. The
-description marks selected choices and omits counts. A pick is confirmed
+On the native sheet Ask Alpha can fill **Search routines** and clear a
+visible search. The query applies immediately and survives closing the
+sheet. Ask Alpha can pick a visible type, Approvals or Run history. It
+can pick a visible status while filtering routines. The description
+marks selected choices and omits counts. A pick is confirmed
 when the same sheet draws that choice selected. Done applies the picks
 together and confirms when the list toolbar returns. Close filters is
 offered on the native sheet only while its choices are unchanged. A

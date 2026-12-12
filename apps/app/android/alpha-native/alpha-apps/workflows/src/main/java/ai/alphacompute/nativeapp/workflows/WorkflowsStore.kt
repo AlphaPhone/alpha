@@ -7,7 +7,6 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +27,26 @@ class WorkflowsStore(
     )
 
     val uiState: StateFlow<WorkflowsUiState> = _uiState.asStateFlow()
+
+    private var listRequest = 0L
+    private var detailRequest = 0L
+    private fun routine(id: String) = uiState.value.run {
+        routines.singleOrNull { it.id == id && !it.removed && it.kind !in unavailableKinds && !isLoading }
+    }
+
+    fun dismissReview() {
+        _uiState.update { it.copy(review = null, routineReview = null) }
+    }
+
+    fun expireApprovals() {
+        val now = nowProvider()
+        _uiState.update { state ->
+            state.copy(
+                approvals = state.approvals.filter { it.waiting(now) },
+                review = state.review?.takeIf { it.item.waiting(now) },
+            )
+        }
+    }
 
     fun setAgentLive(live: Boolean) {
         _uiState.update { it.copy(agentLive = live) }
@@ -70,59 +89,70 @@ class WorkflowsStore(
     }
 
     suspend fun refreshAll(): Boolean {
-        _uiState.update { it.copy(isLoading = true, agentLive = agentClient.isLive) }
+        val request = ++listRequest
+        ++detailRequest
+        _uiState.update {
+            it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, routineReview = null, isLoadingDetail = false)
+        }
         val payload = try {
             agentClient.fetchAll()
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(isLoading = false) }
+            if (request == listRequest) _uiState.update { it.copy(isLoading = false) }
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            null
+        }
+        if (request != listRequest) return false
+        val previous = _uiState.value
+        val combined = AutomationKind.entries.flatMap { kind ->
+            payload?.routines?.get(kind) ?: previous.routines.filter { it.kind == kind }
+        }
+        if (payload?.ok != true || combined.distinctBy { it.id }.size != combined.size) {
             _uiState.update {
                 it.copy(
-                    isLoading = false,
-                    agentLive = agentClient.isLive,
+                    isLoading = false, agentLive = agentClient.isLive, approvals = emptyList(),
+                    incomplete = true, unavailableKinds = AutomationKind.entries.toSet(),
                 )
             }
             return false
         }
-        if (!payload.ok) {
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    agentLive = agentClient.isLive,
-                )
-            }
-            return false
+        if (combined != previous.routines) cache.saveRoutines(combined)
+        if (previous.selectedRoutineId != null && combined.none {
+                it.id == previous.selectedRoutineId && it.kind == previous.selectedRoutine?.kind
+            }) closeRoutineDetail()
+        val previousLogs = previous.runLogs.groupBy { it.automationId }
+        val logs = combined.flatMap { item ->
+            payload.logs[item.id] ?: previousLogs[item.id].orEmpty().filter { it.automationKind == item.kind }
+        }.distinctBy { it.id }.sortedByDescending {
+            it.startedAt.toLongOrNull() ?: runCatching { java.time.Instant.parse(it.startedAt).toEpochMilli() }.getOrDefault(0L)
         }
-        val combinedRoutines = payload.workflows + payload.triggers + payload.scheduledTasks
-        cache.saveRoutines(combinedRoutines)
-        val selectedId = _uiState.value.selectedRoutineId
-        val detailLogs = if (selectedId != null) {
-            payload.recentLogs.filter { it.automationId == selectedId }
-        } else {
-            emptyList()
-        }
+        val now = nowProvider()
         _uiState.update { state ->
             state.copy(
-                routines = combinedRoutines,
-                approvals = payload.approvals,
-                runLogs = payload.recentLogs,
-                selectedRoutineLogs = if (selectedId != null) detailLogs else state.selectedRoutineLogs,
+                routines = combined,
+                approvals = payload.approvals.filter { it.waiting(now) },
+                runLogs = logs,
+                selectedRoutineLogs = payload.logs[state.selectedRoutineId] ?: state.selectedRoutineLogs,
                 isLoading = false,
-                agentLive = true,
-                lastSyncedAtMs = nowProvider(),
+                agentLive = agentClient.isLive,
+                unavailableKinds = AutomationKind.entries.toSet() - payload.routines.keys,
+                incomplete = payload.incomplete,
+                lastSyncedAtMs = if (payload.incomplete) state.lastSyncedAtMs else now,
             )
         }
         return true
     }
 
     suspend fun openRoutineDetail(routineId: String): Boolean {
-        val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
+        val routine = _uiState.value.routines.singleOrNull { it.id == routineId } ?: return false
+        val request = ++detailRequest
         val existingLogs = _uiState.value.runLogs.filter { it.automationId == routineId }
         _uiState.update {
             it.atList().copy(
                 selectedRoutineId = routineId,
                 selectedRoutineLogs = existingLogs,
+                review = null,
+                routineReview = null,
                 isLoadingDetail = true,
             )
         }
@@ -149,27 +179,39 @@ class WorkflowsStore(
                     }
                 }
             }
+            if (loadedLogs == null) {
+                if (request != detailRequest) return false
+                _uiState.update { it.copy(isLoadingDetail = false, incomplete = true, statusNotice = "Run history unavailable") }
+                return true
+            }
             val loadedApprovals = if (routine.kind == AutomationKind.WORKFLOW) {
                 loadedLogs
-                    .filter { !it.finished || it.status.equals("waiting-approval", ignoreCase = true) }
-                    .flatMap { agentClient.fetchExecutionApprovals(it.id) }
+                    .filter { it.canStop }
+                    .flatMap {
+                        if (request != detailRequest) return false
+                        agentClient.fetchExecutionApprovals(it) ?: run {
+                            if (request == detailRequest) _uiState.update { state -> state.copy(incomplete = true) }
+                            emptyList()
+                        }
+                    }
             } else {
                 emptyList()
             }
             loadedLogs to loadedApprovals
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(isLoadingDetail = false) }
+            if (request == detailRequest) _uiState.update { it.copy(isLoadingDetail = false) }
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            if (request != detailRequest) return false
             _uiState.update { it.copy(isLoadingDetail = false) }
             return true
         }
+        if (request != detailRequest) return false
         _uiState.update { state ->
-            val mergedLogs = if (freshLogs.isNotEmpty()) freshLogs else existingLogs
-            val mergedApprovals = (extraApprovals + state.approvals).distinctBy { it.id }
+            val others = state.approvals.filterNot { it.workflowId == routineId }
             state.copy(
-                selectedRoutineLogs = mergedLogs,
-                approvals = mergedApprovals,
+                selectedRoutineLogs = freshLogs,
+                approvals = (extraApprovals + others).distinctBy { it.id }.filter { it.waiting(nowProvider()) },
                 isLoadingDetail = false,
             )
         }
@@ -177,26 +219,86 @@ class WorkflowsStore(
     }
 
     fun closeRoutineDetail() {
+        ++detailRequest
         _uiState.update {
             it.atList().copy(
                 selectedRoutineId = null,
+                review = null,
+                routineReview = null,
                 selectedRoutineLogs = emptyList(),
                 isLoadingDetail = false,
             )
         }
     }
 
-    suspend fun toggleRoutineEnabled(routineId: String): Boolean {
-        val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
+    fun reviewRoutine(shown: WorkflowsUiState, action: RoutineAction): Boolean {
+        if (uiState.value !== shown || shown.review != null || shown.routineReview != null ||
+            shown.isLoading || shown.isLoadingDetail || shown.savingEditor || shown.busyItemIds.isNotEmpty() ||
+            !agentClient.isLive
+        ) return false
+        val draft = shown.editorDraft
+        val selected = if (action == RoutineAction.SAVE) {
+            if (draft == null) return false
+            val error = draft.validationError(nowProvider())
+            if (error != null) {
+                _uiState.update { it.copy(statusNotice = error) }
+                return false
+            }
+            val target = draft.editingTriggerId?.let(::routine)
+            if (draft.editingTriggerId != null && (target?.kind != AutomationKind.TRIGGER ||
+                    target.revision != draft.editingRevision || WorkflowScheduleCodec.editor(target) == null)
+            ) {
+                _uiState.update { it.copy(statusNotice = "This schedule changed. Reopen it before saving.") }
+                return false
+            }
+            target
+        } else {
+            val target = shown.selectedRoutine ?: return false
+            if (draft != null || routine(target.id) !== target) return false
+            if (action == RoutineAction.DELETE && target.kind != AutomationKind.TRIGGER) return false
+            if (target.kind == AutomationKind.SCHEDULED_TASK &&
+                (action != RoutineAction.RUN || target.status != "scheduled")
+            ) return false
+            target
+        }
+        return _uiState.compareAndSet(shown, shown.copy(routineReview = RoutineReview(action, selected, draft)))
+    }
+
+    suspend fun confirmRoutine(review: RoutineReview): Boolean {
+        val shown = uiState.value
+        val selected = review.routine
+        if (shown.routineReview !== review || shown.editorDraft !== review.draft ||
+            selected != null && routine(selected.id) !== selected ||
+            review.draft == null && shown.selectedRoutine !== selected || !agentClient.isLive
+        ) return false
+        if (!_uiState.compareAndSet(shown, shown.copy(routineReview = null))) return false
+        return when (review.action) {
+            RoutineAction.POWER -> toggleRoutineEnabled(requireNotNull(selected))
+            RoutineAction.RUN -> runRoutineNow(requireNotNull(selected))
+            RoutineAction.DELETE -> deleteTrigger(requireNotNull(selected))
+            RoutineAction.SAVE -> saveEditorDraft(requireNotNull(review.draft))
+        }
+    }
+
+    suspend fun changeTask(shown: WorkflowsUiState): Boolean {
+        val task = shown.selectedRoutine ?: return false
+        if (uiState.value !== shown || task.kind != AutomationKind.SCHEDULED_TASK || routine(task.id) !== task ||
+            shown.editorDraft != null || shown.routineReview != null || shown.review != null
+        ) return false
+        val skip = task.status == "scheduled"
+        val ok = runWhileBusy(task.id) { agentClient.applyScheduledTaskVerb(task.id, if (skip) "skip" else "reopen") }
+        if (ok) refreshAll() else _uiState.update { it.copy(statusNotice = "Task update unconfirmed") }
+        return ok
+    }
+
+    private suspend fun toggleRoutineEnabled(routine: RoutineItem): Boolean {
+        val routineId = routine.id
         val targetEnabled = !routine.enabled
         val ok = runWhileBusy(routineId) {
             when (routine.kind) {
                 AutomationKind.WORKFLOW -> agentClient.toggleWorkflow(routine, targetEnabled)
                 AutomationKind.TRIGGER -> agentClient.toggleTrigger(routine, targetEnabled) != null
-                AutomationKind.SCHEDULED_TASK -> {
-                    val verb = if (targetEnabled) "reopen" else "skip"
-                    agentClient.applyScheduledTaskVerb(routine.id, verb)
-                }
+                AutomationKind.SCHEDULED_TASK -> false
             }
         }
         if (ok) {
@@ -225,8 +327,8 @@ class WorkflowsStore(
         return false
     }
 
-    suspend fun runRoutineNow(routineId: String): Boolean {
-        val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
+    private suspend fun runRoutineNow(routine: RoutineItem): Boolean {
+        val routineId = routine.id
         val started = runWhileBusy(routineId) {
             when (routine.kind) {
                 AutomationKind.WORKFLOW -> {
@@ -259,90 +361,133 @@ class WorkflowsStore(
         return false
     }
 
-    suspend fun stopExecution(runId: String, workflowId: String): Boolean {
-        val ok = runWhileBusy(runId) { agentClient.cancelExecution(runId, workflowId) }
-        if (ok) {
-            _uiState.update { it.copy(statusNotice = "Cancellation requested") }
-            refreshAll()
-            return true
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    suspend fun stopExecution(
+        shown: WorkflowsUiState,
+        runId: String,
+        workflowId: String,
+        current: () -> Boolean = { true },
+    ): Boolean {
+        if (shown !== uiState.value || !current() || !agentClient.isLive || shown.isLoadingDetail ||
+            shown.review != null || shown.routineReview != null || shown.editorDraft != null ||
+            shown.busyItemIds.isNotEmpty() || routine(workflowId)?.kind != AutomationKind.WORKFLOW
+        ) return false
+        val logs = if (shown.selectedRoutineId == null) shown.runLogs else shown.selectedRoutineLogs
+        val row = logs.singleOrNull { it.id == runId && it.automationId == workflowId && it.canStop } ?: return false
+        var receipt: WorkflowExecutionLog? = null
+        runWhileBusy(runId) {
+            val pending = uiState.value
+            receipt = agentClient.cancelExecution(row) { current() && uiState.value === pending }
+            receipt != null
         }
-        _uiState.update { it.copy(statusNotice = "Could not cancel run") }
-        return false
+        val reply = receipt
+        if (reply == null) {
+            if (current() && uiState.value == shown) _uiState.update { it.copy(statusNotice = "Stop unconfirmed. Try again.") }
+            return false
+        }
+        fun updated(log: WorkflowExecutionLog) = if (log.sameExecution(reply) && log.canStop) reply else log
+        fun related(item: PendingApprovalItem) = item.runId == runId && item.workflowId == workflowId &&
+            item.workflowVersionId == reply.workflowVersionId
+        _uiState.update { state ->
+            state.copy(
+                runLogs = state.runLogs.map(::updated),
+                selectedRoutineLogs = state.selectedRoutineLogs.map(::updated),
+                approvals = state.approvals.filterNot(::related),
+                review = state.review?.takeUnless { related(it.item) },
+                statusNotice = when {
+                    !current() || state != shown -> state.statusNotice
+                    !reply.stopConfirmed -> "Run already ended"
+                    reply.finished -> "Run stopped"
+                    else -> "Cancellation requested"
+                },
+            )
+        }
+        return reply.stopConfirmed
     }
 
-    suspend fun decideApproval(approvalId: String, approve: Boolean): Boolean {
-        val item = _uiState.value.approvals.firstOrNull { it.id == approvalId } ?: return false
-        val ok = runWhileBusy(approvalId) { agentClient.decideApproval(item, approve) }
-        if (ok) {
-            _uiState.update { state ->
-                state.copy(
-                    approvals = state.approvals.filterNot { it.id == approvalId },
-                    statusNotice = if (approve) "Approved: ${item.title}" else "Denied: ${item.title}",
-                )
-            }
-            refreshAll()
-            return true
+    fun openReview(item: PendingApprovalItem): Boolean {
+        val state = uiState.value
+        val now = nowProvider()
+        if (state.isLoading || state.isLoadingDetail || state.review != null ||
+            state.routineReview != null || state.editorDraft != null ||
+            state.approvals.none { it === item } || item.busy(state.busyItemIds) || !item.waiting(now)
+        ) return false
+        return _uiState.compareAndSet(state, state.copy(review = ApprovalReview(item, now)))
+    }
+
+    suspend fun decideApproval(review: ApprovalReview, approve: Boolean): Boolean {
+        val item = review.item
+        fun current(): Boolean {
+            val state = uiState.value
+            val now = nowProvider()
+            return state.review === review && state.approvals.any { it === item } && now >= review.openedAt &&
+                item.waiting(now) && (!approve || item.supported) && agentClient.isLive
         }
-        _uiState.update { it.copy(statusNotice = "Could not submit approval decision") }
-        return false
+        if (!current() || item.busy(uiState.value.busyItemIds)) return false
+        val ok = runWhileBusy(item.id) { agentClient.decideApproval(item, approve, ::current) }
+        if (uiState.value.review !== review) return false
+        _uiState.update { state ->
+            state.copy(
+                review = null,
+                approvals = state.approvals.filterNot { it === item },
+                statusNotice = when {
+                    !ok -> "Decision unconfirmed. Review the current request before trying again."
+                    approve -> "Approved ${item.title}"
+                    else -> "Denied ${item.title}"
+                },
+            )
+        }
+        refreshAll()
+        return ok
     }
 
     fun openNewTriggerEditor(initialName: String = "", initialInstructions: String = "") {
         _uiState.update {
             it.atList().copy(
+                routineReview = null,
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = null,
                     displayName = initialName,
                     instructions = initialInstructions,
                     preset = SchedulePreset.DAILY,
                     timezone = zoneProvider().id,
-                    enabled = true,
+                    enabled = false,
                 ),
             )
         }
     }
 
     fun openEditTriggerEditor(triggerId: String): Boolean {
-        val existing = _uiState.value.routines.firstOrNull {
-            it.id == triggerId && it.kind == AutomationKind.TRIGGER
-        } ?: return false
-        val parsed = WorkflowScheduleCodec.parseCronPreset(existing.cronExpression)
-        _uiState.update {
-            it.atList().copy(
-                editorDraft = ScheduledWorkflowDraft(
-                    editingTriggerId = existing.id,
-                    editingRevision = existing.revision,
-                    displayName = existing.name,
-                    instructions = existing.instructions,
-                    preset = parsed?.first ?: if (existing.scheduledAtIso != null) SchedulePreset.ONCE else SchedulePreset.DAILY,
-                    timeInput = "%02d:%02d".format(Locale.ROOT, parsed?.second ?: 9, parsed?.third ?: 0),
-                    onceDate = existing.scheduledAtIso?.take(10).orEmpty(),
-                    timezone = existing.timezone.ifBlank { zoneProvider().id },
-                    enabled = existing.enabled,
-                ),
-            )
+        val draft = routine(triggerId)?.let(WorkflowScheduleCodec::editor)
+        if (draft == null) {
+            _uiState.update {
+                it.copy(statusNotice = "Refresh the schedule. Custom schedules and programs cannot be edited here.")
+            }
+            return false
         }
+        _uiState.update { it.atList().copy(editorDraft = draft, routineReview = null) }
         return true
     }
 
     fun updateEditorDraft(transform: (ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) {
         _uiState.update { state ->
             val current = state.editorDraft ?: return@update state
-            state.copy(editorDraft = transform(current))
+            if (state.savingEditor) return@update state
+            state.copy(editorDraft = transform(current), routineReview = null, statusNotice = null)
         }
     }
 
     fun closeEditor() {
-        _uiState.update { it.copy(editorDraft = null) }
+        _uiState.update { it.copy(editorDraft = null, routineReview = null) }
     }
 
-    suspend fun saveEditorDraft(): Boolean {
-        val draft = _uiState.value.editorDraft ?: return false
-        if (draft.displayName.isBlank() || draft.instructions.isBlank()) {
-            _uiState.update { it.copy(statusNotice = "Name and instructions are required") }
+    private suspend fun saveEditorDraft(draft: ScheduledWorkflowDraft): Boolean {
+        val error = draft.validationError(nowProvider())
+        if (error != null) {
+            _uiState.update { it.copy(statusNotice = error) }
             return false
         }
-        if (!draft.validTiming) return false
+        _uiState.update { it.copy(savingEditor = true, statusNotice = null) }
         val saved = try {
             if (draft.editingTriggerId == null) {
                 agentClient.createTrigger(draft)
@@ -351,38 +496,40 @@ class WorkflowsStore(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
+        } finally {
+            _uiState.update { it.copy(savingEditor = false) }
         }
-        if (saved != null) {
+        if (saved != null && _uiState.value.routines.none {
+                it.id == saved.id && (it.kind != AutomationKind.TRIGGER || draft.editingTriggerId == null)
+            }) {
             _uiState.update { state ->
                 val nextRoutines = state.routines.filterNot { it.id == saved.id } + saved
                 cache.saveRoutines(nextRoutines)
                 state.copy(
                     routines = nextRoutines,
-                    editorDraft = null,
+                    editorDraft = state.editorDraft?.takeUnless { it === draft },
                     statusNotice = if (draft.editingTriggerId == null) "Created ${saved.name}" else "Updated ${saved.name}",
                 )
             }
             refreshAll()
             return true
         }
-        _uiState.update { it.copy(statusNotice = "Could not save workflow to Alpha Agent") }
+        _uiState.update { it.copy(statusNotice = "Save unconfirmed. Check your schedules before retrying.") }
         return false
     }
 
-    suspend fun deleteTrigger(triggerId: String): Boolean {
-        val trigger = _uiState.value.routines.firstOrNull {
-            it.id == triggerId && it.kind == AutomationKind.TRIGGER
-        } ?: return false
+    private suspend fun deleteTrigger(trigger: RoutineItem): Boolean {
+        val triggerId = trigger.id
         val ok = runWhileBusy(triggerId) { agentClient.deleteTrigger(trigger.id, trigger.revision) }
         if (ok) {
+            if (_uiState.value.selectedRoutineId == triggerId) closeRoutineDetail()
             _uiState.update { state ->
                 val remaining = state.routines.filterNot { it.id == triggerId }
                 cache.saveRoutines(remaining)
                 state.copy(
                     routines = remaining,
-                    selectedRoutineId = if (state.selectedRoutineId == triggerId) null else state.selectedRoutineId,
                     statusNotice = "Deleted ${trigger.name}",
                 )
             }
@@ -393,12 +540,13 @@ class WorkflowsStore(
     }
 
     private suspend inline fun runWhileBusy(id: String, block: () -> Boolean): Boolean {
+        if (id in _uiState.value.busyItemIds) return false
         markBusy(id, true)
         return try {
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             false
         } finally {
             markBusy(id, false)
@@ -415,6 +563,15 @@ class WorkflowsStore(
 
 object WorkflowsContextBuilder {
     fun fromState(state: WorkflowsUiState): ForegroundContextSnapshot {
+        if (state.review != null || state.routineReview != null) {
+            return ForegroundContextSnapshot(
+                view = "workflows",
+                route = "/workflows",
+                screen = "workflows-review",
+                summary = "",
+                sensitive = true,
+            )
+        }
         val draft = state.editorDraft
         if (draft != null) {
             return ForegroundContextSnapshot(
@@ -475,7 +632,18 @@ object WorkflowsAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        when (target.firstSegment()?.lowercase()) {
+        val state = store.uiState.value
+        if (state.review != null || state.routineReview != null || state.savingEditor || state.editorDraft != null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
+        val segment = target.firstSegment()?.lowercase()
+        val detail = segment == "routine" || segment == "workflow"
+        if (target.pathSegments.size > (if (detail) 2 else 1)) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        when (segment) {
             "approvals" -> {
                 store.closeEditor()
                 store.closeRoutineDetail()
@@ -507,12 +675,16 @@ object WorkflowsAgentOpenHandler {
                 verified.reply(true, """{"routineId":"${BinderJsonCodec.escape(id)}"}""")
                 return true
             }
-            else -> {
+            null, "list", "routines", "overview" -> {
                 store.closeEditor()
                 store.closeRoutineDetail()
                 store.selectTab(WorkflowsTab.ROUTINES)
                 verified.reply(true, """{"screen":"workflows-list"}""")
                 return true
+            }
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
             }
         }
     }

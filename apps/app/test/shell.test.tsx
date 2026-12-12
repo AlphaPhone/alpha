@@ -50,7 +50,7 @@ describe("the shell", () => {
     expect((await alpha.runtime.runPromise(Layers.use((l) => l.get()))).open).toEqual([]);
   });
 
-  it('Open text Ask Alpha from Android (spec/app/shell/index.md, "Story: Open text Ask Alpha from Android")', async () => {
+  it('Open text Ask Alpha from Android (spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"; spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it")', async () => {
     const world = { ...scene(), phone: true, image: true };
     const visit = { ticket: 0, canReturn: false, returned: [] as number[] };
     world.settings.textAsk = visit;
@@ -84,6 +84,20 @@ describe("the shell", () => {
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
     expect(visit.returned).toEqual([10, 11]);
+
+    await invoke(12);
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit" && state.textAsk.ticket === 12);
+    visit.ticket = 13;
+    await press("Close Ask Alpha", "closeTextAsk");
+    expect(visit.returned).toEqual([10, 11]);
+    visit.ticket = 0;
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar" && state.trail.length === 0);
+    await invoke(13);
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit" && state.textAsk.ticket === 13);
+    await press("Close Ask Alpha", "closeTextAsk");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    expect([visit.returned, world.launcher.finishedTasks, world.voice.startLiveCaptureCalls]).toEqual([[10, 11, 13], 0, 0]);
   });
 
   // spec/app/shell/focus.md, "Story: Keep my place when the screen changes under me"

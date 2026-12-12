@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONException;
@@ -273,6 +274,75 @@ public final class AlphaMapsNavigationRelayTest {
             assertFalse(postedHeaders.get(0).has("x-elizaos-client-id"));
         } finally {
             channel.retire(1);
+        }
+    }
+
+    @Test
+    public void losingCustodyDuringPollRefusesTheCommandAndFurtherAgentPosts() throws Exception {
+        assertRelayRetiredOnChange(true);
+    }
+
+    @Test
+    public void replacementDuringNavigationCannotReceiveThePreviousResultOrRetirement() throws Exception {
+        assertRelayRetiredOnChange(false);
+    }
+
+    private static void assertRelayRetiredOnChange(boolean duringPoll) throws Exception {
+        long now = 1_700_000_000_000L;
+        AtomicBoolean authorized = new AtomicBoolean(true);
+        AtomicInteger executed = new AtomicInteger();
+        CountDownLatch executing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> phases = new CopyOnWriteArrayList<>();
+        AgentChannel channel = buildRelayChannel((payload, linkClosed) -> {
+            String phase = decodeBody(payload).getString("phase");
+            phases.add(phase);
+            JSONObject reply = new JSONObject().put("protocol", 1).put("request", JSONObject.NULL);
+            if ("poll".equals(phase)) {
+                if (duringPoll) authorized.set(false);
+                reply.put("request", new JSONObject()
+                    .put("id", CMD_STOP_ID)
+                    .put("expiresAt", now + 30_000L)
+                    .put("operation", new JSONObject().put("kind", "stop")));
+            }
+            return jsonEnvelope(phases.size() <= 2 ? 200 : 409, reply.toString());
+        });
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        var relay = new AlphaMapsNavigationRelay.Relay(origin, () -> {
+            assertFalse(Thread.holdsLock(channel.policy()));
+            return authorized.get();
+        });
+        long next = channel.policy().nextSeq();
+        try (var session = AlphaMapsNavigationRelay.open(relay, CONV_ID, Map.of("x-eliza-device-id", "test-device"),
+            operation -> {
+                executed.incrementAndGet();
+                executing.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return AlphaHeadlessViewOpenHandler.MapsNavigationOutcome.ok(new JSONObject());
+            }, 2_000L, 2_000L, 2_000L, 30_000L, () -> now)) {
+            if (!duringPoll) {
+                assertTrue(executing.await(5, TimeUnit.SECONDS));
+                assertTrue(channel.retire(origin.epoch()));
+                assertTrue(channel.open(2, "replacement", Path.of("/tmp/maps-new.sock")));
+                assertFalse(session.isActive());
+            }
+            release.countDown();
+            assertTrue(AlphaMapsNavigationRelay.awaitStoppedForTest(session, 5_000L));
+            assertFalse(session.isActive());
+            assertEquals(duringPoll ? 0 : 1, executed.get());
+            assertEquals(List.of("open", "poll"), phases);
+            assertEquals(next + 2L, channel.policy().nextSeq());
+            var stale = AlphaMapsNavigationRelay.open(relay, CONV_ID, Map.of(), ignored -> null,
+                200L, 200L, 200L, 1_000L, () -> now);
+            assertFalse(stale.isActive());
+            assertEquals(next + 2L, channel.policy().nextSeq());
+        } finally {
+            release.countDown();
+            channel.retire(channel.policy().servingEpoch());
         }
     }
 

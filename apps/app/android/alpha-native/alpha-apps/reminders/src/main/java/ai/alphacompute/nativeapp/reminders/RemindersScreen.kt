@@ -103,6 +103,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -261,6 +262,7 @@ internal fun RemindersScreen(
     onSetPriorityFilter: (ReminderPriority) -> Unit,
     onSearchChange: (String) -> Unit,
     onQuickTitleChange: (String) -> Unit,
+    onQuickPresetChange: (String) -> Unit,
     onQuickAddSubmit: (String?) -> Unit,
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
@@ -283,6 +285,7 @@ internal fun RemindersScreen(
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
+    sourceSelector: @Composable () -> Unit = {},
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
@@ -402,6 +405,7 @@ internal fun RemindersScreen(
             .statusBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (!drilledIn && !searching) sourceSelector()
             val showDrilledHeader = drilledIn && !searching
             if (showDrilledHeader) {
                 RemindersTopHeader(
@@ -599,6 +603,8 @@ internal fun RemindersScreen(
                             item(key = "quick-add") {
                                 OgQuickAddCard(
                                     title = uiState.quickTitle,
+                                    preset = uiState.quickPreset,
+                                    onPresetChange = onQuickPresetChange,
                                     defaultDueDate = defaultQuickDue,
                                     nowMs = nowMs,
                                     zone = zone,
@@ -1309,6 +1315,8 @@ private fun MyListRow(
 @Composable
 private fun OgQuickAddCard(
     title: String,
+    preset: String,
+    onPresetChange: (String) -> Unit,
     defaultDueDate: String?,
     nowMs: Long,
     zone: ZoneId,
@@ -1317,7 +1325,6 @@ private fun OgQuickAddCard(
     onSubmit: (String?) -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
-    var preset by remember { mutableStateOf("default") }
     val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
     val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
     val resolvedDue = when (preset) {
@@ -1330,7 +1337,6 @@ private fun OgQuickAddCard(
     fun submitNow() {
         if (!canAdd) return
         onSubmit(resolvedDue)
-        preset = "default"
     }
 
     Surface(
@@ -1389,13 +1395,13 @@ private fun OgQuickAddCard(
                     label = "Today",
                     selected = preset == "today",
                     palette = palette,
-                    onClick = { preset = if (preset == "today") "default" else "today" },
+                    onClick = { onPresetChange(if (preset == "today") "default" else "today") },
                 )
                 OgToggleChip(
                     label = "Tomorrow",
                     selected = preset == "tomorrow",
                     palette = palette,
-                    onClick = { preset = if (preset == "tomorrow") "default" else "tomorrow" },
+                    onClick = { onPresetChange(if (preset == "tomorrow") "default" else "tomorrow") },
                 )
             }
         }
@@ -1934,6 +1940,9 @@ private fun ReminderEditorFullPage(
             onSave = onSave,
             onControlPlaced = onControlPlaced,
         )
+        draft.error?.let {
+            Text(it, color = palette.destructiveText, modifier = Modifier.padding(horizontal = 16.dp))
+        }
 
         Column(
             modifier = Modifier
@@ -2389,7 +2398,7 @@ private fun OgPillSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(26.dp)
                 .clip(CircleShape)
                 .background(Color.White),

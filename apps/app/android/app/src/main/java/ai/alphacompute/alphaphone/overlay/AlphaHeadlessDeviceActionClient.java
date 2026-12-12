@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
@@ -57,6 +58,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -117,6 +120,7 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String ROUTE_PROPOSALS = "/api/client-devices/proposals";
     static final String TRACKED_REVIEW_ID_PREFIX = "device-proposal:";
     static final String TRACKED_REVIEW_KIND = "device_action";
+    static final String FILES_NOTICE = "files_notice";
     static final String NOT_DISPATCHED_CODE = "DEVICE_NOT_DISPATCHED";
 
     private static final long RPC_TIMEOUT_MS = 10_000L;
@@ -582,8 +586,16 @@ public final class AlphaHeadlessDeviceActionClient {
         String enrollmentId,
         String expiresAt,
         DeviceOperation operation,
-        boolean workflow
+        boolean workflow,
+        String requestMessageId,
+        String installationId
     ) {
+        public PendingDeviceProposal(
+            String id, String digest, String enrollmentId, String expiresAt, DeviceOperation operation, boolean workflow
+        ) {
+            this(id, digest, enrollmentId, expiresAt, operation, workflow, "", "");
+        }
+
         public PendingDeviceProposal(
             String id,
             String digest,
@@ -603,7 +615,13 @@ public final class AlphaHeadlessDeviceActionClient {
         AMBIGUOUS,
         UNAVAILABLE,
         ABORTED,
-        UNREVIEWED
+        UNREVIEWED,
+        UNKNOWN
+    }
+
+    public interface FilesAction {
+        boolean current();
+        ExecutionOutcome execute();
     }
 
     /** Status codes for {@code contact_show} execution. */
@@ -905,16 +923,8 @@ public final class AlphaHeadlessDeviceActionClient {
             return CameraCaptureResult.unavailable();
         }
 
-        default boolean filterFiles(FilesFilterOperation op) {
-            return false;
-        }
-
-        default boolean openFile(FilesOpenOperation op) {
-            return false;
-        }
-
-        default boolean createFilesFolder(FilesFolderCreateOperation op) {
-            return false;
+        default FilesAction prepareFiles(DeviceOperation operation, long epoch, boolean reviewed) {
+            return null;
         }
 
         default PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
@@ -958,6 +968,37 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+        BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss) {
+        boolean requestedDirectly(PendingDeviceProposal proposal) {
+            return mode != AlphaFilesReply.Mode.REVIEW && reply.actions().size() == 1
+                && reply.actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT;
+        }
+
+        boolean admits(PendingDeviceProposal proposal, EnrollmentState state, Instant now) {
+            var authority = reply.actions().get(proposal.id());
+            if (mode == AlphaFilesReply.Mode.NONE || reply.messageId().isBlank() || proposal.workflow()
+                || !state.capabilities().contains(CAP_FILES_BROWSER_V1) || !state.agentId().equals(proposal.installationId())
+                || state.enrollmentId() == null || state.enrollmentId().isBlank()
+                || !state.enrollmentId().equals(proposal.enrollmentId()) || !current.getAsBoolean()) return false;
+            if (authority == AlphaFilesReply.Authority.DIRECT) {
+                if (mode == AlphaFilesReply.Mode.REVIEW || !reply.messageId().equals(proposal.requestMessageId())
+                    || !canExecuteDirectlyWithoutReview(proposal) || !directSource.getAsBoolean()
+                    || (frame == null && proposal.operation() instanceof FilesOpenOperation open && open.shown() != null)) return false;
+            } else if (authority != AlphaFilesReply.Authority.REVIEW || (!proposal.requestMessageId().isEmpty()
+                && !reply.messageId().equals(proposal.requestMessageId()))) {
+                return false;
+            }
+            if (mode == AlphaFilesReply.Mode.SPOKEN && !requestedDirectly(proposal)) return false;
+            try {
+                return Instant.parse(proposal.expiresAt()).isAfter(now);
+            } catch (RuntimeException invalid) {
+                return false;
+            }
+        }
+    }
+
+    private final AtomicReference<Runnable> waitingForFiles = new AtomicReference<>();
     private final KeyProvider keyProvider;
     private final ContactResolver contactResolver;
     private final DeviceActionExecutor actionExecutor;
@@ -1073,7 +1114,7 @@ public final class AlphaHeadlessDeviceActionClient {
         sb.append('"');
     }
 
-    private static String sha256Hex(String input) {
+    static String sha256Hex(String input) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
@@ -1321,13 +1362,17 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Polls {@code GET /api/client-devices/proposals} asynchronously using tracked review identifiers. */
     public void pollAndReviewPendingProposalsAsync(AgentChannel channel, TrackedProposalReviewer reviewer) {
+        pollAndReviewPendingProposalsAsync(channel, reviewer, null);
+    }
+
+    void pollAndReviewPendingProposalsAsync(AgentChannel channel, TrackedProposalReviewer reviewer, FilesTurn turn) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null || reviewer == null) {
             return;
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
         Rpc rpc = rpcForChannel(channel);
         try {
-            executor.execute(() -> pollAndReviewPendingProposals(rpc, epoch, reviewer));
+            executor.execute(() -> pollAndReviewPendingProposals(rpc, epoch, reviewer, turn));
         } catch (RejectedExecutionException ignored) {
         }
     }
@@ -1350,6 +1395,12 @@ public final class AlphaHeadlessDeviceActionClient {
         long servingEpoch,
         TrackedProposalReviewer reviewer
     ) {
+        return pollAndReviewPendingProposals(rpc, servingEpoch, reviewer, null);
+    }
+
+    List<CompletableFuture<ExecutionOutcome>> pollAndReviewPendingProposals(
+        Rpc rpc, long servingEpoch, TrackedProposalReviewer reviewer, FilesTurn turn
+    ) {
         if (rpc == null || reviewer == null) {
             return List.of();
         }
@@ -1363,12 +1414,26 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         List<CompletableFuture<ExecutionOutcome>> outcomes = new ArrayList<>();
         for (PendingDeviceProposal proposal : proposals) {
+            if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
-            outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer));
+            outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, turn, false));
         }
         return outcomes;
+    }
+
+    void onFilesListing() {
+        Runnable waiting = waitingForFiles.getAndSet(null);
+        if (waiting == null) return;
+        try {
+            executor.execute(waiting);
+        } catch (RejectedExecutionException closed) {
+        }
+    }
+
+    private static boolean isFilesOperation(DeviceOperation op) {
+        return op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
     }
 
     private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
@@ -1487,7 +1552,12 @@ public final class AlphaHeadlessDeviceActionClient {
             DeviceOperation op = parseDeviceOperation(payload.optJSONObject("operation"));
             if (op == null) continue;
             boolean workflow = payload.has("workflow") && !payload.isNull("workflow");
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow));
+            String request = payload.opt("requestMessageId") instanceof String message ? message : "";
+            String installation = payload.opt("installationId") instanceof String device ? device : "";
+            if (isFilesOperation(op) && (!"device_action".equals(payload.opt("action")) || !Integer.valueOf(1).equals(payload.opt("version"))
+                || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
+                || payload.has("workflow") || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation));
         }
         return found;
     }
@@ -1758,8 +1828,12 @@ public final class AlphaHeadlessDeviceActionClient {
         String kind = optTrimmedString(operation, "kind");
         String folder = optTrimmedString(operation, "folder");
         if (folder == null) folder = optTrimmedString(operation, "place");
-        if (text != null && text.length() > 256) return null;
-        if (folder != null && folder.length() > 256) return null;
+        if ("".equals(operation.opt("folder"))) folder = "";
+        if (operation.has("from") || operation.has("to")) return null;
+        if (text != null && text.length() > 120) return null;
+        if (folder != null && folder.length() > 1024) return null;
+        if (kind != null && !Set.of("folder", "image", "video", "audio", "document", "pdf").contains(kind)) return null;
+        if (text == null && folder == null && kind == null) return null;
         return new FilesFilterOperation(text, kind, folder);
     }
 
@@ -1767,16 +1841,16 @@ public final class AlphaHeadlessDeviceActionClient {
         String path = optTrimmedString(operation, "path");
         Integer shown = operation.has("shown") && !operation.isNull("shown") ? operation.optInt("shown", -1) : null;
         if (shown != null && shown <= 0) return null;
-        if (path == null && shown == null) return null;
+        if ((path == null) == (shown == null)) return null;
         if (path != null && path.length() > 1024) return null;
         return new FilesOpenOperation(path, shown);
     }
 
     private static FilesFolderCreateOperation parseFilesFolderCreateOperation(JSONObject operation) {
         String name = optTrimmedString(operation, "name");
-        if (name == null || name.length() > 128 || name.contains("/") || name.contains("..")) return null;
-        String parent = optTrimmedString(operation, "parent");
-        if (parent != null && (parent.length() > 512 || parent.contains(".."))) return null;
+        if (name == null || name.length() > 255 || name.contains("/") || name.contains("\\")
+            || name.equals(".") || name.equals("..") || name.chars().anyMatch(Character::isISOControl)) return null;
+        if (!(operation.opt("parent") instanceof String parent) || parent.length() > 1024) return null;
         return new FilesFolderCreateOperation(parent, name);
     }
 
@@ -1968,18 +2042,83 @@ public final class AlphaHeadlessDeviceActionClient {
         PendingDeviceProposal proposal,
         TrackedProposalReviewer reviewer
     ) {
+        return reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, null, false);
+    }
+
+    private CompletableFuture<ExecutionOutcome> reviewAndExecuteDeviceProposal(
+        Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, TrackedProposalReviewer reviewer,
+        FilesTurn turn, boolean refreshed
+    ) {
         CompletableFuture<ExecutionOutcome> settled = new CompletableFuture<>();
         if (rpc == null || state == null || proposal == null || proposal.operation() == null || reviewer == null) {
             settled.complete(ExecutionOutcome.ABORTED);
             return settled;
         }
         DeviceOperation op = proposal.operation();
-        ResolvedContact preResolved = preResolveForReview(op);
+        boolean files = isFilesOperation(op);
+        BooleanSupplier live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
+        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
-        if (!askFirst && canExecuteDirectlyWithoutReview(proposal)) {
+        boolean direct = !askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal));
+        if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
+        FilesAction prepared = !files ? null : direct && turn.frame() != null
+            ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
+        AtomicBoolean answered = new AtomicBoolean();
+        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (files && prepared == null) {
+            if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
+                return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
+            }
+            String reviewId = reviewIdForProposal(proposal.id());
+            Runnable reread = () -> {
+                boolean valid = live.getAsBoolean() && fetchPendingProposals(rpc, state).contains(proposal) && live.getAsBoolean();
+                if (!answered.compareAndSet(false, true)) return;
+                turn.dismiss().accept(reviewId);
+                if (!valid) {
+                    settled.complete(ExecutionOutcome.UNREVIEWED);
+                    return;
+                }
+                reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, turn, true)
+                    .whenComplete((outcome, failure) -> settled.complete(failure == null ? outcome : ExecutionOutcome.ABORTED));
+            };
+            waitingForFiles.set(reread);
+            reviewer.review(reviewId, FILES_NOTICE, "Open Files to review this action.",
+                "Return to the requested listing in Files.", "", "Decline", approved -> {
+                    if (!answered.compareAndSet(false, true)) return;
+                    waitingForFiles.compareAndSet(reread, null);
+                    if (!Boolean.FALSE.equals(approved) || !live.getAsBoolean()) {
+                        handledProposalIds.remove(proposal.id());
+                        settled.complete(ExecutionOutcome.UNREVIEWED);
+                        return;
+                    }
+                    try {
+                        executor.execute(() -> settled.complete(live.getAsBoolean()
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null)
+                            : ExecutionOutcome.UNREVIEWED));
+                    } catch (RejectedExecutionException closed) {
+                        settled.complete(ExecutionOutcome.ABORTED);
+                    }
+                });
+            return settled;
+        }
+        FilesAction fileAction = prepared == null ? null : new FilesAction() {
+            private boolean permitted() {
+                return live.getAsBoolean() && (!direct || (askFirstSupplier != null && !askFirstSupplier.getAsBoolean()));
+            }
+            @Override public boolean current() {
+                return permitted() && prepared.current() && permitted();
+            }
+            @Override public ExecutionOutcome execute() {
+                return permitted() ? prepared.execute() : ExecutionOutcome.UNAVAILABLE;
+            }
+        };
+        ResolvedContact preResolved = preResolveForReview(op);
+        if (direct) {
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true);
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -1996,6 +2135,7 @@ public final class AlphaHeadlessDeviceActionClient {
             prompt.approveLabel(),
             prompt.cancelLabel(),
             approved -> {
+                if (!answered.compareAndSet(false, true)) return;
                 if (approved == null) {
                     handledProposalIds.remove(proposal.id());
                     settled.complete(ExecutionOutcome.UNREVIEWED);
@@ -2003,7 +2143,9 @@ public final class AlphaHeadlessDeviceActionClient {
                 }
                 try {
                     executor.execute(() -> {
-                        ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, approved);
+                        ExecutionOutcome outcome = live.getAsBoolean()
+                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction)
+                            : ExecutionOutcome.UNREVIEWED;
                         settled.complete(outcome);
                     });
                 } catch (RejectedExecutionException closed) {
@@ -2177,18 +2319,18 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof FilesFilterOperation filter) {
             StringBuilder sb = new StringBuilder("Show matching files");
-            if (filter.folder() != null) sb.append(" in ").append(filter.folder());
+            if (filter.folder() != null) sb.append(" in the requested folder");
             if (filter.kind() != null) sb.append(" (").append(filter.kind()).append(')');
             if (filter.text() != null) sb.append(": ").append(filter.text());
             return new ReviewPrompt("Filter Files?", sb.toString(), "Filter", "Cancel");
         }
         if (op instanceof FilesOpenOperation open) {
-            String detail = open.path() != null ? open.path() : ("Item " + open.shown() + " in Files");
+            String detail = open.path() != null ? open.path().substring(open.path().lastIndexOf('/') + 1) :
+                "Item " + open.shown() + " in the current Files listing";
             return new ReviewPrompt("Open file?", detail, "Open file", "Cancel");
         }
         if (op instanceof FilesFolderCreateOperation folder) {
-            String target = folder.parent() == null ? folder.name() : (folder.parent() + "/" + folder.name());
-            return new ReviewPrompt("Create folder?", target, "Create folder", "Cancel");
+            return new ReviewPrompt("Create folder?", "Create “" + folder.name() + "” in the folder showing in Files.", "Create folder", "Cancel");
         }
         if (op instanceof PhotosFilterOperation filter) {
             String detail = filter.text() != null ? filter.text()
@@ -2253,12 +2395,17 @@ public final class AlphaHeadlessDeviceActionClient {
         EnrollmentState state,
         PendingDeviceProposal proposal,
         ResolvedContact preResolved,
-        boolean approved
+        boolean approved,
+        FilesAction files
     ) {
         try {
             if (!approved) {
                 postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
+            }
+            if (files != null && !files.current()) {
+                handledProposalIds.remove(proposal.id());
+                return ExecutionOutcome.UNREVIEWED;
             }
             if (!postDecision(rpc, state, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
@@ -2266,6 +2413,16 @@ public final class AlphaHeadlessDeviceActionClient {
             String attemptId = postClaim(rpc, state, proposal.id(), proposal.digest());
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
+            }
+            if (files != null) {
+                ExecutionOutcome outcome = files.current() ? files.execute() : ExecutionOutcome.UNAVAILABLE;
+                switch (outcome) {
+                    case APPLIED -> postNoResultAppliedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
+                    case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
+                    default -> postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
+                        new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
+                }
+                return outcome;
             }
             return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved);
         } catch (Exception failed) {
@@ -2409,30 +2566,6 @@ public final class AlphaHeadlessDeviceActionClient {
                 .put("height", shot.height())
                 .put("mime", "image/jpeg");
             postResultReceipt(rpc, state, id, digest, attemptId, "applied", receipt);
-            return ExecutionOutcome.APPLIED;
-        }
-        if (op instanceof FilesFilterOperation filter) {
-            if (!actionExecutor.filterFiles(filter)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
-        }
-        if (op instanceof FilesOpenOperation open) {
-            if (!actionExecutor.openFile(open)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
-        }
-        if (op instanceof FilesFolderCreateOperation folder) {
-            if (!actionExecutor.createFilesFolder(folder)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof PhotosFilterOperation filter) {
@@ -3836,19 +3969,26 @@ public final class AlphaHeadlessDeviceActionClient {
                 }
             }
 
-            @Override public boolean filterFiles(FilesFilterOperation op) {
-                String uri = buildFilesFilterUri(op);
-                return launchSignedAlphaUri(appContext, "files", uri, "") != null;
-            }
-
-            @Override public boolean openFile(FilesOpenOperation op) {
-                String uri = buildFilesOpenUri(op);
-                return uri != null && launchSignedAlphaUri(appContext, "files", uri, "") != null;
-            }
-
-            @Override public boolean createFilesFolder(FilesFolderCreateOperation op) {
-                String uri = buildFilesFolderCreateUri(op);
-                return launchSignedAlphaUri(appContext, "files", uri, "") != null;
+            @Override public FilesAction prepareFiles(DeviceOperation op, long epoch, boolean reviewed) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != epoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+                BooleanSupplier current = () -> owner.equals(AlphaAgentService.servingSession(appContext))
+                    && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
+                if (requiresFilesListing(op, reviewed)) {
+                    return AlphaFilesAction.prepareListing(owner, op, current);
+                }
+                String uri = op instanceof FilesFilterOperation filter ? buildFilesFilterUri(filter) :
+                    op instanceof FilesOpenOperation open ? buildFilesOpenUri(open) : null;
+                if (uri == null) return null;
+                String action = op instanceof FilesFilterOperation ? "filter" : "open";
+                return new FilesAction() {
+                    @Override public boolean current() { return current.getAsBoolean(); }
+                    @Override public ExecutionOutcome execute() {
+                        var result = launchSignedAlphaUriWithReceipt(appContext, "files", uri,
+                            "{\"filesAction\":\"" + action + "\"}", ACTION_RECEIPT_TIMEOUT_MS, owner);
+                        return AlphaFilesAction.outcome(action, result);
+                    }
+                };
             }
 
             @Override public PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
@@ -3940,22 +4080,31 @@ public final class AlphaHeadlessDeviceActionClient {
         return (lens == null || lens.isBlank()) ? base : (base + "?lens=" + encodeUriComponent(lens));
     }
 
+    static boolean requiresFilesListing(DeviceOperation op, boolean reviewed) {
+        return op instanceof FilesFolderCreateOperation ||
+            (op instanceof FilesOpenOperation open && (reviewed || open.shown() != null));
+    }
+
     static String buildFilesFilterUri(FilesFilterOperation op) {
         String segment = "recent";
-        if (op.folder() != null) {
-            String f = op.folder().toLowerCase(Locale.ROOT);
-            if (f.contains("download")) segment = "downloads";
-            else if (f.contains("document")) segment = "documents";
-            else if (f.contains("trash")) segment = "trash";
-            else segment = "browse";
-        } else if (op.kind() != null) {
-            String k = op.kind().toLowerCase(Locale.ROOT);
-            if ("pdf".equals(k) || "document".equals(k)) segment = "documents";
-            else if ("image".equals(k)) segment = "images";
-            else if ("video".equals(k)) segment = "videos";
-            else if ("audio".equals(k)) segment = "audio";
-        }
         List<String> query = new ArrayList<>();
+        if (op.folder() != null) {
+            if ("Downloads".equals(op.folder()) || "Download".equals(op.folder())) segment = "downloads";
+            else {
+                segment = "browse";
+                if (!op.folder().isBlank()) query.add("folder=" + encodeUriComponent(op.folder()));
+            }
+        } else if (op.kind() != null) {
+            segment = switch (op.kind()) {
+                case "pdf", "document" -> "documents";
+                case "image" -> "images";
+                case "video" -> "videos";
+                case "audio" -> "audio";
+                case "folder" -> "browse";
+                default -> null;
+            };
+            if (segment == null) return null;
+        }
         if (op.text() != null && !op.text().isBlank()) query.add("q=" + encodeUriComponent(op.text()));
         if (op.kind() != null && !op.kind().isBlank()) query.add("kind=" + encodeUriComponent(op.kind()));
         String base = AlphaIpcContract.SCHEME_ALPHA + "://files/" + segment;
@@ -3970,13 +4119,6 @@ public final class AlphaHeadlessDeviceActionClient {
             return AlphaIpcContract.SCHEME_ALPHA + "://files/open?shown=" + op.shown();
         }
         return null;
-    }
-
-    static String buildFilesFolderCreateUri(FilesFolderCreateOperation op) {
-        List<String> query = new ArrayList<>();
-        query.add("name=" + encodeUriComponent(op.name()));
-        if (op.parent() != null && !op.parent().isBlank()) query.add("parent=" + encodeUriComponent(op.parent()));
-        return AlphaIpcContract.SCHEME_ALPHA + "://files/mkdir?" + String.join("&", query);
     }
 
     static String buildPhotosFilterUri(PhotosFilterOperation op) {
@@ -4022,6 +4164,12 @@ public final class AlphaHeadlessDeviceActionClient {
         String payloadJson,
         long timeoutMs
     ) {
+        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, null);
+    }
+
+    private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        Context appContext, String appKey, String deepUri, String payloadJson, long timeoutMs, AlphaAgentService.Session owner
+    ) {
         if (appContext == null || appKey == null || deepUri == null || deepUri.isBlank()) return null;
         AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
         List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
@@ -4031,10 +4179,13 @@ public final class AlphaHeadlessDeviceActionClient {
             String pkg = rule.applicationId();
             if (!launcher.isSignedAlphaInstalled(pkg)) continue;
             CompletableFuture<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> future = new CompletableFuture<>();
+            if (owner != null && !owner.equals(AlphaAgentService.servingSession(appContext))) return null;
             if (launcher.launchAgentOpenWithReceipt(pkg, deepUri, UUID.randomUUID().toString(), payloadJson, future::complete)) {
                 launcher.collapseOverlay();
                 try {
-                    return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+                    var receipt = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+                    return owner == null || owner.equals(AlphaAgentService.servingSession(appContext))
+                        ? receipt : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
                 } catch (Exception timedOut) {
                     return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout");
                 }
@@ -5048,6 +5199,7 @@ public final class AlphaHeadlessDeviceActionClient {
     }
 
     public void close() {
+        waitingForFiles.set(null);
         executor.shutdownNow();
     }
 

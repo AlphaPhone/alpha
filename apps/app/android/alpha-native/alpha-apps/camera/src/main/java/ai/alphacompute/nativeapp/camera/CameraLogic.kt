@@ -156,14 +156,18 @@ data class CameraUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
+    val canExportPdf: Boolean
+        get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&
+            !isSavingPdf && !isCapturingPhoto && !isRecordingVideo && countdownRemainingSec == null
+
     val canSwitchLens: Boolean
-        get() = hasBackCamera && hasFrontCamera && !isRecordingVideo && !isSavingPdf && countdownRemainingSec == null
+        get() = hasBackCamera && hasFrontCamera && !isRecordingVideo && !isSavingPdf && !isCapturingPhoto && countdownRemainingSec == null
 
     val isModeLocked: Boolean
         get() = launchMode == CameraLaunchMode.IMAGE_CAPTURE ||
             launchMode == CameraLaunchMode.VIDEO_CAPTURE ||
             launchMode == CameraLaunchMode.DOCUMENT_SCAN ||
-            isRecordingVideo ||
+            isRecordingVideo || isCapturingPhoto ||
             isSavingPdf ||
             countdownRemainingSec != null
 
@@ -224,6 +228,15 @@ object CameraIntentParser {
     const val ACTION_STILL_IMAGE_CAMERA_SECURE = "android.media.action.STILL_IMAGE_CAMERA_SECURE"
     const val ACTION_SCAN_DOCUMENT = "ai.alphacompute.action.SCAN_DOCUMENT"
 
+    fun captureOutput(extra: String?, clip: String?, writable: (String) -> Boolean): String? {
+        val target = extra ?: clip ?: return null
+        require(clip == null || target == clip)
+        val uri = java.net.URI.create(target)
+        require(uri.scheme == "content" && !uri.rawAuthority.isNullOrBlank() && uri.rawFragment == null)
+        require(writable(target))
+        return target
+    }
+
     fun parse(
         action: String?,
         outputUriString: String? = null,
@@ -283,6 +296,26 @@ class CameraStore(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
+    internal fun retainScans(processingPage: Boolean): CameraStore? {
+        val state = _uiState.value
+        if (state.launchMode.isSecure ||
+            (state.launchMode.isExternalCapture && state.launchMode != CameraLaunchMode.DOCUMENT_SCAN) ||
+            (state.mode != CameraMode.SCAN && state.scannedPages.isEmpty())
+        ) return null
+        val restored = CameraUiState(
+            launchMode = state.launchMode,
+            mode = state.mode,
+            documentFilter = state.documentFilter,
+            scannedPages = state.scannedPages,
+            isSavingPdf = state.isSavingPdf,
+            isCapturingPhoto = processingPage,
+            lastSavedPdfUri = state.lastSavedPdfUri,
+        )
+        if (!processingPage && !state.isSavingPdf) return CameraStore(restored)
+        _uiState.value = restored
+        return this
+    }
+
     private inline fun editPreview(change: (CameraUiState) -> CameraUiState) {
         _uiState.update { before ->
             val after = change(before)
@@ -294,7 +327,12 @@ class CameraStore(
 
     fun applyLaunchIntent(parsed: ParsedCameraIntent) {
         editPreview { state ->
+            val resetMedia = state.launchMode.isSecure || parsed.launchMode.isSecure || parsed.launchMode.isExternalCapture
             state.copy(
+                lastCapturedMedia = if (resetMedia) null else state.lastCapturedMedia,
+                lastSavedPdfUri = if (resetMedia) null else state.lastSavedPdfUri,
+                scannedPages = if (resetMedia) emptyList() else state.scannedPages,
+                secureSessionMediaUris = emptyList(),
                 launchMode = parsed.launchMode,
                 mode = parsed.initialMode,
                 lens = parsed.preferredLens ?: state.lens,
@@ -385,7 +423,7 @@ class CameraStore(
 
     fun setLens(lens: CameraLens): Boolean {
         val current = _uiState.value
-        if (current.isRecordingVideo || current.isSavingPdf || current.countdownRemainingSec != null) return false
+        if (current.isRecordingVideo || current.isCapturingPhoto || current.isSavingPdf || current.countdownRemainingSec != null) return false
         if (lens == CameraLens.BACK && !current.hasBackCamera) return false
         if (lens == CameraLens.FRONT && !current.hasFrontCamera) return false
         editPreview {
@@ -477,6 +515,7 @@ class CameraStore(
     }
 
     fun removeScannedPage(pageId: String): ScannedDocPage? {
+        if (_uiState.value.isSavingPdf) return null
         var removed: ScannedDocPage? = null
         _uiState.update { state ->
             removed = state.scannedPages.firstOrNull { it.id == pageId }
@@ -487,13 +526,16 @@ class CameraStore(
     }
 
     fun clearScannedPages(): List<ScannedDocPage> {
+        if (_uiState.value.isSavingPdf) return emptyList()
         val previous = _uiState.value.scannedPages
         _uiState.update { it.copy(scannedPages = emptyList(), statusMessage = null) }
         return previous
     }
 
-    fun markPdfSavingStarted() {
-        _uiState.update { it.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF...") }
+    fun markPdfSavingStarted(): Boolean {
+        val state = _uiState.value
+        if (!state.canExportPdf) return false
+        return _uiState.compareAndSet(state, state.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF..."))
     }
 
     fun markPdfSaved(uriString: String) {
@@ -502,7 +544,7 @@ class CameraStore(
                 isSavingPdf = false,
                 scannedPages = emptyList(),
                 lastSavedPdfUri = uriString,
-                statusMessage = "PDF saved to Downloads/AlphaScans",
+                statusMessage = "PDF saved.",
                 errorMessage = null,
             )
         }
@@ -512,6 +554,7 @@ class CameraStore(
         _uiState.update {
             it.copy(
                 isSavingPdf = false,
+                statusMessage = null,
                 errorMessage = message.ifBlank { "Unable to save PDF" },
             )
         }
@@ -522,6 +565,7 @@ class CameraStore(
     }
 
     fun setZoomRatio(requestedRatio: Float): Float {
+        if (!requestedRatio.isFinite()) return _uiState.value.zoomRatio
         var applied = 1.0f
         editPreview { state ->
             applied = requestedRatio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
@@ -683,7 +727,7 @@ object CameraContextBuilder {
             route = "/camera/${state.mode.wireId}",
             screen = screen,
             summary = summary,
-            sensitive = state.launchMode.isSecure,
+            sensitive = state.launchMode.isSecure || state.detectedCode?.requiresOwner == true,
             metadata = buildMap {
                 put("mode", state.mode.wireId)
                 put("lens", state.lens.wireId)
@@ -709,6 +753,13 @@ object CameraAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
+        val state = store.uiState.value
+        if (state.launchMode.isSecure || state.launchMode.isExternalCapture || state.isRecordingVideo ||
+            state.isCapturingPhoto || state.isSavingPdf || state.countdownRemainingSec != null
+        ) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
         val isCapture = first == "capture" || first == "take" || first == "shutter"
         var lensApplied = true
@@ -718,6 +769,11 @@ object CameraAgentOpenHandler {
             "scan", "document", "doc" -> store.selectMode(CameraMode.SCAN)
             "selfie", "front" -> lensApplied = store.setLens(CameraLens.FRONT)
             "back", "rear" -> lensApplied = store.setLens(CameraLens.BACK)
+            null, "open", "camera" -> Unit
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
         }
         target.queryOrPayload("mode")?.lowercase(Locale.ROOT)?.let { rawMode ->
             when (rawMode) {

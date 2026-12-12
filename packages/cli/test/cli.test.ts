@@ -9,7 +9,8 @@ import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
+import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -166,13 +167,14 @@ describe("project CLI", () => {
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
-      "aapt2", "apk-dir", "avd", "bucket", "check", "dry-run", "execute",
-      "machine", "models-dir", "out", "project", "serial", "spot",
+      "aapt2", "apk-dir", "avd", "bucket", "builder-image", "builder-image-id", "check", "development", "disk-type", "dry-run", "execute",
+      "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "native-plan", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
     expect(alphaNextHelp.flags.target?.short).toBe("t");
     expect(alphaNextHelp.flags.out?.short).toBe("o");
     expect(alphaNextHelp.flags.check?.kind).toBe("boolean");
+    expect(alphaNextHelp.flags["native-plan"]?.kind).toBe("boolean");
     expect(alphaNextHelp.flags.timeout?.kind).toBe("string");
     for (const flag of Object.values(alphaNextHelp.flags)) {
       expect(["boolean", "string"]).toContain(flag.kind);
@@ -710,13 +712,16 @@ sys.exit(2)
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
-      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha });
-      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha });
+      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+      const suiteChecksumsSha256 = digest(Buffer.from(suiteChecksums));
+      const suiteManifestSha256 = digest(Buffer.from("staged suite"));
+      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
+      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha, suiteChecksumsSha256, suiteManifestSha256 });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
         signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
-        headlessCoreSha256: headlessCoreSha, apkCount: 22,
+        headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);
       fs.unlinkSync(path.join(dir, "suite-receipt.json"));
@@ -793,6 +798,54 @@ sys.exit(2)
       const files = pieces.map(p => fs.readFileSync(path.join(dir, p.name)));
       expect(files.map(digest)).toEqual(pieces.map(p => p.sha256));
       expect(Buffer.concat(files)).toEqual(image);
+      const app = path.join(dir, "field-authority/apps/app");
+      fs.mkdirSync(path.join(app, "aosp"), { recursive: true });
+      fs.copyFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/pixel10a-ota-channel.json"), path.join(app, "aosp/pixel10a-ota-channel.json"));
+      const archived = (run: string) => {
+        const { build, signed } = prepare(run, { signAttempt: "2" });
+        const bytes = Buffer.from("published full OTA " + run);
+        const full = stored("signed/os-ota/" + digest(bytes) + "/" + pixelOtaAttemptKey(run, "1", "2") + "/ota.zip", bytes);
+        const originalRecord = objects.get(signed.record.object);
+        if (!originalRecord) throw new Error("Missing archived fixture release record");
+        const record = JSON.parse(originalRecord.toString());
+        Object.assign(record, { product: "alpha_stallion_phone", device: "stallion",
+          build: { fingerprint: signed.fingerprint, dateUtc: run },
+          artifacts: { signedTargetFiles: { sha256: signed.targetFiles.sha256, sizeBytes: signed.targetFiles.bytes },
+            ota: { type: "full", sha256: full.sha256, sizeBytes: full.bytes } } });
+        const signedRecord = stored(signed.record.object, Buffer.from(JSON.stringify(record)));
+        const signer = { ...signed, controllerCommit: pixel, record: signedRecord, ota: full, finalImagePolicy: finalImagePolicy({ ...signed, record: signedRecord, ota: full }) };
+        const row = { version: 1009, commit: pixel, controllerCommit: pixel, signAttempt: "2", timestamp: Number(run), fingerprint: signed.fingerprint,
+          publishedBundleSha256: digest(marker), record: signedRecord, targetFiles: signed.targetFiles, ota: full, unsignedTarget: build.targetFiles,
+          signReceipt: stored(pixelObjectPrefix("release", run, "1", "2") + "/sign/receipt.json", Buffer.from(JSON.stringify(signer))),
+          buildReceipt: stored(pixelObjectPrefix("release", run, "1", "1") + "/build/receipt.json", Buffer.from(JSON.stringify(build))) };
+        return { row, publication: { sign: signer, build, delivery,
+          manifest: { ...JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), sha256: full.sha256, sizeBytes: full.bytes }, pins: JSON.parse(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
+      };
+      const previous = archived("77"), latest = archived("78");
+      const hash = latest.row.ota.sha256;
+      const ledger = (name: string, body: unknown) => stored("pixel-stable-publications/v1/" + name + ".json", Buffer.from(JSON.stringify(body)));
+      const published = { parent: ledger("parent/" + hash, { parent: "genesis" }), next: ledger("next/genesis", { schema: 1, parent: "genesis", publication: latest.publication }),
+        published: ledger("published/" + hash, { parent: "genesis" }) };
+      const fieldTarget = { ...latest.row, sources: [previous.row.targetFiles.sha256], publication: published };
+      const review = (fieldTargets: readonly unknown[]) => {
+        fs.writeFileSync(path.join(app, "aosp/pixel10a-bridge-sources.json"), JSON.stringify({ schema: "alpha-pixel-bridge-sources/v1", sources: [previous.row], fieldTargets }));
+        return publishedFieldPairs(app, fs.mkdtempSync(path.join(dir, "field-signed-")));
+      };
+      vi.stubGlobal("fetch", async (target: string | URL, options: RequestInit) => {
+        const url = new URL(target);
+        if (url.hostname === "metadata.google.internal") return Response.json({ access_token: "guest" }, { headers: { "metadata-flavor": "Google" } });
+        expect(url.hostname).toBe("storage.googleapis.com");
+        expect(options.headers).toEqual({ Authorization: "Bearer guest" });
+        expect(url.searchParams.get("generation")).toBe("77");
+        const data = objects.get(decodeURIComponent(url.pathname.split("/o/")[1] ?? ""));
+        return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 });
+      });
+      await expect(review([])).rejects.toThrow("one reviewed published");
+      await expect(review([{ ...fieldTarget, targetFiles: previous.row.targetFiles }])).rejects.toThrow("differs from the original");
+      await expect(review([{ ...fieldTarget, publication: { ...published, published: published.parent } }])).rejects.toThrow("expected private release location");
+      const eligible = await review([fieldTarget]);
+      expect(eligible.pairs.map(({ from, to }) => [from.targets.sha256, to.targets.sha256])).toEqual([[previous.row.targetFiles.sha256, latest.row.targetFiles.sha256]]);
+      expect(eligible.signReceipt).toEqual(latest.row.signReceipt);
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1252,7 +1305,7 @@ sys.exit(2)
     }
   }, 180_000);
 
-  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
     const aapt2 = resolveAapt2Path();
     if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
@@ -1295,6 +1348,32 @@ sys.exit(2)
       const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
       expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
       expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
+      const entry = "SYSTEM/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk";
+      const output = path.join(directory, "verified-updater.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, entry)), { recursive: true });
+      fs.copyFileSync(apk, path.join(directory, entry));
+      const image = (dates: readonly number[], expectedIncremental = "alpha.901.1") => {
+        const archive = path.join(directory, "target-files.zip");
+        const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=alpha.901.1"];
+        fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
+        fs.rmSync(archive, { force: true });
+        execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
+        return verifyImageUpdater({ archive, work: directory, expectedIncremental, output,
+          profile: { manifestUrl: stable, hosts: github, certificateSha256, product, device } });
+      };
+      const buildDate = 1796985458;
+      const eliza = await import("@elizaos/os");
+      if ("systemUpdaterVersionCode" in eliza) {
+        await expect(image([buildDate, buildDate])).rejects.toThrow("strictly ordered");
+        await expect(image([buildDate + 1])).rejects.toThrow("package version differs");
+        await expect(image([buildDate], "alpha.901.2")).rejects.toThrow("qualification build number");
+        expect(fs.existsSync(output)).toBe(false);
+        await expect(image([buildDate])).resolves.toBe(entry);
+        expect(fs.readFileSync(output)).toEqual(fs.readFileSync(apk));
+      } else {
+        await expect(image([buildDate])).rejects.toThrow("pinned @elizaos/os cannot verify");
+        expect(fs.existsSync(output)).toBe(false);
+      }
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
@@ -1303,7 +1382,7 @@ sys.exit(2)
       expect(build(stable, github, { product: "other" })).toThrow("different channel");
       expect(build(stable, github, { device: "other" })).toThrow("different channel");
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
-  });
+  }, 180_000);
 
   test('Pixel admits the inspected keyboard and gesture overlay for signing (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-input-packages-"));
@@ -2012,6 +2091,35 @@ sys.exit(2)
     }
   });
 
+  test("alpha-next gcp-aosp native plans describe Pixel and Cuttlefish without an executable bootstrap or image", async () => {
+    const retired = spawnSync("bash", [path.join(templateRoot, "packages/cli/src/commands/alpha-next-gcp-guest.sh")], { encoding: "utf8" });
+    expect(retired.status).toBe(2);
+    expect(retired.stderr).toContain("protected release-pixel workflow");
+    for (const target of ["pixel10a", "cuttlefish"]) {
+      const rec = createRecorder();
+      expect(await runCli({
+        argv: ["alpha-next", "gcp-aosp", "plan", "--native-plan", "--target", target, "--spot", "--json"],
+        commands, rootDir: templateRoot, cwd: templateRoot, io: rec.io,
+      })).toBe(0);
+      const { data } = parseJson(rec.out()) as { readonly data: GcpAospReport };
+      expect(data.mode).toBe("dry-run");
+      expect(data.executed).toBe(false);
+      expect(data).not.toHaveProperty("bootstrapScript");
+      const cf = target === "cuttlefish";
+      expect(data.plan).toMatchObject({
+        target, project: "alpha-aosp-build", spot: true, zone: "us-east1-b", instanceName: `alpha-next-${target}-builder`,
+        machine: { machineType: "n2-highmem-64", diskGb: 1500 },
+        aospTag: "android-17.0.0_r1", deviceCodename: cf ? "vsoc_x86_64_only" : "stallion",
+        lunchTarget: cf ? "alpha_cf_x86_64_phone-trunk_staging-userdebug" : "alpha_stallion_phone-cp2a-userdebug",
+        native: { nestedVirtualization: cf, diskType: "pd-ssd" },
+        image: { kind: cf ? "unavailable" : "protected-release" },
+      });
+      expect(data.plan.gmsCompatRepos).toHaveLength(3);
+      expect(Object.keys(data.plan.commands).sort()).toEqual(["sshTunnel", "teardown"]);
+      expect(data.plan.commands.sshTunnel).toEqual(expect.arrayContaining(["16520:127.0.0.1:6520", "8443:127.0.0.1:8443"]));
+    }
+  });
+
   test(`alpha-next gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     async function invoke(...args: string[]) {
       const rec = createRecorder();
@@ -2048,6 +2156,11 @@ sys.exit(2)
       const script = path.join(output, "bootstrap.sh");
       for (const { data: { plan } } of [pixel, cuttlefish]) {
         for (const action of ["bootstrap-script", "provision", "fetch"]) {
+          for (const mode of [["--native-plan"], ["--native-plan", "--dry-run"], ["--dry-run"]]) {
+            const preview = await invoke(action, "--target", plan.target, "--out", script, ...mode);
+            expect(preview).toMatchObject({ code: 1, ok: false, data: { action, executed: false, plan: { image: plan.image } } });
+            expect(preview.data).not.toHaveProperty("bootstrapScript");
+          }
           const result = await invoke(action, "--target", plan.target, "--out", script);
           expect(result).toMatchObject({ code: 1, ok: false, data: { action, mode: "live", executed: false, plan: { image: plan.image } } });
         }

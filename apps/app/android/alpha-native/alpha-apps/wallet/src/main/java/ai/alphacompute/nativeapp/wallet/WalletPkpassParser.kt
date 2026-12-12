@@ -3,7 +3,7 @@ package ai.alphacompute.nativeapp.wallet
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.nio.charset.StandardCharsets
+import java.nio.charset.CharacterCodingException
 import java.util.zip.ZipInputStream
 
 sealed interface PkpassParseResult {
@@ -25,8 +25,8 @@ object WalletPkpassParser {
         while (true) {
             val read = input.read(buf)
             if (read < 0) break
+            if (read == 0 || read > maxBytes - total) return null
             total += read
-            if (total > maxBytes) return null
             out.write(buf, 0, read)
         }
         return out.toByteArray()
@@ -49,12 +49,22 @@ object WalletPkpassParser {
             is ExtractResult.Failed -> return PkpassParseResult.Invalid(extracted.message)
         }
 
-        val jsonText = passJsonBytes.toString(StandardCharsets.UTF_8)
+        val jsonText = try {
+            passJsonBytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            return PkpassParseResult.Invalid("pass.json must be valid UTF-8.")
+        }
         val parsed = SimpleJsonParser.parse(jsonText)
             ?: return PkpassParseResult.Invalid("pass.json is not valid JSON.")
         val root = SimpleJsonParser.asObject(parsed)
             ?: return PkpassParseResult.Invalid("pass.json must be a JSON object.")
 
+        if (id.isBlank() || listOf("boardingPass", "eventTicket", "storeCard", "coupon", "generic").count {
+                SimpleJsonParser.asObject(root[it]) != null
+            } != 1
+        ) {
+            return PkpassParseResult.Invalid("Choose a pass with one supported pass type.")
+        }
         val (kind, section) = detectStyle(root)
         val headerFields = WalletPassJsonCodec.decodeFields(section?.get("headerFields"))
         val primaryFields = WalletPassJsonCodec.decodeFields(section?.get("primaryFields"))
@@ -62,6 +72,10 @@ object WalletPkpassParser {
         val auxiliaryFields = WalletPassJsonCodec.decodeFields(section?.get("auxiliaryFields"))
         val backFields = WalletPassJsonCodec.decodeFields(section?.get("backFields"))
 
+        val fields = headerFields + primaryFields + secondaryFields + auxiliaryFields + backFields
+        if (fields.any { it.key.length > 256 || it.label.length > 256 || it.value.length > 8192 }) {
+            return PkpassParseResult.Invalid("A pass field is too long to display.")
+        }
         val organization = SimpleJsonParser.asString(root["organizationName"])
         val description = SimpleJsonParser.asString(root["description"])
         val logoText = SimpleJsonParser.asString(root["logoText"])
@@ -94,7 +108,14 @@ object WalletPkpassParser {
             .ifBlank { serialNumber }
 
         val firstBarcode = extractFirstBarcodeObject(root)
-        val barcodeMessage = SimpleJsonParser.asString(firstBarcode?.get("message"))
+        val barcodeMessage = SimpleJsonParser.exactString(firstBarcode?.get("message"))
+        if (barcodeMessage.length > WalletPassSecurity.MAX_BARCODE_LENGTH) {
+            return PkpassParseResult.Invalid("Barcode is too long to import without altering it.")
+        }
+        if (WalletPassSecurity.containsPaymentCardData(
+                listOf(organization, description, logoText, serialNumber, barcodeMessage), fields,
+            )
+        ) return PkpassParseResult.PanRejected(WalletPassSecurity.PAN_REJECTED_MESSAGE)
         val barcodeFormat = if (barcodeMessage.isNotBlank()) {
             PassBarcodeFormat.fromPkpassFormat(SimpleJsonParser.asString(firstBarcode?.get("format")))
         } else {
@@ -110,7 +131,7 @@ object WalletPkpassParser {
             subtitle = subtitle.take(WalletPassSecurity.MAX_SUBTITLE_LENGTH),
             serialNumber = serialNumber.take(80),
             barcodeFormat = barcodeFormat,
-            barcodeValue = barcodeMessage.take(WalletPassSecurity.MAX_BARCODE_LENGTH),
+            barcodeValue = barcodeMessage,
             altText = altText.take(120),
             bankUrl = "",
             backgroundColor = WalletPassSecurity.sanitizeColor(SimpleJsonParser.asString(root["backgroundColor"])),
@@ -156,16 +177,16 @@ object WalletPkpassParser {
                     if (!isSafeEntryPath(rawName)) {
                         return ExtractResult.Failed("Pass archive contains an unsafe entry path.")
                     }
-                    if (entry.isDirectory || rawName.endsWith("/")) {
-                        zis.closeEntry()
-                        continue
-                    }
                     val isPassJson = rawName == "pass.json"
+                    if (isPassJson && passJson != null) {
+                        return ExtractResult.Failed("Pass archive contains multiple pass.json entries.")
+                    }
                     val capture = if (isPassJson) ByteArrayOutputStream() else null
                     var entryBytes = 0
                     while (true) {
                         val read = zis.read(buffer)
                         if (read < 0) break
+                        if (entry.isDirectory) return ExtractResult.Failed("Pass directory contains data.")
                         entryBytes += read
                         totalUncompressed += read
                         if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
@@ -212,13 +233,18 @@ object WalletPkpassParser {
     }
 
     private fun extractFirstBarcodeObject(root: Map<String, SimpleJsonValue>): Map<String, SimpleJsonValue>? {
+        var fallback: Map<String, SimpleJsonValue>? = null
         val barcodes = SimpleJsonParser.asArray(root["barcodes"])
         if (!barcodes.isNullOrEmpty()) {
             for (item in barcodes) {
                 val obj = SimpleJsonParser.asObject(item) ?: continue
-                if (SimpleJsonParser.asString(obj["message"]).isNotBlank()) return obj
+                if (SimpleJsonParser.asString(obj["message"]).isBlank()) continue
+                if (PassBarcodeFormat.fromPkpassFormat(SimpleJsonParser.asString(obj["format"])) != PassBarcodeFormat.NONE) {
+                    return obj
+                }
+                if (fallback == null) fallback = obj
             }
         }
-        return SimpleJsonParser.asObject(root["barcode"])
+        return SimpleJsonParser.asObject(root["barcode"]) ?: fallback
     }
 }

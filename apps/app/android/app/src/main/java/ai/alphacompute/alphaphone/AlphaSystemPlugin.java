@@ -15,6 +15,11 @@ import ai.eliza.plugins.system.clock.ClockHandoff;
 
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}))
 public final class AlphaSystemPlugin extends SystemPlugin {
+ /** MainActivity is reusable. A signed assist entry sends a one-use Text Ask ticket or opens the native overlay. */
+ @Override protected boolean isAssistantLaunch(android.content.Intent intent) {
+  return false;
+ }
+
  @PluginMethod
  public void setStreamLevel(PluginCall call) {
   try {

@@ -1,9 +1,8 @@
 package ai.alphacompute.alphaphone.overlay;
 
-import android.app.KeyguardManager;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.content.Context;
 import android.graphics.Rect;
-import android.os.UserManager;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -51,10 +50,7 @@ public final class AlphaOverlayHostPlugin extends Plugin {
 
     /** Whether an active Ask Alpha overlay session is currently attached on an unlocked device. */
     public static boolean isOverlayForeground(Context context) {
-        if (context == null || activeHost.get() == null) return false;
-        KeyguardManager lock = context.getSystemService(KeyguardManager.class);
-        UserManager users = context.getSystemService(UserManager.class);
-        return lock != null && users != null && users.isUserUnlocked() && !lock.isDeviceLocked() && !lock.isKeyguardLocked();
+        return activeHost.get() != null && AlphaIpcContract.isInteractiveAndUnlocked(context);
     }
 
     /** Broadcasts an asynchronous cross-app action callback receipt to mounted {@code AlphaOverlayHost} listeners. */

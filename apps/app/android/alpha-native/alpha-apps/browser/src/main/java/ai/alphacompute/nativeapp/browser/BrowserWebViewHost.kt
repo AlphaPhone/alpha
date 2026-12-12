@@ -5,12 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -19,10 +20,16 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.io.File
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONObject
+import org.json.JSONTokener
 
 data class ExtractedPagePayload(
     val text: String,
@@ -40,9 +47,7 @@ object BrowserAutofillPolicy {
 }
 
 object BrowserPageExtractionCodec {
-    const val HYDRATION_RETRY_DELAY_MS: Long = 450L
-
-    val PAGE_TEXT_EXTRACTION_SCRIPT: String = """
+    private val fieldChecks = """
         (()=>{
           const deadline=performance.now()+300,late=()=>performance.now()>deadline;
           if(!['text/html','application/xhtml+xml','text/plain'].includes(document.contentType||'')){
@@ -66,129 +71,79 @@ object BrowserPageExtractionCodec {
               return {withheld:'sensitive-page'};
             }
           }
+    """.trimIndent()
+
+    val PAGE_FIELD_CHECK_SCRIPT = fieldChecks + "\nreturn {text:'',truncated:false};\n})()"
+
+    val PAGE_TEXT_EXTRACTION_SCRIPT = fieldChecks + "\n" + """
           const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
           const root=regions.length===1?regions[0]:document.body;
           if(!root)return {text:'',truncated:false};
-          const raw=String(root.innerText||'');
-          const cap=8000;
-          const truncated=raw.length>cap;
-          return {text:truncated?raw.slice(0,cap):raw,truncated};
+          const omit='input,select,textarea,button,form,iframe,frame,nav,script,style,noscript,template,'+
+                     '[hidden],[aria-hidden="true"],[contenteditable],[role="navigation"],[role="textbox"]';
+          const visible=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+          const lines=[],cap=${BrowserPageTextSanitizer.MAX_SCAN_CHARS};
+          let length=0,visited=0;
+          for(let node;node=visible.nextNode();){
+            if(++visited>10000||late())return {withheld:'sensitive-page'};
+            const parent=node.parentElement;
+            if(!parent||parent.closest(omit)||parent.isContentEditable||!shown(parent))continue;
+            const text=node.data.trim();
+            if(!text)continue;
+            length+=text.length+(lines.length?1:0);
+            if(length>cap)return {withheld:'sensitive-page'};
+            lines.push(text);
+          }
+          if(late())return {withheld:'sensitive-page'};
+          return {text:lines.join('\n'),truncated:false};
         })()
     """.trimIndent()
 
+    fun completeScan(rawResult: String?): ExtractedPagePayload? =
+        parseEvaluateJavascriptResult(rawResult)?.takeUnless { it.truncated }
+
     fun parseEvaluateJavascriptResult(rawResult: String?): ExtractedPagePayload? {
-        val trimmed = rawResult?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return null
-        val json = if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-            decodeJsonStringLiteral(trimmed) ?: return null
-        } else {
-            trimmed
-        }
-        val cleanJson = json.trim()
-        if (!cleanJson.startsWith('{') || !cleanJson.endsWith('}')) return null
-        val withheld = extractStringValue(cleanJson, "withheld")
-        if (withheld == "sensitive-page") {
+        if (rawResult.isNullOrBlank() || rawResult.length > 65_536) return null
+        fun decode(value: String): Any? = runCatching {
+            val tokens = JSONTokener(value)
+            tokens.nextValue().takeIf { tokens.nextClean() == '\u0000' }
+        }.getOrNull()
+        val raw = decode(rawResult)
+        val json = (if (raw is String) decode(raw) else raw) as? JSONObject ?: return null
+        if (json.has("withheld")) {
+            if (json.opt("withheld") != "sensitive-page") return null
             return ExtractedPagePayload(text = "", truncated = false, sensitiveWithheld = true)
         }
-        val text = extractStringValue(cleanJson, "text") ?: return null
-        val truncated = extractBooleanValue(cleanJson, "truncated") ?: false
-        return ExtractedPagePayload(text = text, truncated = truncated, sensitiveWithheld = false)
+        val text = json.opt("text") as? String ?: return null
+        val truncated = json.opt("truncated") as? Boolean ?: return null
+        if (text.length > BrowserPageTextSanitizer.MAX_SCAN_CHARS || json.length() != 2) return null
+        return ExtractedPagePayload(text, truncated, false)
     }
+}
 
-    private fun extractStringValue(json: String, key: String): String? {
-        val needle = "\"$key\""
-        var i = 0
-        while (i < json.length) {
-            if (json[i] == '"') {
-                val end = findStringEnd(json, i)
-                if (end < 0) return null
-                val token = json.substring(i, end + 1)
-                var j = end + 1
-                while (j < json.length && json[j].isWhitespace()) j += 1
-                if (j < json.length && json[j] == ':') {
-                    j += 1
-                    while (j < json.length && json[j].isWhitespace()) j += 1
-                    if (token == needle && j < json.length && json[j] == '"') {
-                        val valEnd = findStringEnd(json, j)
-                        if (valEnd < 0) return null
-                        return decodeJsonStringLiteral(json.substring(j, valEnd + 1))
-                    }
-                    i = j
-                    continue
-                }
-                i = end + 1
-            } else {
-                i += 1
-            }
-        }
-        return null
-    }
+/** Previous versions retained decoded icons by host. No current surface writes or reads those files. */
+internal object LegacyBrowserIcons {
+    private val generatedName = Regex("""(?:[a-f0-9]{64}\.png|favicon-?[0-9]+\.tmp)""")
 
-    private fun extractBooleanValue(json: String, key: String): Boolean? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(true|false)""")
-        val match = pattern.find(json) ?: return null
-        return match.groupValues[1] == "true"
-    }
-
-    private fun findStringEnd(raw: String, openQuote: Int): Int {
-        var i = openQuote + 1
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '\\') {
-                i += 2
-            } else if (ch == '"') {
-                return i
-            } else {
-                i += 1
-            }
-        }
-        return -1
-    }
-
-    private fun decodeJsonStringLiteral(literal: String): String? {
-        if (literal.length < 2 || literal.first() != '"' || literal.last() != '"') return null
-        val out = StringBuilder(literal.length - 2)
-        var i = 1
-        val end = literal.length - 1
-        while (i < end) {
-            val ch = literal[i]
-            if (ch != '\\') {
-                out.append(ch)
-                i += 1
-                continue
-            }
-            if (i + 1 >= end) return null
-            when (val esc = literal[i + 1]) {
-                '"' -> { out.append('"'); i += 2 }
-                '\\' -> { out.append('\\'); i += 2 }
-                '/' -> { out.append('/'); i += 2 }
-                'b' -> { out.append('\b'); i += 2 }
-                'f' -> { out.append('\u000C'); i += 2 }
-                'n' -> { out.append('\n'); i += 2 }
-                'r' -> { out.append('\r'); i += 2 }
-                't' -> { out.append('\t'); i += 2 }
-                'u' -> {
-                    if (i + 6 > end) return null
-                    val code = literal.substring(i + 2, i + 6).toIntOrNull(16) ?: return null
-                    out.append(code.toChar())
-                    i += 6
-                }
-                else -> { out.append(esc); i += 2 }
-            }
-        }
-        return out.toString()
-    }
+    fun clear(cacheRoot: File): Boolean = runCatching {
+        val directory = File(cacheRoot.canonicalFile, "browser_favicons")
+        if (!directory.exists()) return true
+        if (directory.canonicalFile != directory || !directory.isDirectory) return false
+        val entries = directory.listFiles() ?: return false
+        entries.filter { it.isFile && generatedName.matches(it.name) }.forEach { it.delete() }
+        directory.delete() || !directory.exists()
+    }.getOrDefault(false)
 }
 
 class BrowserWebViewPool(
     private val context: Context,
-    private val onPageStarted: (tabId: String, url: String) -> Unit,
-    private val onProgressChanged: (tabId: String, progress: Int) -> Unit,
-    private val onTitleChanged: (tabId: String, title: String) -> Unit,
-    private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
-    private val onNavigationError: (tabId: String, description: String) -> Unit,
-    private val onFindMatches: (tabId: String, seq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
-    private val onExternalScheme: (uri: Uri) -> Boolean,
+    private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
+    private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
+    private val onTitleChanged: (tabId: String, title: String, load: BrowserLoad?) -> Unit,
+    private val onPageFinished: (BrowserLoad, String, String?, Boolean, Boolean, Boolean) -> Boolean,
+    private val onNavigationError: (tabId: String, description: String, load: BrowserLoad?) -> Unit,
+    private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
+    private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     private data class ManagedWebView(
@@ -197,44 +152,32 @@ class BrowserWebViewPool(
         val isPrivate: Boolean,
         var isDesktopMode: Boolean = false,
         var lastExecutedCommandSeq: Long = 0L,
+        var findSeq: Long? = null,
         var navigationGen: Long = 0L,
-        var runningFind: Long? = null,
-        var queuedFind: BrowserNavCommand? = null,
+        var load: BrowserLoad? = null,
     )
 
     private val entries = LinkedHashMap<String, ManagedWebView>()
-    private val faviconCache = BrowserFaviconCache(context)
-    private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
-    val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
-    val faviconsByHost: StateFlow<Map<String, Bitmap>> = faviconCache.faviconsByHost
+    private var privateProfile: String? = null
 
-    fun ensureFaviconForUrl(rawUrl: String) {
-        faviconCache.ensureFavicon(rawUrl)
-    }
-
-    fun captureThumbnail(tabId: String) {
-        val managed = entries[tabId] ?: return
-        if (managed.isPrivate) return
-        val webView = managed.webView
-        val w = webView.width
-        val h = webView.height
-        if (w <= 0 || h <= 0) return
-        val targetW = 360
-        val targetH = ((targetW.toFloat() * h.toFloat()) / w.toFloat()).toInt().coerceIn(240, 520)
+    init {
         runCatching {
-            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            val scale = targetW.toFloat() / w.toFloat()
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            _thumbnails.update { current -> current + (tabId to bmp) }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                val profiles = ProfileStore.getInstance()
+                profiles.allProfileNames.filter { it.startsWith(PRIVATE_PREFIX) && it !in activeProfiles }
+                    .forEach { name -> runCatching { profiles.deleteProfile(name) } }
+            }
         }
     }
 
-    fun attachTabToContainer(container: FrameLayout, tab: BrowserTab) {
-        val managed = entries.getOrPut(tab.id) { createManagedWebView(tab) }
-        applyCookiePolicy(tab.isPrivate)
+    fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
+        val managed = entries.getOrPut(tab.id) {
+            createManagedWebView(tab) ?: run {
+                container.removeAllViews()
+                onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
+                return
+            }
+        }
         applyDesktopMode(managed, tab.isDesktopMode)
 
         if (managed.webView.parent !== container) {
@@ -249,10 +192,11 @@ class BrowserWebViewPool(
             )
         }
 
+        if (!find.active || find.query.isBlank()) clearFind(managed)
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(managed, cmd)
+            executeCommand(tab.id, managed, cmd, find)
         }
     }
 
@@ -265,36 +209,52 @@ class BrowserWebViewPool(
                 iterator.remove()
             }
         }
-        _thumbnails.update { current -> current.filterKeys { it in liveTabIds } }
+        if (entries.values.none { it.isPrivate }) releasePrivateProfile()
     }
 
-    fun clearPrivateSessionData() {
-        entries.values.filter { it.isPrivate }.forEach { managed ->
-            managed.webView.clearCache(true)
-            managed.webView.clearHistory()
-            managed.webView.clearFormData()
-        }
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeSessionCookies(null)
-            cm.flush()
-        }
+    private fun releasePrivateProfile(): Boolean {
+        val name = privateProfile ?: return true
+        privateProfile = null
+        activeProfiles.remove(name)
+        return runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+                ProfileStore.getInstance().deleteProfile(name)
+        }.getOrDefault(false)
     }
 
-    fun clearAllBrowsingData() {
-        entries.values.forEach { managed ->
-            managed.webView.clearCache(true)
-            managed.webView.clearHistory()
-            managed.webView.clearFormData()
-        }
+    fun clearAllBrowsingData(onComplete: (Boolean) -> Unit) {
+        val cacheCleared = runCatching {
+            entries.values.filterNot { it.isPrivate }.forEach {
+                it.webView.stopLoading()
+                it.webView.clearCache(true)
+                it.webView.clearHistory()
+                it.webView.clearFormData()
+            }
+            if (entries.values.none { !it.isPrivate }) {
+                val scratch = WebView(context)
+                try {
+                    scratch.clearCache(true)
+                } finally {
+                    scratch.destroy()
+                }
+            }
+        }.isSuccess
+        val normalIds = entries.filterValues { !it.isPrivate }.keys
+        normalIds.forEach { entries.remove(it)?.let(::destroyManaged) }
+        val iconsCleared = LegacyBrowserIcons.clear(context.cacheDir)
+        val ok = cacheCleared && iconsCleared
         runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-        }
-        runCatching {
-            WebStorage.getInstance().deleteAllData()
-        }
+            val storage = WebStorage.getInstance()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+                WebStorageCompat.deleteBrowsingData(storage) { onComplete(ok) }
+            } else {
+                storage.deleteAllData()
+                val cookies = CookieManager.getInstance()
+                cookies.removeAllCookies {
+                    onComplete(ok && runCatching { cookies.flush() }.isSuccess)
+                }
+            }
+        }.onFailure { onComplete(false) }
     }
 
     fun onPause() {
@@ -308,15 +268,33 @@ class BrowserWebViewPool(
     fun destroyAll() {
         entries.values.forEach(::destroyManaged)
         entries.clear()
-        _thumbnails.value = emptyMap()
-        faviconCache.close()
+        releasePrivateProfile()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createManagedWebView(tab: BrowserTab): ManagedWebView {
+    private fun createManagedWebView(tab: BrowserTab): ManagedWebView? {
         val webView = WebView(context).apply {
+            if (tab.isPrivate) {
+                val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
+                    privateProfile = it
+                    activeProfiles.add(it)
+                }
+                val attached = runCatching {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@runCatching false
+                    WebViewCompat.setProfile(this, name)
+                    true
+                }.getOrDefault(false)
+                if (!attached) {
+                    destroy()
+                    if (entries.values.none { it.isPrivate }) releasePrivateProfile()
+                    return null
+                }
+            }
             setBackgroundColor(Color.BLACK)
             importantForAutofill = BrowserAutofillPolicy.importantForAutofill(tab.isPrivate)
+            if (tab.isPrivate && android.os.Build.VERSION.SDK_INT >= 30) {
+                importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = !tab.isPrivate
@@ -343,39 +321,15 @@ class BrowserWebViewPool(
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             }
 
-            setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
-                if (!isDoneCounting) return@setFindListener
-                val managed = entries[tab.id]?.takeIf { it.webView === this } ?: return@setFindListener
-                val seq = managed.runningFind ?: return@setFindListener
-                managed.runningFind = null
-                val queued = managed.queuedFind
-                managed.queuedFind = null
-                if (queued != null) {
-                    executeCommand(managed, queued)
-                } else {
-                    val ordinal = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
-                    onFindMatches(tab.id, seq, ordinal, numberOfMatches)
-                }
-            }
-
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    onProgressChanged(tab.id, newProgress)
+                    val load = entries[tab.id]?.takeIf { it.webView === view }?.load ?: return
+                    onProgressChanged(tab.id, newProgress, load)
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
-                    if (!title.isNullOrBlank()) {
-                        onTitleChanged(tab.id, title)
-                    }
-                }
-
-                override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
-                    if (!tab.isPrivate && icon != null) {
-                        val pageUrl = view?.url.orEmpty()
-                        if (pageUrl.isNotBlank()) {
-                            faviconCache.recordBitmap(pageUrl, icon)
-                        }
-                    }
+                    val load = entries[tab.id]?.takeIf { it.webView === view }?.load ?: return
+                    if (!title.isNullOrBlank() && title == view?.title) onTitleChanged(tab.id, title, load)
                 }
             }
 
@@ -390,66 +344,57 @@ class BrowserWebViewPool(
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
                             val uri = request?.url ?: return true
                             if (request.isForMainFrame == false) return true
-                            val launched = onExternalScheme(uri)
+                            if (entries[tab.id]?.webView !== view) return true
+                            val launched = onExternalScheme(tab.id, uri)
                             if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) launched else true
                         }
                         WebNavigationPolicy.BLOCK -> {
-                            onNavigationError(tab.id, "Blocked unsafe navigation target.")
+                            if (request?.isForMainFrame == true && entries[tab.id]?.webView === view) {
+                                onNavigationError(tab.id, "Blocked unsafe navigation target.", null)
+                            }
                             true
                         }
                     }
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    entries[tab.id]?.let {
-                        it.navigationGen += 1L
-                        it.runningFind = null
-                        it.queuedFind = null
-                    }
-                    if (!url.isNullOrBlank()) {
-                        onPageStarted(tab.id, url)
+                    val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    current.navigationGen += 1L
+                    clearFind(current)
+                    current.load = url?.takeIf { it.isNotBlank() }?.let {
+                        onPageStarted(tab.id, it, current.lastExecutedCommandSeq)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val managed = entries[tab.id]
-                    val expectedGen = if (managed != null) {
-                        managed.navigationGen += 1L
-                        managed.navigationGen
-                    } else {
-                        0L
-                    }
-                    val finishedUrl = url.orEmpty()
-                    onPageFinished(
-                        tab.id,
-                        finishedUrl,
-                        view?.title,
-                        view?.canGoBack() == true,
-                        view?.canGoForward() == true,
-                    )
-                    if (!tab.isPrivate && managed != null && view != null && finishedUrl.isNotBlank()) {
-                        view.postDelayed({ captureThumbnail(tab.id) }, 250L)
-                        view.postDelayed({ captureThumbnail(tab.id) }, 900L)
-                        runCatching {
-                            view.evaluateJavascript(BrowserFaviconCodec.FAVICON_URL_EXTRACTION_SCRIPT) { raw ->
-                                val iconUrl = BrowserFaviconCodec.parseExtractedFaviconUrl(raw)
-                                faviconCache.ensureFavicon(finishedUrl, iconUrl)
-                            }
-                        }
-                    }
-                    if (!tab.isPrivate &&
-                        managed != null &&
-                        view != null &&
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val load = managed.load ?: return
+                    val page = managed.webView
+                    val finishedUrl = url?.takeIf { it == page.url } ?: return
+                    val secure = BrowserUrlEngine.isSecureUrl(finishedUrl) && runCatching { page.certificate != null }.getOrDefault(false)
+                    val accepted = onPageFinished(load, finishedUrl, page.title, page.canGoBack(), page.canGoForward(), secure)
+                    if (!accepted) return
+                    val expectedGen = ++managed.navigationGen
+                    if (!tab.isPrivate && secure &&
                         finishedUrl.isNotBlank() &&
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
                     ) {
-                        extractVisiblePageText(
+                        checkPageFields(
                             managed = managed,
                             tabId = tab.id,
                             expectedUrl = finishedUrl,
                             expectedGen = expectedGen,
-                            allowHydrationRetry = true,
                         )
+                    }
+                }
+
+                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                    handler?.cancel()
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val load = managed.load ?: return
+                    val failed = error?.url ?: return
+                    if (failed == load.requestedUrl || failed == managed.webView.url) {
+                        onNavigationError(tab.id, "A secure connection could not be verified.", load)
                     }
                 }
 
@@ -458,10 +403,12 @@ class BrowserWebViewPool(
                     request: WebResourceRequest?,
                     error: WebResourceError?,
                 ) {
-                    if (request?.isForMainFrame == true) {
-                        val desc = error?.description?.toString().orEmpty()
-                        onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." })
-                    }
+                    if (request?.isForMainFrame != true) return
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val load = managed.load ?: return
+                    if (request.url.toString() != load.requestedUrl && request.url.toString() != managed.webView.url) return
+                    val desc = error?.description?.toString().orEmpty()
+                    onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." }, load)
                 }
             }
         }
@@ -474,12 +421,6 @@ class BrowserWebViewPool(
             isDesktopMode = tab.isDesktopMode,
         ).also { managed ->
             applyDesktopMode(managed, tab.isDesktopMode)
-        }
-    }
-
-    private fun applyCookiePolicy(isPrivate: Boolean) {
-        runCatching {
-            CookieManager.getInstance().setAcceptCookie(!isPrivate)
         }
     }
 
@@ -496,91 +437,100 @@ class BrowserWebViewPool(
         managed.webView.settings.userAgentString = targetUa
     }
 
-    private fun executeCommand(managed: ManagedWebView, command: BrowserNavCommand) {
+    private fun clearFind(managed: ManagedWebView) {
+        if (managed.findSeq == null) return
+        managed.findSeq = null
+        managed.webView.setFindListener(null)
+        managed.webView.clearMatches()
+    }
+
+    private fun executeCommand(tabId: String, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
         val webView = managed.webView
-        val action = command.action
-        if (action is BrowserNavAction.FindInPage || action is BrowserNavAction.FindNext || action == BrowserNavAction.ClearFind) {
-            if (managed.runningFind != null) {
-                managed.queuedFind = command
-                return
+        when (command.action) {
+            BrowserNavAction.FindInPage, is BrowserNavAction.FindNext, BrowserNavAction.ClearFind -> Unit
+            else -> {
+                managed.load = null
+                managed.navigationGen += 1L
             }
-        } else {
-            managed.queuedFind = null
         }
-        when (action) {
+        when (val action = command.action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
                 webView.loadUrl(safe)
             }
             BrowserNavAction.GoBack -> if (webView.canGoBack()) webView.goBack()
+                else onNavigationError(tabId, "No previous page is available.", null)
             BrowserNavAction.GoForward -> if (webView.canGoForward()) webView.goForward()
+                else onNavigationError(tabId, "No next page is available.", null)
             BrowserNavAction.Reload -> webView.reload()
             BrowserNavAction.Stop -> webView.stopLoading()
-            is BrowserNavAction.FindInPage -> {
-                if (action.query.isBlank()) {
-                    webView.clearMatches()
-                } else {
-                    managed.runningFind = command.seq
-                    webView.findAllAsync(action.query)
+            BrowserNavAction.FindInPage, is BrowserNavAction.FindNext -> {
+                if (!find.active || find.query.isBlank()) return
+                if (action == BrowserNavAction.FindInPage) clearFind(managed)
+                managed.findSeq = command.seq
+                webView.setFindListener { index, count, complete ->
+                    if (complete && entries[tabId] === managed && managed.findSeq == command.seq) {
+                        onFindMatches(tabId, command.seq, if (count > 0) index + 1 else 0, count)
+                    }
                 }
+                if (action is BrowserNavAction.FindNext) webView.findNext(action.forward)
+                else webView.findAllAsync(find.query)
             }
-            is BrowserNavAction.FindNext -> {
-                managed.runningFind = command.seq
-                webView.findNext(action.forward)
-            }
-            BrowserNavAction.ClearFind -> webView.clearMatches()
+            BrowserNavAction.ClearFind -> clearFind(managed)
         }
     }
 
-    private fun extractVisiblePageText(
+    internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? =
+        if (page.isPrivate) null else readForReview(page)
+
+    internal suspend fun readForReview(page: BrowserTab): ExtractedPagePayload? {
+        val managed = entries[page.id] ?: return null
+        val generation = managed.navigationGen
+        val view = managed.webView
+        val profile = privateProfile
+        fun current() = entries[page.id] === managed && managed.isPrivate == page.isPrivate &&
+            (!managed.isPrivate || (profile != null && privateProfile == profile)) &&
+            managed.navigationGen == generation && view.isShown && BrowserUrlEngine.sanitizeWebUrl(view.url) == page.url
+        if (!page.canReviewForChat || !current()) return null
+        return suspendCancellableCoroutine { result ->
+            runCatching {
+                view.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
+                    if (!result.isActive) return@evaluateJavascript
+                    result.resume(if (current()) BrowserPageExtractionCodec.completeScan(raw) else null)
+                }
+            }.onFailure { if (result.isActive) result.resume(null) }
+        }
+    }
+
+    private fun checkPageFields(
         managed: ManagedWebView,
         tabId: String,
         expectedUrl: String,
         expectedGen: Long,
-        allowHydrationRetry: Boolean,
     ) {
         if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return
         val expectedCanonical = AlphaContextContract.canonicalHttpUrl(expectedUrl) ?: return
         if (!BrowserUrlEngine.isEligibleForPageTextExtraction(expectedCanonical)) return
         val webView = managed.webView
         runCatching {
-            webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
+            webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_FIELD_CHECK_SCRIPT) { raw ->
                 if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return@evaluateJavascript
                 val currentUrl = webView.url
-                if (currentUrl != null && AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
+                if (AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
                     return@evaluateJavascript
                 }
-                val parsed = BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) ?: return@evaluateJavascript
-                if (parsed.sensitiveWithheld) {
-                    onPageTextExtracted(tabId, expectedCanonical, "", false, true)
-                    return@evaluateJavascript
-                }
-                if (parsed.text.isBlank() && allowHydrationRetry) {
-                    webView.postDelayed(
-                        {
-                            extractVisiblePageText(
-                                managed = managed,
-                                tabId = tabId,
-                                expectedUrl = expectedCanonical,
-                                expectedGen = expectedGen,
-                                allowHydrationRetry = false,
-                            )
-                        },
-                        BrowserPageExtractionCodec.HYDRATION_RETRY_DELAY_MS,
-                    )
-                    return@evaluateJavascript
-                }
-                onPageTextExtracted(tabId, expectedCanonical, parsed.text, parsed.truncated, false)
+                val parsed = BrowserPageExtractionCodec.completeScan(raw) ?: return@evaluateJavascript
+                onPageTextExtracted(tabId, expectedCanonical, "", false, parsed.sensitiveWithheld)
             }
         }
     }
 
     private fun destroyManaged(managed: ManagedWebView) {
         managed.navigationGen += 1L
+        clearFind(managed)
         (managed.webView.parent as? ViewGroup)?.removeView(managed.webView)
         managed.webView.stopLoading()
         if (managed.isPrivate) {
-            managed.webView.clearCache(true)
             managed.webView.clearHistory()
             managed.webView.clearFormData()
         }
@@ -588,6 +538,13 @@ class BrowserWebViewPool(
     }
 
     companion object {
+        private const val PRIVATE_PREFIX = "alpha_private_"
+        private val activeProfiles = mutableSetOf<String>()
+
+        fun supportsPrivateTabs(): Boolean = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrDefault(false)
+
         fun launchSafeExternalScheme(context: Context, uri: Uri): Boolean {
             val rawUrl = uri.toString()
             if (BrowserUrlEngine.classifyNavigationUrl(rawUrl) != WebNavigationPolicy.EXTERNAL_HANDOFF) {

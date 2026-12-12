@@ -13,7 +13,8 @@ import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -71,8 +72,8 @@ internal class InboxSenderAvatarResolver<T : Any>(
             size > maxBrandEntries
     }
 
-    private val inFlightContacts = HashMap<String, CompletableDeferred<T?>>()
-    private val inFlightBrands = HashMap<String, CompletableDeferred<T?>>()
+    private val inFlightContacts = HashMap<String, Deferred<BrandFetchOutcome<T>>>()
+    private val inFlightBrands = HashMap<String, Deferred<BrandFetchOutcome<T>>>()
 
     fun peek(rawFrom: String, allowRemoteLogos: Boolean): LoadedSenderAvatar<T>? {
         val email = MailTextUtils.extractEmailAddress(rawFrom)?.lowercase(Locale.ROOT)
@@ -95,6 +96,7 @@ internal class InboxSenderAvatarResolver<T : Any>(
     }
 
     suspend fun resolve(rawFrom: String, allowRemoteLogos: Boolean): LoadedSenderAvatar<T>? {
+        val (contacts, brands) = synchronized(lock) { contactGeneration.get() to brandGeneration.get() }
         val email = MailTextUtils.extractEmailAddress(rawFrom)?.lowercase(Locale.ROOT)
         if (email != null) {
             val contactImage = resolveCached(
@@ -102,15 +104,17 @@ internal class InboxSenderAvatarResolver<T : Any>(
                 cache = contactCache,
                 inFlight = inFlightContacts,
                 generation = contactGeneration,
+                started = contacts,
             ) {
                 val loaded = contactFetcher.loadByEmail(email)
                 if (loaded != null) BrandFetchOutcome.Hit(loaded) else BrandFetchOutcome.PermanentMiss
             }
+            if (contactGeneration.get() != contacts) return null
             if (contactImage != null) {
                 return LoadedSenderAvatar(contactImage, SenderAvatarSourceKind.CONTACT_PHOTO)
             }
         }
-        if (!allowRemoteLogos) return null
+        if (!allowRemoteLogos || brands != brandGeneration.get()) return null
         val corporateDomain = InboxSenderAvatarPalette.corporateBrandDomain(rawFrom) ?: return null
         val candidates = InboxSenderAvatarPalette.brandIconCandidateUrls(rawFrom)
         if (candidates.isEmpty()) return null
@@ -119,9 +123,9 @@ internal class InboxSenderAvatarResolver<T : Any>(
             cache = brandCache,
             inFlight = inFlightBrands,
             generation = brandGeneration,
-        ) { startedGeneration ->
-            fetchBrandCandidates(candidates, startedGeneration)
-        } ?: return null
+            started = brands,
+        ) { fetchBrandCandidates(candidates, brands) } ?: return null
+        if (brandGeneration.get() != brands) return null
         return LoadedSenderAvatar(brandImage, SenderAvatarSourceKind.BRAND_LOGO)
     }
 
@@ -183,97 +187,84 @@ internal class InboxSenderAvatarResolver<T : Any>(
         }
     } catch (ce: CancellationException) {
         throw ce
-    } catch (_: Throwable) {
-        BrandFetchOutcome.PermanentMiss
+    } catch (failure: Exception) {
+        if (failure.isTemporaryImageFailure()) BrandFetchOutcome.TransientFailure else BrandFetchOutcome.PermanentMiss
     }
 
-    fun clearRemoteCache() {
-        synchronized(lock) {
-            brandGeneration.incrementAndGet()
-            brandCache.clear()
-        }
-    }
+    fun clearRemoteCache() = clear(includeContacts = false)
 
-    fun clearAll() {
-        synchronized(lock) {
-            contactGeneration.incrementAndGet()
+    fun clearAll() = clear(includeContacts = true)
+
+    private fun clear(includeContacts: Boolean) {
+        val pending = synchronized(lock) {
             brandGeneration.incrementAndGet()
-            contactCache.clear()
             brandCache.clear()
+            val requests = inFlightBrands.values.toMutableList()
+            inFlightBrands.clear()
+            if (includeContacts) {
+                contactGeneration.incrementAndGet()
+                contactCache.clear()
+                requests.addAll(inFlightContacts.values)
+                inFlightContacts.clear()
+            }
+            requests
         }
+        pending.forEach { it.cancel() }
     }
 
     private suspend fun resolveCached(
         key: String,
         cache: MutableMap<String, CacheEntry<T>>,
-        inFlight: MutableMap<String, CompletableDeferred<T?>>,
+        inFlight: MutableMap<String, Deferred<BrandFetchOutcome<T>>>,
         generation: AtomicInteger,
-        loader: suspend (startedGeneration: Int) -> BrandFetchOutcome<T>,
-    ): T? {
-        while (true) {
-            val startedGeneration: Int
-            val deferred: CompletableDeferred<T?>
+        started: Int,
+        loader: suspend () -> BrandFetchOutcome<T>,
+    ): T? = coroutineScope {
+        while (generation.get() == started) {
+            currentCoroutineContext().ensureActive()
             var owner = false
-            synchronized(lock) {
+            val pending = synchronized(lock) {
+                if (generation.get() != started) return@coroutineScope null
                 when (val cached = cache[key]) {
-                    is CacheEntry.Hit -> return cached.value
-                    is CacheEntry.Miss -> return null
+                    is CacheEntry.Hit -> return@coroutineScope cached.value
+                    is CacheEntry.Miss -> return@coroutineScope null
                     null -> Unit
                 }
-                val existing = inFlight[key]
-                if (existing != null) {
-                    deferred = existing
-                    startedGeneration = generation.get()
-                } else {
-                    deferred = CompletableDeferred()
-                    inFlight[key] = deferred
-                    startedGeneration = generation.get()
+                inFlight.getOrPut(key) {
                     owner = true
+                    async(start = CoroutineStart.LAZY) {
+                        try {
+                            loader()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            BrandFetchOutcome.TransientFailure
+                        }
+                    }
                 }
             }
-            if (!owner) {
-                try {
-                    return deferred.await()
-                } catch (_: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    continue
-                }
+            val outcome = try {
+                pending.await()
+            } catch (cancelled: CancellationException) {
+                if (owner || pending.isCancelled) synchronized(lock) { inFlight.remove(key, pending) }
+                currentCoroutineContext().ensureActive()
+                if (owner && generation.get() == started) throw cancelled
+                continue
             }
 
-            var completedNormally = false
-            var outcome: BrandFetchOutcome<T> = BrandFetchOutcome.PermanentMiss
-            try {
-                outcome = loader(startedGeneration)
-                completedNormally = true
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                outcome = BrandFetchOutcome.PermanentMiss
-                completedNormally = true
-            } finally {
-                if (completedNormally) {
-                    val emitted = synchronized(lock) {
-                        inFlight.remove(key, deferred)
-                        val stillValid = generation.get() == startedGeneration
-                        if (stillValid) {
-                            when (val current = outcome) {
-                                is BrandFetchOutcome.Hit -> cache[key] = CacheEntry.Hit(current.value)
-                                BrandFetchOutcome.PermanentMiss -> cache[key] = CacheEntry.Miss
-                                BrandFetchOutcome.TransientFailure -> Unit
-                            }
-                        }
-                        if (stillValid) (outcome as? BrandFetchOutcome.Hit)?.value else null
+            synchronized(lock) {
+                if (generation.get() != started) return@coroutineScope null
+                if (inFlight.remove(key, pending)) {
+                    when (outcome) {
+                        is BrandFetchOutcome.Hit -> cache[key] = CacheEntry.Hit(outcome.value)
+                        BrandFetchOutcome.PermanentMiss -> cache[key] = CacheEntry.Miss
+                        BrandFetchOutcome.TransientFailure -> Unit
                     }
-                    deferred.complete(emitted)
-                } else {
-                    synchronized(lock) {
-                        inFlight.remove(key, deferred)
-                    }
-                    deferred.cancel()
                 }
+                return@coroutineScope (outcome as? BrandFetchOutcome.Hit)?.value
             }
-            return if (generation.get() == startedGeneration) (outcome as? BrandFetchOutcome.Hit)?.value else null
         }
+        null
     }
 
     companion object {

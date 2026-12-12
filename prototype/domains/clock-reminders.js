@@ -51,7 +51,7 @@ const REM_ICONS = [
 
 function initialClockState() {
   return {
-    tab: "World", // spec/app/clock/index.md: opens on World; order World, Alarms, Timers, Stopwatch
+    tab: P.nativeSuite ? "Alarms" : "World",
     nowSec: 9 * 3600 + 48 * 60 + 12, // 09:48:12
     deliveryWarning: "", // "" | "notifications" | "exact"
     addCityOpen: false,
@@ -194,7 +194,7 @@ function renderWorldTab(clk) {
 
     <div class="prod-row-between">
       <h2 class="list-heading" style="padding-left:0.25rem">World cities</h2>
-      ${ui.button({ label: "Add city", size: "sm", icon: "plus", variant: "secondary", act: "clk-city-sheet-open", id: "clk-add-city-btn" })}
+      ${ui.button({ label: "Add city", size: "sm", icon: "plus", variant: "secondary", act: "clk-city-sheet-open", attrs: ui.native("Add city"), id: "clk-add-city-btn" })}
     </div>
 
     ${clk.cities.length === 0 ? ui.emptyState({
@@ -202,7 +202,7 @@ function renderWorldTab(clk) {
       icon: "clock",
       title: "No cities",
       detail: "Add a city to track another time zone.",
-      action: ui.button({ label: "Add city", size: "sm", icon: "plus", act: "clk-city-sheet-open", id: "clk-world-empty-add" }),
+      action: P.nativeSuite ? "" : ui.button({ label: "Add city", size: "sm", icon: "plus", act: "clk-city-sheet-open", id: "clk-world-empty-add" }),
     }) : ui.listGroup({
       id: "clk-cities-list",
       rows: clk.cities.map((c, idx) => {
@@ -235,7 +235,7 @@ function renderAlarmsTab(clk) {
   return `<div class="prod-stack" data-proto-id="clk-alarms-tab">
     <div class="prod-row-between">
       ${next ? `<span class="prod-pill alpha" data-proto-id="clk-next-alarm-pill">${esc(fmtAlarmTime(next))} · ${esc(alarmCountdown(next, clk.nowSec))}</span>` : `<span class="prod-meta">No upcoming alarms</span>`}
-      ${ui.button({ label: "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", id: "clk-add-alarm-btn" })}
+      ${ui.button({ label: P.nativeSuite ? "New alarm" : "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", attrs: ui.native("New alarm"), id: "clk-add-alarm-btn" })}
     </div>
 
     ${clk.missedAlarms.map((m) => ui.banner({
@@ -250,7 +250,7 @@ function renderAlarmsTab(clk) {
       icon: "alarm",
       title: "No alarms",
       detail: "Add an alarm to wake up or stay on schedule.",
-      action: ui.button({ label: "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", id: "clk-alarms-empty-add" }),
+      action: P.nativeSuite ? "" : ui.button({ label: "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", id: "clk-alarms-empty-add" }),
     }) : ui.listGroup({
       id: "clk-alarms-list",
       rows: clk.alarms.map((a) => `<div data-proto-id="clk-alarm-wrap-${esc(a.id)}">
@@ -290,7 +290,7 @@ function renderTimersTab(clk) {
           id: `clk-preset-${p.label}`,
         })).join("")}
       </div>
-      ${ui.iconBtn({ icon: "plus", variant: "primary", ariaLabel: "New timer", act: "clk-timer-new-open", id: "clk-timer-new-btn" })}
+      ${ui.iconBtn({ icon: "plus", variant: "primary", ariaLabel: "New timer", act: "clk-timer-new-open", attrs: ui.native("New timer"), id: "clk-timer-new-btn" })}
     </div>
 
     ${clk.timers.length === 0 ? ui.emptyState({
@@ -298,7 +298,7 @@ function renderTimersTab(clk) {
       icon: "timer",
       title: "No timers",
       detail: "Pick a quick preset or create a custom countdown.",
-      action: ui.button({ label: "New timer", size: "sm", icon: "plus", act: "clk-timer-new-open", id: "clk-timers-empty-add" }),
+      action: P.nativeSuite ? "" : ui.button({ label: "New timer", size: "sm", icon: "plus", act: "clk-timer-new-open", id: "clk-timers-empty-add" }),
     }) : clk.timers.map((t) => {
       const dot = t.status === "Ringing" ? "error" : t.status === "Running" ? "busy" : t.status === "Paused" ? "warn" : "idle";
       return `<div class="clk-timer-card" data-proto-id="clk-timer-${esc(t.id)}">
@@ -348,11 +348,11 @@ function renderStopwatchTab(clk) {
 
     <div class="prod-row" data-proto-id="clk-sw-controls">
       ${sw.running
-        ? ui.button({ label: "Lap", variant: "secondary", act: "clk-sw-lap", id: "clk-sw-lap", full: true })
+        ? ui.button({ label: "Lap", variant: "secondary", act: "clk-sw-lap", disabled: P.nativeSuite && sw.laps.length >= 200, attrs: ui.native("Lap"), id: "clk-sw-lap", full: true })
         : ui.button({ label: "Reset", variant: "secondary", act: "clk-sw-reset", disabled: sw.elapsedMs === 0, id: "clk-sw-reset", full: true })}
       ${sw.running
-        ? ui.button({ label: "Pause", variant: "destructive", act: "clk-sw-toggle", id: "clk-sw-pause", full: true })
-        : ui.button({ label: sw.elapsedMs > 0 ? "Resume" : "Start", variant: "primary", act: "clk-sw-toggle", id: "clk-sw-start", full: true })}
+        ? ui.button({ label: "Pause", variant: "destructive", act: "clk-sw-toggle", attrs: ui.native("Pause"), id: "clk-sw-pause", full: true })
+        : ui.button({ label: sw.elapsedMs > 0 ? "Resume" : "Start", variant: "primary", act: "clk-sw-toggle", attrs: ui.native(sw.elapsedMs > 0 ? "Resume" : "Start"), id: "clk-sw-start", full: true })}
     </div>
 
     ${sw.laps.length > 0 ? `<table class="clk-laps-table" data-proto-id="clk-sw-laps">
@@ -378,20 +378,20 @@ function renderAlarmEditorSheet(clk) {
     description: `Rings ${alarmCountdown(ed, clk.nowSec)}`,
     closeAct: "clk-alarm-ed-cancel",
     scrimAct: "clk-alarm-ed-cancel",
-    body: `<div class="prod-stack" style="padding:0">
+    body: `<div class="prod-stack"${P.nativeSuite ? ` data-native-title="${ed.id ? "Edit alarm" : "New alarm"}"` : ""} style="padding:0">
       <div class="clk-stepper" data-proto-id="clk-ed-stepper">
         <div class="clk-step-col">
-          ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Increase hour", act: "clk-ed-step", attrs: { "data-part": "hour", "data-delta": "1" }, id: "clk-ed-h-up" })}
+          ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Increase hour", act: "clk-ed-step", attrs: { "data-part": "hour", "data-delta": "1", ...ui.native("Increase hour") }, id: "clk-ed-h-up" })}
           <span class="clk-step-val">${ed.hour}</span>
-          ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Decrease hour", act: "clk-ed-step", attrs: { "data-part": "hour", "data-delta": "-1" }, id: "clk-ed-h-dn" })}
+          ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Decrease hour", act: "clk-ed-step", attrs: { "data-part": "hour", "data-delta": "-1", ...ui.native("Decrease hour") }, id: "clk-ed-h-dn" })}
         </div>
         <span class="clk-step-val" style="min-width:auto">:</span>
         <div class="clk-step-col">
-          ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Increase minute", act: "clk-ed-step", attrs: { "data-part": "minute", "data-delta": "5" }, id: "clk-ed-m-up" })}
+          ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Increase minute", act: "clk-ed-step", attrs: { "data-part": "minute", "data-delta": P.nativeSuite ? "1" : "5", ...ui.native("Increase minute") }, id: "clk-ed-m-up" })}
           <span class="clk-step-val">${String(ed.minute).padStart(2, "0")}</span>
-          ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Decrease minute", act: "clk-ed-step", attrs: { "data-part": "minute", "data-delta": "-5" }, id: "clk-ed-m-dn" })}
+          ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Decrease minute", act: "clk-ed-step", attrs: { "data-part": "minute", "data-delta": P.nativeSuite ? "-1" : "-5", ...ui.native("Decrease minute") }, id: "clk-ed-m-dn" })}
         </div>
-        ${ui.button({ label: ed.ampm, variant: "secondary", size: "sm", act: "clk-ed-ampm", id: "clk-ed-ampm" })}
+        ${ui.button({ label: ed.ampm, variant: "secondary", size: "sm", act: "clk-ed-ampm", attrs: ui.native(ed.ampm), id: "clk-ed-ampm" })}
       </div>
 
       <div class="clk-day-grid" data-proto-id="clk-ed-days">
@@ -402,14 +402,14 @@ function renderAlarmEditorSheet(clk) {
           label,
           active: [...ed.days].sort().join(",") === val,
           act: "clk-ed-day-preset",
-          attrs: { "data-days": val },
+          attrs: { "data-days": val, ...ui.native(label) },
           id: `clk-ed-dp-${label.toLowerCase().replace(/\s+/g, "-")}`,
         })).join("")}
       </div>
 
       <div class="prod-field-group">
-        <label class="prod-field-label" for="clk-ed-label">Label</label>
-        <input id="clk-ed-label" class="field" placeholder="Alarm label" value="${esc(ed.label)}" data-input="clk-alarm-ed" data-field="label" data-proto-id="clk-ed-label">
+        <label class="prod-field-label" for="clk-ed-label">${P.nativeSuite ? "Alarm label" : "Label"}</label>
+        <input id="clk-ed-label" class="field" placeholder="Alarm label" value="${esc(ed.label)}" data-input="clk-alarm-ed" data-field="label" data-proto-id="clk-ed-label"${P.nativeSuite ? ' data-native-control="Alarm label"' : ""}>
       </div>
 
       <div class="prod-row-between">
@@ -431,34 +431,59 @@ function renderAlarmEditorSheet(clk) {
 
       <div class="prod-row-between">
         <span style="font-weight:var(--weight-medium)">Vibrate</span>
-        ${ui.switchEl({ checked: ed.vibrate, ariaLabel: "Vibrate", act: "clk-ed-vibrate", id: "clk-ed-vibrate" })}
+        ${ui.switchEl({ checked: ed.vibrate, ariaLabel: "Vibrate", act: "clk-ed-vibrate", attrs: ui.native("Vibrate"), id: "clk-ed-vibrate" })}
       </div>
     </div>`,
     actions: [
-      ui.button({ label: "Cancel", variant: "secondary", act: "clk-alarm-ed-cancel", id: "clk-ed-cancel" }),
+      ui.button({ label: "Cancel", variant: "secondary", act: "clk-alarm-ed-cancel", attrs: ui.native("Cancel", true), id: "clk-ed-cancel" }),
       ed.id ? ui.button({ label: "Delete", variant: "destructive", act: "clk-alarm-delete", attrs: { "data-id": ed.id }, id: "clk-ed-delete" }) : "",
       ui.button({ label: "Save", act: "clk-alarm-ed-save", id: "clk-ed-save" }),
     ].join(""),
   });
 }
 
+const timerUnits = [
+  { key: "h", label: "Hours", limit: 24, step: 1 },
+  { key: "m", label: "Minutes", limit: 60, step: 1 },
+  { key: "s", label: "Seconds", limit: 60, step: 5 },
+];
+
+function nativeTimerControls(draft) {
+  return timerUnits.map(({ key, label }) => {
+    const button = (icon, direction) => {
+      const name = `${direction} ${label}`;
+      return ui.iconBtn({
+        icon, ariaLabel: name, act: "clk-nt-step", id: `clk-nt-${key}-${direction}`,
+        attrs: { "data-part": key, "data-direction": direction, ...ui.native(name) },
+      });
+    };
+    return `<div class="clk-step-col">
+      <span class="prod-field-label">${label}</span>
+      ${button("chevronUp", "Increase")}
+      <span class="clk-step-val" data-proto-id="clk-nt-${key}">${String(draft[key]).padStart(2, "0")}</span>
+      ${button("chevronDown", "Decrease")}
+    </div>`;
+  }).join("");
+}
+
 function renderNewTimerPage(clk) {
   const nt = clk.newTimerPage;
   const totalSec = (Number(nt.h) || 0) * 3600 + (Number(nt.m) || 0) * 60 + (Number(nt.s) || 0);
-  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock-new-timer">
+  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock-new-timer"${P.nativeSuite ? ' data-native-title="New timer"' : ""}>
     ${ui.header({
       title: "New timer",
       detail: true,
       back: true,
       backAct: "clk-timer-new-close",
       backLabel: "Back to timers",
+      backAttrs: ui.native("Back to timers"),
       id: "clk-nt-header",
       actions: ui.button({ label: "Start", size: "sm", act: "clk-timer-new-start", disabled: totalSec <= 0, id: "clk-nt-start" }),
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
         <div class="prod-row" style="gap:0.75rem">
-          <div class="prod-field-group" style="flex:1">
+          ${P.nativeSuite ? nativeTimerControls(nt) : `          <div class="prod-field-group" style="flex:1">
             <label class="prod-field-label" for="clk-nt-h">Hours</label>
             <input id="clk-nt-h" type="number" min="0" max="23" class="field tabular" value="${esc(nt.h)}" data-input="clk-nt" data-field="h" data-proto-id="clk-nt-h">
           </div>
@@ -469,11 +494,11 @@ function renderNewTimerPage(clk) {
           <div class="prod-field-group" style="flex:1">
             <label class="prod-field-label" for="clk-nt-s">Seconds</label>
             <input id="clk-nt-s" type="number" min="0" max="59" class="field tabular" value="${esc(nt.s)}" data-input="clk-nt" data-field="s" data-proto-id="clk-nt-s">
-          </div>
+          </div>`}
         </div>
         <div class="prod-field-group">
-          <label class="prod-field-label" for="clk-nt-label">Label</label>
-          <input id="clk-nt-label" class="field" placeholder="Timer label" value="${esc(nt.label)}" data-input="clk-nt" data-field="label" data-proto-id="clk-nt-label">
+          <label class="prod-field-label" for="clk-nt-label">${P.nativeSuite ? "Timer label" : "Label"}</label>
+          <input id="clk-nt-label" class="field" placeholder="Timer label" value="${esc(nt.label)}" data-input="clk-nt" data-field="label" data-proto-id="clk-nt-label"${P.nativeSuite ? ' data-native-control="Timer label"' : ""}>
         </div>
       </div>
     </div>
@@ -487,7 +512,7 @@ function renderClockView(S) {
   const cityQ = clk.citySearch.trim().toLowerCase();
   const cityResults = WORLD_CATALOG.filter((c) => !cityQ || c.city.toLowerCase().includes(cityQ) || c.region.toLowerCase().includes(cityQ));
 
-  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock">
+  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}>
     ${ui.header({ title: "Clock", view: "Clock", id: "clk-header" })}
     <div style="padding:0 1rem 0.5rem">
       ${ui.tabs({
@@ -496,7 +521,7 @@ function renderClockView(S) {
         act: "clk-tab",
         attrKey: "tab",
         ariaLabel: "Clock sections",
-        items: [["World", "World"], ["Alarms", "Alarms"], ["Timers", "Timers"], ["Stopwatch", "Stopwatch"]],
+        items: ["World", "Alarms", "Timers", "Stopwatch"].map(label => [label, label, "", ui.native(label)]),
       })}
     </div>
     <div class="screen-scroll" data-proto-id="clk-scroll">
@@ -523,9 +548,11 @@ function renderClockView(S) {
       id: "clk-add-city-sheet",
       title: "Add city",
       closeAct: "clk-city-sheet-close",
+      closeAttrs: ui.native("Close add city"),
       scrimAct: "clk-city-sheet-close",
-      body: `<div class="prod-stack" style="padding:0">
-        <input class="field" placeholder="Search cities" value="${esc(clk.citySearch)}" data-input="clk-city-search" data-proto-id="clk-city-search" aria-label="Search cities">
+      body: `<div class="prod-stack"${P.nativeSuite ? ' data-native-title="Add city"' : ""} style="padding:0">
+        <input class="field" placeholder="Search cities" value="${esc(clk.citySearch)}" data-input="clk-city-search" data-proto-id="clk-city-search" aria-label="Search cities"${P.nativeSuite ? ' data-native-control="Search cities"' : ""}>
+        ${P.nativeSuite && clk.citySearch ? ui.button({ label: "Clear search", variant: "secondary", act: "clk-city-clear", attrs: ui.native("Clear search") }) : ""}
         ${cityResults.length === 0 ? ui.emptyState({ icon: "search", title: "No matching cities", id: "clk-city-nomatch" }) : ui.listGroup({
           id: "clk-city-catalog",
           rows: cityResults.map((c) => {
@@ -636,6 +663,18 @@ function renderReminderRow(rem, item, showListPill) {
   </div>`;
 }
 
+const datePresets = [["Today", "2026-12-09"], ["Tomorrow", "2026-12-10"], ["Next week", "2026-12-16"]];
+const timePresets = [["9:00 AM", "09:00"], ["12:00 PM", "12:00"], ["3:00 PM", "15:00"], ["6:00 PM", "18:00"]];
+
+function nativeReminderPresets(ed, field, presets) {
+  if (!P.nativeSuite) return "";
+  return `<div class="prod-wrap">${presets.map(([label, value]) =>
+    ui.chip({
+      label, active: ed[field] === value, act: "rem-ed-preset",
+      attrs: { "data-field": field, "data-val": value, ...(ed[field] !== value && ui.native(label)) },
+    })).join("")}</div>`;
+}
+
 function renderReminderEditorPage(rem) {
   const ed = rem.editor;
   if (ed.subpage) {
@@ -647,8 +686,8 @@ function renderReminderEditorPage(rem) {
           ? ["None", "Low", "Medium", "High"]
           : rem.lists.map((l) => l.id);
     const field = ed.subpage === "Repeat" ? "repeat" : ed.subpage === "Alert" ? "alert" : ed.subpage === "Priority" ? "priority" : "listId";
-    return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-rem-editor-sub">
-      ${ui.header({ title: ed.subpage, detail: true, back: true, backAct: "rem-ed-sub-close", id: "rem-ed-sub-header" })}
+    return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-rem-editor-sub"${P.nativeSuite ? ` data-native-title="${esc(ed.subpage)}"` : ""}>
+      ${ui.header({ title: ed.subpage, detail: true, back: true, backAct: "rem-ed-sub-close", backAttrs: ui.native("Back"), id: "rem-ed-sub-header" })}
       <div class="screen-scroll">
         <div class="prod-stack">
           ${ui.listGroup({
@@ -670,12 +709,13 @@ function renderReminderEditorPage(rem) {
   }
 
   const listObj = rem.lists.find((l) => l.id === ed.listId) || rem.lists[0];
-  return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-rem-editor">
+  return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-rem-editor"${P.nativeSuite ? ` data-native-title="${ed.id ? "Edit reminder" : "New reminder"}"` : ""}>
     ${ui.header({
       title: ed.id ? "Edit reminder" : "New reminder",
       detail: true,
       back: true,
       backAct: "rem-ed-close",
+      backAttrs: ui.native("Back", true),
       id: "rem-ed-header",
       actions: ui.button({ label: "Save", size: "sm", act: "rem-ed-save", disabled: !ed.title.trim(), id: "rem-ed-save" }),
     })}
@@ -693,24 +733,26 @@ function renderReminderEditorPage(rem) {
 
         <div class="prod-field-group">
           <label class="prod-field-label" for="rem-ed-title">Title</label>
-          <input id="rem-ed-title" class="field" placeholder="Reminder title" value="${esc(ed.title)}" data-input="rem-ed" data-field="title" data-proto-id="rem-ed-title">
+          <input id="rem-ed-title" class="field" placeholder="Reminder title" value="${esc(ed.title)}" data-input="rem-ed" data-field="title"${P.nativeSuite ? ' data-native-control="Title"' : ""} data-proto-id="rem-ed-title">
         </div>
         <div class="prod-field-group">
           <label class="prod-field-label" for="rem-ed-notes">Notes</label>
-          <textarea id="rem-ed-notes" class="field" placeholder="Notes" data-input="rem-ed" data-field="notes" data-proto-id="rem-ed-notes">${esc(ed.notes)}</textarea>
+          <textarea id="rem-ed-notes" class="field" placeholder="Notes" data-input="rem-ed" data-field="notes"${P.nativeSuite ? ' data-native-control="Notes"' : ""} data-proto-id="rem-ed-notes">${esc(ed.notes)}</textarea>
         </div>
 
         <div class="prod-inline-panel" data-proto-id="rem-ed-schedule">
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Date</span>
-            ${ui.switchEl({ checked: ed.hasDate, ariaLabel: "Has due date", act: "rem-ed-toggle", attrs: { "data-field": "hasDate" }, id: "rem-ed-date-sw" })}
+            ${ui.switchEl({ checked: ed.hasDate, ariaLabel: P.nativeSuite ? "Date" : "Has due date", act: "rem-ed-toggle", attrs: { "data-field": "hasDate", ...ui.native("Date", true) }, id: "rem-ed-date-sw" })}
           </div>
           ${ed.hasDate ? `<input type="date" class="field" value="${esc(ed.date)}" data-change="rem-ed" data-field="date" data-proto-id="rem-ed-date-input" aria-label="Due date">` : ""}
+          ${ed.hasDate ? nativeReminderPresets(ed, "date", datePresets) : ""}
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Time</span>
-            ${ui.switchEl({ checked: ed.hasTime, ariaLabel: "Has due time", act: "rem-ed-toggle", attrs: { "data-field": "hasTime" }, id: "rem-ed-time-sw" })}
+            ${ui.switchEl({ checked: ed.hasTime, ariaLabel: P.nativeSuite ? "Time" : "Has due time", act: "rem-ed-toggle", attrs: { "data-field": "hasTime", ...ui.native("Time", true) }, id: "rem-ed-time-sw" })}
           </div>
           ${ed.hasTime ? `<input type="time" class="field" value="${esc(ed.time)}" data-change="rem-ed" data-field="time" data-proto-id="rem-ed-time-input" aria-label="Due time">` : ""}
+          ${ed.hasTime ? nativeReminderPresets(ed, "time", timePresets) : ""}
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Flagged</span>
             ${ui.switchEl({ checked: ed.flagged, ariaLabel: "Flagged", act: "rem-ed-toggle", attrs: { "data-field": "flagged" }, id: "rem-ed-flag-sw" })}
@@ -720,10 +762,10 @@ function renderReminderEditorPage(rem) {
         ${ui.listGroup({
           id: "rem-ed-options",
           rows: [
-            ui.listRow({ title: "Repeat", trailing: `${esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat" }, id: "rem-ed-opt-repeat" }),
-            ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert" }, id: "rem-ed-opt-alert" }),
-            ui.listRow({ title: "List", trailing: `${esc(listObj.name)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "List" }, id: "rem-ed-opt-list" }),
-            ui.listRow({ title: "Priority", trailing: `${esc(ed.priority)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Priority" }, id: "rem-ed-opt-priority" }),
+            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
+            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert", ...ui.native("Alert") }, id: "rem-ed-opt-alert" }) : "",
+            ui.listRow({ title: "List", trailing: `${esc(listObj.name)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "List", ...ui.native("List") }, id: "rem-ed-opt-list" }),
+            ui.listRow({ title: "Priority", trailing: `${esc(ed.priority)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Priority", ...ui.native("Priority") }, id: "rem-ed-opt-priority" }),
           ],
         })}
 
@@ -752,16 +794,17 @@ function renderRemindersView(S) {
       { id: "Smart:Completed", label: "Completed", icon: "checkCircle", count: completedItems.length, overdue: false },
     ];
 
-    return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders">
+    return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders"${P.nativeSuite ? ` data-native-title="${q ? "Search reminders" : "Reminders"}"` : ""}>
       ${ui.header({
         title: "Reminders",
         view: "Reminders",
         id: "rem-header",
-        actions: ui.iconBtn({ icon: "plus", ariaLabel: "New reminder", act: "rem-new-editor", id: "rem-new-btn" }),
+        actions: ui.iconBtn({ icon: "plus", ariaLabel: "New reminder", act: "rem-new-editor", attrs: ui.native("New reminder"), id: "rem-new-btn" }),
       })}
       <div class="search-wrap" data-proto-id="rem-search-wrap">
         <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
-        <input class="search-input" placeholder="Search reminders" value="${esc(rem.searchQuery)}" data-input="rem-search" data-proto-id="rem-search-input" aria-label="Search reminders">
+        <input class="search-input" placeholder="Search reminders" value="${esc(rem.searchQuery)}" data-input="rem-search" data-proto-id="rem-search-input" aria-label="Search reminders"${P.nativeSuite ? ' data-native-control="Search reminders"' : ""}>
+        ${P.nativeSuite && rem.searchQuery ? ui.iconBtn({ ariaLabel: "Clear", act: "rem-clear-search", icon: "x", attrs: ui.native("Clear") }) : ""}
       </div>
       <div class="screen-scroll" data-proto-id="rem-scroll">
         <div class="prod-stack">
@@ -793,7 +836,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
             </div>` : ""}
 
             <div class="rem-smart-grid" data-proto-id="rem-smart-grid">
-              ${smarts.map((t) => `<button type="button" class="rem-smart-tile" data-act="rem-open-view" data-view="${esc(t.id)}" data-proto-id="rem-smart-${t.label.toLowerCase()}">
+              ${smarts.map((t) => `<button type="button" class="rem-smart-tile" data-act="rem-open-view" data-view="${esc(t.id)}"${P.nativeSuite && t.label !== "Flagged" ? ` data-native-control="${esc(t.label)}"` : ""} data-proto-id="rem-smart-${t.label.toLowerCase()}">
                 <div class="rem-smart-top">
                   <span style="color:var(${t.overdue && t.count > 0 ? "--destructive" : "--alpha"})">${ui.icon(t.icon, "ico")}</span>
                   <span class="rem-smart-count${t.overdue && t.count > 0 ? " overdue" : ""}">${t.count}</span>
@@ -865,16 +908,19 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
     return (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || (a.dueTime || "99").localeCompare(b.dueTime || "99");
   });
 
-  return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders-detail">
+  if (P.nativeSuite && rem.sortDescending) rows.reverse();
+
+  return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders-detail"${P.nativeSuite ? ` data-native-title="${rem.sortMenuOpen ? "Sort and filter" : "Reminders"}"` : ""}>
     ${ui.header({
       title,
       detail: true,
       back: true,
       backAct: "rem-back-overview",
+      backAttrs: !rem.sortMenuOpen && ui.native("Back", true),
       id: "rem-detail-header",
       actions: [
-        ui.iconBtn({ icon: "sliders", ariaLabel: "Sort and filter", act: "rem-sort-toggle", id: "rem-sort-btn" }),
-        !isCompletedView ? ui.iconBtn({ icon: "plus", ariaLabel: "New reminder", act: "rem-new-editor", id: "rem-detail-add" }) : "",
+        ui.iconBtn({ icon: "sliders", ariaLabel: "Sort and filter", act: "rem-sort-toggle", attrs: !rem.sortMenuOpen && ui.native("Sort and filter"), id: "rem-sort-btn" }),
+        !isCompletedView ? ui.iconBtn({ icon: "plus", ariaLabel: "New reminder", act: "rem-new-editor", attrs: !rem.sortMenuOpen && ui.native("New reminder"), id: "rem-detail-add" }) : "",
       ].join(""),
     })}
     <div class="screen-scroll" data-proto-id="rem-detail-scroll">
@@ -886,17 +932,17 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               label: lbl,
               active: rem.sortBy === k,
               act: "rem-set-sort",
-              attrs: { "data-sort": k },
+              attrs: { "data-sort": k, ...ui.native(lbl) },
               id: `rem-sort-${k}`,
             })).join("")}
           </div>
           <div class="prod-field-label">Priority filter</div>
           <div class="prod-wrap">
             ${[["all", "All priorities"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]].map(([k, lbl]) => ui.chip({
-              label: lbl,
+              label: P.nativeSuite && k !== "all" ? lbl + " priority" : lbl,
               active: rem.filterPriority === k,
               act: "rem-set-prio",
-              attrs: { "data-prio": k },
+              attrs: { "data-prio": k, ...ui.native(k === "all" ? lbl : lbl + " priority") },
               id: `rem-fprio-${k}`,
             })).join("")}
           </div>
@@ -908,7 +954,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
 
         ${!isCompletedView ? `<div class="prod-inline-panel" data-proto-id="rem-quick-add">
           <div class="prod-row">
-            <input class="field" placeholder="New reminder…" value="${esc(rem.quickTitle)}" data-input="rem-quick" data-enter="rem-quick-submit" data-proto-id="rem-quick-input" aria-label="Quick add reminder">
+            <input class="field" placeholder="New reminder…" value="${esc(rem.quickTitle)}" data-input="rem-quick" data-enter="rem-quick-submit" data-proto-id="rem-quick-input" aria-label="${P.nativeSuite ? "New reminder..." : "Quick add reminder"}"${P.nativeSuite && !rem.sortMenuOpen ? ' data-native-control="New reminder..."' : ""}>
             ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
           </div>
           <div class="prod-row">
@@ -1103,6 +1149,7 @@ P.registerDomain("clock-reminders", {
 
     /* World Clock */
     "clk-city-sheet-open": (S) => { S.clk.addCityOpen = true; S.clk.citySearch = ""; },
+    "clk-city-clear": (S) => { S.clk.citySearch = ""; },
     "clk-city-sheet-close": (S) => { S.clk.addCityOpen = false; },
     "clk-city-add": (S, el, ctx) => {
       const c = WORLD_CATALOG.find((x) => x.id === el.dataset.id);
@@ -1149,8 +1196,12 @@ P.registerDomain("clock-reminders", {
       const ed = S.clk.alarmEditor;
       if (!ed) return;
       const d = Number(el.dataset.delta || 1);
-      if (el.dataset.part === "hour") ed.hour = ((ed.hour - 1 + d + 12) % 12) + 1;
-      else ed.minute = (ed.minute + d + 60) % 60;
+      if (el.dataset.part === "hour") {
+        if (P.nativeSuite && ((ed.hour === 11 && d === 1) || (ed.hour === 12 && d === -1))) {
+          ed.ampm = ed.ampm === "AM" ? "PM" : "AM";
+        }
+        ed.hour = ((ed.hour - 1 + d + 12) % 12) + 1;
+      } else ed.minute = (ed.minute + d + 60) % 60;
     },
     "clk-ed-ampm": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.ampm = S.clk.alarmEditor.ampm === "AM" ? "PM" : "AM"; },
     "clk-ed-day": (S, el) => {
@@ -1207,14 +1258,27 @@ P.registerDomain("clock-reminders", {
       S.clk.timers = [{ id: `tm-${Date.now()}`, label: el.dataset.label || "Timer", totalSec: sec, remainSec: sec, status: "Running" }, ...S.clk.timers];
       ctx.showToast(`Started ${el.dataset.label}`);
     },
-    "clk-timer-new-open": (S) => { S.clk.newTimerPage = { h: 0, m: 5, s: 0, label: "" }; },
-    "clk-timer-new-close": (S) => { S.clk.newTimerPage = null; },
+    "clk-timer-new-open": (S) => {
+      S.clk.newTimerPage = S.clk.timerDraft || { h: 0, m: 5, s: 0, label: "" };
+    },
+    "clk-timer-new-close": (S) => {
+      if (P.nativeSuite) S.clk.timerDraft = S.clk.newTimerPage;
+      S.clk.newTimerPage = null;
+    },
+    "clk-nt-step": (S, el) => {
+      const unit = timerUnits.find(item => item.key === el.dataset.part);
+      const draft = S.clk.newTimerPage;
+      if (!P.nativeSuite || !draft || !unit) return;
+      const { key, limit, step } = unit;
+      draft[key] = (draft[key] + limit + (el.dataset.direction === "Increase" ? step : -step)) % limit;
+    },
     "clk-timer-new-start": (S, _el, ctx) => {
       const nt = S.clk.newTimerPage;
       if (!nt) return;
       const total = (Number(nt.h) || 0) * 3600 + (Number(nt.m) || 0) * 60 + (Number(nt.s) || 0);
       if (total <= 0) return;
       S.clk.timers = [{ id: `tm-${Date.now()}`, label: nt.label.trim() || `${fmtTime(total)} timer`, totalSec: total, remainSec: total, status: "Running" }, ...S.clk.timers];
+      if (P.nativeSuite) S.clk.timerDraft = { ...nt, label: "" };
       S.clk.newTimerPage = null;
       ctx.showToast("Timer started");
     },
@@ -1261,10 +1325,25 @@ P.registerDomain("clock-reminders", {
 
     /* Reminders */
     "rem-open-view": (S, el) => { S.rem.view = el.dataset.view || "Overview"; S.rem.sortMenuOpen = false; S.rem.manageListId = null; },
-    "rem-back-overview": (S) => { S.rem.view = "Overview"; S.rem.sortMenuOpen = false; },
+    "rem-clear-search": (S) => { S.rem.searchQuery = ""; },
+    "rem-back-overview": (S) => {
+      S.rem.view = "Overview";
+      S.rem.sortMenuOpen = false;
+      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+    },
     "rem-sort-toggle": (S) => { S.rem.sortMenuOpen = !S.rem.sortMenuOpen; },
-    "rem-set-sort": (S, el) => { S.rem.sortBy = el.dataset.sort || "due"; },
-    "rem-set-prio": (S, el) => { S.rem.filterPriority = el.dataset.prio || "all"; },
+    "rem-set-sort": (S, el) => {
+      const key = el.dataset.sort || "due";
+      if (P.nativeSuite) {
+        S.rem.sortDescending = key === S.rem.sortBy ? !S.rem.sortDescending : key === "created";
+        S.rem.sortMenuOpen = false;
+      }
+      S.rem.sortBy = key;
+    },
+    "rem-set-prio": (S, el) => {
+      S.rem.filterPriority = el.dataset.prio || "all";
+      if (P.nativeSuite) S.rem.sortMenuOpen = false;
+    },
     "rem-toggle-show-done": (S) => { S.rem.showCompleted = !S.rem.showCompleted; },
     "rem-quick-day": (S, el) => { S.rem.quickDay = S.rem.quickDay === el.dataset.day ? "none" : el.dataset.day; },
     "rem-quick-submit": (S, _el, ctx) => {
@@ -1310,9 +1389,10 @@ P.registerDomain("clock-reminders", {
     },
     "rem-new-editor": (S) => {
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
+      const hasDate = !P.nativeSuite || ["Smart:Today", "Smart:Scheduled", "Smart:Overdue"].includes(S.rem.view);
       S.rem.editor = {
-        id: null, title: "", notes: "", hasDate: true, date: "2026-12-09", hasTime: false, time: "09:00",
-        repeat: "None", alert: "At due time", listId, priority: "None", flagged: false, subpage: null, conflict: false,
+        id: null, title: "", notes: "", hasDate, date: "2026-12-09", hasTime: false, time: "09:00",
+        repeat: "None", alert: hasDate ? "At due time" : "No alert", listId, priority: "None", flagged: false, subpage: null, conflict: false,
       };
     },
     "rem-open-editor": (S, el) => {
@@ -1325,7 +1405,26 @@ P.registerDomain("clock-reminders", {
       };
     },
     "rem-ed-close": (S) => { S.rem.editor = null; },
-    "rem-ed-toggle": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = !S.rem.editor[el.dataset.field]; },
+    "rem-ed-toggle": (S, el) => {
+      const ed = S.rem.editor;
+      if (!ed) return;
+      const field = el.dataset.field;
+      ed[field] = !ed[field];
+      if (!P.nativeSuite) return;
+      if (field === "hasDate" && !ed.hasDate) {
+        Object.assign(ed, { hasTime: false, repeat: "None", alert: "No alert" });
+      } else if (field === "hasDate" || (field === "hasTime" && ed.hasTime && !ed.hasDate)) {
+        Object.assign(ed, { hasDate: true, date: datePresets[0][1], alert: "At due time" });
+      }
+      if (field === "hasTime" && ed.hasTime) ed.time = timePresets[0][1];
+    },
+    "rem-ed-preset": (S, el) => {
+      const ed = S.rem.editor;
+      const { field, val } = el.dataset;
+      if (!P.nativeSuite || !ed || ed.subpage || !ed.hasDate) return;
+      if (field === "date" && datePresets.some(([, value]) => value === val)) ed.date = val;
+      if (field === "time" && ed.hasTime && timePresets.some(([, value]) => value === val)) ed.time = val;
+    },
     "rem-ed-sub": (S, el) => { if (S.rem.editor) S.rem.editor.subpage = el.dataset.sub; },
     "rem-ed-sub-close": (S) => { if (S.rem.editor) S.rem.editor.subpage = null; },
     "rem-ed-pick-sub": (S, el) => {
@@ -1510,7 +1609,11 @@ P.registerDomain("clock-reminders", {
     if (S.view === "Clock") {
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
       if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }
-      if (S.clk.newTimerPage) { S.clk.newTimerPage = null; return true; }
+      if (S.clk.newTimerPage) {
+        if (P.nativeSuite) S.clk.timerDraft = S.clk.newTimerPage;
+        S.clk.newTimerPage = null;
+        return true;
+      }
     }
     if (S.view === "Reminders") {
       if (S.rem.deleteListId) { S.rem.deleteListId = null; return true; }
@@ -1520,7 +1623,12 @@ P.registerDomain("clock-reminders", {
         S.rem.editor = null;
         return true;
       }
-      if (S.rem.view !== "Overview") { S.rem.view = "Overview"; return true; }
+      if (P.nativeSuite && S.rem.sortMenuOpen) { S.rem.sortMenuOpen = false; return true; }
+      if (S.rem.view !== "Overview") {
+        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+        S.rem.view = "Overview";
+        return true;
+      }
     }
     return false;
   },

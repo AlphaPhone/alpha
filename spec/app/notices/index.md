@@ -346,6 +346,24 @@ pure def sometimesAKeptTapAfterARefusedSpend(s: Notices): bool =
 > As the owner, I want a tap meant for me never to act for someone else,
 > and a restart never to lose my newest tap or open a spent one again.
 
+### A verified notification tap waits briefly for the resident agent on the split phone
+
+When the agent is starting, a private window shows progress and a Cancel
+button without the notification text. The phone waits for up to 15 seconds.
+It honors a manual Stop and opens at most once, only for the same signed-in
+account and credential generation in the unlocked foreground user. Opening
+requires that the agent is now serving that session. Leaving the window,
+locking the screen, changing owner or cancelling retires the pending open.
+A late callback cannot bring the app back.
+
+```quint
+pure def nativeNoticeOpen(active: bool, sameOwner: bool, foreground: bool, ready: bool, elapsedMs: int): bool =
+  active and sameOwner and foreground and ready and elapsedMs >= 0 and elapsedMs < 15000
+pure def lawNativeNoticeDropsLateSessions(active: bool, sameOwner: bool, foreground: bool, ready: bool, elapsedMs: int): bool =
+  nativeNoticeOpen(active, sameOwner, foreground, ready, elapsedMs) implies
+    (active and sameOwner and foreground and ready and elapsedMs >= 0 and elapsedMs < 15000)
+```
+
 ### Changing owner drops the tap waiting for someone else, puts down the tap in hand and closes the question
 
 A spend already asked of Android runs to its end, and drafts nothing for

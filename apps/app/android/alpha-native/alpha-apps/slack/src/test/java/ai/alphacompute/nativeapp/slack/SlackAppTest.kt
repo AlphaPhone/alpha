@@ -25,16 +25,41 @@ import org.junit.Test
 
 class SlackAppTest {
 
-    private class FakeSlackProbe : BinderBrokerProbe {
+    internal interface VerifiedProbe : BinderBrokerProbe {
+        override val ownerSession
+            get() = session
+
+        companion object {
+            private val session = kotlinx.coroutines.flow.MutableStateFlow(
+                ai.alphacompute.nativeapp.common.ipc.ResidentSession.read(
+                    """{"state":"running","epoch":1,"ownerScope":"${"a".repeat(64)}"}""",
+                    null,
+                ),
+            )
+        }
+    }
+
+    private class FakeSlackProbe : VerifiedProbe {
+        var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var completeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        val frontCalls = mutableListOf<String?>()
         var connectedWorkspace = false
+        var userId = "U1"
+        var sent = "sent"
+        var markAccepted = true
+        var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var onSignOut: () -> Unit = {}
         var threadReply: suspend () -> String = { "Added dark mode slides" }
+        var threadPage: String? = null
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
         val requestTimeouts = mutableListOf<Pair<String, Long>>()
         var draftOpen = true
         var approvedDrafts = 0
+        var decisionPhase = "sent"
         var replyDraft: String? = "Looking at the mockups now, will share notes shortly."
 
         override val isConnected: Boolean = true
@@ -48,12 +73,14 @@ class SlackAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            if (path.endsWith("/history")) historyGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+            if (path == "/api/slack/oauth/start") startGate?.await()
             return when (path) {
                 "/api/slack/accounts" -> {
                     val list = if (connectedWorkspace) {
-                        """[{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"U1","userName":"nubs"}]"""
+                        """[{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"$userId","userName":"nubs"}]"""
                     } else {
                         "[]"
                     }
@@ -66,6 +93,7 @@ class SlackAppTest {
                 )
                 "/api/slack/oauth/complete" -> {
                     if (body?.stringOrNull("state") == activeState && !body.stringOrNull("code").isNullOrBlank()) {
+                        completeGate?.await()
                         connectedWorkspace = true
                         BrokerResponseFrame(
                             frame.callId,
@@ -79,6 +107,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/sign-out" -> {
                     onSignOut()
                     connectedWorkspace = false
+                    signOutGate?.await()
                     BrokerResponseFrame(frame.callId, 200, """{"ok":true,"revoked":true}""")
                 }
                 "/api/slack/accounts/T1/conversations" -> BrokerResponseFrame(
@@ -108,7 +137,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/conversations/C1/replies" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """
+                    threadPage ?: """
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?","threadTs":"1700000002.000100","replyCount":1,"reactions":[],"edited":false,"own":false},
@@ -118,11 +147,14 @@ class SlackAppTest {
                     """.trimIndent(),
                 )
                 "/api/slack/accounts/T1/conversations/C1/mark" -> {
+                    if (!markAccepted) return BrokerResponseFrame(frame.callId, 200, """{"ok":false}""")
                     markedChannels.add("C1@${body?.stringOrNull("ts")}")
                     BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 }
                 "/api/slack/accounts/T1/conversations/C1/mute" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 "/api/slack/accounts/T1/messages" -> {
+                    sendGate?.await()
+                    if (sent != "sent") return BrokerResponseFrame(frame.callId, 200, """{"kind":"$sent"}""")
                     val ch = body?.stringOrNull("channel").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     val thread = body?.stringOrNull("threadTs")
@@ -152,9 +184,12 @@ class SlackAppTest {
                 "/api/slack/drafts/d1/approve" -> {
                     draftOpen = false
                     approvedDrafts += 1
-                    BrokerResponseFrame(frame.callId, 200, """{"id":"d1","phase":"sent"}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"id":"d1","accountId":"T1","channel":"C1","revision":1,"phase":"$decisionPhase","ts":"1700.5"}""")
                 }
-                "/api/slack/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/slack/front" -> {
+                    frontCalls.add(body?.stringOrNull("channel"))
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
                 "/api/messages/reply-draft" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -163,6 +198,169 @@ class SlackAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"No route"}}""")
             }
         }
+    }
+
+    @Test
+    fun rejectedReadOrUnconfirmedDeliveryCannotClearTheBadgeOrComposer() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true; markAccepted = false }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "delivery")))
+        store.refreshAll()
+        store.openConversation("C1")
+        assertEquals(2, store.uiState.value.activeConversation?.unread)
+        store.updateComposer("keep me")
+        for (outcome in listOf("not_sent", "unconfirmed", "unknown")) {
+            probe.sent = outcome
+            assertFalse(store.sendMessage())
+            assertEquals("keep me", store.uiState.value.composerText)
+            assertNotNull(store.uiState.value.errorBanner)
+        }
+    }
+
+    @Test
+    fun workspaceIdReuseDoesNotRetainAnotherUsersMessagesOrAcceptOldSignOut() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "replacement")))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.updateComposer("private")
+        val revision = store.accountRevision
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.signOutGate = gate
+        val old = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.signOutActiveWorkspace(revision) }
+        assertFalse(store.signOutActiveWorkspace(revision))
+        probe.connectedWorkspace = true
+        probe.userId = "U2"
+        store.refreshAll()
+        assertNull(store.uiState.value.activeChannelId)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertEquals("", store.uiState.value.composerText)
+        assertFalse(store.signOutActiveWorkspace(revision))
+        gate.complete(Unit)
+        assertFalse(old.await())
+        assertEquals("U2", store.uiState.value.activeAccount?.userId)
+    }
+
+    @Test
+    fun canceledSignInCannotLaunchTheBrowserOrSaveLateState() = runTest {
+        val probe = FakeSlackProbe()
+        val state = InMemorySlackOAuthStateStore()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "oauth")), state)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.startGate = gate
+        val start = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.startWorkspaceConnect() }
+        store.cancelWorkspaceConnect()
+        gate.complete(Unit)
+        assertNull(start.await())
+        assertNull(state.load())
+        assertNull(store.uiState.value.oauthAuthorizeUrlToOpen)
+    }
+
+    @Test
+    fun workspaceDraftMustStillBeDisplayedAndTheReceiptMustConfirmDelivery() = runTest {
+        val probe = FakeSlackProbe().apply {
+            connectedWorkspace = true
+            decisionPhase = "unconfirmed"
+        }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "draft")))
+        store.refreshAll()
+        val displayed = store.uiState.value.openDrafts.single()
+        assertFalse(store.approveDraft(displayed.copy()))
+        assertEquals(0, probe.approvedDrafts)
+        assertFalse(store.approveDraft(displayed))
+        assertEquals(1, probe.approvedDrafts)
+        assertFalse(store.uiState.value.draftBusy)
+        assertNotNull(store.uiState.value.errorBanner)
+        assertFalse(store.approveDraft(displayed))
+        assertEquals(1, probe.approvedDrafts)
+        store.setWorkspaceSwitcherOpen(true)
+        val frames = SlackScreenFrameCache().apply { foregroundChanged(true) }
+        assertNull(frames.frame(store.uiState.value, setOf(SLACK_MENU_LABEL)))
+        assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
+    }
+
+    @Test
+    fun leavingSlackReleasesNoticesAndLateHistoryCannotMarkRead() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "visibility")))
+        store.refreshAll()
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val open = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.openConversation("C1") }
+        assertEquals(listOf("C1"), probe.frontCalls)
+        store.setResumed(false)
+        assertEquals(listOf("C1", null), probe.frontCalls)
+        history.complete(Unit)
+        open.await()
+        assertTrue(probe.markedChannels.isEmpty())
+        assertEquals(listOf("C1", null, null), probe.frontCalls)
+        store.setResumed(true)
+        assertTrue(store.uiState.value.checkingIdentity)
+        assertEquals(null, probe.frontCalls.last())
+        store.refreshAll()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertEquals("C1", probe.frontCalls.last())
+        store.setResumed(false)
+        val beforeSwitch = probe.frontCalls.size
+        probe.userId = "U2"
+        store.setResumed(true)
+        store.refreshAll()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertTrue(probe.frontCalls.drop(beforeSwitch).none { it == "C1" })
+        assertNull(probe.frontCalls.last())
+        assertNull(store.uiState.value.activeChannelId)
+    }
+
+    @Test
+    fun lateExchangeCannotCompleteAReplacementSlackSignIn() = runTest {
+        val probe = FakeSlackProbe()
+        val state = InMemorySlackOAuthStateStore()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "oauth")), state)
+        assertNotNull(store.startWorkspaceConnect())
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.completeGate = gate
+        val exchange = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.handleOAuthCallback(ParsedSlackIntent.OAuthCallback("old-code", probe.activeState, null))
+        }
+        store.cancelWorkspaceConnect()
+        probe.activeState = "state_replacement_1234567890"
+        assertNotNull(store.startWorkspaceConnect())
+        gate.complete(Unit)
+        assertFalse(exchange.await())
+        assertEquals(probe.activeState, store.uiState.value.oauthPendingState)
+        assertEquals(probe.activeState, state.load()?.state)
+        assertNull(store.uiState.value.activeAccount)
+    }
+
+    @Test
+    fun delayedSendCannotCrossVisitsOrClearNewerEdits() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val client = BinderResidentAgentClient(probe, "send-test")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        store.openConversation("C1")
+        suspend fun checkSend(navigate: suspend () -> Unit) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.sendGate = gate
+            store.updateComposer("old message")
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.sendMessage() }
+            assertTrue(store.uiState.value.sendingMessage)
+            navigate()
+            store.updateComposer("replacement")
+            gate.complete(Unit)
+            assertTrue(send.await())
+            assertFalse(store.uiState.value.sendingMessage)
+            assertEquals("replacement", store.uiState.value.composerText)
+        }
+        checkSend { store.openThread("1700000002.000100") }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        store.openConversation("C1")
+        checkSend {
+            store.closeConversation()
+            store.openConversation("C1")
+        }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        checkSend {}
     }
 
     @Test
@@ -322,8 +520,9 @@ class SlackAppTest {
         store.setWorkspaceSwitcherOpen(true)
         assertEquals(false, actions.perform(assistant, frame(), beforeRail.id, ScreenInput.Fill("stale")))
         assertEquals("design", store.uiState.value.searchQuery)
-        assertEquals(true, act("Clear search"))
+        assertNull(offer())
         store.setWorkspaceSwitcherOpen(false)
+        assertEquals(true, act("Clear search"))
         assertEquals(true, act("Channels"))
         assertEquals(SlackSection.CHANNELS, store.uiState.value.section)
         assertEquals(true, act("More Slack options"))
@@ -380,6 +579,10 @@ class SlackAppTest {
         assertEquals(false, actions.perform(assistant, frame(), draft.id, ScreenInput.Fill("stale")))
         assertEquals("Unsent", store.uiState.value.composerText)
         store.beginEditMessage(own)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("Unsent", store.uiState.value.composerText)
+        store.updateComposer("")
+        store.beginEditMessage(own)
         assertNull(offer())
         assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals(own.text, store.uiState.value.composerText)
@@ -396,6 +599,31 @@ class SlackAppTest {
         assertEquals("Owner draft", store.uiState.value.composerText)
         store.updateComposer("")
         clipped = setOf(own.threadAnchor)
+        val root = """{"ts":"${parent.ts}","user":"U2","userName":"ana","text":"Review","replyCount":0,"reactions":[],"edited":false,"own":false}"""
+        for (page in listOf("""{"messages":[]}""", """{"messages":[$root]}""")) {
+            probe.threadPage = page
+            assertNull(act(SLACK_OPEN_THREAD_LABEL))
+            assertTrue(store.uiState.value.repliesLoaded)
+            assertEquals(parent.ts, store.uiState.value.activeThreadTs)
+            assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
+        }
+        val reply = """{"ts":"1700000003.000100","threadTs":"${parent.ts}","user":"U2","userName":"ana","text":"Reply","replyCount":0,"reactions":[],"edited":false,"own":false}"""
+        for (page in listOf(
+            "{}",
+            """{"messages":[$reply,null]}""",
+            """{"messages":[$reply,{}]}""",
+            """{"messages":[{"ts":"1700000003.000100","threadTs":"${parent.ts}"}]}""",
+            """{"messages":[$reply,$reply]}""",
+            """{"messages":[$root,${reply.replace(parent.ts, own.ts)}]}""",
+        )) {
+            probe.threadPage = page
+            assertNull(act(SLACK_OPEN_THREAD_LABEL))
+            assertFalse(store.uiState.value.repliesLoaded)
+            assertTrue(store.uiState.value.threadReplies.isEmpty())
+            assertNull(offer())
+            store.closeThread()
+        }
+        probe.threadPage = null
         probe.threadReply = { "Verification code 123456" }
         assertNull(act(SLACK_OPEN_THREAD_LABEL))
         assertTrue(store.uiState.value.repliesLoaded)
@@ -491,7 +719,7 @@ class SlackAppTest {
 
     @Test
     fun unreachableBrokerSetsUnreachableWithoutFakeWorkspaces() = runTest {
-        val disconnectedProbe = object : BinderBrokerProbe {
+        val disconnectedProbe = object : VerifiedProbe {
             override val isConnected: Boolean = false
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() {}

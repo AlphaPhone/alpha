@@ -4512,6 +4512,15 @@ public final class AlphaSuitePolicyTest {
             assertEquals(cloudUserAllowed, policy.isCloudRouteAllowed(pkg, "/api/v1/user"));
         }
 
+        String files = "ai.alphacompute.native.files";
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/accounts"));
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/status"));
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/drive/files"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/gmail/messages"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/calendar/events"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/disconnect"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/drive/../disconnect"));
+
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/chat"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations/conv-1/messages"));
@@ -4650,7 +4659,19 @@ public final class AlphaSuitePolicyTest {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String overlay = "ai.alphacompute.os.overlay";
         String lease = "/api/alpha/control/lease";
-        byte[] resume = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
+        String id = "0123456789abcdef0123456789abcdef";
+        byte[] resume = AlphaSuitePolicy.controlResumeBody(id);
+        assertEquals("{\"resumeTakeover\":true,\"takeoverId\":\"" + id + "\"}", new String(resume, StandardCharsets.UTF_8));
+        for (String invalid : new String[] {
+            "{\"resumeTakeover\":true}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"\"}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id + "\",\"maxOps\":5}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id.replace('a', 'A') + "\"}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id.substring(1) + "\"}",
+        }) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, invalid.getBytes(StandardCharsets.UTF_8), false));
+        }
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, null, false));
         byte[] grant = "{\"packageName\":\"org.mozilla.firefox\",\"maxOps\":3,\"durationMs\":20000}".getBytes(StandardCharsets.UTF_8);
         byte[] denied = "{\"resumeTakeover\":false}".getBytes(StandardCharsets.UTF_8);
         assertTrue(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, resume, false));

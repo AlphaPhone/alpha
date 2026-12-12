@@ -1,6 +1,7 @@
 import { isValidElement, memo, type ReactNode, type Ref, useCallback } from "react";
 import { cn } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
+import { Alert } from "../Alert.tsx";
 import { Button } from "../Button.tsx";
 import { AddToHomeSheet } from "./AddToHomeSheet.tsx";
 import { HomeCardRow } from "./HomeCardRow.tsx";
@@ -18,6 +19,8 @@ export type HomeScreenProps = {
   cards?: readonly ReactNode[];
   /** Opens Android's confirmation for the qualified system updater. */
   onEnableSystemUpdates?: () => void;
+  /** The account's current limitation while Home is uncovered. */
+  planNotice?: { readonly kind: "NeedsPlan" | "KeptOffline"; readonly onDismiss: () => void };
   /** The tiles shown, in Home's order; left out until what was saved has been read. */
   tiles?: readonly HomeTileItem[];
   /** Home is being edited. */
@@ -83,7 +86,7 @@ const noop = () => undefined;
  * @model spec/app/home/index.md
  */
 export function HomeScreen({
-  cards = [], onEnableSystemUpdates, tiles, editing = false, portraitEditBar = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
+  cards = [], onEnableSystemUpdates, planNotice, tiles, editing = false, portraitEditBar = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
   onShowHidden, onDone, notice, adding = false, addVisit, addInFrame, hidden = [], onAddToHome, onCloseAdding = noop, className,
 }: HomeScreenProps) {
   const first = String(cards.find(isValidElement)?.key ?? "");
@@ -100,6 +103,16 @@ export function HomeScreen({
         </div>
         {editing || portraitEditBar ? <HomeEditBar key={portraitEditBar ? "portrait" : `${tileGestureScope}:${addVisit ?? ""}`} onShowHidden={onShowHidden} onDone={onDone} notice={notice} className={cn("pb-3", portraitEditBar && "relative z-assistant-sheet")} /> : null}
         <div className="contents" inert={portraitEditBar || undefined}>
+          {planNotice ? (
+            <Alert className="mx-4 mb-3 items-center">
+              <span className="flex-1">{planNotice.kind === "NeedsPlan"
+                ? "Cloud AI is off. Choose a plan or add funds in Account."
+                : "You’re offline. Alpha is using your last verified plan."}</span>
+              <Button variant="ghost" className="min-h-11" aria-label="Dismiss plan notice"
+                data-story='spec/app/account/plan.md, "Story: Be told on Home when AI is off"' data-quint="dismissHomeNotice"
+                onClick={planNotice.onDismiss}>Dismiss</Button>
+            </Alert>
+          ) : null}
           {onEnableSystemUpdates ? <Button variant="secondary" className="mx-4 mb-3 min-h-11 self-start" onClick={onEnableSystemUpdates}>Enable system updates</Button> : null}
           {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
           <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />

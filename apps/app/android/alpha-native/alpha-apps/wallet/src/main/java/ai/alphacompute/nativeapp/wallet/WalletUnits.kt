@@ -57,14 +57,14 @@ object WalletUnits {
 
     fun parseHumanAmountToAtomic(amount: String, decimals: Int): String? {
         val trimmed = amount.trim()
-        if (trimmed.isEmpty() || !DECIMAL_INPUT.matches(trimmed)) return null
-        val safeDecimals = decimals.coerceIn(0, 36)
+        if (trimmed.length !in 1..116 || decimals !in 0..36 || !DECIMAL_INPUT.matches(trimmed)) return null
+        val safeDecimals = decimals
         val parts = trimmed.split('.')
         val wholePart = parts[0]
         val fracPart = parts.getOrElse(1) { "" }
         if (fracPart.length > safeDecimals) return null
         val combined = (wholePart + fracPart.padEnd(safeDecimals, '0')).trimStart('0')
-        if (combined.isEmpty()) return null
+        if (combined.length !in 1..78) return null
         val value = runCatching { BigInteger(combined) }.getOrNull() ?: return null
         if (value <= BigInteger.ZERO) return null
         return value.toString()

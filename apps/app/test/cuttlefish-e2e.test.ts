@@ -1,10 +1,12 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
+import { useInitialKeyboard } from "../gen/app__image.ts";
 import { deflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   analyzeOverlayTopHalfTransparency,
   analyzePngBuffer,
   buildDryRunPlan,
+  checkNativeFirstBoot,
   extractCompletedOverlayReply,
   findNodeByResourceId,
   formatAdbInputText,
@@ -33,6 +35,7 @@ import {
   resolveOnboardingTapTarget,
   visibleKeyboardFrame,
 } from "../scripts/cuttlefish-e2e.ts";
+import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 
 function crc32Table(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -81,6 +84,146 @@ function makeRgbaPng(width: number, height: number, pixel: (x: number, y: number
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
+
+describe("Native Cuttlefish first boot", () => {
+  const serial = "127.0.0.1:6520";
+  const core = "ai.alphacompute.alphaphone";
+  const listener = `${core}/${core}.AlphaNotificationListener`;
+  const autofill = `${core}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`;
+  const keyboard = "helium314.keyboard/.latin.LatinIME";
+  const fallback = "com.android.inputmethod.latin/.LatinIME";
+  const packages = [
+    `package:/product/priv-app/AlphaPhone/AlphaPhone.apk=${core} uid:10121`,
+    ...NATIVE_SUITE_APKS.map((app, index) => {
+      const partition = ["AlphaOsSettings", "AlphaOverlay"].includes(app.moduleName) ? "system_ext/priv-app" : "product/app";
+      return `package:/${partition}/${app.moduleName}/${app.moduleName}.apk=${app.applicationId} uid:${10122 + index}`;
+    }),
+  ].join("\n");
+  const approved = `    Allowed notification listeners:\n      ${listener} (user: 0 isPrimary: true)\n    Has user set:`;
+  const inventory = "cmd package list packages --user 0 -U -f -s | grep -F 'ai.alphacompute.'";
+  const notificationPolicy = "dumpsys notification | sed -n '/^    Allowed notification listeners:$/,/^    Has user set:$/p'";
+  const role = "cmd role get-role-holders --user 0 android.app.role.";
+  const resource = "cmd overlay lookup --user 0 android android:string/config_default";
+  const secure = "settings --user 0 get secure ";
+  const lib = "/product/priv-app/AlphaPhone/lib/x86_64/";
+  const boot: Record<string, string> = {
+    "getprop ro.product.name": "alpha_cf_x86_64_phone",
+    "getprop ro.product.device": "vsoc_x86_64_only",
+    "getprop ro.build.type": "userdebug",
+    "getprop ro.build.fingerprint": "Alpha/alpha_cf_x86_64_phone/vsoc_x86_64_only:Baklava/CP2A.260605.016/eng.root:userdebug/test-keys",
+    "getprop sys.boot_completed": "1",
+    "am get-current-user": "0",
+    getenforce: "Enforcing",
+    [inventory]: packages,
+    [`ls -l ${lib}libeliza_node.so`]: "-rwxr-xr-x 1 root root 121910664 2009-01-01 00:00 libeliza_node.so",
+    [`test -s ${lib}libparadeevoicejni.so && echo present`]: "present",
+    [`test -s ${lib}libelizainference.so && echo present`]: "present",
+    [`test -s ${lib}libc++_shared.so && echo present`]: "present",
+    [`${role}HOME`]: "com.android.launcher3",
+    [`${role}ASSISTANT`]: core,
+    [`${role}DIALER`]: "ai.alphacompute.native.phone",
+    [`${role}SMS`]: "ai.alphacompute.native.messages",
+    [`${role}BROWSER`]: "ai.alphacompute.native.browser",
+    [`${role}NOTES`]: "ai.alphacompute.native.notes",
+    "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME": "com.android.launcher3/.uioverrides.QuickstepLauncher",
+    [`${resource}Assistant`]: core,
+    [`${resource}AutofillService`]: autofill,
+    [`${resource}DndAccessPackages`]: `com.android.camera2:${core}`,
+    [`${resource}ListenerAccessPackages`]: core,
+    [`${secure}lock_screen_show_notifications`]: "1",
+    [`${secure}lock_screen_allow_private_notifications`]: "0",
+    [`${secure}autofill_service`]: autofill,
+    [`${secure}enabled_notification_listeners`]: `${core}/.AlphaNotificationListener`,
+    [notificationPolicy]: approved,
+    [`${secure}voice_recognition_service`]: `${core}/.overlay.AlphaRecognitionService`,
+    [`${secure}accessibility_enabled`]: "1",
+    [`${secure}enabled_accessibility_services`]: `${core}/ai.alphacompute.control.AlphaAccessibilityService`,
+    "ime list -a -s": `${fallback}\n${core}/.AlphaKeyboardDictationService\n${keyboard}`,
+    "ime list -s": keyboard,
+    [`${secure}default_input_method`]: "helium314.keyboard/helium314.keyboard.latin.LatinIME",
+  };
+  function verify(changes: Record<string, string>) {
+    return checkNativeFirstBoot(serial, (command) => {
+      const result = changes[command] ?? boot[command];
+      if (result === undefined) throw new Error(`Unexpected command: ${command}`);
+      return result;
+    });
+  }
+
+  it("uses the lab serial only for the separate read-only stage", () => {
+    vi.stubEnv("ANDROID_SERIAL", serial);
+    try {
+      const options = parseCuttlefishCliArgs(["--out", "/tmp/alpha", "--native-first-boot"]);
+      expect(buildDryRunPlan(options, [])).toEqual({ mode: "dry-run", serial, stages: ["native-first-boot"], totalSuiteApps: 22 });
+      expect(() => parseCuttlefishCliArgs(["--out", "/tmp/alpha"])).toThrow("--serial is required");
+      expect(() => parseCuttlefishCliArgs(["--ask-input", "--native-first-boot"])).toThrow("cannot run other stages");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const shell = vi.fn(() => "");
+    expect(() => checkNativeFirstBoot("physical-device", shell)).toThrow("loopback");
+    expect(shell).not.toHaveBeenCalled();
+    expect(() => verify({ "getprop ro.product.device": "stallion" })).toThrow("Cuttlefish");
+    expect(() => verify({ "getprop ro.build.type": "user" })).toThrow("Cuttlefish");
+    expect(() => verify({ "am get-current-user": "10" })).toThrow("Cuttlefish");
+  });
+
+  it('preserves keyboard choices and checks private previews independently of access (spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications")', () => {
+    for (let flags = 0; flags < 32; flags++) {
+      const set = (bit: number) => (flags & bit) !== 0;
+      expect(useInitialKeyboard(set(1), set(2), set(4), set(8), set(16))).toBe(flags === 19);
+    }
+    const visible = verify({ [`${secure}lock_screen_allow_private_notifications`]: "1" });
+    expect(visible.failures).toEqual(["privatePreviewsHidden"]);
+    const hidden = verify({ [`${secure}lock_screen_show_notifications`]: "0" });
+    expect(hidden.failures).toEqual(["lockNotifications"]);
+  });
+
+  it("accepts Android listener approval without binding, resuming or querying a notification", () => {
+    expect(verify({})).toMatchObject({ ok: true, failures: [] });
+    for (const bad of [approved.replace("user: 0", "user: 10"), approved.replace("true", "false"), approved.replace(listener, `${listener}Other`), ""]) {
+      expect(verify({ [notificationPolicy]: bad }).failures).toEqual(["listenerApproved"]);
+    }
+    expect(verify({ [`${secure}enabled_notification_listeners`]: `${listener}Other` }).failures).toEqual(["listenerSetting"]);
+  });
+
+  it("detects the missing product overlay and LatinIME fallback even with the correct role holders", () => {
+    const result = verify({
+      [`${resource}AutofillService`]: "",
+      [`${secure}autofill_service`]: "null",
+      [`${resource}DndAccessPackages`]: "com.android.camera2",
+      [`${resource}ListenerAccessPackages`]: "",
+      [`${secure}enabled_notification_listeners`]: "null",
+      [notificationPolicy]: "    Allowed notification listeners:\n    Has user set:",
+      [`${secure}default_input_method`]: fallback,
+      "ime list -s": fallback,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures).toEqual(["autofillDefault", "autofillSelected", "dndDefault", "listenerDefault", "listenerSetting", "listenerApproved", "keyboardSelected", "keyboardEnabled"]);
+  });
+
+  it("rejects wrong role defaults and service settings even when all native packages are installed", () => {
+    const result = verify({
+      [`${role}ASSISTANT`]: `${core}\nai.alphacompute.native.assistant`,
+      [`${role}DIALER`]: "ai.alphacompute.phone",
+      [`${role}NOTES`]: "ai.alphacompute.notes",
+      [`${resource}Assistant`]: "ai.alphacompute.native.assistant",
+      [`${secure}voice_recognition_service`]: `${core}/.overlay.OtherService`,
+      [`${secure}enabled_accessibility_services`]: `${core}/ai.alphacompute.control.AlphaAccessibilityServiceSuffix`,
+    });
+    expect(result.failures).toEqual(["ASSISTANT", "DIALER", "NOTES", "assistantDefault", "recognizer", "accessibility"]);
+  });
+
+  it("refuses a misplaced privileged app, shared UID, missing speech engine, stale thin role and disabled keyboard", () => {
+    const result = verify({
+      [inventory]: packages.replace("/system_ext/priv-app/AlphaOverlay", "/product/app/AlphaOverlay").replace("uid:10122", "uid:10121"),
+      [`test -s ${lib}libparadeevoicejni.so && echo present`]: "",
+      [`${role}SMS`]: "ai.alphacompute.messages",
+      "ime list -s": fallback,
+    });
+    expect(result.failures).toEqual(["AlphaOsSettings", "AlphaOverlay", "libparadeevoicejni.so", "SMS", "keyboardEnabled"]);
+  });
+});
 
 describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
   it("parses CLI options and builds a 7-stage dry-run plan covering all 19 suite apps", () => {

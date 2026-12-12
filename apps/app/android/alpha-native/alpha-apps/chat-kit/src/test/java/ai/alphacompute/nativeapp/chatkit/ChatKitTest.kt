@@ -3,8 +3,11 @@ package ai.alphacompute.nativeapp.chatkit
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +23,9 @@ class ChatKitTest {
         private val statusJson: String? = """{"model":"Gemma 4 E2B"}""",
         private val handler: (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
+        override val ownerSession = MutableStateFlow(ResidentSession.read(
+            """{"state":"running","epoch":42,"ownerScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""",
+        ))
         val requests = mutableListOf<BrokerRequestFrame>()
 
         override val isConnected: Boolean
@@ -98,6 +104,53 @@ class ChatKitTest {
         val parsed = UrlQueryCodec.parseQueryParams("domain=alpha_dev&text=See+you+at+7%3A30")
         assertEquals("alpha_dev", parsed["domain"])
         assertEquals("See you at 7:30", parsed["text"])
+    }
+
+    @Test
+    fun delayedDraftCannotCrossSessionsAndCancellationPropagates() = runTest {
+        lateinit var probe: FakeProbe
+        probe = FakeProbe { frame ->
+            if (frame.path == "/cancel") throw CancellationException()
+            probe.ownerSession.value = null
+            BrokerResponseFrame(frame.callId, 200, """{"draft":"private"}""")
+        }
+        val client = BinderResidentAgentClient(probe, "test")
+        client.connect()
+        try {
+            client.get("/cancel")
+            error("Cancellation was ignored")
+        } catch (_: CancellationException) {
+            // Expected when the conversation closes.
+        }
+        assertTrue(client.post("/draft") is AgentHttpResult.Unreachable)
+        assertTrue(client.get("/draft") is AgentHttpResult.Unreachable)
+        assertEquals(2, probe.requests.size)
+        val headers = requireNotNull(JsonParser.parseObjectOrNull(probe.requests.last().headersJson))
+        assertEquals("42", headers.stringOrNull("X-Alpha-Owner-Epoch"))
+        assertEquals("a".repeat(64), headers.stringOrNull("X-Alpha-Owner-Scope"))
+    }
+
+    @Test
+    fun draftTransportRejectsEveryDisclosedCredentialBeforeSendingAnyBinderFrame() = runTest {
+        val probe = FakeProbe { error("No sensitive body should cross Binder") }
+        val client = BinderResidentAgentClient(probe, "guard-test")
+        client.connect()
+        val ordinary = List(5) { ReplyDraftTurn("in", 10L + it, "How are you?") }
+        for (secret in listOf(
+            "Your login code is 482-910",
+            "Verification code 482 910",
+            "Use OTP １２３４５６",
+            "sgnl://linkdevice?uuid=example&pub_key=example",
+            "SGNL://TRANSFER?token=example",
+            "tg://login?token=example",
+        )) {
+            val turns = listOf(ReplyDraftTurn("out", 1L, secret)) + ordinary
+            assertTrue(client.requestReplyDraft("Person", turns) is ReplyDraftResult.Failed)
+            assertTrue(client.requestReplyDraft(secret, ordinary) is ReplyDraftResult.Failed)
+        }
+        assertTrue(probe.requests.isEmpty())
+        assertEquals("Code ******", OtpRedactionGuard.redactCodes("Code 482-910"))
+        assertFalse(OtpRedactionGuard.containsCredential("See you 3:00pm on Friday."))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package ai.alphacompute.ipc;
 
 import android.os.ParcelFileDescriptor;
+import ai.alphacompute.ipc.IAlphaBrowserDraftSource;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
@@ -33,4 +34,7 @@ interface IAlphaPlatformBroker {
     boolean openCameraCapture(String claim, String kind, IAlphaCameraCaptureSource source);
     void registerSpeechObserver(IAlphaEventCallback cb);
     void unregisterSpeechObserver(IAlphaEventCallback cb);
+    String beginBrowserDraft(String ownerScope, long epoch);
+    boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source);
+    boolean setAgentGoogleConsentForAccount(String expectedCredentialId, boolean gmailChanges, boolean calendarEdits, boolean driveChanges);
 }

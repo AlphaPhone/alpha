@@ -799,7 +799,21 @@ function createDriveItems() {
   ];
 }
 
+function setOfflineCopy(item, enabled) {
+  item.offline = enabled;
+  delete item.offlinePages;
+  if (!enabled) return;
+  if (item.doc) item.offlinePages = [{ title: item.name, body: item.doc.body }];
+  if (item.workbook) item.offlinePages = item.workbook.sheets.map(sheet => ({
+    title: sheet.name,
+    body: sheet.cells.map((row, r) => row.map((_, c) => evalSheetCell(sheet, r, c)).join("   ")).join("\n"),
+  }));
+  if (item.deck) item.offlinePages = item.deck.slides.map(({ title, body }) => ({ title, body }));
+}
+
 function createInitialDriveState() {
+  const items = createDriveItems();
+  for (const item of items) if (item.offline) setOfflineCopy(item, true);
   return {
     tab: "home", // "home" | "starred" | "shared" | "files"
     homeSub: "suggested", // "suggested" | "activity"
@@ -816,6 +830,8 @@ function createInitialDriveState() {
     uploadProgress: null,
     accountSheetOpen: false,
     selectedAccountId: 1,
+    libraries: {},
+    pinVisit: 1,
     dismissedSuggestedIds: [],
 
     // Multi-select
@@ -860,10 +876,10 @@ function createInitialDriveState() {
       { id: "act-3", kind: "edit", actor: "Daniel Park", hue: 34, action: "edited", time: "Dec 9", fileId: "slide-keynote" },
     ],
 
-    settings: { wifiOnly: true, cacheMb: 184 },
+    settings: { wifiOnly: true },
     storage: { usedGb: 6.4, totalGb: 15 },
     agentShareApproval: null,
-    items: createDriveItems(),
+    items,
   };
 }
 
@@ -889,6 +905,18 @@ function getAccounts(S) {
 function activeAccount(S) {
   const accs = getAccounts(S);
   return accs.find((a) => a.id === S.drive.selectedAccountId) || accs[0];
+}
+
+function switchDriveAccount(S, id) {
+  const next = getAccounts(S).find(a => a.id === id);
+  const current = activeAccount(S);
+  if (!next || current.id === id || S.scenario === "signed-out") return false;
+  const key = account => JSON.stringify([S.account?.email || "", account.id, account.email]);
+  const { libraries, items, activities, storage, recentSearches, settings, pinVisit } = S.drive;
+  libraries[key(current)] = { items, activities, storage, recentSearches };
+  const library = libraries[key(next)] ?? { items: [], activities: [], storage: { usedGb: 0, totalGb: 15 }, recentSearches: [] };
+  S.drive = { ...createInitialDriveState(), ...library, settings, libraries, selectedAccountId: id, pinVisit: pinVisit + 1 };
+  return true;
 }
 
 function getItem(S, id) {
@@ -960,6 +988,10 @@ function openFileInDrive(S, id, ctx) {
   item.openedByMeTs = Date.now();
   D.openFileId = item.id;
   D.actionFileId = null;
+  if (S.scenario === "offline" && item.offlinePages) {
+    D.pdfViewer = { page: 1, searchOpen: false, searchQuery: "", matchIdx: 0 };
+    return;
+  }
   if (item.kind === "gdoc") {
     D.docEditor = { ...D.docEditor, editing: false, dirty: false, formatOpen: false, insertOpen: false, commentsOpen: false, findOpen: false, outlineOpen: false, wordCountOpen: false, moreOpen: false };
   } else if (item.kind === "gsheet") {
@@ -1081,7 +1113,7 @@ function renderFileRow(S, item, opts = {}) {
         </span>` : ""}
       </span>
     </button>
-    ${!D.selecting ? `<button type="button" class="drv-icon-btn muted" data-act="drive-open-actions" data-id="${esc(item.id)}"${opts.fromSuggested ? ' data-suggested="1"' : ""} aria-label="More actions for ${esc(item.name)}" data-proto-id="drive-${pfx}more-${esc(item.id)}">${icon("moreVertical", "ico-sm")}</button>` : ""}
+    ${!D.selecting && !(P.nativeSuite && item.kind === "sharedDrive") ? `<button type="button" class="drv-icon-btn muted" data-act="drive-open-actions" data-id="${esc(item.id)}"${opts.fromSuggested ? ' data-suggested="1"' : ""} aria-label="${P.nativeSuite ? "Details" : "More actions"} for ${esc(item.name)}" data-proto-id="drive-${pfx}more-${esc(item.id)}">${icon(P.nativeSuite ? "info" : "moreVertical", "ico-sm")}</button>` : ""}
   </div>`;
 }
 
@@ -1104,7 +1136,7 @@ function renderFilesCollection(S, items, opts = {}) {
             ${isSel ? `<span class="drv-sel-circle">${icon("check", "ico-xs")}</span>` : icon(fileIconName(f))}
             <span class="drv-folder-pill-name">${esc(f.name)}</span>
           </button>
-          ${!D.selecting ? `<button type="button" class="drv-icon-btn muted" style="width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-open-actions" data-id="${esc(f.id)}" aria-label="More actions for ${esc(f.name)}">${icon("moreVertical", "ico-xs")}</button>` : ""}
+          ${!D.selecting && !(P.nativeSuite && f.kind === "sharedDrive") ? `<button type="button" class="drv-icon-btn muted" style="width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-open-actions" data-id="${esc(f.id)}" aria-label="${P.nativeSuite ? "Details" : "More actions"} for ${esc(f.name)}">${icon(P.nativeSuite ? "info" : "moreVertical", "ico-xs")}</button>` : ""}
         </div>`;
       }).join("")}
     </div>` : ""}
@@ -1118,7 +1150,7 @@ function renderFilesCollection(S, items, opts = {}) {
               ${isSel ? `<span class="drv-sel-circle">${icon("check", "ico-xs")}</span>` : icon(fileIconName(it))}
               <span class="drv-grid-title">${esc(it.name)}</span>
             </button>
-            ${!D.selecting ? `<button type="button" class="drv-icon-btn muted" style="width:2rem;height:2rem;min-width:2rem" data-act="drive-open-actions" data-id="${esc(it.id)}"${opts.fromSuggested ? ' data-suggested="1"' : ""} aria-label="More actions for ${esc(it.name)}">${icon("moreVertical", "ico-xs")}</button>` : ""}
+            ${!D.selecting && !(P.nativeSuite && it.kind === "sharedDrive") ? `<button type="button" class="drv-icon-btn muted" style="width:2rem;height:2rem;min-width:2rem" data-act="drive-open-actions" data-id="${esc(it.id)}"${opts.fromSuggested ? ' data-suggested="1"' : ""} aria-label="${P.nativeSuite ? "Details" : "More actions"} for ${esc(it.name)}">${icon(P.nativeSuite ? "info" : "moreVertical", "ico-xs")}</button>` : ""}
           </div>
           <button type="button" class="drv-grid-preview" data-act="${D.selecting ? "drive-toggle-select" : "drive-open-item"}" data-hold-act="drive-start-select" data-id="${esc(it.id)}" aria-label="Open ${esc(it.name)}">
             <span class="drv-grid-preview-inner">${renderFileThumbnail(it)}</span>
@@ -1848,6 +1880,7 @@ function renderTextViewer(S, item) {
 function renderActiveViewer(S) {
   const item = getItem(S, S.drive.openFileId);
   if (!item) return "";
+  if (S.scenario === "offline" && item.offlinePages) return renderPdfViewer(S, { ...item, pdfPages: item.offlinePages });
   if (item.kind === "gdoc") return renderDocsEditor(S, item);
   if (item.kind === "gsheet") return renderSheetsEditor(S, item);
   if (item.kind === "gslide") return renderSlidesEditor(S, item);
@@ -2264,6 +2297,14 @@ function renderActionSheet(S) {
   const isFolder = item.kind === "folder" || item.kind === "sharedDrive";
   const isWorkspace = item.kind === "gdoc" || item.kind === "gsheet" || item.kind === "gslide";
 
+  if (S.scenario === "offline" && item.offline) {
+    return `<div class="drv-sheet-scrim" data-act="drive-close-actions" data-proto-id="drive-actions-scrim">
+      <div class="drv-sheet" role="dialog" aria-label="Offline copy" data-stop="1">
+        <div class="drv-file-name">${esc(item.name)}</div>
+        <button type="button" class="drv-sheet-row" data-act="drive-toggle-offline" data-id="${esc(item.id)}" data-visit="${D.pinVisit}" data-proto-id="drive-remove-offline">Remove offline copy</button>
+      </div>
+    </div>`;
+  }
   if (item.trashed) {
     return `<div class="drv-sheet-scrim" data-act="drive-close-actions" data-proto-id="drive-actions-scrim">
       <div class="drv-sheet" role="dialog" aria-label="Trash actions" data-stop="1" data-proto-id="drive-trash-actions-sheet">
@@ -2297,7 +2338,7 @@ function renderActionSheet(S) {
       ${!isFolder ? `<div class="drv-sheet-row" data-proto-id="drive-act-offline">
         ${icon("offlinePin", "ico-sm")}
         <span style="flex:1">Make available offline</span>
-        ${ui.switchEl({ checked: item.offline, ariaLabel: "Make available offline", act: "drive-toggle-offline", attrs: { "data-id": item.id }, id: "drive-act-offline-switch" })}
+        ${ui.switchEl({ checked: item.offline, ariaLabel: "Make available offline", act: "drive-toggle-offline", attrs: { "data-id": item.id, "data-visit": D.pinVisit }, id: "drive-act-offline-switch" })}
       </div>` : ""}
       <button type="button" class="drv-sheet-row" data-act="drive-copy-link" data-id="${esc(item.id)}" data-proto-id="drive-act-copylink">${icon("link", "ico-sm")}<span>Copy link</span></button>
       ${!isFolder ? `<button type="button" class="drv-sheet-row" data-act="drive-make-copy" data-id="${esc(item.id)}" data-proto-id="drive-act-copy">${icon("copy", "ico-sm")}<span>Make a copy</span></button>` : ""}
@@ -2572,10 +2613,10 @@ function renderDriveView(S) {
         ${ui.switchEl({ checked: D.settings.wifiOnly, ariaLabel: "Transfer files only over Wi-Fi", act: "drive-settings-wifi", id: "drive-settings-wifi" })}
       </div>
       <div class="drv-drawer-divider" style="margin:0"></div>
-      <button type="button" class="drv-sheet-row" style="padding:0" data-act="drive-settings-clear-cache" data-proto-id="drive-settings-cache">
+      <button type="button" class="drv-sheet-row" style="padding:0" data-act="drive-settings-clear-cache" data-visit="${D.pinVisit}" data-proto-id="drive-settings-cache">
         <div style="flex:1">
           <div style="font-size:0.9375rem;font-weight:500">Clear cache</div>
-          <div style="font-size:0.78125rem;color:var(--drv-muted)">${D.settings.cacheMb} MB cached locally</div>
+          <div style="font-size:0.78125rem;color:var(--drv-muted)">${Math.round(D.items.reduce((sum, item) => sum + (item.offline ? item.bytes || 0 : 0), 0) / 1048576 * 10) / 10} MB cached locally</div>
         </div>
       </button>
       <div class="drv-drawer-divider" style="margin:0"></div>
@@ -2586,6 +2627,12 @@ function renderDriveView(S) {
         </div>
         ${icon("chevronRight", "ico-xs")}
       </button>
+    </div>`;
+  } else if (isOffline && D.drawerSection !== "offline") {
+    bodyHtml = `<div class="drv-empty">
+      ${icon("wifiOff", "ico-xl")}<strong>You’re offline</strong>
+      <span>Reconnect to browse Drive, or open files pinned on this device.</span>
+      <button type="button" class="drv-filled-btn" data-act="drive-drawer-nav" data-section="offline" data-proto-id="drive-offline-open">View Offline files</button>
     </div>`;
   } else if (D.drawerSection === "storage") {
     const pct = Math.round((D.storage.usedGb / D.storage.totalGb) * 100);
@@ -2686,7 +2733,7 @@ function renderDriveView(S) {
       : `<div class="drv-empty" data-proto-id="drive-folder-empty">${icon("gfolder", "ico-xl")}<strong>Folder is empty</strong></div>`;
   }
 
-  const offlineBanner = isOffline ? `<div class="drv-banner" style="padding:0.4375rem 0.875rem" data-proto-id="drive-offline-banner">
+  const offlineBanner = isOffline && D.drawerSection === "offline" ? `<div class="drv-banner" style="padding:0.4375rem 0.875rem" data-proto-id="drive-offline-banner">
     ${icon("wifiOff", "ico-xs")}
     <span class="drv-banner-text">Showing offline-pinned files</span>
   </div>` : "";
@@ -2699,7 +2746,7 @@ function renderDriveView(S) {
     <div class="drv-storage-bar"><div class="drv-storage-fill" style="width:${D.uploadProgress.pct}%"></div></div>
   </div>` : "";
 
-  const showFab = !D.drawerSection && !D.selecting && !D.createMenuOpen;
+  const showFab = !isOffline && !D.drawerSection && !D.selecting && !D.createMenuOpen;
   const showBottomNav = !D.drawerSection;
 
   const navTabs = [
@@ -2746,7 +2793,317 @@ function renderDriveView(S) {
 /* ============================================================================
    Domain Registration
    ============================================================================ */
-P.registerDomain("drive", {
+function nativeDriveDomain() {
+  const sections = { home: "Home", starred: "Starred", shared: "Shared", files: "My Drive", drives: "Shared drives", recent: "Recent", trash: "Trash", storage: "Storage" };
+  const sorts = { name: "Name", modified: "Modified", modifiedByMe: "Modified by me", openedByMe: "Opened by me", storage: "Storage used" };
+  const types = { folder: "Folders", gdoc: "Docs", gsheet: "Sheets", gslide: "Slides", gpdf: "PDFs", gimage: "Images", gvideo: "Videos", gaudio: "Audio" };
+  const actions = { create: "New folder", rename: "Rename", star: "Star", unstar: "Unstar", trash: "Move to trash", restore: "Restore" };
+  const accounts = [
+    { email: "alex@alphacompute.ai", writable: true },
+    { email: "alex.personal@gmail.com", writable: false },
+  ];
+  const location = (section = "home") => ({ section, folderStack: [], selectedIds: [], selecting: false, selected: null, preview: false, query: "", filters: {}, sortBy: "", sortAsc: true, panel: null, review: null, hold: null, message: "" });
+  const initial = () => ({ ...location(), viewMode: "list", account: null, owner: null, libraries: [], items: [] });
+  const signedIn = S => S.scenario !== "signed-out" && S.account?.signedIn !== false;
+  const ready = S => signedIn(S) && !["loading", "offline"].includes(S.scenario);
+  const owner = S => S.account?.email || accounts[0].email;
+  function choose(S, index) {
+    const d = S.drive;
+    if (!ready(S) || !accounts[index]) return;
+    if (d.owner !== owner(S)) S.drive = initial();
+    const D = S.drive;
+    D.owner = owner(S);
+    if (!D.libraries[index]) {
+      const items = S.scenario === "empty" || index === 1 || D.owner !== accounts[0].email ? [] : createDriveItems();
+      for (const item of items) {
+        item.offline = false;
+        if (item.id === "doc-launch") item.doc.body = "Q4 Product Launch Plan\n\n1. Executive summary\nPrepare a native build for device testing.\n\n2. Milestones\nCheck heat under sustained load, voicemail, account switching and recovery after a restart.\n\n3. Release checklist\nRecord the test build and device for each result before sign-off.";
+      }
+      D.libraries[index] = items;
+    }
+    Object.assign(D, location(), { account: accounts[index], items: D.libraries[index], viewMode: "list" });
+  }
+  const folder = item => item && ["folder", "sharedDrive"].includes(item.kind);
+  const onDrives = D => D.section === "drives" && !D.folderStack.length;
+  const parent = D => D.folderStack.at(-1) || (D.section === "files" ? "root" : "");
+  const searchActive = D => Boolean(D.query.trim() || D.filters.type || D.filters.modified || D.filters.email);
+  const selectable = D => D.account.writable && !D.selected && !onDrives(D) && D.section !== "storage" && (D.section !== "search" || D.folderStack.length > 0);
+  function visible(D) {
+    let items = D.items.filter(i => i.trashed === (D.section === "trash"));
+    let sort = D.sortBy;
+    const root = parent(D);
+    if (root) items = items.filter(i => i.parentId === root);
+    else if (onDrives(D)) return items.filter(i => i.kind === "sharedDrive");
+    else {
+      items = items.filter(i => i.kind !== "sharedDrive");
+      if (D.section === "starred") items = items.filter(i => i.starred);
+      if (D.section === "shared") items = items.filter(i => i.sharedWithMe);
+      if (D.section === "storage" || D.section === "recent") items = items.filter(i => !folder(i));
+      if (D.section === "search") {
+        const f = D.filters;
+        items = items.filter(i => (!f.type || i.kind === f.type) && (!f.email || i.ownerEmail?.toLowerCase() === f.email.toLowerCase()) &&
+          matchesModified(i.modifiedTs, f) && itemSearchableText(i).includes(D.query.trim().toLowerCase()));
+      }
+      if (!sort && ["home", "recent"].includes(D.section)) sort = "openedByMe";
+      if (!sort && D.section === "storage") sort = "storage";
+    }
+    return sortItems(items, sort || "name", D.sortBy ? D.sortAsc : !sort, Boolean(root));
+  }
+  function targets(D, action) {
+    if (!D.account?.writable) return [];
+    if (action === "create") {
+      if (!parent(D) || D.section === "trash" || D.selected || D.selecting) return [];
+      return [{ id: parent(D), name: D.items.find(i => i.id === parent(D))?.name || "My Drive" }];
+    }
+    if (action === "rename" && !D.selected) return [];
+    const candidates = D.selected ? [D.selected] : visible(D).filter(i => D.selectedIds.includes(i.id));
+    const permitted = candidates.filter(i => {
+      if (i.trashed) return action === "restore";
+      if (action === "star") return !i.starred;
+      if (action === "unstar") return i.starred;
+      return (action === "rename" || action === "trash") && !i.sharedWithMe;
+    });
+    return permitted.length === candidates.length || action === "star" || action === "unstar" ? permitted : [];
+  }
+  function begin(S, action) {
+    const D = S.drive;
+    const items = targets(D, action);
+    if (!items.length) return;
+    D.review = { action, items, account: D.account, id: nextId("review"), name: action === "rename" ? items[0].name : "" };
+  }
+  function valid(D, review) {
+    if (review.account !== D.account || !D.account?.writable) return false;
+    const current = targets(D, review.action);
+    if (current.length !== review.items.length || current.some((i, n) => i.id !== review.items[n].id || i.name !== review.items[n].name)) return false;
+    return !["create", "rename"].includes(review.action) || (review.name.trim() && review.name.length <= 255 &&
+      !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(review.name) && (review.action !== "rename" || review.name.trim() !== review.items[0].name));
+  }
+  function commit(S, review) {
+    const D = S.drive;
+    if (S.view !== "Drive" || !ready(S) || D.owner !== owner(S) || !valid(D, review)) return;
+    for (const item of review.items) {
+      if (review.action === "create") D.items.push({ id: nextId("new"), kind: "folder", name: review.name.trim(), parentId: item.id, ownerEmail: D.account.email, modifiedTs: REF_NOW, modifiedLabel: "Today", trashed: false });
+      else if (review.action === "rename") item.name = review.name.trim();
+      else if (["trash", "restore"].includes(review.action)) item.trashed = review.action === "trash";
+      else item.starred = review.action === "star";
+    }
+    Object.assign(D, { selected: null, review: null, hold: null, selectedIds: [], selecting: false });
+    D.message = "Change saved in Drive.";
+  }
+  function back(S) {
+    if (S.view !== "Drive") return false;
+    const D = S.drive;
+    if (D.panel) D.panel = null;
+    else if (D.hold || D.review) { D.hold = null; D.review = null; }
+    else if (D.selecting) { D.selectedIds = []; D.selecting = false; }
+    else if (D.preview) D.preview = false;
+    else if (D.selected) D.selected = null;
+    else if (D.folderStack.length) D.folderStack.pop();
+    else if (D.section !== "home") Object.assign(D, location());
+    else {
+      if (S.assistantDetent === "Bar") D.account = null;
+      return false;
+    }
+    return true;
+  }
+  function select(S, el, ctx) {
+    const D = S.drive;
+    const id = el.dataset.id;
+    if (!selectable(D) || !visible(D).some(i => i.id === id)) return;
+    if (D.selectedIds.includes(id)) D.selectedIds = D.selectedIds.filter(n => n !== id);
+    else if (D.selectedIds.length < 10) D.selectedIds.push(id);
+    else ctx.showToast("Select up to 10 items at a time.");
+    D.selecting = D.selectedIds.length > 0;
+  }
+  function preview(item) {
+    if (item.trashed) return "";
+    if (item.kind === "gimage" && item.bytes <= 10 * 1024 ** 2) return renderFileThumbnail(item);
+    if (item.kind === "gtext" && item.bytes <= 2 * 1024 ** 2) return esc(item.textContent || "");
+    if (item.kind === "gpdf" && item.bytes <= 10 * 1024 ** 2) return (item.pdfPages || []).map(p => esc(p.title + "\n" + p.body)).join("\n\n");
+    if (item.doc?.body) return esc(item.doc.body);
+    if (item.deck) return item.deck.slides.map(s => esc(s.title + "\n" + s.body)).join("\n\n");
+    if (item.workbook) return item.workbook.sheets.map(s => esc(s.name + "\n" + s.cells.map(r => r.join("    ")).join("\n"))).join("\n\n");
+    return "";
+  }
+  const btn = (label, act, id, attrs, disabled = false) => ui.button({ label, act, attrs, disabled, id: "drive-" + id, variant: "secondary", size: "sm" });
+  const cancel = () => btn("Cancel", "drive-back", "cancel");
+  const settings = () => btn("Account settings", "drive-open-alpha-account", "account-settings");
+  const accountPicker = () => accounts.map((a, index) => ui.listRow({
+    title: esc(a.email), detail: a.writable ? "Drive" : "Read only", act: "drive-account-pick", attrs: { "data-index": index }, id: "drive-account-" + index,
+  })).join("") + settings();
+  const field = (label, key, value, limit) => `<label class="drv-search-pill"><input class="drv-search-input-fs" aria-label="${label}" placeholder="${label}" maxlength="${limit}" data-input="drive-${key}" data-proto-id="drive-${key}" value="${esc(value)}"></label>`;
+  function dialog(D) {
+    if (D.review) {
+      const review = D.review;
+      const title = actions[review.action];
+      return ui.dialog({
+        title, id: "drive-review", scrimAct: "drive-back", description: D.account.email,
+        body: review.items.map(i => `<p dir="auto">${esc(i.name)}</p>`).join("") +
+          (["create", "rename"].includes(review.action) ? field("Name", "name", review.name, 255) : "") +
+          (review.action === "trash" ? "<p>You’ll have 5 seconds to undo.</p>" : ""),
+        actions: cancel() + btn(title, "drive-confirm", "confirm", { "data-review": review.id }, !valid(D, review)),
+      });
+    }
+    if (D.panel === "accounts") return ui.sheet({ title: "Drive", id: "drive-accounts", body: accountPicker(), closeAct: "drive-back" });
+    if (D.panel === "sort") return ui.sheet({ title: "Sort", id: "drive-sort-panel", closeAct: "drive-back",
+      body: ui.listGroup({ rows: Object.entries(sorts).map(([key, title]) => ui.listRow({ title, act: "drive-sort", attrs: { "data-key": key }, selected: D.sortBy === key })) }) });
+    if (D.panel !== "filters") return "";
+    const f = D.draft;
+    const chips = (key, items) => `<div class="drv-native-options">${items.map(([value, label]) => ui.chip({ label, act: "drive-filter", active: f[key] === value, attrs: { "data-key": key, "data-value": value } })).join("")}</div>`;
+    return ui.dialog({ title: "Search filters", id: "drive-filters-panel", scrimAct: "drive-back",
+      body: chips("type", [["", "Any type"], ...Object.entries(types)]) + field("Owner email", "owner", f.email || "", 254) +
+        chips("modified", [["", "Any time"], ...MODIFIED_FILTERS.slice(0, 3), ["year", "This year"], ["lastYear", "Last year"]]) + btn("Clear filters", "drive-clear-filters", "reset"),
+      actions: cancel() + btn("Apply", "drive-apply", "apply", {}, !!f.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(f.email)),
+    });
+  }
+  function render(S) {
+    const D = S.drive;
+    const scrollKey = D.selected ? (D.preview ? "preview" : "details") : D.selecting ? "selection" : D.section + "-" + D.folderStack.length;
+    const frame = (body, overlay = "") => `<div class="view-layer" data-proto-id="view-drive" data-screen-withheld-view data-alpha-sensitive="true">
+      <div class="drive-root drv-native" data-proto-id="drive-root"><div class="drv-scroll" data-keep-scroll="1" data-proto-id="drive-scroll-${esc(scrollKey)}">${body}</div>${overlay}</div></div>`;
+    if (!ready(S)) {
+      const message = !signedIn(S) ? "Connect to Alpha to access Drive." : S.scenario === "loading" ? "Checking your Alpha account…" : "Drive is unavailable offline.";
+      return frame(ui.emptyState({ title: "Drive", icon: "drive", detail: message, action: S.scenario === "loading" ? "" : btn("Retry", "drive-refresh", "retry") + settings() }));
+    }
+    if (!D.account || D.owner !== owner(S)) return frame(`<h1>Drive</h1><h2>Choose a Google account</h2>${accountPicker()}`);
+    const item = D.selected;
+    const creation = targets(D, "create").length ? ui.iconBtn({ icon: "plus", ariaLabel: "New folder", act: "drive-review", attrs: { "data-key": "create" }, id: "drive-new-folder" }) : "";
+    const top = `<div class="drv-appbar">
+      ${item || D.folderStack.length || D.section !== "home" || D.selecting || D.hold ? ui.iconBtn({ icon: "arrowLeft", ariaLabel: "Back", act: "drive-back", id: "drive-back" }) : ""}
+      <button type="button" class="drv-appbar-title" data-act="drive-accounts" data-proto-id="drive-accounts-open" ${D.hold ? "disabled" : ""}>
+        ${esc(item?.name || "Drive")}<small>${esc(D.account.email)}${D.account.writable ? "" : " · Read only"} ▾</small>
+      </button>
+      ${creation}${ui.iconBtn({ icon: "refresh", ariaLabel: "Refresh files", act: "drive-refresh", id: "drive-refresh", disabled: !!D.hold })}
+    </div>`;
+    const controls = Object.entries(actions).map(([key, label]) => {
+      const count = targets(D, key).length;
+      if (key === "create" || !count) return "";
+      return btn(label + (D.selecting ? ` (${count})` : ""), "drive-review", key, { "data-key": key });
+    }).join("");
+    const undo = D.hold ? `<div role="status">${btn("Undo move to trash", "drive-back", "undo")} Moving to trash in 5 seconds…</div>` : D.message ? ui.alert({ text: D.message }) : "";
+    if (item) {
+      const content = preview(item);
+      if (D.preview) return frame(top + `<article class="drv-native-preview" data-proto-id="drive-preview">${content}</article>`);
+      const details = [kindLabel(item.kind), item.bytes ? fmtBytes(item.bytes) : "", item.owner, item.modifiedLabel, item.trashed && "In trash"].filter(Boolean);
+      const open = content ? btn("Preview", "drive-preview", "preview-open") : !item.trashed && !folder(item) ? "<p>Preview unavailable for this file or permission.</p>" : "";
+      return frame(top + undo + `<h2 dir="auto">${esc(item.name)}</h2><p>${esc(details.join(" · "))}</p>
+        <div class="drv-native-options"${D.hold ? " inert" : ""}>${open}${controls}</div><p>${esc(item.description || "")}</p>`, dialog(D));
+    }
+    const path = [sections[D.section] || "Search", ...D.folderStack.map(id => getItem(S, id)?.name)];
+    const items = visible(D);
+    const title = path.length === 1 ? esc(path[0]) : path.map((name, depth) => ui.chip({ label: name, act: "drive-crumb", attrs: { "data-depth": depth } })).join("");
+    const selection = D.selecting ? `<div class="chip-row"><span>${D.selectedIds.length} selected</span> ${btn("Clear", "drive-back", "clear")}${controls}</div>` : "";
+    const tabs = Object.entries(sections).map(([key, label]) => ui.chip({ label, act: "drive-tab", attrs: { "data-tab": key }, active: key === D.section, id: "drive-tab-" + key })).join("");
+    const sort = onDrives(D) || (D.query && !D.folderStack.length) ? "" : btn(D.sortBy ? sorts[D.sortBy] + (D.sortAsc ? " ↑" : " ↓") : "Sort", "drive-sort-open", "sort");
+    const list = D.viewMode === "list";
+    return frame(top + undo + `<div${D.hold ? " inert" : ""}>
+      ${selection}${field("Search Drive", "search", D.query, 512)}
+      <div class="chip-row" data-proto-id="drive-sections">${ui.chip({ label: Object.values(D.filters).some(Boolean) ? "Filters on" : "Filters", act: "drive-filters", id: "drive-filters" })}${tabs}</div>
+      <div class="drv-appbar"><div class="chip-row">${title}</div>${sort}${ui.iconBtn({ icon: list ? "grid" : "list", ariaLabel: list ? "Grid view" : "List view", act: "drive-set-view", id: "drive-layout" })}</div>
+      ${D.section === "storage" && D.account.writable ? "<p>6.4 GB of 15 GB used</p>" : ""}
+      ${items.length ? renderFilesCollection(S, items) : ui.emptyState({ title: D.section === "search" ? "No matches" : "No items" })}
+    </div>`, dialog(D));
+  }
+  function search(D) {
+    D.section = searchActive(D) ? "search" : "home";
+    Object.assign(D, { panel: null, message: "", selectedIds: [], selecting: false, folderStack: [], sortBy: "" });
+  }
+  function open(S, el, details) {
+    const D = S.drive;
+    const item = visible(D).find(i => i.id === el.dataset.id);
+    if (!item || D.selecting) return;
+    if (folder(item) && !item.trashed && (!details || onDrives(D))) D.folderStack.push(item.id);
+    else D.selected = item;
+  }
+  const handlers = {
+    "drive-tab": (S, el) => { if (Object.hasOwn(sections, el.dataset.tab)) Object.assign(S.drive, location(el.dataset.tab)); },
+    "drive-crumb": (S, el) => { S.drive.folderStack = S.drive.folderStack.slice(0, Number(el.dataset.depth)); },
+    "drive-set-view": S => { S.drive.viewMode = S.drive.viewMode === "list" ? "grid" : "list"; },
+    "drive-refresh": S => { Object.assign(S.drive, { selected: null, selecting: false, selectedIds: [], preview: false }); },
+    "drive-accounts": S => { S.drive.panel = "accounts"; },
+    "drive-filters": S => { S.drive.panel = "filters"; S.drive.draft = { type: "", modified: "", ...S.drive.filters }; },
+    "drive-filter": (S, el) => { S.drive.draft[el.dataset.key] = el.dataset.value; },
+    "drive-clear-filters": S => { S.drive.draft = { type: "", modified: "" }; },
+    "drive-apply": S => { S.drive.filters = S.drive.draft; search(S.drive); },
+    "drive-sort-open": S => { S.drive.panel = "sort"; },
+    "drive-sort": (S, el) => {
+      const key = el.dataset.key;
+      S.drive.sortAsc = S.drive.sortBy === key ? !S.drive.sortAsc : key === "name";
+      S.drive.sortBy = key;
+      S.drive.panel = null;
+    },
+    "drive-open-item": (S, el) => open(S, el, false),
+    "drive-open-actions": (S, el) => open(S, el, true),
+    "drive-preview": S => { S.drive.preview = Boolean(S.drive.selected && preview(S.drive.selected)); },
+    "drive-start-select": select,
+    "drive-toggle-select": select,
+    "drive-review": (S, el) => begin(S, el.dataset.key),
+    "drive-confirm": (S, el, ctx) => {
+      const D = S.drive;
+      const r = D.review;
+      if (!r || r.id !== el.dataset.review || !valid(D, r)) return;
+      if (r.action !== "trash") return commit(S, r);
+      D.review = null;
+      D.hold = r;
+      setTimeout(() => {
+        if (D.hold !== r || S.drive !== D) return;
+        commit(S, r);
+        D.hold = null;
+        ctx.render();
+      }, 5000);
+    },
+  };
+  return {
+    state: () => ({ drive: initial() }),
+    views: { Drive: render },
+    actions: {
+      ...Object.fromEntries(Object.entries(handlers).map(([key, fn]) => [key, (S, el, ctx) => {
+        if (!ready(S) || !S.drive.account || S.drive.owner !== owner(S) || S.drive.hold || (S.drive.review && key !== "drive-confirm")) return;
+        S.drive.message = "";
+        return fn(S, el, ctx);
+      }])),
+      "drive-back": back,
+      "drive-account-pick": (S, el) => choose(S, Number(el.dataset.index)),
+      "drive-open-alpha-account": (S, _el, ctx) => ctx.navTo("Settings", { settingsPage: "Account" }),
+    },
+    inputs: {
+      "drive-search": (S, el) => { S.drive.query = el.value; search(S.drive); },
+      "drive-name": (S, el) => { if (S.drive.review) S.drive.review.name = el.value; },
+      "drive-owner": (S, el) => { S.drive.draft.email = el.value.trim(); },
+    },
+    scenarios: {
+      "*": S => { S.drive = initial(); },
+      "deletions-undo": (S, ctx) => {
+        ctx.navTo("Drive");
+        choose(S, 0);
+        S.drive.selected = getItem(S, "txt-config");
+        begin(S, "trash");
+        if (S.drive.review) handlers["drive-confirm"](S, { dataset: { review: S.drive.review.id } }, ctx);
+      },
+    },
+    onBack: back,
+    tick: S => {
+      if (S.drive.owner && (!ready(S) || S.drive.owner !== owner(S))) {
+        S.drive = initial();
+        return S.view === "Drive";
+      }
+      return false;
+    },
+    onNavigate: (S, view) => {
+      if (view !== "Drive") Object.assign(S.drive, location(), { account: null });
+      if (!ready(S) || S.drive.owner !== owner(S)) S.drive = initial();
+    },
+    reply: (S, text, ctx) => {
+      if (/^open (?:google )?drive[.!]?$/i.test(text.trim())) {
+        ctx.navTo("Drive");
+        return { text: "Opened Drive." };
+      }
+      if (S.view === "Drive" || /\b(?:google )?drive\b/i.test(text)) return { text: "Drive is private. Review files and changes in the app." };
+    },
+  };
+}
+
+P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
   state: () => ({ drive: createInitialDriveState() }),
 
   views: {
@@ -2781,7 +3138,7 @@ P.registerDomain("drive", {
     "drive-account-close": (S) => { S.drive.accountSheetOpen = false; },
     "drive-account-pick": (S, el, ctx) => {
       const id = Number(el.dataset.id || 1);
-      S.drive.selectedAccountId = id;
+      if (!switchDriveAccount(S, id)) return;
       if (S.inbox) S.inbox.selectedAccount = id;
       S.drive.accountSheetOpen = false;
       ctx.showToast(`Switched to ${activeAccount(S).email}`);
@@ -2875,9 +3232,11 @@ P.registerDomain("drive", {
       ctx.showToast(files.length ? `Downloading ${files.length} file(s)` : "No downloadable files selected");
     },
     "drive-multi-offline": (S, _el, ctx) => {
-      for (const id of S.drive.selectedIds) { const it = getItem(S, id); if (it && it.kind !== "folder") it.offline = true; }
+      const selected = S.drive.selectedIds.map(id => getItem(S, id)).filter(item => item && !item.offline && !item.trashed && !["folder", "sharedDrive"].includes(item.kind));
+      if (S.scenario === "offline") return ctx.showToast("Reconnect to save a new offline copy");
+      for (const item of selected) setOfflineCopy(item, true);
       S.drive.multiMoreOpen = false; S.drive.selecting = false; S.drive.selectedIds = [];
-      ctx.showToast("Made available offline");
+      ctx.showToast(selected.length ? "Made available offline" : "No new files to save");
     },
     "drive-multi-copylink": (S, _el, ctx) => {
       S.drive.multiMoreOpen = false; S.drive.selecting = false; S.drive.selectedIds = [];
@@ -2998,8 +3357,13 @@ P.registerDomain("drive", {
     },
     "drive-toggle-offline": (S, el, ctx) => {
       const it = getItem(S, el.dataset.id);
-      if (!it) return;
-      it.offline = !it.offline;
+      if (!it || it.trashed || ["folder", "sharedDrive"].includes(it.kind) || Number(el.dataset.visit) !== S.drive.pinVisit) return;
+      if (S.scenario === "offline" && !it.offline) return ctx.showToast("Reconnect to save a new offline copy");
+      setOfflineCopy(it, !it.offline);
+      if (S.scenario === "offline") {
+        S.drive.actionFileId = null;
+        S.drive.openFileId = null;
+      }
       ctx.showToast(it.offline ? "Available offline" : "Removed offline copy");
     },
     "drive-copy-link": (S, _el, ctx) => { S.drive.actionFileId = null; ctx.showToast("Link copied"); },
@@ -3239,7 +3603,12 @@ P.registerDomain("drive", {
 
     // Settings
     "drive-settings-wifi": (S) => { S.drive.settings.wifiOnly = !S.drive.settings.wifiOnly; },
-    "drive-settings-clear-cache": (S, _el, ctx) => { S.drive.settings.cacheMb = 0; ctx.showToast("Cache cleared"); },
+    "drive-settings-clear-cache": (S, el, ctx) => {
+      if (Number(el.dataset.visit) !== S.drive.pinVisit) return;
+      for (const item of S.drive.items) setOfflineCopy(item, false);
+      S.drive.pinVisit++;
+      ctx.showToast("Cleared offline cache");
+    },
 
     // Docs Editor
     "drive-doc-edit": (S) => { S.drive.docEditor.editing = true; S.drive.docEditor.dirty = false; },
@@ -3591,7 +3960,7 @@ P.registerDomain("drive", {
     "drive-pdf-tap-page": (S, el) => { S.drive.pdfViewer.page = Number(el.dataset.page || 1); },
     "drive-pdf-match-step": (S, el) => {
       const it = getItem(S, S.drive.openFileId);
-      const pages = (it && it.pdfPages) || [];
+      const pages = (S.scenario === "offline" && it?.offlinePages) || it?.pdfPages || [];
       const q = S.drive.pdfViewer.searchQuery.trim().toLowerCase();
       if (!q) return;
       const matchPages = [];

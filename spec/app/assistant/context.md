@@ -771,12 +771,16 @@ own handler and confirms when the Albums list has loaded. The offer follows
 the visible album while it is in front and carries no album name, media
 name, count or image.
 The native Alpha OS Settings hub reports its Alpha OS heading and offers
-its visible Local AI, Phone Use & APK Control, Notification summaries,
-Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
+its visible Account, AI engine & API keys, Passwords & autofill, System
+updates, Local AI, Phone Use, Notification summaries, Device & privacy,
+Sandboxed Google Play, Themes & navigation and Linux Terminal (AVF)
 links as navigation buttons. The visible **Resident Agent** card opens the
 same Local AI page through its own named control. A hub press confirms
 when the exact destination it opened has drawn and is in front. Each
-subpage offers Back once it is visible.
+subpage offers Back once it is visible. Account, AI engine & API keys,
+Passwords & autofill, System updates and Device & privacy report only
+their fixed heading and Back. They share no account details, credentials,
+update activity or privacy settings.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible
 **Refresh local AI status** button. It confirms when the same page reflects
@@ -800,9 +804,13 @@ one fully visible theme through its selector. The same mounted row must
 show the chosen theme before Alpha confirms the change. The owner handles
 system overlay and navigation policy changes and checks system overlay status.
 The native Notifications page describes the fully visible shade switches
-and summarization modes with their drawn state. Ask Alpha can press Smart
-bundles and confirms after the same switch shows the new setting. The
-owner controls summarization, model routing and per-app notification access.
+with their drawn state. Ask Alpha can press Smart bundles and confirms
+after the same switch shows the new setting. With Smart bundles off,
+the overlay lists eligible notices separately. The owner controls
+summarization and per-app notification access. Settings lists every
+launcher app visible to the current user and retains saved choices
+through an empty discovery result. It shows no sample apps or unsupported
+model choices.
 Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview
 diff for Focus Mode** or **Preview diff for Recording Mode** through the
@@ -815,9 +823,12 @@ press **Cancel** for that exact opening through the owner's dismiss handler.
 It confirms after the preview clears on the same Phone Use visit and leaves
 the active profile and settings unchanged. The diff contents, Apply and
 restore stay with the owner. Sandboxed Play reports its visible install
-or removal controls and the state shown on the install button. These
-installation and removal controls stay with the owner. Ask Alpha can use
-Back from either uncovered page.
+or removal controls and the state shown on the install button. On Android 17
+the owner installs Google Play services followed by the Google Play Store.
+The phone checks the signed repository's compatibility requirements before
+downloading either package and verifies both packages before installation.
+Installation and removal stay with the owner. Ask Alpha can use Back from
+either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
 The native translucent Phone Use HUD offers **Expand HUD sheet** from
@@ -869,6 +880,8 @@ Filling drafts text in the form. Closing discards it without running a
 search. Apply filter uses the visible draft and the form's normal local search.
 The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
+In the launcher, a Reminders list is offered under its name. Its count
+is a separate value, so a change in count does not rename the control.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.
@@ -962,8 +975,12 @@ item by position, navigate the viewer, operate playback and inspect or
 close the information panel without disclosing the media or its details.
 Files can move between categories and the library, use the tools and
 filter panels, and navigate a preview. Private paths, filenames and
-drafts stay off the offer. Wallet exposes section changes and the visible
-Receive button only. It withholds account details, balances and transfers.
+drafts stay off the offer. Wallet offers the section, manual pass and
+close controls described below. It withholds account details, balances
+and transfer inputs. On the signed native Calendar, Clock, Contacts,
+Reminders and Wallet screens the owner reviews a proposed draft text
+fill even when the field is empty. Searches stay separate from drafts.
+A new account, a changed screen or a different review cancels the request.
 
 In the launcher's Drive, only public navigation buttons in the foremost
 panel are available. The visible tab and section identify the page without
@@ -993,8 +1010,9 @@ Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. It can open the add
 menu. The owner reviews changes to Name, Instructions, Time and the
 one-time Date on a new draft. An invalid time or date cannot be applied.
-Sending chat messages, saving a
-workflow and scheduling it remain with the owner. An interrupted review is
+**Review workflow** can open the app’s own confirmation for an eligible
+new draft. Sending messages, saving a workflow and scheduling it remain
+with the owner. An interrupted review is
 unavailable. Only a decision on the same visible card counts.
 
 In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
@@ -1012,6 +1030,13 @@ Closing the sheet or turning See screen off ends that permission.
 **What controls are on the Ask Alpha sheet?** names the controls on the
 current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
+On Android 17 the elected Assistant can also need Android’s permission
+to read screen context. With See screen on and a current owner, the
+attachment panel can offer **Allow Ask Alpha to read the screen…**.
+Only a tap with an idle composer opens the Android consent dialog.
+A voice command, an old sheet or changing the owner cannot grant access.
+After granting access the owner opens Ask Alpha again. A denial leaves
+ordinary chat available and does not grant a screen read.
 **Press Minimize chat**, **Hide Ask Alpha** and **Press Hide Ask Alpha**
 use the same visible minimize control on the unlocked, idle sheet.
 The owner can expand or shrink chat, open and close history, start a new
@@ -1068,9 +1093,12 @@ capture. Launch intents and voice use their regular prompt paths.
 The split fallback sheet answers an explicit screen read locally when it
 has no current screen description. The owner can still ask about an image
 or file they submit from the sheet. An explicit screen read from a new
-launch does not send attachments staged in an earlier visit. A new launch
-with no foreground context clears an earlier app label. Typing, voice and
-sharing within the sheet keep the context that belongs to that interaction.
+launch does not send attachments staged in an earlier visit. Each new launch
+replaces the previous app or page. Leaving the foreground retires the
+automatic page context while preserving the owner’s draft and explicit
+shares. Before posting or retrying a request that needs the page, the sheet
+checks that the selected page, owner and See screen consent still match.
+If any changed, the request stops.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 Asking which panel is open names **Chat**, **Threads**, **Runtime status**
@@ -1263,6 +1291,27 @@ it.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
+
+type DraftTarget = { visit: int, revision: int, field: str, text: str }
+pure val liveValues = Set(
+  { visit: 1, revision: 1, field: "Title", text: "Dinner" },
+  { visit: 2, revision: 1, field: "Title", text: "Dinner" },
+  { visit: 1, revision: 2, field: "Title", text: "Dinner" },
+  { visit: 1, revision: 1, field: "Notes", text: "Dinner" },
+  { visit: 1, revision: 1, field: "Title", text: "" }
+)
+pure val proposedValues = liveValues
+
+pure def nativeDraftFillAllowed(live: DraftTarget, proposed: DraftTarget, writable: bool, approved: bool): bool =
+  writable and approved and live == proposed
+
+pure def lawRetiredDraftApprovalCannotBeReused(live: DraftTarget, proposed: DraftTarget): bool =
+  nativeDraftFillAllowed(live, proposed, true, true) implies
+    (live.visit == proposed.visit and live.revision == proposed.revision
+      and live.field == proposed.field and live.text == proposed.text)
+
+pure def lawAnUnapprovedOrReadOnlyDraftIsUnchanged(live: DraftTarget, proposed: DraftTarget): bool =
+  not(nativeDraftFillAllowed(live, proposed, true, false)) and not(nativeDraftFillAllowed(live, proposed, false, true))
 
 pure def describesAnswer(answersInFront: bool, reviewWaits: bool): bool = answersInFront and not(reviewWaits)
 

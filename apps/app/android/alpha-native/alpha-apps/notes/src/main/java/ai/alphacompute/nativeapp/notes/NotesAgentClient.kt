@@ -20,9 +20,10 @@ data class TrashedNoteEntry(
     val deletedAtIso: String,
 )
 
-data class NotesRemoteSnapshot(
+class NotesRemoteSnapshot internal constructor(
     val notes: List<NoteEntry>,
     val revision: Int,
+    internal val sources: Map<String, NoteSource>,
     val trash: List<TrashedNoteEntry> = emptyList(),
     val discoveredFolders: Map<String, String> = emptyMap(),
 )
@@ -37,13 +38,19 @@ data class NotesInteractOutcome(
     val error: String? = null,
 )
 
+internal enum class NoteField { TITLE, BODY, TINT, PIN, FOLDER, ITEMS }
+
+internal class NoteSource(val displayed: NoteEntry, val body: String, val format: NJsonValue.Obj?)
+
+internal class NoteUpdate(val body: String?, val format: NJsonValue.Obj?)
+
 internal sealed interface NJsonValue {
     data class Obj(val entries: Map<String, NJsonValue>) : NJsonValue
     data class Arr(val items: List<NJsonValue>) : NJsonValue
     data class Str(val value: String) : NJsonValue
     data class Num(val raw: String) : NJsonValue {
-        fun asLong(): Long? = raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong()
-        fun asInt(): Int? = raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt()
+        fun asLong(): Long? = raw.toLongOrNull()
+        fun asInt(): Int? = raw.toIntOrNull()
     }
     data class Bool(val value: Boolean) : NJsonValue
     data object Null : NJsonValue
@@ -62,15 +69,16 @@ internal object NotesJsonParser {
         var pos: Int = 0
 
         fun skipWs() {
-            while (pos < s.length && s[pos].isWhitespace()) pos += 1
+            while (pos < s.length && s[pos] in " \t\r\n") pos += 1
         }
 
-        fun readValue(): NJsonValue? {
+        fun readValue(depth: Int = 0): NJsonValue? {
+            if (depth > 64) return null
             skipWs()
             if (pos >= s.length) return null
             return when (s[pos]) {
-                '{' -> readObject()
-                '[' -> readArray()
+                '{' -> readObject(depth + 1)
+                '[' -> readArray(depth + 1)
                 '"' -> readString()?.let { NJsonValue.Str(it) }
                 't' -> if (s.startsWith("true", pos)) { pos += 4; NJsonValue.Bool(true) } else null
                 'f' -> if (s.startsWith("false", pos)) { pos += 5; NJsonValue.Bool(false) } else null
@@ -80,7 +88,7 @@ internal object NotesJsonParser {
             }
         }
 
-        private fun readObject(): NJsonValue.Obj? {
+        private fun readObject(depth: Int): NJsonValue.Obj? {
             pos += 1
             val map = LinkedHashMap<String, NJsonValue>()
             skipWs()
@@ -95,8 +103,8 @@ internal object NotesJsonParser {
                 skipWs()
                 if (pos >= s.length || s[pos] != ':') return null
                 pos += 1
-                val value = readValue() ?: return null
-                map[key] = value
+                val value = readValue(depth) ?: return null
+                if (map.put(key, value) != null) return null
                 skipWs()
                 if (pos >= s.length) return null
                 when (s[pos]) {
@@ -111,7 +119,7 @@ internal object NotesJsonParser {
             return null
         }
 
-        private fun readArray(): NJsonValue.Arr? {
+        private fun readArray(depth: Int): NJsonValue.Arr? {
             pos += 1
             val list = ArrayList<NJsonValue>()
             skipWs()
@@ -120,7 +128,7 @@ internal object NotesJsonParser {
                 return NJsonValue.Arr(list)
             }
             while (pos < s.length) {
-                val value = readValue() ?: return null
+                val value = readValue(depth) ?: return null
                 list += value
                 skipWs()
                 if (pos >= s.length) return null
@@ -158,13 +166,16 @@ internal object NotesJsonParser {
                         't' -> { sb.append('\t'); pos += 1 }
                         'u' -> {
                             if (pos + 4 >= s.length) return null
-                            val code = s.substring(pos + 1, pos + 5).toIntOrNull(16) ?: return null
+                            val hex = s.substring(pos + 1, pos + 5)
+                            if (hex.any { it !in "0123456789abcdefABCDEF" }) return null
+                            val code = hex.toInt(16)
                             sb.append(code.toChar())
                             pos += 5
                         }
                         else -> return null
                     }
                 } else {
+                    if (ch.code < 32) return null
                     sb.append(ch)
                     pos += 1
                 }
@@ -180,14 +191,16 @@ internal object NotesJsonParser {
                 pos += 1
                 digits += 1
             }
-            if (digits == 0) return null
+            if (digits == 0 || (digits > 1 && s[pos - digits] == '0')) return null
             if (pos < s.length && s[pos] == '.') {
                 pos += 1
+                if (pos >= s.length || s[pos] !in '0'..'9') return null
                 while (pos < s.length && s[pos] in '0'..'9') pos += 1
             }
             if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
                 pos += 1
                 if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos += 1
+                if (pos >= s.length || s[pos] !in '0'..'9') return null
                 while (pos < s.length && s[pos] in '0'..'9') pos += 1
             }
             return NJsonValue.Num(s.substring(start, pos))
@@ -202,40 +215,77 @@ private fun NJsonValue.Obj.bool(key: String): Boolean? = (entries[key] as? NJson
 private fun NJsonValue.Obj.arr(key: String): List<NJsonValue> = (entries[key] as? NJsonValue.Arr)?.items.orEmpty()
 private fun NJsonValue.Obj.obj(key: String): NJsonValue.Obj? = entries[key] as? NJsonValue.Obj
 
+private fun NJsonValue.json(): String = when (this) {
+    is NJsonValue.Obj -> entries.entries.joinToString(",", "{", "}") { (key, value) ->
+        "\"${BinderJsonCodec.escape(key)}\":" + value.json()
+    }
+    is NJsonValue.Arr -> items.joinToString(",", "[", "]") { it.json() }
+    is NJsonValue.Num -> raw
+    is NJsonValue.Str -> "\"${BinderJsonCodec.escape(value)}\""
+    is NJsonValue.Bool -> value.toString()
+    NJsonValue.Null -> "null"
+}
+
 object NotesJsonCodec {
     private val dateFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+    private val validId = Regex("[a-z][a-z0-9-]{2,127}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+    private val colors = setOf("yellow", "green", "rose", "slate")
+    private val kinds = setOf("text", "list", "voice", "link")
+
+    private fun success(json: String?): NJsonValue.Obj? =
+        (NotesJsonParser.parse(json) as? NJsonValue.Obj)?.takeIf { it.bool("success") == true }
 
     fun parseStateResponse(
         json: String?,
         nowEpochSec: Long = System.currentTimeMillis() / 1_000L,
     ): NotesRemoteSnapshot? {
-        val root = NotesJsonParser.parse(json) as? NJsonValue.Obj ?: return null
-        val target = root.obj("data") ?: root.obj("state") ?: root
-        return parseSnapshotObj(target, nowEpochSec)
+        val data = success(json)?.obj("data") ?: return null
+        return parseSnapshotObj(data, nowEpochSec)
     }
 
     fun parseInteractResponse(
         json: String?,
-        nowEpochSec: Long = System.currentTimeMillis() / 1_000L,
-    ): Pair<NoteEntry?, NotesRemoteSnapshot?> {
-        val root = NotesJsonParser.parse(json) as? NJsonValue.Obj ?: return null to null
-        val resultObj = root.obj("result") ?: root.obj("data") ?: root
-        val dataObj = resultObj.obj("data")
-        val noteObj = dataObj?.obj("note") ?: resultObj.obj("note") ?: root.obj("note")
-        val stateObj = resultObj.obj("state") ?: dataObj?.obj("state") ?: root.obj("state")
-        val parsedNote = noteObj?.let { parseStickyNote(it, nowEpochSec) }
-        val parsedSnapshot = stateObj?.let { parseSnapshotObj(it, nowEpochSec) }
-        return parsedNote to parsedSnapshot
+        nowEpochSec: Long,
+        expectedId: String?,
+        expectedRevision: Int?,
+        deleting: Boolean,
+    ): NotesInteractOutcome? {
+        val root = success(json) ?: return null
+        if (root.str("requestId").isNullOrBlank()) return null
+        val result = root.obj("result") ?: return null
+        if (result.bool("success") != true || result.str("text") == null) return null
+        val state = result.obj("state") ?: return null
+        val snapshot = parseSnapshotObj(state, nowEpochSec) ?: return null
+        if (expectedRevision != null && snapshot.revision <= expectedRevision) return null
+        val note = result.obj("data")?.obj("note") ?: return null
+        val id = note.str("id") ?: return null
+        if (expectedId != null && id != expectedId) return null
+        val committed = if (deleting) {
+            if (state.arr("trash").none { (it as? NJsonValue.Obj)?.obj("note") == note }) return null
+            snapshot.trash.singleOrNull { it.note.id == id }?.note
+        } else {
+            if (note !in state.arr("notes")) return null
+            snapshot.notes.singleOrNull { it.id == id }
+        }
+        return NotesInteractOutcome(ok = true, note = committed ?: return null, snapshot = snapshot)
     }
 
     fun parseTrashEraseResponse(
         json: String?,
-        nowEpochSec: Long = System.currentTimeMillis() / 1_000L,
+        nowEpochSec: Long,
+        expectedRevision: Int,
+        noteId: String? = null,
     ): NotesRemoteSnapshot? {
-        val root = NotesJsonParser.parse(json) as? NJsonValue.Obj ?: return null
-        val dataObj = root.obj("data") ?: root
-        val stateObj = dataObj.obj("state") ?: return null
-        return parseSnapshotObj(stateObj, nowEpochSec)
+        val data = success(json)?.obj("data") ?: return null
+        val erased = data.int("erased") ?: return null
+        if (erased <= 0 || (noteId != null && erased != 1) || data.entries["recordingCleanup"] !is NJsonValue.Arr) return null
+        val state = data.obj("state") ?: return null
+        if (state.entries["trash"] !is NJsonValue.Arr) return null
+        val snapshot = parseSnapshotObj(state, nowEpochSec) ?: return null
+        if (snapshot.revision <= expectedRevision || snapshot.trash.any { noteId == null || it.note.id == noteId }) return null
+        if (noteId != null && snapshot.notes.any { it.id == noteId }) return null
+        return snapshot
     }
 
     fun encodeStringSet(values: Set<String>): String {
@@ -271,16 +321,60 @@ object NotesJsonCodec {
         append("}}")
     }
 
-    fun encodeUpdateNoteBody(note: NoteEntry, expectedRevision: Int?): String = buildString {
-        append("""{"capability":"update-note","params":{""")
-        append(""""id":"${BinderJsonCodec.escape(note.id)}"""")
-        append(""","content":"${BinderJsonCodec.escape(composeNoteContent(note))}"""")
-        append(""","color":"${tintToStickyColor(note.tint)}"""")
-        append(""","format":${encodeNoteFormat(note)}""")
-        if (expectedRevision != null && expectedRevision >= 0) {
-            append(""","expectedRevision":$expectedRevision""")
+    internal fun encodeUpdateNoteBody(
+        note: NoteEntry,
+        snapshot: NotesRemoteSnapshot,
+        fields: Set<NoteField>,
+    ): NoteUpdate? {
+        val source = snapshot.sources[note.id] ?: return null
+        val before = source.displayed
+        val params = linkedMapOf<String, NJsonValue>("id" to NJsonValue.Str(note.id))
+        var kind = source.format?.str("kind") ?: "text"
+        val data = source.format?.obj("data")?.entries.orEmpty().toMutableMap()
+        if (NoteField.PIN in fields && note.isPinned != before.isPinned) {
+            data["pinned"] = NJsonValue.Bool(note.isPinned)
         }
-        append("}}")
+        if (NoteField.TINT in fields && note.tint != before.tint) {
+            data["tint"] = NJsonValue.Str(note.tint.name)
+            params["color"] = NJsonValue.Str(tintToStickyColor(note.tint))
+        }
+        if (NoteField.FOLDER in fields && note.folderId != before.folderId) {
+            data.remove("folderName")
+            data.remove("folderId")
+            NotesDbSchema.normalizeStoredFolderId(note.folderId)?.let { data["folderId"] = NJsonValue.Str(it) }
+        }
+        if (NoteField.ITEMS in fields && note.checklist != before.checklist) {
+            if (kind != "list" && kind != "text") return null
+            val originals = (data["items"] as? NJsonValue.Arr)?.items.orEmpty()
+            val byId = before.checklist.mapIndexed { index, item -> item.id to originals[index] }.toMap()
+            if (byId.size != before.checklist.size) return null
+            kind = if (note.checklist.isEmpty()) "text" else "list"
+            if (note.checklist.isEmpty()) {
+                data.remove("items")
+            } else {
+                data["items"] = NJsonValue.Arr(note.checklist.map { item ->
+                    val row = (byId[item.id] as? NJsonValue.Obj)?.entries.orEmpty().toMutableMap()
+                    row["id"] = NJsonValue.Str(item.id)
+                    row["t"] = NJsonValue.Str(item.text)
+                    row["done"] = NJsonValue.Bool(item.checked)
+                    NJsonValue.Obj(row)
+                })
+            }
+        }
+        val title = if (NoteField.TITLE in fields) note.title else before.title
+        val bodyChanged = NoteField.BODY in fields && note.body != before.body
+        if (title != before.title || bodyChanged) {
+            val body = if (bodyChanged) note.body else source.body
+            params["content"] = NJsonValue.Str(composeNoteContent(note.copy(title = title, body = body)))
+        }
+        val format = if (source.format != null || data.isNotEmpty()) {
+            NJsonValue.Obj(mapOf("kind" to NJsonValue.Str(kind), "data" to NJsonValue.Obj(data)))
+        } else null
+        if (format != null && (format != source.format || "content" in params)) params["format"] = format
+        if (params.size == 1) return NoteUpdate(null, format)
+        params["expectedRevision"] = NJsonValue.Num(snapshot.revision.toString())
+        val body = """{"capability":"update-note","params":${NJsonValue.Obj(params).json()}}"""
+        return NoteUpdate(body, format)
     }
 
     fun encodeDeleteNoteBody(noteId: String, expectedRevision: Int?): String = buildString {
@@ -315,7 +409,11 @@ object NotesJsonCodec {
         """{"scope":"all","expectedRevision":$expectedRevision}"""
 
     private fun parseSnapshotObj(obj: NJsonValue.Obj, nowEpochSec: Long): NotesRemoteSnapshot? {
-        if ("notes" !in obj.entries) return null
+        val records = obj.entries["notes"] as? NJsonValue.Arr ?: return null
+        val revision = obj.int("revision")?.takeIf { it >= 0 } ?: return null
+        if ("trash" in obj.entries && obj.entries["trash"] !is NJsonValue.Arr) return null
+        if ("deleteAtRevision" in obj.entries && obj.bool("deleteAtRevision") != true) return null
+        val ids = HashSet<String>()
         val discoveredFolders = LinkedHashMap<String, String>()
         obj.arr("folders").forEach { entry ->
             val folderObj = entry as? NJsonValue.Obj ?: return@forEach
@@ -323,21 +421,27 @@ object NotesJsonCodec {
             val folderName = NoteFolderRules.normalizeName(folderObj.str("name")) ?: return@forEach
             discoveredFolders[folderId] = folderName
         }
-        val notes = obj.arr("notes").mapNotNull { entry ->
-            val noteObj = entry as? NJsonValue.Obj ?: return@mapNotNull null
-            parseStickyNote(noteObj, nowEpochSec, discoveredFolders)
+        val sources = LinkedHashMap<String, NoteSource>()
+        val notes = records.items.map { entry ->
+            val row = entry as? NJsonValue.Obj ?: return null
+            val note = parseStickyNote(row, nowEpochSec, discoveredFolders) ?: return null
+            if (!ids.add(note.id)) return null
+            val body = row.str("body") ?: return null
+            val authoredBody = if (note.title.isNotEmpty()) body.removePrefix("\n") else body
+            sources[note.id] = NoteSource(note, authoredBody, row.obj("format"))
+            note
         }
-        val trash = obj.arr("trash").mapNotNull { entry ->
-            val trashObj = entry as? NJsonValue.Obj ?: return@mapNotNull null
-            val noteObj = trashObj.obj("note") ?: return@mapNotNull null
-            val note = parseStickyNote(noteObj, nowEpochSec) ?: return@mapNotNull null
-            val deletedAt = trashObj.str("deletedAt").orEmpty()
+        val trash = obj.arr("trash").map { entry ->
+            val tombstone = entry as? NJsonValue.Obj ?: return null
+            val note = parseStickyNote(tombstone.obj("note") ?: return null, nowEpochSec) ?: return null
+            val deletedAt = tombstone.str("deletedAt") ?: return null
+            if (parseIsoEpochSec(deletedAt) == null || !ids.add(note.id)) return null
             TrashedNoteEntry(note = note, deletedAtIso = deletedAt)
         }
-        val revision = obj.int("revision") ?: 0
         return NotesRemoteSnapshot(
             notes = notes,
             revision = revision,
+            sources = sources,
             trash = trash,
             discoveredFolders = discoveredFolders,
         )
@@ -348,12 +452,16 @@ object NotesJsonCodec {
         nowEpochSec: Long,
         discoveredFolders: MutableMap<String, String>? = null,
     ): NoteEntry? {
-        val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val title = obj.str("title").orEmpty()
-        val rawBody = obj.str("body").orEmpty()
+        val id = obj.str("id")?.takeIf(validId::matches) ?: return null
+        val title = obj.str("title")?.takeIf { it.length <= 240 } ?: return null
+        val rawBody = obj.str("body")?.takeIf { it.length <= 20_001 } ?: return null
+        if (obj.str("color") !in colors || parseIsoEpochSec(obj.str("createdAt")) == null ||
+            parseIsoEpochSec(obj.str("updatedAt")) == null
+        ) return null
         val normalizedBody = if (title.isNotEmpty() && rawBody.startsWith("\n")) rawBody.drop(1) else rawBody
         val formatObj = obj.obj("format")
-        val formatKind = formatObj?.str("kind")?.lowercase(Locale.ROOT) ?: "text"
+        if ("format" in obj.entries && (formatObj?.str("kind") !in kinds || formatObj?.obj("data") == null)) return null
+        val formatKind = formatObj?.str("kind") ?: "text"
         val formatData = formatObj?.obj("data")
 
         val isPinned = formatData?.bool("pinned") ?: false
@@ -372,11 +480,12 @@ object NotesJsonCodec {
         }
 
         val checklist = if (formatKind == "list") {
-            formatData?.arr("items").orEmpty().mapIndexedNotNull { index, elem ->
-                val itemObj = elem as? NJsonValue.Obj ?: return@mapIndexedNotNull null
-                val text = itemObj.str("t") ?: itemObj.str("text") ?: return@mapIndexedNotNull null
+            val items = formatData?.entries?.get("items") as? NJsonValue.Arr ?: return null
+            items.items.mapIndexed { index, elem ->
+                val itemObj = elem as? NJsonValue.Obj ?: return null
+                val text = itemObj.str("t") ?: return null
                 val itemId = itemObj.str("id")?.takeIf { it.isNotBlank() } ?: "$id:$index"
-                val checked = itemObj.bool("done") ?: itemObj.bool("checked") ?: false
+                val checked = itemObj.bool("done") ?: return null
                 ChecklistItem(id = itemId, text = text, checked = checked)
             }
         } else {
@@ -501,6 +610,12 @@ class NotesAgentClient(
     private val probe: BinderBrokerProbe,
     private val nowEpochSecProvider: () -> Long = { System.currentTimeMillis() / 1_000L },
 ) {
+    private var observed: NotesRemoteSnapshot? = null
+
+    private fun observe(snapshot: NotesRemoteSnapshot) {
+        if (snapshot.revision >= (observed?.revision ?: 0)) observed = snapshot
+    }
+
     val isLive: Boolean
         get() = probe.isConnected
 
@@ -514,7 +629,7 @@ class NotesAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return NotesJsonCodec.parseStateResponse(resp.bodyJson, nowEpochSecProvider())
+        return NotesJsonCodec.parseStateResponse(resp.bodyJson, nowEpochSecProvider())?.also(::observe)
     }
 
     suspend fun createNote(note: NoteEntry, creationId: String): NotesInteractOutcome {
@@ -524,16 +639,39 @@ class NotesAgentClient(
         )
     }
 
-    suspend fun updateNote(note: NoteEntry, expectedRevision: Int?): NotesInteractOutcome {
+    internal suspend fun updateNote(
+        note: NoteEntry,
+        expectedRevision: Int?,
+        fields: Set<NoteField>,
+    ): NotesInteractOutcome {
+        val snapshot = observed?.takeIf { it.revision == expectedRevision } ?: fetchState()
+        if (snapshot == null || snapshot.revision != expectedRevision) {
+            return NotesInteractOutcome(ok = false, error = "Refresh notes before editing")
+        }
+        val update = NotesJsonCodec.encodeUpdateNoteBody(note, snapshot, fields)
+            ?: return NotesInteractOutcome(ok = false, error = "Note format or content changed")
+        if (update.body == null) {
+            val current = fetchState()
+            if (current == null || current.revision != expectedRevision ||
+                NotesJsonCodec.encodeUpdateNoteBody(note, current, fields)?.let { it.body == null } != true
+            ) return NotesInteractOutcome(ok = false, error = "Note changed during refresh")
+            return NotesInteractOutcome(ok = true, snapshot = current, note = current.sources[note.id]?.displayed)
+        }
         return sendInteract(
             prefix = "notes-update",
-            bodyJson = NotesJsonCodec.encodeUpdateNoteBody(note, expectedRevision),
+            expectedId = note.id,
+            expectedRevision = expectedRevision,
+            bodyJson = update.body,
+            expectedFormat = update.format,
         )
     }
 
     suspend fun deleteNote(noteId: String, expectedRevision: Int?): NotesInteractOutcome {
         return sendInteract(
             prefix = "notes-delete",
+            expectedId = noteId,
+            expectedRevision = expectedRevision,
+            deleting = true,
             bodyJson = NotesJsonCodec.encodeDeleteNoteBody(noteId, expectedRevision),
         )
     }
@@ -545,6 +683,8 @@ class NotesAgentClient(
     ): NotesInteractOutcome {
         return sendInteract(
             prefix = "notes-restore",
+            expectedId = noteId,
+            expectedRevision = expectedRevision,
             bodyJson = NotesJsonCodec.encodeRestoreNoteBody(noteId, expectedRevision, deletedAtIso),
         )
     }
@@ -564,7 +704,7 @@ class NotesAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return NotesJsonCodec.parseTrashEraseResponse(resp.bodyJson, nowEpochSecProvider())
+        return NotesJsonCodec.parseTrashEraseResponse(resp.bodyJson, nowEpochSecProvider(), expectedRevision, noteId)
     }
 
     suspend fun emptyTrash(expectedRevision: Int): NotesRemoteSnapshot? {
@@ -578,10 +718,17 @@ class NotesAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return NotesJsonCodec.parseTrashEraseResponse(resp.bodyJson, nowEpochSecProvider())
+        return NotesJsonCodec.parseTrashEraseResponse(resp.bodyJson, nowEpochSecProvider(), expectedRevision)
     }
 
-    private suspend fun sendInteract(prefix: String, bodyJson: String): NotesInteractOutcome {
+    private suspend fun sendInteract(
+        prefix: String,
+        bodyJson: String,
+        expectedId: String? = null,
+        expectedRevision: Int? = null,
+        deleting: Boolean = false,
+        expectedFormat: NJsonValue.Obj? = null,
+    ): NotesInteractOutcome {
         if (!probe.isConnected) {
             return NotesInteractOutcome(ok = false, error = "Agent offline")
         }
@@ -602,13 +749,11 @@ class NotesAgentClient(
                 error = resp.errorMessage ?: "HTTP ${resp.status}",
             )
         }
-        val (note, snapshot) = NotesJsonCodec.parseInteractResponse(resp.bodyJson, nowEpochSecProvider())
-        return NotesInteractOutcome(
-            ok = true,
-            status = resp.status,
-            note = note,
-            snapshot = snapshot,
-        )
+        return NotesJsonCodec.parseInteractResponse(resp.bodyJson, nowEpochSecProvider(), expectedId, expectedRevision, deleting)
+            ?.takeIf { expectedFormat == null || it.snapshot?.sources?.get(expectedId)?.format == expectedFormat }
+            ?.also { it.snapshot?.let(::observe) }
+            ?.copy(status = resp.status)
+            ?: NotesInteractOutcome(ok = false, status = resp.status, error = "Notes change unconfirmed")
     }
 
     private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"

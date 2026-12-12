@@ -9,7 +9,7 @@ sync with the resident agent.
 > As the owner, I want to create, edit, enable, disable, and undoably delete
 > alarms, with valid wall times, repeat days, and snooze durations.
 
-In the packaged Clock, Ask Alpha can open Alarms and describe the new
+In the packaged Clock renderer, Ask Alpha can open Alarms and describe the new
 draft by its fixed New alarm title. It can fill Alarm label, Alarm sound
 and Snooze duration, and select a visible option from the open sound or
 snooze picker. A selection returns to the same draft and shows the chosen

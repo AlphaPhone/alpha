@@ -529,12 +529,13 @@ function RemindersOverview({
               <div className="min-w-0 flex-1">
                 <ListRow
                   title={list.name}
+                  data-screen-label={list.name}
                   leading={(
                     <span className={cn("flex size-8 items-center justify-center rounded-full", listColorBadgeClass(list.color))}>
                       <ListIcon icon={list.icon} />
                     </span>
                   )}
-                  trailing={<span className="text-sm font-medium tabular-nums text-muted-foreground">{count}</span>}
+                  trailing={<span data-screen-value="" className="text-sm font-medium tabular-nums text-muted-foreground">{count}</span>}
                   onClick={() => onOpenCustomList(list)}
                 />
               </div>

@@ -8,6 +8,7 @@ module capacitor {
     ongoingCall(): Promise<unknown>
     showCall(options: { id: string }): Promise<unknown>
     endCall(options: { id: string }): Promise<unknown>
+    respondToRing(options: { id: string; accept: boolean }): Promise<unknown>
     addListener(event: "ongoingCall", heard: (data: unknown) => void): Promise<Listening>
   }
   interface CallStatePlugin {
@@ -47,6 +48,8 @@ export service Calls {
   show(id: string): void!(CallsAbsent | CallsFailed)
   /** End, or decline, the call `id`: whether Telecom took it. */
   end(id: string): boolean!(CallsAbsent | CallsFailed)
+  /** Respond only if the requested incoming call is still ringing on the unlocked owner screen. */
+  respond(id: string, accept: boolean): void!(CallsAbsent | CallsFailed)
   /** Each report of the calls the phone pushes, for as long as it is read. */
   readonly reports: Stream.Stream<unknown>
   /** Each call-state reading the phone pushes. */
@@ -76,6 +79,8 @@ export const phoneCalls = Layer.sync(Calls, () => {
       const answer = try asked("AlphaOngoingCall", "endCall", () => plugins().ongoing.endCall({ id }))
       return typeof answer === "object" && answer !== null && "ended" in answer && answer.ended === true
     },
+    respond: (id: string, accept: boolean) => Effect.asVoid(asked("AlphaOngoingCall", "respondToRing",
+      () => plugins().ongoing.respondToRing({ id, accept }))),
     reports: heard("AlphaOngoingCall", "ongoingCall", (found) => found.ongoing),
     readings: heard("AlphaCallState", "callState", (found) => found.state),
   }
@@ -89,6 +94,7 @@ export const browserCalls = Layer.succeed(Calls, {
   state: () => absent("callState"),
   show: () => absent("showCall"),
   end: () => absent("endCall"),
+  respond: () => absent("respondToRing"),
   reports: Stream.empty,
   readings: Stream.empty,
 })

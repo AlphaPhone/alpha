@@ -3,8 +3,8 @@ import { cn } from "../../lib/cn.ts";
 import { qrModules } from "../../lib/qr.ts";
 
 export type WalletQrProps = Omit<ComponentProps<"svg">, "children"> & {
-  /** The text the code holds, such as an address: at most 2953 UTF-8 bytes. */
-  value: string;
+  /** The UTF-8 text or binary payload, at most 2953 bytes. */
+  value: string | Uint8Array;
   /** What the code is, for assistive technology, such as "Ethereum address as a QR code". */
   label: string;
 };
@@ -12,7 +12,7 @@ export type WalletQrProps = Omit<ComponentProps<"svg">, "children"> & {
 const quiet = 4;
 
 /** The code's modules as one path, inside the quiet zone, and the side of the square it fills; undefined for a value too long to hold. */
-const drawing = (value: string) => {
+const drawing = (value: string | Uint8Array) => {
   const modules = qrModules(value);
   if (!modules) return undefined;
   const path = modules.flatMap((row, y) => row.map((dark, x) => (dark ? `M${x + quiet} ${y + quiet}h1v1h-1z` : ""))).join("");

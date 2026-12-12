@@ -8,12 +8,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
-import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,30 +21,36 @@ import kotlinx.coroutines.withContext
 class PhotoThumbnailCache(
     maxBytes: Int = defaultCacheBytes(),
 ) {
+    private var generation = 0L
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val cache = object : LruCache<String, Bitmap>(maxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
 
-    fun getCached(uriString: String, targetPx: Int): Bitmap? = cache.get(cacheKey(uriString, targetPx))
+    fun getCached(item: PhotoItem, targetPx: Int): Bitmap? = cache.get(item.bitmapKey(targetPx))
 
-    suspend fun loadThumbnail(context: Context, uriString: String, targetPx: Int = 360): Bitmap? {
-        val key = cacheKey(uriString, targetPx)
+    suspend fun loadThumbnail(context: Context, item: PhotoItem, targetPx: Int = 360): Bitmap? {
+        val key = item.bitmapKey(targetPx)
         cache.get(key)?.let { return it }
-        val decoded = withContext(Dispatchers.IO) {
-            decodeThumbnail(context, Uri.parse(uriString), targetPx)
+        val read = generation
+        val decoded = withContext(decodeDispatcher) {
+            decodeThumbnail(context, Uri.parse(item.uriString), targetPx)
         }
+        if (read != generation) return null
         if (decoded != null) {
             cache.put(key, decoded)
         }
         return decoded
     }
 
-    suspend fun loadFullImage(context: Context, uriString: String, maxEdgePx: Int = 2048): Bitmap? {
-        val key = cacheKey(uriString, maxEdgePx)
+    suspend fun loadFullImage(context: Context, item: PhotoItem, maxEdgePx: Int = 2048): Bitmap? {
+        val key = item.bitmapKey(maxEdgePx)
         cache.get(key)?.let { return it }
-        val decoded = withContext(Dispatchers.IO) {
-            decodeBoundedBitmap(context, Uri.parse(uriString), maxEdgePx)
+        val read = generation
+        val decoded = withContext(decodeDispatcher) {
+            decodeBoundedBitmap(context, Uri.parse(item.uriString), maxEdgePx)
         }
+        if (read != generation) return null
         if (decoded != null) {
             cache.put(key, decoded)
         }
@@ -52,10 +58,9 @@ class PhotoThumbnailCache(
     }
 
     fun evictAll() {
+        generation++
         cache.evictAll()
     }
-
-    private fun cacheKey(uriString: String, px: Int): String = "$px:$uriString"
 
     private fun decodeThumbnail(context: Context, uri: Uri, targetPx: Int): Bitmap? {
         val nativeThumb = runCatching {
@@ -66,33 +71,22 @@ class PhotoThumbnailCache(
     }
 
     private fun decodeBoundedBitmap(context: Context, uri: Uri, maxEdgePx: Int): Bitmap? = runCatching {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
-        } ?: return@runCatching null
-
+        require(maxEdgePx > 0)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        if (rawW <= 0 || rawH <= 0) return@runCatching null
-
+        val resolver = context.contentResolver
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val edge = maxOf(bounds.outWidth, bounds.outHeight)
+        if (edge <= 0) return@runCatching null
         var sampleSize = 1
-        while ((rawW / sampleSize) > maxEdgePx * 2 || (rawH / sampleSize) > maxEdgePx * 2) {
-            sampleSize *= 2
-        }
-        val decoded = BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize },
-        ) ?: return@runCatching null
-
+        while (edge / sampleSize > maxEdgePx && sampleSize <= Int.MAX_VALUE / 2) sampleSize *= 2
+        val decoded = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+        } ?: return@runCatching null
         val orientation = runCatching {
-            ExifInterface(bytes.inputStream()).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
         applyExifOrientation(decoded, orientation)
     }.getOrNull()
@@ -149,10 +143,15 @@ object MediaStorePhotosRepository {
         context: Context,
         uri: Uri,
         fallbackMimeType: String?,
-    ): PhotoItem = withContext(Dispatchers.IO) {
-        val resolvedMime = fallbackMimeType
-            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            ?: "image/*"
+    ): PhotoItem? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val readable = runCatching { resolver.openAssetFileDescriptor(uri, "r")?.use { true } }.getOrNull()
+        if (readable != true) return@withContext null
+        val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull()
+            ?: fallbackMimeType ?: return@withContext null
+        if (!resolvedMime.startsWith("video/", ignoreCase = true) &&
+            !resolvedMime.startsWith("image/", ignoreCase = true)
+        ) return@withContext null
         val kind = if (resolvedMime.startsWith("video/", ignoreCase = true)) {
             MediaKind.VIDEO
         } else {
@@ -256,8 +255,12 @@ object MediaStorePhotosRepository {
         collection: Uri,
         kind: MediaKind,
     ): List<PhotoItem> {
+        val modifiedColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            MediaStore.MediaColumns.GENERATION_MODIFIED
+        } else MediaStore.MediaColumns.DATE_MODIFIED
         val projection = buildList {
             add(MediaStore.MediaColumns._ID)
+            add(modifiedColumn)
             add(MediaStore.MediaColumns.DISPLAY_NAME)
             add(MediaStore.MediaColumns.MIME_TYPE)
             add(MediaStore.MediaColumns.DATE_TAKEN)
@@ -278,6 +281,7 @@ object MediaStorePhotosRepository {
         runCatching {
             context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val modifiedIdx = cursor.getColumnIndex(modifiedColumn)
                 val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val dateTakenIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
@@ -336,6 +340,7 @@ object MediaStorePhotosRepository {
                         bucketId = bucketId,
                         bucketName = bucketName,
                         relativePath = relPath,
+                        modifiedVersion = if (modifiedIdx >= 0) cursor.getLong(modifiedIdx) else 0L,
                     )
                 }
             }

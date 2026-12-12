@@ -79,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -114,8 +116,13 @@ internal fun MessagesScreen(
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
+    onRetry: () -> Unit,
+    onEarlier: () -> Unit,
+    visible: Boolean,
+    onShown: suspend (Set<String>) -> Unit,
     onComposerChange: (String) -> Unit,
-    onSendMessage: () -> Unit,
+    canSend: () -> Boolean,
+    onSubmitted: () -> Unit,
     onRequestReplyDraft: () -> Unit = {},
     onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
@@ -134,6 +141,9 @@ internal fun MessagesScreen(
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
+            onEarlier = onEarlier,
+            onRetry = onRetry,
+            onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
             onRequestPermissions = onRequestPermissions,
@@ -141,6 +151,12 @@ internal fun MessagesScreen(
     } else {
         ConversationThreadScreen(
             thread = activeThread,
+            visible = visible && uiState.newChatDraft == null && uiState.dataSource == MessagesDataSource.SYSTEM_TELEPHONY,
+            onShown = onShown,
+            noticeAnchor = uiState.noticeAnchor,
+            hasEarlier = uiState.earlierMessages,
+            onEarlier = onEarlier,
+            status = { MessageReadStatus(uiState, onRetry) },
             readVisit = uiState.readConversationVisit,
             composerText = uiState.composerText,
             attachmentVisit = uiState.attachmentVisit,
@@ -151,7 +167,11 @@ internal fun MessagesScreen(
             replyDraftStatus = uiState.replyDraftStatus,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
-            onSendMessage = onSendMessage,
+            canSend = canSend,
+            onSubmitted = onSubmitted,
+            revision = uiState.draftRevision,
+            owner = requireNotNull(uiState.draftOwner),
+            visit = uiState.conversationVisit,
             onRequestReplyDraft = onRequestReplyDraft,
             onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
@@ -162,6 +182,7 @@ internal fun MessagesScreen(
 
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
+            owner = requireNotNull(uiState.draftOwner),
             draft = draft,
             recipientError = uiState.lastSendError,
             mounts = mounts,
@@ -173,12 +194,25 @@ internal fun MessagesScreen(
 }
 
 @Composable
+private fun MessageReadStatus(state: MessagesUiState, onRetry: () -> Unit) {
+    val text = when {
+        state.dataSource == MessagesDataSource.PROVIDER_UNAVAILABLE -> "Could not refresh messages."
+        state.noticeMissing -> "This message is no longer available."
+        else -> return
+    }
+    TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("$text Retry") }
+}
+
+@Composable
 private fun ConversationListScreen(
     uiState: MessagesUiState,
     mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
+    onRetry: () -> Unit,
+    onEarlier: () -> Unit,
+    onOpenDraft: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -199,8 +233,9 @@ private fun ConversationListScreen(
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
-    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed) {
-        if (uiState.digestDismissed) null else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads)
+    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed, uiState.unreadTotal) {
+        if (uiState.digestDismissed) null
+        else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads, uiState.unreadTotal)
     }
 
     Scaffold(
@@ -228,6 +263,10 @@ private fun ConversationListScreen(
                         onPlaced = onSearchPillPlaced,
                     )
                 }
+                if (uiState.newChatDraft == null && uiState.searchQuery.isBlank() && uiState.draftOwner != null) {
+                    SavedMessageDrafts(uiState.draftOwner, onOpenDraft)
+                }
+                MessageReadStatus(uiState, onRetry)
             }
         },
         floatingActionButton = {
@@ -336,7 +375,7 @@ private fun ConversationListScreen(
                 }
             }
 
-            if (visibleThreads.isEmpty()) {
+            if (visibleThreads.isEmpty() && uiState.dataSource != MessagesDataSource.PROVIDER_UNAVAILABLE) {
                 item(key = "messages-empty") {
                     Column(
                         modifier = Modifier
@@ -399,6 +438,11 @@ private fun ConversationListScreen(
                         if (thread.canOpenReadConversation()) mounts.row(row.mount, true)
                     },
                 )
+            }
+            if (uiState.moreThreads) {
+                item(key = "earlier-threads") {
+                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier conversations") }
+                }
             }
         }
     }
@@ -515,8 +559,17 @@ private fun ConversationRow(
 @Composable
 private fun ConversationThreadScreen(
     thread: MessageThread,
+    visible: Boolean,
+    onShown: suspend (Set<String>) -> Unit,
+    noticeAnchor: MessageNotice?,
+    hasEarlier: Boolean,
+    onEarlier: () -> Unit,
+    status: @Composable () -> Unit,
     readVisit: ReadConversationVisit?,
     composerText: String,
+    revision: Long,
+    owner: String,
+    visit: Long,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
@@ -525,7 +578,8 @@ private fun ConversationThreadScreen(
     replyDraftStatus: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
-    onSendMessage: () -> Unit,
+    canSend: () -> Boolean,
+    onSubmitted: () -> Unit,
     onRequestReplyDraft: () -> Unit,
     onDismissReplyDraftStatus: () -> Unit,
     onDismissSendError: () -> Unit,
@@ -535,6 +589,9 @@ private fun ConversationThreadScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
+    val carrier = rememberCarrierComposer(
+        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange,
+    )
     val readLayout = remember(readVisit, view, listState) {
         readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
     }
@@ -551,10 +608,26 @@ private fun ConversationThreadScreen(
         }
         SideEffect { reportReadThread() }
     }
-    LaunchedEffect(thread.messages.size) {
-        if (thread.messages.isNotEmpty()) {
-            listState.animateScrollToItem(thread.messages.lastIndex)
-        }
+    val lastId = thread.messages.lastOrNull()?.id
+    var positioned by remember(visit, noticeAnchor, lastId) { mutableStateOf(false) }
+    LaunchedEffect(visit, noticeAnchor, lastId) {
+        if (thread.messages.isEmpty()) return@LaunchedEffect
+        val target = noticeAnchor?.let { notice -> thread.messages.indexOfFirst { it.notice == notice } }
+        val index = target?.takeIf { it >= 0 } ?: thread.messages.lastIndex
+        listState.scrollToItem(index + if (hasEarlier) 1 else 0)
+        positioned = true
+    }
+    val report by rememberUpdatedState(onShown)
+    val acknowledge = visible && positioned && readVisit == null && attachmentVisit == null &&
+        LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(acknowledge, thread, visit) {
+        if (!acknowledge) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            if (listState.isScrollInProgress) emptySet() else layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) {
+                if (it.offset < layout.viewportEndOffset && it.offset + it.size > layout.viewportStartOffset) it.key as? String else null
+            }
+        }.collect { ids -> if (ids.isNotEmpty()) report(ids) }
     }
 
     Scaffold(
@@ -603,7 +676,9 @@ private fun ConversationThreadScreen(
                                 text = if (thread.transport == MessageTransportKind.RCS) {
                                     "RCS - End-to-end encrypted"
                                 } else {
-                                    "SMS - ${thread.phoneNumber}"
+                                    val mode = if (carrier.pictures.isNotEmpty() ||
+                                        (CarrierSend.recipients(thread.phoneNumber)?.size ?: 0) > 1) "MMS" else "SMS"
+                                    "$mode · ${thread.phoneNumber}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -613,7 +688,7 @@ private fun ConversationThreadScreen(
                     }
                 },
                 actions = {
-                    if (thread.phoneNumber.any(Char::isDigit)) {
+                    if (SmsSendGate.destination(thread.phoneNumber) != null) {
                         IconButton(onClick = { openDialer(context, thread.phoneNumber) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Call,
@@ -624,10 +699,10 @@ private fun ConversationThreadScreen(
                 },
             )
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            status()
             }
         },
         bottomBar = {
-            // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
             DisposableEffect(thread.id) {
                 onDispose { mounts.composer(thread.id, false) }
             }
@@ -653,7 +728,7 @@ private fun ConversationThreadScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (composerText.isNotBlank()) {
-                                TextButton(onClick = onSendMessage) {
+                                TextButton(onClick = carrier.submit) {
                                     Text("Retry")
                                 }
                             }
@@ -727,18 +802,26 @@ private fun ConversationThreadScreen(
                         }
                     }
                 }
+                SideEffect { if (!carrier.editable) mounts.composer(thread.id, false) }
+                CarrierSummary(carrier)
                 MessageComposerBar(
-                    value = composerText,
+                    canSend = carrier.editable && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),
+                    editable = carrier.editable,                    value = composerText,
                     thread = thread,
                     readVisit = readVisit,
                     mounts = mounts,
-                    attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
-                    canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
+                    modifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, carrier.editable && it.fullyVisible()) },
+                    canDraftReply = carrier.editable && composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
                     isDraftingReply = isDraftingReply,
-                    onValueChange = onComposerChange,
+                    onValueChange = { next ->
+                        if (carrier.editable) {
+                            if (CarrierSend.recipients(thread.phoneNumber) != null) carrier.draft.edit(next, carrier.pictures)
+                            onComposerChange(next)
+                        }
+                    },
                     onAttachClick = { onAttachSheetChange(true) },
                     onRequestReplyDraft = onRequestReplyDraft,
-                    onSend = onSendMessage,
+                    onSend = carrier.submit,
                 )
             }
         },
@@ -754,6 +837,11 @@ private fun ConversationThreadScreen(
                 }),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
+            if (hasEarlier) {
+                item(key = "earlier-messages") {
+                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier messages") }
+                }
+            }
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
                 val prev = thread.messages.getOrNull(index - 1)
                 val next = thread.messages.getOrNull(index + 1)
@@ -815,19 +903,20 @@ private fun ConversationThreadScreen(
                         Icon(Icons.Outlined.Close, contentDescription = MESSAGES_CLOSE_ATTACHMENTS_LABEL)
                     }
                 }
+                CarrierAttachmentOptions(carrier) { onAttachSheetChange(false) }
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
                     headlineContent = { Text("Paste from clipboard") },
                     modifier = Modifier.clickable {
                         val clip = readClipboardText(context)
-                        if (!clip.isNullOrBlank()) {
+                        if (carrier.editable && !clip.isNullOrBlank()) {
                             val next = if (composerText.isBlank()) clip else "$composerText $clip"
                             onComposerChange(next)
                         }
                         onAttachSheetChange(false)
                     },
                 )
-                if (thread.phoneNumber.any(Char::isDigit)) {
+                if (SmsSendGate.destination(thread.phoneNumber) != null) {
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.Call, contentDescription = null) },
                         headlineContent = { Text("Call ${thread.senderName}") },
@@ -938,6 +1027,7 @@ private fun MessageBubbleItem(
             )
         }
 
+        message.media?.let { MmsMedia(it) }
         if (showDeliveryMeta) {
             val meta = if (message.fromMe && message.deliveryLabel != null) {
                 "${message.timeLabel} · ${message.deliveryLabel}"
@@ -956,11 +1046,13 @@ private fun MessageBubbleItem(
 
 @Composable
 private fun MessageComposerBar(
+    canSend: Boolean,
+    editable: Boolean,
     value: String,
     thread: MessageThread,
     readVisit: ReadConversationVisit?,
     mounts: MessagesScreenMounts,
-    attachModifier: Modifier,
+    modifier: Modifier,
     canDraftReply: Boolean = false,
     isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
@@ -975,7 +1067,8 @@ private fun MessageComposerBar(
         MessageReplyLayout(thread.id, transport, readVisit, view) { currentValue }
     }
     fun reportReply() {
-        if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
+        if (!editable) mounts.retireReply(layout.mount)
+        else if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
     }
     DisposableEffect(layout, mounts) {
         layout.attached = true
@@ -1004,11 +1097,12 @@ private fun MessageComposerBar(
         ) {
             FilledIconButton(
                 onClick = onAttachClick,
+                enabled = editable,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                modifier = attachModifier.size(44.dp),
+                modifier = modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -1049,6 +1143,7 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
+                            readOnly = !editable,
                             onTextLayout = {
                                 layout.laidOutText = it.layoutInput.text.text
                                 reportReply()
@@ -1060,7 +1155,7 @@ private fun MessageComposerBar(
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
-                                onSend = { if (value.isNotBlank()) onSend() },
+                                onSend = { if (canSend) onSend() },
                             ),
                             modifier = Modifier.fillMaxWidth()
                                 .onGloballyPositioned {
@@ -1073,14 +1168,14 @@ private fun MessageComposerBar(
 
                     FilledIconButton(
                         onClick = onSend,
-                        enabled = value.isNotBlank(),
+                        enabled = canSend,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = AlphaBrandBlue,
                             contentColor = Color.White,
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         ),
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -1096,6 +1191,7 @@ private fun MessageComposerBar(
 
 @Composable
 private fun NewChatDialog(
+    owner: String,
     draft: NewChatDraft,
     recipientError: String?,
     mounts: MessagesScreenMounts,
@@ -1103,13 +1199,19 @@ private fun NewChatDialog(
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
+    val editor = rememberNewChatEditor(owner, draft, onDraftChange)
+    val valid = CarrierSend.recipients(draft.phoneNumber.ifBlank { draft.recipient }) != null
+    fun discard() {
+        editor.edit("", emptyList())
+        onDismiss()
+    }
     val layouts = remember(draft.visit) { mutableMapOf<View, NewChatLayout>() }
     fun layoutOf(view: View) = layouts.getOrPut(view) { NewChatLayout(draft.visit, view) }
     fun report(layout: NewChatLayout) {
         if (layout.attached) mounts.newChat(layout.drawn(draft))
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::discard,
         title = {
             val view = LocalView.current
             val layout = layoutOf(view)
@@ -1130,13 +1232,25 @@ private fun NewChatDialog(
         text = {
             val layout = layoutOf(LocalView.current)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                editor.failure?.let { failure ->
+                    Text(failure, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = editor::retry) { Text("Retry") }
+                }
                 if (recipientError != null) Text(recipientError, color = MaterialTheme.colorScheme.error)
                 for (field in NewChatField.entries) {
                     val multiline = field == NewChatField.MESSAGE
                     OutlinedTextField(
                         value = draft.value(field),
-                        onValueChange = { onDraftChange(field, it) },
+                        readOnly = !editor.ready,
+                        isError = field == NewChatField.PHONE_NUMBER && draft.phoneNumber.isNotBlank() && !valid,
+                        onValueChange = { value ->
+                            editor.edit(draft.edit(field, value).encodeFields(), emptyList())
+                            onDraftChange(field, value)
+                        },
                         label = { Text(field.label) },
+                        supportingText = if (field == NewChatField.PHONE_NUMBER) {
+                            { Text(if (!valid) "Enter a phone number. Separate group numbers with commas." else "Add group numbers with commas.") }
+                        } else null,
                         singleLine = !multiline,
                         maxLines = if (multiline) 3 else 1,
                         modifier = Modifier.onGloballyPositioned {
@@ -1149,16 +1263,19 @@ private fun NewChatDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(draft.recipient, draft.phoneNumber, draft.message) },
-                enabled = draft.recipient.isNotBlank() || draft.phoneNumber.isNotBlank(),
+                onClick = {
+                    onCreate(draft.recipient, draft.phoneNumber, draft.message)
+                    editor.edit("", emptyList())
+                },
+                enabled = valid && editor.ready && editor.conflict == null,
             ) {
-                Text("Start")
+                Text("Continue")
             }
         },
         dismissButton = {
             val layout = layoutOf(LocalView.current)
             TextButton(
-                onClick = onDismiss,
+                onClick = ::discard,
                 modifier = Modifier.onGloballyPositioned {
                     layout.cancel.coordinates = it
                     report(layout)

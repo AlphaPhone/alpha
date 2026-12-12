@@ -52,7 +52,7 @@ private val PlayPrimaryBlue = Color(0xFF0000FF)
 
 /**
  * Screen 4: Sandboxed Google Play - GrapheneOS / Seeker-grade native Material 3 screen with
- * 1-tap install, strict 3-step `GSF -> GMS -> Play Store` sequence, and `/data/app` + `0 privileged grants`
+ * 1-tap install, strict 2-step `GMS -> Play Store` sequence, and `/data/app` + `0 privileged grants`
  * verification card.
  */
 @Composable
@@ -63,6 +63,7 @@ internal fun SandboxedPlayScreen(
     onUninstall: () -> Unit,
     choices: VisibleSettingsChoices,
 ) {
+    val inspected = state.supportsChanges && state.hasInstalledComponents && !state.isBusy
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.Panel.SANDBOXED_PLAY.title,
         onNavigateBack = onBack,
@@ -110,7 +111,11 @@ internal fun SandboxedPlayScreen(
                         }
 
                         Text(
-                            text = "Installs official Google apps in an isolated user sandbox with no system or privileged permissions.",
+                            text = if (state.supportsChanges) {
+                                "Installs official Google apps in a user sandbox without privileged permissions."
+                            } else {
+                                "Installation requires a compatible OS and the Alpha Play installer."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -148,6 +153,7 @@ internal fun SandboxedPlayScreen(
                         }
 
                         val installLabel = when {
+                            state.phase == PlayInstallPhase.UNINSTALLING -> NativeSettingsScreen.REMOVING_PLAY
                             state.isBusy -> NativeSettingsScreen.INSTALLING_PLAY
                             state.isFullyInstalled -> NativeSettingsScreen.INSTALLED_PLAY
                             else -> NativeSettingsScreen.INSTALL_PLAY
@@ -158,7 +164,7 @@ internal fun SandboxedPlayScreen(
                         ) {
                             Button(
                                 onClick = onInstall,
-                                enabled = !state.isBusy && !state.isFullyInstalled,
+                                enabled = state.supportsChanges && !state.isBusy && !state.isFullyInstalled,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = PlayPrimaryBlue,
                                     contentColor = Color.White,
@@ -187,7 +193,7 @@ internal fun SandboxedPlayScreen(
                                 Text(installLabel, modifier = choices.track(PLAY_HERO, installLabel, false))
                             }
 
-                            if (state.isFullyInstalled) {
+                            if (inspected) {
                                 OutlinedButton(onClick = onUninstall) {
                                     Text(NativeSettingsScreen.REMOVE_PLAY, modifier = choices.track(PLAY_HERO, NativeSettingsScreen.REMOVE_PLAY, false))
                                 }
@@ -213,7 +219,9 @@ internal fun SandboxedPlayScreen(
                                 PlayInstallPhase.VERIFYING -> "Verifying" to StatusTone.Active
                                 else -> "Installing" to StatusTone.Active
                             }
-                            PlayStepStatus.INSTALLED -> "Verified" to StatusTone.Ok
+                            PlayStepStatus.INSTALLED -> if (inspected && state.officialGoogleSignerVerified &&
+                                state.privilegedGrantCount == 0 && state.installPartition == "/data/app"
+                            ) "Verified" to StatusTone.Ok else "Installed" to StatusTone.Neutral
                             PlayStepStatus.FAILED -> "Failed" to StatusTone.Error
                         }
                         val leadingIcon = when (step.status) {
@@ -222,7 +230,7 @@ internal fun SandboxedPlayScreen(
                         }
                         val rawStatus = step.liveDeviceStatus.orEmpty()
                         val stepSummary = when {
-                            rawStatus.contains("FLAG_SYSTEM", ignoreCase = true) ||
+                            rawStatus.contains("FLAG_SYSTEM=1", ignoreCase = true) ||
                                 rawStatus.contains("Stock ROM", ignoreCase = true) ||
                                 rawStatus.contains("/system", ignoreCase = true) ||
                                 rawStatus.contains("/product", ignoreCase = true) ->
@@ -259,78 +267,74 @@ internal fun SandboxedPlayScreen(
         item(key = "verify_group") {
             SettingsCardGroup {
                 item {
-                    val auditSummary = state.liveDeviceAuditSummary.takeIf { raw ->
-                        raw.isNotBlank() &&
-                            !raw.contains("GmsCompat", ignoreCase = true) &&
-                            !raw.contains("/data/app") &&
-                            !raw.contains("ROM", ignoreCase = true)
-                    } ?: if (state.gmsCompatPresent) {
-                        "Isolated compatibility layer active"
-                    } else {
-                        "Compatibility layer not present on this device"
-                    }
+                    val auditSummary = if (state.supportsChanges) state.liveDeviceAuditSummary
+                        else "Sandboxed installation unavailable"
                     SettingsActionRow(
                         title = "Sandbox status",
                         summary = auditSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.gmsCompatPresent) "Supported" else "Unavailable",
-                                tone = if (state.gmsCompatPresent) StatusTone.Ok else StatusTone.Neutral,
+                                label = if (state.supportsChanges) "Supported" else "Unavailable",
+                                tone = if (state.supportsChanges) StatusTone.Ok else StatusTone.Neutral,
                             )
                         },
                     )
                 }
-                item {
-                    SettingsActionRow(
-                        title = "App storage",
-                        summary = "Standard user app storage only",
-                        leadingIcon = Icons.Rounded.Folder,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.installPartition == "/data/app") "User sandbox" else "Custom",
-                                tone = if (state.installPartition == "/data/app") StatusTone.Ok else StatusTone.Error,
-                            )
-                        },
-                    )
-                }
-                item {
-                    SettingsActionRow(
-                        title = "Permissions",
-                        summary = "Runs with standard app permissions only",
-                        leadingIcon = Icons.Rounded.Lock,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.privilegedGrantCount == 0) "Standard only" else "${state.privilegedGrantCount} elevated",
-                                tone = if (state.privilegedGrantCount == 0) StatusTone.Ok else StatusTone.Error,
-                            )
-                        },
-                    )
-                }
-                item {
-                    SettingsActionRow(
-                        title = "Google signing certificate",
-                        summary = if (state.officialGoogleSignerVerified) {
-                            "Verified against official Google signing keys"
-                        } else {
-                            "Signature check failed"
-                        },
-                        leadingIcon = Icons.Rounded.GppGood,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.officialGoogleSignerVerified) "Verified" else "Mismatch",
-                                tone = if (state.officialGoogleSignerVerified) StatusTone.Ok else StatusTone.Error,
-                            )
-                        },
-                    )
+                if (inspected) {
+                    item {
+                        SettingsActionRow(
+                            title = "App storage",
+                            summary = if (state.installPartition == "/data/app") "Standard user app storage only"
+                                else "Unexpected install location",
+                            leadingIcon = Icons.Rounded.Folder,
+                            trailingContent = {
+                                StatusPill(
+                                    label = if (state.installPartition == "/data/app") "User sandbox" else "Custom",
+                                    tone = if (state.installPartition == "/data/app") StatusTone.Ok else StatusTone.Error,
+                                )
+                            },
+                        )
+                    }
+                    item {
+                        SettingsActionRow(
+                            title = "Permissions",
+                            summary = if (state.privilegedGrantCount == 0) "Standard app permissions only"
+                                else "Privileged permissions detected",
+                            leadingIcon = Icons.Rounded.Lock,
+                            trailingContent = {
+                                StatusPill(
+                                    label = if (state.privilegedGrantCount == 0) "Standard only" else "${state.privilegedGrantCount} elevated",
+                                    tone = if (state.privilegedGrantCount == 0) StatusTone.Ok else StatusTone.Error,
+                                )
+                            },
+                        )
+                    }
+                    item {
+                        SettingsActionRow(
+                            title = "Google signing certificate",
+                            summary = if (state.officialGoogleSignerVerified) {
+                                "Verified against official Google signing keys"
+                            } else {
+                                "Signature check failed"
+                            },
+                            leadingIcon = Icons.Rounded.GppGood,
+                            trailingContent = {
+                                StatusPill(
+                                    label = if (state.officialGoogleSignerVerified) "Verified" else "Mismatch",
+                                    tone = if (state.officialGoogleSignerVerified) StatusTone.Ok else StatusTone.Error,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        item(key = "play_footer") {
+        if (state.supportsChanges) item(key = "play_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Info,
-                text = "Google Play components can be removed at any time in reverse dependency order without resetting your device.",
+                text = "Remove components one at a time. Confirm each removal in the Android dialog.",
             )
         }
 

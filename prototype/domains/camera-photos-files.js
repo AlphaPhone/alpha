@@ -133,6 +133,7 @@ function makeInitialCameraState() {
 function makeInitialPhotosState() {
   return {
     tab: "Library", // "Library" | "Albums" | "Memory"
+    ...(P.nativeSuite ? { searchOpen: false, search: "" } : {}),
     density: 3, // 3 (Spacious), 4 (Regular), 5 (Compact)
     activeAlbumId: null, // null | "favorites" | "videos" | "camera" | "screenshots" | "trash" | custom id
     permission: "full", // "full" | "limited" | "denied" | "locked"
@@ -255,11 +256,16 @@ function fmtBytes(b) {
 /* ============================================================================
    Camera Renderer
    ============================================================================ */
+let mediaVisit = 0;
+
 function renderCamera(S, ctx) {
   const C = S.camera;
   const isVideo = C.mode === "Video";
   const hasFlash = C.lens === "Back";
   const lightNoun = isVideo ? "Light" : "Flash";
+  const live = P.nativeSuite && C.status === "ready" && !C.recording && !C.flashPulse && !C.agentRequest && !C.said;
+  const flashLabel = isVideo ? (C.flash === "FlashOn" ? "Light off" : "Light on") : "Flash: " + C.flash.slice(5);
+  const nextFlash = C.flash === "FlashOn" ? "FlashOff" : isVideo || C.flash === "FlashAuto" ? "FlashOn" : "FlashAuto";
   const lastPhoto = S.photos.items.find((p) => p.id === C.lastCaptureId && !p.trashed) || S.photos.items.find((p) => !p.trashed);
 
   // Near-limit timer formatting: M:SS, switching to "4:05 · 0:55 left" within 1 min of 5:00 cap
@@ -281,7 +287,7 @@ function renderCamera(S, ctx) {
   if (C.status === "denied") {
     finderArea = `<div class="mw-camera-access-panel" data-proto-id="camera-denied-panel">
       ${icon("camera", "ico-xl")}
-      <strong style="font-size:var(--text-xl)">Camera off</strong>
+      <strong style="font-size:var(--text-xl)"${P.nativeSuite ? ' data-native-title="Allow camera access"' : ""}>${P.nativeSuite ? "Allow camera access" : "Camera off"}</strong>
       <span style="color:var(--mw-dark-muted);font-size:var(--text-sm)">Allow camera access to take photos and videos.</span>
       <div class="mw-inline-wrap" style="margin-top:0.5rem">
         ${ui.button({ label: "Allow", variant: "primary", size: "sm", act: "cam-grant", id: "cam-allow-btn" })}
@@ -315,8 +321,8 @@ function renderCamera(S, ctx) {
         </div>
         ${C.focusPt ? `<span class="mw-camera-focus-box" style="left:${C.focusPt.x}%;top:${C.focusPt.y}%" role="status" aria-label="Camera focus applied" data-proto-id="camera-focus-box"></span>` : ""}
       </button>
-      ${!C.recording ? `<div class="mw-camera-zoom-row" role="group" aria-label="Zoom" data-proto-id="camera-zoom-row">
-        ${zoomStops.map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}">${esc(z.label)}</button>`).join("")}
+      ${!C.recording && (!P.nativeSuite || hasFlash) ? `<div class="mw-camera-zoom-row" role="group" aria-label="Zoom" data-proto-id="camera-zoom-row">
+        ${zoomStops.filter(z => !P.nativeSuite || z.val <= 20).map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}"${live && C.zoom !== z.val ? ` data-native-control="${z.val / 10}x"` : ""}>${P.nativeSuite ? z.val / 10 + "x" : esc(z.label)}</button>`).join("")}
       </div>` : ""}
     </div>`;
   }
@@ -335,7 +341,7 @@ function renderCamera(S, ctx) {
     });
   }
 
-  return `<div class="view-layer" data-alpha-view="Camera" data-proto-id="view-camera">
+  return `<div class="view-layer" data-alpha-view="Camera" data-proto-id="view-camera"${live ? ` data-native-title="Camera ${isVideo ? "video" : "photo"} mode"` : ""}>
     <div class="mw-camera-root" data-proto-id="camera-root">
       <header class="mw-camera-header" data-proto-id="camera-header">
         <button type="button" class="mw-camera-hdr-btn" data-act="back" aria-label="Back" data-proto-id="camera-back">${icon("chevronLeft")}</button>
@@ -346,6 +352,11 @@ function renderCamera(S, ctx) {
               <span>${esc(timerText)}</span>
               ${C.recordingSilent ? `<span style="opacity:0.75">(No sound)</span>` : ""}
             </div>`
+          : hasFlash && P.nativeSuite
+            ? ui.button({
+                label: flashLabel, size: "sm", variant: "secondary", act: "cam-set-flash", id: "camera-flash",
+                attrs: { "data-flash": nextFlash, ...(live && ui.native(flashLabel, flashLabel === "Light on")) },
+              })
           : hasFlash
             ? `<div class="mw-camera-lights" role="radiogroup" aria-label="${lightNoun}" data-proto-id="camera-lights">
                 ${[
@@ -362,7 +373,7 @@ function renderCamera(S, ctx) {
               </div>`}
 
         ${!C.recording
-          ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-flip" aria-label="${C.lens === "Back" ? "Switch to front camera" : "Switch to back camera"}" data-proto-id="camera-flip">${icon("switchCam")}</button>`
+          ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-flip"${live ? ` data-native-control="Switch camera"${isVideo ? ' data-native-review="true"' : ""}` : ""} aria-label="${C.lens === "Back" ? "Switch to front camera" : "Switch to back camera"}" data-proto-id="camera-flip">${icon("switchCam")}</button>`
           : `<span style="width:3rem"></span>`}
       </header>
 
@@ -372,7 +383,7 @@ function renderCamera(S, ctx) {
 
       <div class="mw-camera-controls" data-proto-id="camera-controls">
         ${!C.recording ? `<div class="mw-camera-modes" role="tablist" aria-label="Camera mode" data-proto-id="camera-modes">
-          ${["Video", "Photo"].map((m) => `<button type="button" role="tab" aria-selected="${C.mode === m}" class="mw-camera-mode-btn${C.mode === m ? " active" : ""}" data-act="cam-set-mode" data-mode="${m}" data-proto-id="camera-mode-${m.toLowerCase()}">
+          ${["Video", "Photo"].map((m) => `<button type="button" role="tab" aria-selected="${C.mode === m}" class="mw-camera-mode-btn${C.mode === m ? " active" : ""}" data-act="cam-set-mode" data-mode="${m}"${live && C.mode !== m ? ` data-native-control="${m}"${m === "Video" ? ' data-native-review="true"' : ""}` : ""} data-proto-id="camera-mode-${m.toLowerCase()}">
             <span>${m}</span>
             ${C.mode === m ? `<span class="mw-camera-mode-dot" aria-hidden="true"></span>` : `<span style="height:0.3125rem"></span>`}
           </button>`).join("")}
@@ -401,9 +412,19 @@ function renderCamera(S, ctx) {
 /* ============================================================================
    Photos Renderer (Library, Albums, Memory Graph, Viewer, Still & Clip Editors)
    ============================================================================ */
+function nativePhotosReady(Ph) {
+  return P.nativeSuite && ["full", "limited"].includes(Ph.permission) && Ph.loadState === "ready" &&
+    !Ph.selecting && !Ph.agentReview && !Ph.albumDialog && !Ph.stillEdit && !Ph.clipEdit &&
+    !Ph.memory.detailId && ["Library", "Albums", "Videos"].includes(Ph.tab) &&
+    Ph.activeAlbumId !== "trash" && !Ph.viewerFromCamera;
+}
+
 function visiblePhotosFor(Ph) {
   if (Ph.activeAlbumId === "trash") return Ph.items.filter((i) => i.trashed);
-  const live = Ph.items.filter((i) => !i.trashed);
+  const query = P.nativeSuite && Ph.searchOpen ? Ph.search.trim().toLowerCase() : "";
+  const live = Ph.items.filter((i) => !i.trashed && (!query || i.title.toLowerCase().includes(query) ||
+    i.album.toLowerCase().includes(query)));
+  if (P.nativeSuite && Ph.tab === "Videos") return live.filter((i) => i.kind === "video");
   if (!Ph.activeAlbumId) return live;
   if (Ph.activeAlbumId === "favorites") return live.filter((i) => i.favorite);
   if (Ph.activeAlbumId === "videos") return live.filter((i) => i.kind === "video");
@@ -422,6 +443,8 @@ function renderPhotosGrid(Ph, items, isTrash) {
       id: isTrash ? "photos-trash-empty" : "photos-grid-empty",
     });
   }
+  const offerItems = nativePhotosReady(Ph) && !Ph.viewerId && !Ph.toolsOpen;
+  let position = 0;
   const paged = items.slice(0, Ph.pageLimit);
   const groups = [];
   for (const item of paged) {
@@ -439,7 +462,8 @@ function renderPhotosGrid(Ph, items, isTrash) {
       <div class="mw-photos-grid ${colsCls}">
         ${g.items.map((item) => {
           const sel = Ph.selectedIds.includes(item.id);
-          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}">
+          position++;
+          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems && position <= 60 ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
             ${renderPhotoScene(item.scene, "mw-scene")}
             ${item.favorite && !isTrash ? `<span class="mw-photo-badge-fav" aria-hidden="true">${heartIcon(true, "ico-xs")}</span>` : ""}
             ${item.kind === "video" ? `<span class="mw-photo-badge-vid">${icon("play", "ico-xs")} ${esc(item.length || "0:15")}</span>` : ""}
@@ -534,7 +558,10 @@ function renderPhotosViewer(S, ctx) {
     </div>`;
   }
 
-  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer">
+  const viewer = nativePhotosReady(Ph) && idx >= 0 && !item.trashed && Ph.viewerChrome &&
+    !Ph.viewerMenuOpen && !Ph.viewerOcrOpen && !Ph.toolsOpen;
+  const viewing = viewer && !Ph.viewerInfoOpen;
+  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer"${viewing ? ' role="dialog" data-native-title="Photo viewer"' : ""}>
     ${Ph.viewerChrome ? `<div class="mw-viewer-bar" data-proto-id="photos-viewer-header">
       ${ui.button({
         label: Ph.viewerFromCamera ? "Back to Camera" : "Back",
@@ -542,6 +569,7 @@ function renderPhotosViewer(S, ctx) {
         size: "sm",
         icon: "chevronLeft",
         act: "ph-close-viewer",
+        attrs: ui.native(viewing && "Close photo"),
         id: "ph-viewer-back",
       })}
       <div style="text-align:center;flex:1;min-width:0">
@@ -551,18 +579,18 @@ function renderPhotosViewer(S, ctx) {
     </div>` : ""}
 
     <div class="mw-viewer-stage" data-proto-id="photos-viewer-stage">
-      ${prevItem ? `<button type="button" class="mw-viewer-nav-btn prev" data-act="ph-open-viewer" data-id="${esc(prevItem.id)}" aria-label="Previous photo" data-proto-id="ph-viewer-prev">${icon("chevronLeft")}</button>` : ""}
+      ${prevItem ? `<button type="button" class="mw-viewer-nav-btn prev" data-act="ph-open-viewer" data-id="${esc(prevItem.id)}" aria-label="Previous photo" data-proto-id="ph-viewer-prev"${viewing ? ` data-native-control="Previous photo" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronLeft")}</button>` : ""}
       <button type="button" class="mw-viewer-canvas" style="${Ph.viewerZoom ? "transform:scale(1.35)" : ""}" data-act="ph-viewer-tap" aria-label="Toggle viewer controls" data-proto-id="ph-viewer-canvas">
         ${renderPhotoScene(item.scene, "mw-scene")}
       </button>
-      ${nextItem ? `<button type="button" class="mw-viewer-nav-btn next" data-act="ph-open-viewer" data-id="${esc(nextItem.id)}" aria-label="Next photo" data-proto-id="ph-viewer-next">${icon("chevronRight")}</button>` : ""}
+      ${nextItem ? `<button type="button" class="mw-viewer-nav-btn next" data-act="ph-open-viewer" data-id="${esc(nextItem.id)}" aria-label="Next photo" data-proto-id="ph-viewer-next"${viewing ? ` data-native-control="Next photo" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronRight")}</button>` : ""}
     </div>
 
     ${item.kind === "video" && Ph.viewerChrome ? `<div style="padding:0.5rem 1rem;background:var(--mw-dark-elevated);display:flex;align-items:center;gap:0.625rem" data-proto-id="ph-video-controls">
-      ${ui.iconBtn({ icon: Ph.videoPlaying ? "pause" : "play", ariaLabel: Ph.videoPlaying ? "Pause video" : "Play video", act: "ph-video-toggle-play", id: "ph-vid-play" })}
+      ${ui.iconBtn({ icon: Ph.videoPlaying ? "pause" : "play", ariaLabel: Ph.videoPlaying ? "Pause video" : "Play video", act: "ph-video-toggle-play", attrs: { ...ui.native(viewing && (Ph.videoPlaying ? "Pause" : "Play"), !Ph.videoPlaying), ...(viewing && { "data-native-visit": Ph.viewerVisit }) }, id: "ph-vid-play" })}
       <input type="range" class="mw-range" min="0" max="34" value="${Ph.videoPos}" data-input="ph-video-seek" data-proto-id="ph-vid-scrubber" aria-label="Video position" />
       <span class="tabular" style="font-size:var(--text-xs)">${ui.fmtTime(Ph.videoPos)} / ${esc(item.length || "0:34")}</span>
-      ${ui.iconBtn({ icon: Ph.videoMuted ? "volumeX" : "volume", ariaLabel: Ph.videoMuted ? "Unmute" : "Mute", act: "ph-video-toggle-mute", id: "ph-vid-mute" })}
+      ${ui.iconBtn({ icon: Ph.videoMuted ? "volumeX" : "volume", ariaLabel: Ph.videoMuted ? "Unmute" : "Mute", act: "ph-video-toggle-mute", attrs: { ...ui.native(viewing && (Ph.videoMuted ? "Unmute" : "Mute"), Ph.videoMuted), ...(viewing && { "data-native-visit": Ph.viewerVisit }) }, id: "ph-vid-mute" })}
     </div>` : ""}
 
     ${Ph.viewerChrome ? `<div class="mw-viewer-bottom" data-proto-id="photos-viewer-bottom">
@@ -572,7 +600,7 @@ function renderPhotosViewer(S, ctx) {
         : `<button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-fav" data-proto-id="ph-viewer-fav">${heartIcon(item.favorite, "ico-sm")}<span>${item.favorite ? "Favorited" : "Favorite"}</span></button>
            <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-edit" data-proto-id="ph-viewer-edit">${icon("sliders", "ico-sm")}<span>${item.kind === "video" ? "Edit video" : "Edit photo"}</span></button>
            <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-zoom" data-proto-id="ph-viewer-zoom">${icon(Ph.viewerZoom ? "minimize" : "maximize", "ico-sm")}<span>${Ph.viewerZoom ? "1×" : "Zoom"}</span></button>
-           <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-info" data-proto-id="ph-viewer-info">${icon("info", "ico-sm")}<span>${item.kind === "video" ? "Video info" : "Photo info"}</span></button>`}
+           <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-info" data-proto-id="ph-viewer-info"${viewing ? ' data-native-control="Photo info"' : ""}>${icon("info", "ico-sm")}<span>${item.kind === "video" ? "Video info" : "Photo info"}</span></button>`}
     </div>` : ""}
 
     ${Ph.viewerMenuOpen ? `<div class="mw-popover-backdrop" data-act="ph-viewer-toggle-menu" data-proto-id="ph-viewer-menu-backdrop">
@@ -592,6 +620,7 @@ function renderPhotosViewer(S, ctx) {
       title: item.kind === "video" ? "Video info" : "Photo info",
       description: item.title,
       closeAct: "ph-viewer-info",
+      closeAttrs: { ...ui.native(viewer && "Close info"), ...(viewer && { "data-native-title": "Photo info" }) },
       scrimAct: "ph-viewer-info",
       aboveDock: false,
       body: `${ui.listGroup({
@@ -621,6 +650,10 @@ function renderPhotos(S, ctx) {
   const Ph = S.photos;
   const isTrash = Ph.activeAlbumId === "trash";
   const currentItems = visiblePhotosFor(Ph);
+  const gallery = nativePhotosReady(Ph) && !Ph.viewerId;
+  const browsing = gallery && !Ph.toolsOpen;
+  const galleryTitle = Ph.activeAlbumId ? "Album" : Ph.tab === "Library" ? "Photo library" : Ph.tab;
+  const toolsSearch = Ph.searchOpen ? "Hide search" : "Search";
   const activeCustomAlbum = Ph.albums.find((a) => a.id === Ph.activeAlbumId);
 
   const albumTitles = {
@@ -669,7 +702,7 @@ function renderPhotos(S, ctx) {
     });
   } else if (Ph.activeAlbumId) {
     bodyHtml = renderPhotosGrid(Ph, currentItems, isTrash);
-  } else if (Ph.tab === "Library") {
+  } else if (Ph.tab === "Library" || (P.nativeSuite && Ph.tab === "Videos")) {
     bodyHtml = `${Ph.permission === "limited" ? `<div class="screen-pad" style="padding-bottom:0.5rem">
       ${ui.banner({
         variant: "info",
@@ -698,7 +731,7 @@ function renderPhotos(S, ctx) {
       }),
     ];
     bodyHtml = `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
-      ${allCards.map((a) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}">
+      ${allCards.filter(a => !P.nativeSuite || !Ph.searchOpen || a.name.toLowerCase().includes(Ph.search.trim().toLowerCase())).map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing && i < 60 ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
         <span class="mw-album-cover">${renderPhotoScene(a.scene, "mw-scene")}</span>
         <span class="mw-album-title truncate">${esc(a.name)}</span>
         <span class="mw-album-meta">${a.count} ${a.count === 1 ? "item" : "items"}</span>
@@ -818,7 +851,8 @@ function renderPhotos(S, ctx) {
   let subOverlay = "";
   if (Ph.toolsOpen) {
     subOverlay += `<div class="mw-popover-backdrop" data-act="ph-toggle-tools" data-proto-id="ph-tools-backdrop">
-      <div class="mw-menu-panel" role="menu" aria-label="Photos tools" data-stop="1" data-proto-id="ph-tools-menu">
+      <div class="mw-menu-panel" role="menu" aria-label="Photos tools" data-stop="1" data-proto-id="ph-tools-menu"${gallery ? ' data-native-title="Photos tools"' : ""}>
+        ${gallery ? `<button type="button" class="mw-menu-item" data-act="ph-toggle-search" data-native-control="${toolsSearch}">${icon("search", "ico-sm")} ${toolsSearch}</button>` : ""}
         <button type="button" class="mw-menu-item" data-act="ph-start-select" data-proto-id="ph-tool-select">${icon("clipboardCheck", "ico-sm")} Select</button>
         ${!isTrash && Ph.tab === "Albums" && !Ph.activeAlbumId ? `<button type="button" class="mw-menu-item" data-act="ph-open-new-album" data-proto-id="ph-tool-new-album">${icon("folderPlus", "ico-sm")} New album</button>` : ""}
         ${activeCustomAlbum ? `<button type="button" class="mw-menu-item" data-act="ph-open-rename-album" data-proto-id="ph-tool-rename-album">${icon("pencil", "ico-sm")} Rename album</button>
@@ -896,23 +930,27 @@ function renderPhotos(S, ctx) {
     subOverlay += renderPhotosViewer(S, ctx);
   }
 
-  return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos">
+  return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos"${browsing ? ` data-native-title="${galleryTitle}"` : ""}>
     ${ui.header({
       title: headerTitle,
       view: "Photos",
       detail: Boolean(Ph.activeAlbumId || Ph.selecting),
       back: Boolean(Ph.activeAlbumId && !Ph.selecting),
       backAct: "ph-close-album",
+      backAttrs: ui.native(browsing && "Back to albums"),
       id: "photos-header",
       actions: Ph.selecting
         ? `${ui.button({ label: Ph.selectedIds.length === currentItems.length ? "Deselect all" : "Select all", variant: "ghost", size: "sm", act: "ph-select-all", id: "ph-sel-all-btn" })}
            ${ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "ph-end-select", id: "ph-sel-cancel-btn" })}`
-        : ui.iconBtn({ icon: "ellipsis", ariaLabel: "Photos tools", act: "ph-toggle-tools", id: "ph-tools-btn" }),
+        : ui.iconBtn({ icon: "ellipsis", ariaLabel: "Photos tools", act: "ph-toggle-tools", attrs: ui.native(browsing && "Photos tools"), id: "ph-tools-btn" }),
     })}
 
     ${!Ph.activeAlbumId && !Ph.selecting ? `<div class="screen-pad" style="padding-bottom:0.5rem">
       ${ui.tabs({
-        items: [["Library", "Library", "photos"], ["Albums", "Albums", "layers"], ["Memory", "Memory", "sparkles"]],
+        items: P.nativeSuite
+          ? [["Library", "photos"], ["Albums", "layers"], ["Videos", "play"]].map(([tab, glyph]) =>
+              [tab, tab, glyph, ui.native(browsing && Ph.tab !== tab && tab)])
+          : [["Library", "Library", "photos"], ["Albums", "Albums", "layers"], ["Memory", "Memory", "sparkles"]],
         active: Ph.tab,
         act: "ph-set-tab",
         ariaLabel: "Photos sections",
@@ -920,6 +958,10 @@ function renderPhotos(S, ctx) {
       })}
     </div>` : ""}
 
+    ${gallery && Ph.searchOpen ? `<div class="screen-pad mw-inline-row">
+      <input type="search" class="field" placeholder="Search photos and albums" value="${esc(Ph.search)}" data-input="ph-search" aria-label="Search photos and albums"${browsing ? ' data-native-control="Search photos and albums"' : ""} />
+      ${ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "ph-toggle-search", attrs: ui.native(browsing && "Clear search") })}
+    </div>` : ""}
     <div class="screen-scroll" data-proto-id="photos-scroll">
       ${bodyHtml}
     </div>
@@ -974,6 +1016,41 @@ function listedFilesFor(F) {
   return sortFileItems(rows, F.sortBy, F.sortDesc);
 }
 
+P.confirmFilesHandoff = (label, page) => {
+  if (!P.nativeSuite || !page?.isConnected || !page.matches(".phone-main[data-native-suite]")) return false;
+  const files = page.querySelector(':scope > .view-layer[data-proto-id="view-files"]');
+  if (!files || files.querySelector('[data-proto-id="fl-tools-menu"], [data-proto-id="fl-pv-menu"]')) return false;
+  const dialog = [...page.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"]')].at(-1);
+  const preview = files.querySelector('[data-proto-id="files-preview-screen"]');
+  const visible = el => Boolean(el?.getClientRects().length && getComputedStyle(el).visibility === "visible" &&
+    !el.closest('[hidden],[inert],[aria-hidden="true"]'));
+  switch (label) {
+    case "Scan document":
+      return !dialog && visible(files.querySelector('[data-proto-id="files-scanner-screen"] [data-act="sc-capture"]'));
+    case "New folder":
+      return dialog?.dataset.protoId === "files-newfolder-dialog" && files.contains(dialog) &&
+        visible(dialog.querySelector('[data-input="fl-nf-input"]'));
+    case "Rename":
+      return !dialog && visible(preview?.querySelector('[data-input="fl-pv-title-input"]'));
+    case "Delete":
+      return dialog?.dataset.protoId === "fl-pv-del-confirm" && visible(preview) &&
+        visible(dialog.querySelector('[data-act="shell-confirm-ok"]'));
+    default:
+      return false;
+  }
+};
+
+function nativeFilesReady(F) {
+  return P.nativeSuite && F.permission === "granted" && F.storageState === "ready" && !F.scanner &&
+    !F.trashSelecting && !F.trashItemCardId && !F.renameDialog && !F.newFolderDialog && !F.destPicker && !F.conflictDialog;
+}
+
+function clearFilesFilter(F) {
+  F.activeFilter = { text: "", kind: "" };
+  F.filterDraft = { text: "", kind: "" };
+  F.filterOpen = false;
+}
+
 function renderFilesPreview(S, ctx) {
   const F = S.files;
   const pv = F.preview;
@@ -981,6 +1058,8 @@ function renderFilesPreview(S, ctx) {
   const item = F.items.find((i) => i.id === pv.id);
   if (!item) return "";
 
+  const ready = nativeFilesReady(F) && !item.errorState && !pv.editingTitle && !F.detailsId && !F.toolsOpen && !F.selecting;
+  const preview = ready && !pv.menuOpen;
   let contentHtml = "";
   if (item.errorState === "locked") {
     contentHtml = ui.emptyState({
@@ -1008,9 +1087,9 @@ function renderFilesPreview(S, ctx) {
       <div style="font-size:var(--text-sm);line-height:var(--leading-relaxed);white-space:pre-wrap;flex:1">${esc(pages[pIdx])}</div>
     </div>
     <div class="mw-inline-row" style="justify-content:space-between;margin-top:0.75rem" data-proto-id="files-pv-pdf-pager">
-      ${ui.button({ label: "Previous page", variant: "secondary", size: "sm", icon: "chevronLeft", act: "fl-pv-pdf-prev", disabled: pIdx === 0, id: "fl-pv-prev-page" })}
+      ${ui.button({ label: "Previous page", variant: "secondary", size: "sm", icon: "chevronLeft", act: "fl-pv-pdf-prev", attrs: ui.native(preview && pIdx > 0 && "Previous page"), disabled: pIdx === 0, id: "fl-pv-prev-page" })}
       <span style="font-size:var(--text-sm);font-weight:var(--weight-semibold)" data-proto-id="fl-pv-page-label">Page ${pIdx + 1} of ${pages.length}</span>
-      ${ui.button({ label: "Next page", variant: "secondary", size: "sm", icon: "chevronRight", act: "fl-pv-pdf-next", disabled: pIdx >= pages.length - 1, id: "fl-pv-next-page" })}
+      ${ui.button({ label: "Next page", variant: "secondary", size: "sm", icon: "chevronRight", act: "fl-pv-pdf-next", attrs: ui.native(preview && pIdx < pages.length - 1 && "Next page"), disabled: pIdx >= pages.length - 1, id: "fl-pv-next-page" })}
     </div>`;
   } else if (item.textLines) {
     // White paper 8-line TextCards
@@ -1035,18 +1114,19 @@ function renderFilesPreview(S, ctx) {
     contentHtml = ui.emptyState({ icon: "fileText", title: "Can't preview file", detail: `${item.name} · ${fmtBytes(item.bytes)}`, id: "files-pv-unsupported" });
   }
 
-  return `<div class="mw-full-overlay" data-proto-id="files-preview-screen">
+  return `<div class="mw-full-overlay" data-proto-id="files-preview-screen"${preview ? ' role="dialog" data-native-title="File preview"' : ""}>
     ${ui.header({
       title: item.name,
       detail: true,
       back: true,
       backAct: "fl-pv-close",
+      backAttrs: ui.native(preview && "Close preview"),
       backLabel: "Close preview",
       id: "files-preview-header",
       titleControl: pv.editingTitle
         ? `<div class="mw-inline-row"><input type="text" class="field" style="min-height:2.5rem" value="${esc(pv.titleDraft)}" data-input="fl-pv-title-input" data-enter="fl-pv-title-save" data-proto-id="fl-pv-title-input" aria-label="Rename file" />${ui.button({ label: "Save", variant: "primary", size: "sm", act: "fl-pv-title-save", id: "fl-pv-title-save" })}</div>`
         : `<button type="button" style="text-align:left;width:100%" data-act="fl-pv-title-edit" data-proto-id="fl-pv-title-btn"><span class="truncate" style="display:block;font-family:var(--font-display);font-size:var(--text-xl);font-weight:var(--weight-light)">${esc(item.name)}</span></button>`,
-      actions: ui.iconBtn({ icon: "ellipsis", ariaLabel: "File actions", act: "fl-pv-toggle-menu", id: "fl-pv-menu-btn" }),
+      actions: ui.iconBtn({ icon: "ellipsis", ariaLabel: "File actions", act: "fl-pv-toggle-menu", attrs: ui.native(preview && "File actions"), id: "fl-pv-menu-btn" }),
     })}
 
     <div class="screen-scroll screen-pad" data-proto-id="files-preview-scroll">
@@ -1054,16 +1134,16 @@ function renderFilesPreview(S, ctx) {
     </div>
 
     ${pv.menuOpen ? `<div class="mw-popover-backdrop" data-act="fl-pv-toggle-menu" data-proto-id="fl-pv-menu-backdrop">
-      <div class="mw-menu-panel" role="menu" aria-label="File actions" data-stop="1" data-proto-id="fl-pv-menu">
+      <div class="mw-menu-panel" role="menu" aria-label="File actions" data-stop="1" data-proto-id="fl-pv-menu"${ready ? ' data-native-title="File actions"' : ""}>
         <button type="button" class="mw-menu-item" data-act="fl-pv-share" data-proto-id="fl-pvm-share">${icon("share", "ico-sm")} Share</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-email" data-proto-id="fl-pvm-email">${icon("inbox", "ico-sm")} Email</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-ask" data-proto-id="fl-pvm-ask">${icon("sparkles", "ico-sm")} Ask Alpha</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-messages" data-proto-id="fl-pvm-msg">${icon("messages", "ico-sm")} Use in Messages</button>
-        <button type="button" class="mw-menu-item" data-act="fl-pv-title-edit" data-proto-id="fl-pvm-rename">${icon("pencil", "ico-sm")} Rename</button>
-        <button type="button" class="mw-menu-item" data-act="fl-pv-details" data-proto-id="fl-pvm-details">${icon("info", "ico-sm")} Details</button>
+        <button type="button" class="mw-menu-item" data-act="fl-pv-title-edit" data-proto-id="fl-pvm-rename"${ready ? ` data-native-control="Rename" data-native-review="true" data-native-visit="${pv.visit}"` : ""}>${icon("pencil", "ico-sm")} Rename</button>
+        <button type="button" class="mw-menu-item" data-act="fl-pv-details" data-proto-id="fl-pvm-details"${ready ? ' data-native-control="Details"' : ""}>${icon("info", "ico-sm")} Details</button>
         <button type="button" class="mw-menu-item" data-act="toast-msg" data-text="Opened in Android" data-proto-id="fl-pvm-android">${icon("external", "ico-sm")} Open in Android</button>
         <div class="mw-menu-sep"></div>
-        <button type="button" class="mw-menu-item destructive" data-act="fl-pv-delete" data-proto-id="fl-pvm-delete">${icon("trash", "ico-sm")} Delete</button>
+        <button type="button" class="mw-menu-item destructive" data-act="fl-pv-delete" data-proto-id="fl-pvm-delete"${ready ? ` data-native-control="Delete" data-native-review="true" data-native-visit="${pv.visit}"` : ""}>${icon("trash", "ico-sm")} Delete</button>
       </div>
     </div>` : ""}
   </div>`;
@@ -1244,10 +1324,16 @@ function renderFilesScanner(S, ctx) {
 function renderFiles(S, ctx) {
   const F = S.files;
   const loc = F.location;
-  const isHome = loc.kind === "Home";
+  const homeSearch = P.nativeSuite && loc.kind === "Home" && F.filterOpen && F.filterDraft.text.trim() !== "";
+  const isHome = loc.kind === "Home" && !homeSearch;
   const isTrash = loc.kind === "Trash";
-  const isBrowse = loc.kind === "Folder" || loc.kind === "Category";
-  const listed = isBrowse ? listedFilesFor(F) : [];
+  const isBrowse = loc.kind === "Folder" || loc.kind === "Category" || homeSearch;
+  const listed = homeSearch ? listedFilesFor({ ...F, location: { kind: "Category", cat: "All" } })
+    : isBrowse ? listedFilesFor(F) : [];
+  const native = nativeFilesReady(F) && !F.preview && !F.detailsId && !F.selecting;
+  const main = native && !F.toolsOpen;
+  const tools = native && F.toolsOpen;
+  const filter = main && F.filterOpen;
 
   const headerTitle = F.selecting
     ? `${F.selectedIds.length} selected`
@@ -1257,6 +1343,7 @@ function renderFiles(S, ctx) {
         ? "Files"
         : isTrash
           ? "Trash"
+          : homeSearch ? "All files"
           : loc.kind === "Category"
             ? (loc.cat === "All" ? "All files" : loc.cat === "Download" ? "Downloads" : `${loc.cat}s`)
             : loc.path[loc.path.length - 1];
@@ -1314,8 +1401,8 @@ function renderFiles(S, ctx) {
             detail: `${matching.length} ${matching.length === 1 ? "item" : "items"} · ${fmtBytes(totalBytes)}`,
             leading: `<span class="list-row-icon">${icon(ico, "ico-sm")}</span>`,
             trailing: icon("chevronRight", "ico-sm"),
-            act: "fl-open-category",
-            attrs: { "data-cat": key },
+            act: P.nativeSuite && key === "All" ? "fl-open-root" : "fl-open-category",
+            attrs: { "data-cat": key, ...ui.native(main && label) },
             id: `fl-cat-${key.toLowerCase()}`,
           });
         }),
@@ -1324,7 +1411,7 @@ function renderFiles(S, ctx) {
       <section class="list-section" data-proto-id="files-home-storage">
         <h2 class="list-heading">Storage</h2>
         <div class="list-group">
-          <button type="button" class="list-row" style="flex-direction:column;align-items:stretch;gap:0.5rem;padding:0.875rem 1rem" data-act="fl-open-root" data-proto-id="fl-storage-internal">
+          <button type="button" class="list-row" style="flex-direction:column;align-items:stretch;gap:0.5rem;padding:0.875rem 1rem" data-act="fl-open-root" data-proto-id="fl-storage-internal"${main ? ' data-native-control="Internal storage"' : ""}>
             <div class="mw-inline-row" style="justify-content:space-between">
               <span class="mw-inline-row">${icon("hardDrive", "ico-sm")} <strong>Internal storage</strong></span>
               <span style="font-size:var(--text-xs);color:var(--muted-foreground)">42.8 GB free of 128 GB</span>
@@ -1337,6 +1424,7 @@ function renderFiles(S, ctx) {
             leading: `<span class="list-row-icon">${icon("trash", "ico-sm")}</span>`,
             trailing: icon("chevronRight", "ico-sm"),
             act: "fl-open-trash",
+            attrs: ui.native(main && "Trash"),
             id: "fl-home-trash-row",
           })}
         </div>
@@ -1401,7 +1489,7 @@ function renderFiles(S, ctx) {
         `).join("")}
       </nav>` : ""}
 
-      ${F.filterOpen ? `<div class="screen-pad" style="padding-bottom:0.5rem" data-proto-id="files-filter-form">
+      ${F.filterOpen && !P.nativeSuite ? `<div class="screen-pad" style="padding-bottom:0.5rem" data-proto-id="files-filter-form">
         <div class="mw-inline-row">
           <input type="search" class="field" placeholder="Filter files…" value="${esc(F.filterDraft.text)}" data-input="fl-filter-text" data-enter="fl-filter-apply" data-proto-id="fl-filter-input" aria-label="Filter files" />
           ${ui.button({ label: "Apply filter", variant: "outline", size: "sm", act: "fl-filter-apply", id: "fl-filter-apply" })}
@@ -1418,7 +1506,7 @@ function renderFiles(S, ctx) {
         </div>
       </div>` : ""}
 
-      ${hasFilter ? `<div class="screen-pad" style="padding-bottom:0.5rem">
+      ${hasFilter && !P.nativeSuite ? `<div class="screen-pad" style="padding-bottom:0.5rem">
         ${ui.chip({
           label: `Filter: ${[F.activeFilter.text, F.activeFilter.kind].filter(Boolean).join(" · ")}`,
           active: true,
@@ -1500,17 +1588,18 @@ function renderFiles(S, ctx) {
       ["BySize", true, "Smallest first"],
     ];
     subOverlay += `<div class="mw-popover-backdrop" data-act="fl-toggle-tools" data-proto-id="fl-tools-backdrop">
-      <div class="mw-menu-panel" role="menu" aria-label="Files tools" data-stop="1" data-proto-id="fl-tools-menu">
-        <button type="button" class="mw-menu-item" data-act="sc-open" data-proto-id="fl-tool-scan">${icon("scan", "ico-sm")} Scan document</button>
+      <div class="mw-menu-panel" role="menu" aria-label="Files tools" data-stop="1" data-proto-id="fl-tools-menu"${tools ? ' data-native-title="Files tools"' : ""}>
+        <button type="button" class="mw-menu-item" data-act="sc-open" data-proto-id="fl-tool-scan"${tools && isHome ? ` data-native-control="Scan document" data-native-review="true" data-native-visit="${F.toolsVisit}"` : ""}>${icon("scan", "ico-sm")} Scan document</button>
         <button type="button" class="mw-menu-item" data-act="fl-open-remember" data-proto-id="fl-tool-remember">${icon("fileText", "ico-sm")} Open and remember a file</button>
-        ${loc.kind === "Folder" ? `<button type="button" class="mw-menu-item" data-act="fl-new-folder-open" data-proto-id="fl-tool-new-folder">${icon("folderPlus", "ico-sm")} New folder</button>` : ""}
-        ${isBrowse ? `<button type="button" class="mw-menu-item" data-act="fl-toggle-view-mode" data-proto-id="fl-tool-viewmode">${icon(F.viewMode === "grid" ? "list" : "grid", "ico-sm")} ${F.viewMode === "grid" ? "List view" : "Grid view"}</button>
+        ${loc.kind === "Folder" || (tools && loc.kind === "Home") ? `<button type="button" class="mw-menu-item" data-act="fl-new-folder-open" data-proto-id="fl-tool-new-folder"${tools ? ` data-native-control="New folder" data-native-review="true" data-native-visit="${F.toolsVisit}"` : ""}>${icon("folderPlus", "ico-sm")} New folder</button>` : ""}
+        ${isBrowse ? `<button type="button" class="mw-menu-item" data-act="fl-toggle-view-mode" data-proto-id="fl-tool-viewmode"${tools ? ` data-native-control="${F.viewMode === "grid" ? "List view" : "Grid view"}"` : ""}>${icon(F.viewMode === "grid" ? "list" : "grid", "ico-sm")} ${F.viewMode === "grid" ? "List view" : "Grid view"}</button>
           <button type="button" class="mw-menu-item" data-act="fl-start-select" data-proto-id="fl-tool-select">${icon("clipboardCheck", "ico-sm")} Select</button>
-          <button type="button" class="mw-menu-item" data-act="fl-filter-open" data-proto-id="fl-tool-filter">${icon("filter", "ico-sm")} Filter files</button>` : ""}
+          ` : ""}
+        ${isBrowse || tools ? `<button type="button" class="mw-menu-item" data-act="fl-filter-open" data-proto-id="fl-tool-filter"${tools ? ' data-native-control="Filter files"' : ""}>${icon("filter", "ico-sm")} Filter files</button>` : ""}
         <button type="button" class="mw-menu-item" data-act="fl-refresh" data-proto-id="fl-tool-refresh">${icon("refresh", "ico-sm")} Refresh</button>
         ${!isHome ? `<button type="button" class="mw-menu-item" data-act="fl-go-home" data-proto-id="fl-tool-browse">${icon("hardDrive", "ico-sm")} Browse storage</button>` : ""}
         ${isBrowse ? `<div class="mw-menu-sep"></div><div class="mw-menu-label">Sort (folders first)</div>
-          ${sortDefs.map(([by, desc, lbl], si) => `<button type="button" class="mw-menu-item${F.sortBy === by && F.sortDesc === desc ? " active" : ""}" data-act="fl-set-sort" data-by="${by}" data-desc="${desc ? "1" : "0"}" data-proto-id="fl-sort-${si}">${F.sortBy === by && F.sortDesc === desc ? icon("check", "ico-xs") : `<span style="width:0.875rem"></span>`} ${lbl}</button>`).join("")}` : ""}
+          ${(tools ? sortDefs.filter(([by, desc]) => desc === (by === F.sortBy && !F.sortDesc)) : sortDefs).map(([by, desc, lbl], si) => `<button type="button" class="mw-menu-item${F.sortBy === by && F.sortDesc === desc ? " active" : ""}" data-act="fl-set-sort" data-by="${by}" data-desc="${desc ? "1" : "0"}" data-proto-id="fl-sort-${si}"${tools ? ` data-native-control="${by.slice(2)}"` : ""}>${F.sortBy === by && F.sortDesc === desc ? icon("check", "ico-xs") : `<span style="width:0.875rem"></span>`} ${lbl}</button>`).join("")}` : ""}
       </div>
     </div>`;
   }
@@ -1518,6 +1607,7 @@ function renderFiles(S, ctx) {
   if (F.detailsId) {
     const it = F.items.find((x) => x.id === F.detailsId);
     if (it) {
+      const info = nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
       subOverlay += ui.dialog({
         id: "files-details-card",
         title: it.name,
@@ -1531,7 +1621,7 @@ function renderFiles(S, ctx) {
             ui.listRow({ title: esc(it.path.join(" / ")), detail: "Location", id: "fl-det-loc" }),
           ],
         }),
-        actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", id: "fl-det-close" }),
+        actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", attrs: info ? { ...ui.native("Close"), "data-native-title": "File details" } : {}, id: "fl-det-close" }),
       });
     }
   }
@@ -1618,23 +1708,32 @@ function renderFiles(S, ctx) {
     }
   }
 
-  if (F.preview) subOverlay += renderFilesPreview(S, ctx);
+  if (F.preview && (!P.nativeSuite || !F.detailsId)) subOverlay += renderFilesPreview(S, ctx);
   if (F.scanner) subOverlay += renderFilesScanner(S, ctx);
 
-  return `<div class="view-layer" data-alpha-view="Files" data-proto-id="view-files">
+  return `<div class="view-layer" data-alpha-view="Files" data-proto-id="view-files"${main ? ` data-native-title="${filter ? "Filter files" : "Files"}"` : ""}>
     ${ui.header({
       title: headerTitle,
       view: "Files",
       detail: !isHome || F.selecting,
       back: !isHome && !F.selecting && !F.trashSelecting,
       backAct: "fl-nav-up",
+      backAttrs: ui.native(main && "Parent folder"),
       id: "files-header",
       actions: F.selecting
         ? `${ui.button({ label: "Select all", variant: "ghost", size: "sm", act: "fl-select-all", id: "fl-sel-all-btn" })}
            ${ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "fl-cancel-select", id: "fl-sel-cancel-btn" })}`
-        : ui.iconBtn({ icon: "ellipsis", ariaLabel: "Files tools", act: "fl-toggle-tools", id: "fl-tools-btn" }),
+        : (main && isHome && !filter ? ui.iconBtn({ icon: "search", ariaLabel: "Search files", act: "fl-filter-open",
+            attrs: ui.native("Search files"), id: "fl-search-trigger" }) : "") +
+          ui.iconBtn({ icon: "ellipsis", ariaLabel: P.nativeSuite && !isHome ? "Files options" : "Files tools",
+            act: "fl-toggle-tools", attrs: ui.native(main && (isHome ? "Files tools" : "Files options")), id: "fl-tools-btn" }),
     })}
 
+    ${native && F.filterOpen ? `<div class="screen-pad mw-inline-row" data-proto-id="files-filter-form">
+      <input type="search" class="field" placeholder="Search files" value="${esc(F.filterDraft.text)}" data-input="fl-filter-text" data-proto-id="fl-filter-input" aria-label="Search files"${filter ? ' data-native-control="Search files"' : ""} />
+      ${F.filterDraft.text ? ui.iconBtn({ icon: "x", ariaLabel: "Clear filter", act: "fl-filter-clear", attrs: ui.native(filter && "Clear filter") }) : ""}
+      ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Close filter", act: "fl-filter-close", attrs: ui.native(filter && "Close filter"), id: "fl-filter-close" })}
+    </div>` : ""}
     <div class="screen-scroll" data-proto-id="files-scroll">
       ${bodyHtml}
     </div>
@@ -1777,6 +1876,7 @@ P.registerDomain("camera-photos-files", {
         F.scanner = null;
         return true;
       }
+      if (P.nativeSuite && F.detailsId) { F.detailsId = null; return true; }
       if (F.preview) {
         if (F.preview.menuOpen) { F.preview.menuOpen = false; return true; }
         F.preview = null;
@@ -1791,6 +1891,7 @@ P.registerDomain("camera-photos-files", {
       if (F.toolsOpen) { F.toolsOpen = false; return true; }
       if (F.selecting) { F.selecting = false; F.selectedIds = []; return true; }
       if (F.trashSelecting) { F.trashSelecting = false; F.trashSelectedIds = []; return true; }
+      if (P.nativeSuite && F.filterOpen) { clearFilesFilter(F); return true; }
       if (F.location.kind === "Folder" && F.location.path.length > 1) {
         F.location = { kind: "Folder", path: F.location.path.slice(0, -1) };
         return true;
@@ -1805,12 +1906,16 @@ P.registerDomain("camera-photos-files", {
   },
 
   inputs: {
+    "ph-search": (S, el) => { if (S.photos.searchOpen) S.photos.search = el.value; },
     "ph-mem-search": (S, el) => { S.photos.memory.query = el.value; },
     "ph-album-name-input": (S, el) => { if (S.photos.albumDialog) S.photos.albumDialog.nameDraft = el.value; },
     "ph-video-seek": (S, el) => { S.photos.videoPos = Number(el.value) || 0; },
     "ph-clip-start": (S, el) => { if (S.photos.clipEdit) S.photos.clipEdit.start = Math.min(Number(el.value) || 0, S.photos.clipEdit.end - 2); },
     "ph-clip-end": (S, el) => { if (S.photos.clipEdit) S.photos.clipEdit.end = Math.max(Number(el.value) || 4, S.photos.clipEdit.start + 2); },
-    "fl-filter-text": (S, el) => { S.files.filterDraft.text = el.value; },
+    "fl-filter-text": (S, el) => {
+      S.files.filterDraft.text = el.value;
+      if (P.nativeSuite) S.files.activeFilter.text = el.value;
+    },
     "fl-rename-input": (S, el) => { if (S.files.renameDialog) S.files.renameDialog.draft = el.value; },
     "fl-nf-input": (S, el) => { if (S.files.newFolderDialog) S.files.newFolderDialog.draft = el.value; },
     "fl-pv-title-input": (S, el) => { if (S.files.preview) S.files.preview.titleDraft = el.value; },
@@ -1826,11 +1931,19 @@ P.registerDomain("camera-photos-files", {
   actions: {
     /* ---------- Camera actions ---------- */
     "cam-set-mode": (S, el) => {
+      if (P.nativeSuite && S.camera.mode !== el.dataset.mode) {
+        if (el.dataset.mode === "Video") S.camera.photoFlash = S.camera.flash;
+        S.camera.flash = el.dataset.mode === "Video" ? "FlashOff" : S.camera.photoFlash || "FlashAuto";
+      }
       S.camera.mode = el.dataset.mode || "Photo";
       S.camera.said = "";
     },
     "cam-set-flash": (S, el) => { S.camera.flash = el.dataset.flash || "FlashAuto"; },
-    "cam-flip": (S) => { S.camera.lens = S.camera.lens === "Back" ? "Front" : "Back"; },
+    "cam-flip": (S) => {
+      S.camera.lens = S.camera.lens === "Back" ? "Front" : "Back";
+      if (P.nativeSuite) S.camera.zoom = 10;
+      if (P.nativeSuite && S.camera.mode === "Video") S.camera.flash = "FlashOff";
+    },
     "cam-set-zoom": (S, el) => { S.camera.zoom = Number(el.dataset.zoom) || 10; },
     "cam-focus": (S, el, _ctx, ev) => {
       const rect = el.getBoundingClientRect();
@@ -1935,6 +2048,12 @@ P.registerDomain("camera-photos-files", {
       S.photos.selecting = false;
       S.photos.selectedIds = [];
     },
+    "ph-toggle-search": (S) => {
+      if (!P.nativeSuite) return;
+      S.photos.toolsOpen = false;
+      S.photos.searchOpen = !S.photos.searchOpen;
+      S.photos.search = "";
+    },
     "ph-toggle-tools": (S) => { S.photos.toolsOpen = !S.photos.toolsOpen; },
     "ph-set-density": (S, el) => { S.photos.density = Number(el.dataset.density) || 3; S.photos.toolsOpen = false; },
     "ph-toggle-limited": (S) => {
@@ -1946,6 +2065,7 @@ P.registerDomain("camera-photos-files", {
     "ph-show-more": (S) => { S.photos.pageLimit += 9; },
     "ph-open-album": (S, el) => {
       S.photos.activeAlbumId = el.dataset.id || null;
+      if (P.nativeSuite) S.photos.search = "";
       S.photos.selecting = false;
       S.photos.selectedIds = [];
     },
@@ -2104,6 +2224,7 @@ P.registerDomain("camera-photos-files", {
       });
     },
     "ph-open-viewer": (S, el) => {
+      if (P.nativeSuite) S.photos.viewerVisit = ++mediaVisit;
       S.photos.viewerId = el.dataset.id;
       S.photos.viewerChrome = true;
       S.photos.viewerZoom = false;
@@ -2227,11 +2348,13 @@ P.registerDomain("camera-photos-files", {
     "fl-grant-perm": (S) => { S.files.permission = "granted"; },
     "fl-retry-storage": (S) => { S.files.storageState = "ready"; },
     "fl-open-category": (S, el) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
       S.files.location = { kind: "Category", cat: el.dataset.cat || "All" };
       S.files.selecting = false;
       S.files.selectedIds = [];
     },
     "fl-open-root": (S) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
       S.files.location = { kind: "Folder", path: ["Internal storage"] };
       S.files.selecting = false;
       S.files.selectedIds = [];
@@ -2249,6 +2372,7 @@ P.registerDomain("camera-photos-files", {
       }
     },
     "fl-nav-up": (S) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
       if (S.files.location.kind === "Folder" && S.files.location.path.length > 1) {
         S.files.location = { kind: "Folder", path: S.files.location.path.slice(0, -1) };
       } else {
@@ -2256,9 +2380,20 @@ P.registerDomain("camera-photos-files", {
         S.files.filterOpen = false;
       }
     },
-    "fl-go-home": (S) => { S.files.location = { kind: "Home" }; S.files.toolsOpen = false; },
-    "fl-open-trash": (S) => { S.files.location = { kind: "Trash" }; S.files.toolsOpen = false; },
-    "fl-toggle-tools": (S) => { S.files.toolsOpen = !S.files.toolsOpen; },
+    "fl-go-home": (S) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
+      S.files.location = { kind: "Home" };
+      S.files.toolsOpen = false;
+    },
+    "fl-open-trash": (S) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
+      S.files.location = { kind: "Trash" };
+      S.files.toolsOpen = false;
+    },
+    "fl-toggle-tools": (S) => {
+      S.files.toolsOpen = !S.files.toolsOpen;
+      if (P.nativeSuite && S.files.toolsOpen) S.files.toolsVisit = ++mediaVisit;
+    },
     "fl-toggle-view-mode": (S) => { S.files.viewMode = S.files.viewMode === "grid" ? "list" : "grid"; S.files.toolsOpen = false; },
     "fl-set-sort": (S, el) => {
       S.files.sortBy = el.dataset.by || "ByName";
@@ -2293,7 +2428,10 @@ P.registerDomain("camera-photos-files", {
       }
     },
     "fl-filter-open": (S) => { S.files.filterOpen = true; S.files.toolsOpen = false; },
-    "fl-filter-close": (S) => { S.files.filterOpen = false; },
+    "fl-filter-close": (S) => {
+      if (P.nativeSuite) clearFilesFilter(S.files);
+      else S.files.filterOpen = false;
+    },
     "fl-filter-kind": (S, el) => { S.files.filterDraft.kind = el.dataset.kind || ""; },
     "fl-filter-apply": (S) => { S.files.activeFilter = { ...S.files.filterDraft }; },
     "fl-filter-clear": (S) => {
@@ -2481,6 +2619,7 @@ P.registerDomain("camera-photos-files", {
       const it = S.files.items.find((x) => x.id === el.dataset.id);
       if (!it) return;
       S.files.preview = { id: it.id, editingTitle: false, titleDraft: it.name, menuOpen: false, pdfPage: 0, mediaPlaying: false, mediaPos: 0 };
+      if (P.nativeSuite) S.files.preview.visit = ++mediaVisit;
     },
     "fl-pv-close": (S) => { S.files.preview = null; },
     "fl-pv-title-edit": (S) => {

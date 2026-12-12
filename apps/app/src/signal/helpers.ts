@@ -5,6 +5,7 @@ import {
   type SignalAttachmentMime,
   type SignalDisappearingTimer,
   type SignalReceiptStatus,
+  type SignalSafetyNumber,
   type Told,
   type Trouble,
 } from "@elizaos/plugin-signal-client";
@@ -132,6 +133,24 @@ export function signalLinkFingerprint(uri: string): string {
     groups.push(sample.slice(i, i + 4));
   }
   return groups.join(" ");
+}
+
+/** Only render a libsignal v2 QR whose two compact fingerprints yield the displayed safety number. */
+export function safetyQrBytes(number: SignalSafetyNumber): Uint8Array | undefined {
+  const { fingerprint } = number;
+  if (!/^CAISIgog[A-Za-z0-9+/]{91}=$/u.test(fingerprint)) return undefined;
+  const bytes = Uint8Array.from(atob(fingerprint), (char) => char.charCodeAt(0));
+  if (bytes[38] !== 0x1a || bytes[39] !== 34 || bytes[40] !== 0x0a || bytes[41] !== 32) return undefined;
+  const halves = [6, 42].map((offset) => {
+    let half = "";
+    for (let i = offset; i < offset + 30; i += 5) {
+      let group = 0;
+      for (const byte of bytes.subarray(i, i + 5)) group = group * 256 + byte;
+      half += String(group % 100_000).padStart(5, "0");
+    }
+    return half;
+  });
+  return halves.sort().join("") === number.digits60.replace(/\s+/gu, "") ? bytes : undefined;
 }
 
 /** Splits a 60-digit safety number into 12 five-digit groups for the verification grid. */

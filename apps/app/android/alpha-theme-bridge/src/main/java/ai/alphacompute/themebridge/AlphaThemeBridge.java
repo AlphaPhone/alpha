@@ -3,6 +3,7 @@ package ai.alphacompute.themebridge;
 import android.app.UiModeManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Process;
 import android.os.UserHandle;
 import android.provider.Settings;
@@ -332,7 +333,7 @@ public final class AlphaThemeBridge {
 
         @Override public void applySystemPolarity(boolean dark, String seedHex) {
             UiModeManager uiMode = context.getSystemService(UiModeManager.class);
-            if (uiMode != null) {
+            if (uiMode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 try {
                     uiMode.setApplicationNightMode(
                         dark ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO

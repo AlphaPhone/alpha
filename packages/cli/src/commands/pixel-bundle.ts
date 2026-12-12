@@ -8,9 +8,8 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
-import { completedPublication, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
 const repo = "AlphaPhone/alpha";
 const bucket = "alpha-aosp-lab-20261024-private-apks";
@@ -159,11 +158,17 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
     const headlessCoreSha = string(suite.headlessCoreSha256, sha, "Headless Core digest");
     string(suite.sourceSha, commit, "suite source");
     string(suite.signerSha256, sha, "suite signer");
-    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha) {
+    const checksumDigest = string(suite.suiteChecksumsSha256, sha, "admitted suite checksums SHA-256");
+    const manifest = string(build.suiteManifestSha256, sha, "built suite manifest SHA-256");
+    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha ||
+        sign.suiteManifestSha256 !== manifest || sign.suiteChecksumsSha256 !== checksumDigest ||
+        typeof build.suiteChecksums !== "string" || createHash("sha256").update(build.suiteChecksums).digest("hex") !== checksumDigest) {
       throw new Error("Different admitted source or launcher");
     }
   } else if (build.nativeUi === undefined) {
-    if (suite !== undefined || build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
+    if (suite !== undefined || build.suiteChecksums !== undefined || build.suiteManifestSha256 !== undefined ||
+        sign.suiteChecksumsSha256 !== undefined || sign.suiteManifestSha256 !== undefined ||
+        build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
       throw new Error("Different admitted source or launcher");
     }
   } else {
@@ -368,7 +373,8 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
-async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sign }: PixelPublication, input: ReturnType<typeof pixelBundleInputs>) {
+export async function stageVerifiedPolicyRecord(dir: string, root: string, publication: PixelPublication, input = bundleInputs(publication), readObject = getObject) {
+  const { build, sign } = publication;
   if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
   const proof = record(sign.finalImagePolicy);
   const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
@@ -376,7 +382,7 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
       proof.otaSha256 !== input.ota.sha256 || proof.releaseRecordSha256 !== input.signedRecord.sha256) {
     throw new Error("Final Pixel policy verification names different signed outputs");
   }
-  await getObject(input.signedRecord, dir);
+  await readObject(input.signedRecord, dir);
   const data = await json(path.join(dir, input.signedRecord.name));
   const checked = string(build.inputDefaultsTargetFilesSha256, sha, "keyboard and gesture input defaults evidence");
   const built = stored(build.targetFiles, pixelObjectPrefix("release", input.id, input.attempt, input.buildAttempt) + "/build/target-files.zip", "target-files.zip");
@@ -390,7 +396,7 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
   string(enrollment.qualificationSha256, sha, "fleet enrollment approval digest");
   const applied = stored(enrollment.receipt, path.posix.join(path.posix.dirname(built.object), "enrollment.json"), "enrollment.json");
   if (applied.bytes > 65536) throw new Error("Oversized Pixel fleet enrollment receipt");
-  await getObject(applied, dir);
+  await readObject(applied, dir);
   const written = await json(path.join(dir, applied.name));
   const channel = await json(path.join(root, "apps/app/aosp/pixel10a-ota-channel.json"));
   const cert = string(channel.otaCertificateSha256, sha, "fleet OTA certificate");

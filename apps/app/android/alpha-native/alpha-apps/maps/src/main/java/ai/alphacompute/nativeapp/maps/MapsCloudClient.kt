@@ -1,38 +1,33 @@
 package ai.alphacompute.nativeapp.maps
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.PfdStreams
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.ParcelFileDescriptor
-import android.os.RemoteException
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 object MapsCloudContract {
-    const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
-    const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
-    const val CLOUD_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaCloudCallback"
-
-    const val TRANSACTION_CLOUD_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
-
+    const val MAX_BYTES = 2 * 1024 * 1024
     const val PATH_CAPABILITIES = "/api/v1/maps/capabilities"
     const val PATH_PLACES_SEARCH = "/api/v1/maps/places/search"
     const val PATH_PLACES_DETAILS = "/api/v1/maps/places/details"
@@ -76,212 +71,93 @@ class AndroidMapsPlatformBrokerProbe(
     private val context: Context,
 ) : MapsCloudBrokerProbe {
     private val lock = Any()
-    private var connection: ServiceConnection? = null
-    private var bindSignal: CompletableDeferred<Boolean>? = null
-    @Volatile
-    private var remoteBinder: IBinder? = null
-    @Volatile
-    private var bound: Boolean = false
+    private var connection: Binding? = null
+
+    private inner class Binding : ServiceConnection {
+        val signal = CompletableDeferred<Boolean>()
+        var binder: IBinder? = null
+
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val trusted = name?.packageName == AlphaBinderContract.CORE_PACKAGE &&
+                service?.isBinderAlive == true && AlphaCrossAppIntents.hasTrustedCore(context)
+            synchronized(lock) {
+                if (connection !== this) return
+                binder = service.takeIf { trusted }
+                signal.complete(trusted)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            synchronized(lock) {
+                if (connection !== this) return
+                binder = null
+                signal.complete(false)
+            }
+        }
+
+        override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
+        override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
+    }
 
     override val isConnected: Boolean
-        get() = bound && remoteBinder?.isBinderAlive == true
+        get() = synchronized(lock) { connection?.binder?.isBinderAlive == true }
 
     override fun connect() {
-        val signal: CompletableDeferred<Boolean>
-        val conn: ServiceConnection
-        val previous: ServiceConnection?
-        synchronized(lock) {
-            if (isConnected) return
-            if (bound && bindSignal?.isActive == true) return
-            signal = CompletableDeferred()
-            bindSignal = signal
-            conn = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    synchronized(lock) {
-                        remoteBinder = service
-                        bound = service != null
-                        signal.complete(service != null)
-                    }
-                }
-
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    synchronized(lock) {
-                        remoteBinder = null
-                        bound = false
-                        signal.complete(false)
-                    }
-                }
-
-                override fun onBindingDied(name: ComponentName?) {
-                    synchronized(lock) {
-                        remoteBinder = null
-                        bound = false
-                        signal.complete(false)
-                    }
-                }
-
-                override fun onNullBinding(name: ComponentName?) {
-                    synchronized(lock) {
-                        remoteBinder = null
-                        bound = false
-                        signal.complete(false)
-                    }
-                }
-            }
-            previous = connection
-            connection = conn
+        val next = Binding()
+        val previous = synchronized(lock) {
+            if (isConnected || connection?.signal?.isActive == true) return
+            connection.also { connection = next }
         }
-        if (previous != null) {
-            runCatching { context.applicationContext.unbindService(previous) }
-        }
-        val intent = Intent(MapsCloudContract.ACTION_PLATFORM_BROKER).apply {
-            setPackage(AlphaBinderContract.CORE_PACKAGE)
-        }
-        val ok = runCatching {
-            context.applicationContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        previous?.let(::release)
+        val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER).setPackage(AlphaBinderContract.CORE_PACKAGE)
+        val bound = runCatching {
+            AlphaCrossAppIntents.hasTrustedCore(context) &&
+                context.applicationContext.bindService(intent, next, Context.BIND_AUTO_CREATE)
         }.getOrDefault(false)
         synchronized(lock) {
-            if (ok) {
-                bound = true
-            } else {
-                bound = false
-                if (connection === conn) {
-                    connection = null
-                }
-                signal.complete(false)
-                runCatching { context.applicationContext.unbindService(conn) }
+            if (connection === next) {
+                if (bound) return
+                connection = null
             }
         }
+        release(next)
     }
 
     override suspend fun awaitConnected(timeoutMs: Long): Boolean {
-        if (isConnected) return true
-        if (!bound) {
-            connect()
-        }
-        if (isConnected) return true
-        val signal = synchronized(lock) { bindSignal } ?: return isConnected
-        val connected = withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) { signal.await() } == true
-        return connected && isConnected
+        connect()
+        val current = synchronized(lock) { connection } ?: return false
+        if (withTimeoutOrNull(timeoutMs) { current.signal.await() } != true) return false
+        return synchronized(lock) { connection === current && isConnected }
     }
 
     override fun disconnect() {
-        val connToUnbind: ServiceConnection?
-        synchronized(lock) {
-            connToUnbind = connection
-            connection = null
-            remoteBinder = null
-            bound = false
-            bindSignal?.complete(false)
-            bindSignal = null
-        }
-        if (connToUnbind != null) {
-            runCatching { context.applicationContext.unbindService(connToUnbind) }
-        }
+        val previous = synchronized(lock) { connection.also { connection = null } }
+        previous?.let(::release)
+    }
+
+    private fun release(binding: Binding) {
+        binding.signal.complete(false)
+        runCatching { context.applicationContext.unbindService(binding) }
     }
 
     override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse? {
-        val binder = remoteBinder ?: return null
-        if (!binder.isBinderAlive) return null
-
-        val deferred = CompletableDeferred<CloudProxyResponse?>()
-        val callbackStub = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    MapsCloudContract.CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(MapsCloudContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        data.readString()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bytes = when {
-                            pfd != null -> readPfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            CloudProxyResponse(
-                                callId = callId,
-                                status = status,
-                                bodyText = String(bytes, StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    MapsCloudContract.CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(MapsCloudContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val failCode = data.readString().orEmpty()
-                        val message = data.readString().orEmpty()
-                        deferred.complete(
-                            CloudProxyResponse(
-                                callId = callId,
-                                status = 502,
-                                bodyText = "",
-                                errorCode = failCode,
-                                errorMessage = message,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
+        val binding: Binding
+        val binder: IBinder
+        synchronized(lock) {
+            binding = connection ?: return null
+            binder = binding.binder ?: return null
+        }
+        fun current() = synchronized(lock) {
+            connection === binding && binding.binder === binder && binder.isBinderAlive
         }
 
-        val dispatched = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            try {
-                val bodyBytes = request.bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
-                data.writeInterfaceToken(MapsCloudContract.PLATFORM_BROKER_DESCRIPTOR)
-                data.writeString(request.callId)
-                data.writeString(request.method)
-                data.writeString(request.path)
-                data.writeString(request.queryJson)
-                data.writeString(request.headersJson)
-                data.writeByteArray(bodyBytes)
-                data.writeInt(0)
-                data.writeString(null)
-                data.writeString(null)
-                data.writeStrongBinder(callbackStub)
-                val ok = binder.transact(MapsCloudContract.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } finally {
-                data.recycle()
-                reply.recycle()
-            }
-        }
-        if (!dispatched) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-    }
-
-    private fun readPfd(pfd: ParcelFileDescriptor): ByteArray = pfd.use { descriptor ->
-        FileInputStream(descriptor.fileDescriptor).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8_192)
-            var total = 0
-            val maxBytes = 2 * 1024 * 1024
-            while (total < maxBytes) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                out.write(buf, 0, read)
-                total += read
-            }
-            out.toByteArray()
-        }
+        val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
+        val response = frame.requestPlatformCloud(binder, request.queryJson, timeoutMs, MapsCloudContract.MAX_BYTES, ::current)
+            ?: return null
+        return CloudProxyResponse(
+            response.callId, if (response.errorCode == null) response.status else 502,
+            response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 
@@ -319,7 +195,13 @@ data class RoutePlan(
     val steps: List<RouteStep>,
     val attribution: String,
     val source: MapsDataSource,
-)
+) {
+    val supportsGuidance = source != MapsDataSource.DIRECT_GEODESIC &&
+        (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
+        distanceMeters.isFinite() && distanceMeters > 0 && durationSeconds.isFinite() && durationSeconds > 0 &&
+        geometry.size >= 2 && geometry.all { it.valid() } && steps.isNotEmpty() &&
+        steps.all { it.point.valid() && it.instruction.isNotBlank() && it.distanceMeters.isFinite() && it.distanceMeters >= 0 }
+}
 
 data class MapsSearchOutcome(
     val places: List<MapPlace>,
@@ -331,20 +213,34 @@ interface MapsHttpGateway {
     suspend fun getText(url: String): String?
 }
 
-class AndroidMapsHttpGateway : MapsHttpGateway {
+class AndroidMapsHttpGateway(
+    private val open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+) : MapsHttpGateway {
     override suspend fun getText(url: String): String? = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 8_000
-                setRequestProperty("User-Agent", AndroidMapsTileLoader.USER_AGENT)
-                setRequestProperty("Accept", "application/json")
+            val target = URL(url)
+            if (target.protocol != "https" || target.userInfo != null || target.port != -1 ||
+                target.host !in setOf("nominatim.openstreetmap.org", "router.project-osrm.org")
+            ) return@withContext null
+            ensureActive()
+            conn = open(target)
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 8_000
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.setRequestProperty("User-Agent", AndroidMapsTileLoader.USER_AGENT)
+            conn.setRequestProperty("Accept", "application/json")
+            if (conn.responseCode !in 200..299 || conn.contentLengthLong > MapsCloudContract.MAX_BYTES) {
+                return@withContext null
             }
-            if (conn.responseCode !in 200..299) return@withContext null
-            conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-        } catch (_: Throwable) {
+            ensureActive()
+            conn.inputStream.use { PfdStreams.readBounded(it, MapsCloudContract.MAX_BYTES) }
+                .toString(StandardCharsets.UTF_8)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
             null
         } finally {
             conn?.disconnect()
@@ -365,9 +261,33 @@ class HybridMapsRemoteService(
     private val connectAwaitTimeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS,
 ) : MapsRemoteService {
 
+    @Volatile private var visit = Any()
+
     override fun connect() = cloudProbe.connect()
 
-    override fun disconnect() = cloudProbe.disconnect()
+    override fun disconnect() {
+        visit = Any()
+        cloudProbe.disconnect()
+    }
+
+    private suspend fun requestCloud(prefix: String, path: String, body: String): String? {
+        val started = visit
+        val response = try {
+            if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
+                currentCoroutineContext().ensureActive()
+                if (visit !== started) throw CancellationException("Maps closed")
+                val request = CloudProxyRequest(nextCallId(prefix), "POST", path, bodyJson = body)
+                cloudProbe.request(request)?.takeIf { it.callId == request.callId && it.isSuccess }
+            } else null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (visit !== started) throw CancellationException("Maps closed")
+        return response?.bodyText
+    }
 
     override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
         val cleaned = query.trim()
@@ -375,24 +295,8 @@ class HybridMapsRemoteService(
             return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
         }
 
-        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)
-        if (cloudReady) {
-            val body = MapsJsonCodec.buildCloudSearchBody(cleaned, near)
-            val resp = runCatching {
-                cloudProbe.request(
-                    CloudProxyRequest(
-                        callId = nextCallId("maps-search"),
-                        method = "POST",
-                        path = MapsCloudContract.PATH_PLACES_SEARCH,
-                        bodyJson = body,
-                    ),
-                )
-            }.getOrNull()
-            if (resp?.isSuccess == true) {
-                val parsed = MapsJsonCodec.parseCloudSearchResponse(resp.bodyText)
-                if (parsed != null) return parsed
-            }
-        }
+        requestCloud("maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
+            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { return it }
 
         val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near)
         val nominatimJson = httpGateway.getText(url)
@@ -408,27 +312,11 @@ class HybridMapsRemoteService(
     }
 
     override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
-        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)
-        if (cloudReady) {
-            val body = MapsJsonCodec.buildCloudRouteBody(from, to, mode)
-            val resp = runCatching {
-                cloudProbe.request(
-                    CloudProxyRequest(
-                        callId = nextCallId("maps-route"),
-                        method = "POST",
-                        path = MapsCloudContract.PATH_ROUTES,
-                        bodyJson = body,
-                    ),
-                )
-            }.getOrNull()
-            if (resp?.isSuccess == true) {
-                val parsed = MapsJsonCodec.parseCloudRouteResponse(resp.bodyText, mode)
-                if (parsed != null) return parsed
-            }
-        }
+        requestCloud("maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
+            ?.let { MapsJsonCodec.parseCloudRouteResponse(it, mode) }?.let { return it }
 
-        val osrmUrl = MapsJsonCodec.buildOsrmRouteUrl(from, to, mode)
-        val osrmJson = httpGateway.getText(osrmUrl)
+        val osrmJson = if (mode == TravelMode.TRANSIT) null
+            else httpGateway.getText(MapsJsonCodec.buildOsrmRouteUrl(from, to, mode))
         if (!osrmJson.isNullOrBlank()) {
             val parsed = MapsJsonCodec.parseOsrmRouteResponse(osrmJson, mode)
             if (parsed != null) return parsed
@@ -441,27 +329,14 @@ class HybridMapsRemoteService(
             distanceMeters = straightMeters,
             durationSeconds = estSeconds,
             geometry = listOf(from, to),
-            steps = listOf(
-                RouteStep(
-                    instruction = "Head toward destination (direct line estimate; routing server unreachable)",
-                    maneuver = "depart",
-                    distanceMeters = straightMeters,
-                    point = from,
-                ),
-                RouteStep(
-                    instruction = "Arrive at destination",
-                    maneuver = "arrive",
-                    distanceMeters = 0.0,
-                    point = to,
-                ),
-            ),
+            steps = emptyList(),
             attribution = "Offline geodesic estimate",
             source = MapsDataSource.DIRECT_GEODESIC,
         )
     }
 
     private fun nextCallId(prefix: String): String =
-        "$prefix-${UUID.randomUUID().toString().take(8)}"
+        "$prefix-${UUID.randomUUID()}"
 }
 
 object MapsJsonCodec {
@@ -609,12 +484,7 @@ object MapsJsonCodec {
             distanceMeters = distance,
             durationSeconds = duration,
             geometry = geometry,
-            steps = steps.ifEmpty {
-                listOf(
-                    RouteStep("Follow highlighted route", "depart", distance, geometry.first()),
-                    RouteStep("Arrive at destination", "arrive", 0.0, geometry.last()),
-                )
-            },
+            steps = steps,
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
         )
@@ -657,12 +527,7 @@ object MapsJsonCodec {
             distanceMeters = distance,
             durationSeconds = duration,
             geometry = geometry,
-            steps = parsedSteps.ifEmpty {
-                listOf(
-                    RouteStep("Start route", "depart", distance, geometry.first()),
-                    RouteStep("Arrive at destination", "arrive", 0.0, geometry.last()),
-                )
-            },
+            steps = parsedSteps,
             attribution = "Routing by OSRM / OpenStreetMap",
             source = MapsDataSource.OPENSTREETMAP,
         )

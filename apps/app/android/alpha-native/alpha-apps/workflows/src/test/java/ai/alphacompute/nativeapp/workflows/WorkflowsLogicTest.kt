@@ -7,6 +7,10 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -19,9 +23,54 @@ import org.junit.Test
 
 class WorkflowsLogicTest {
 
+    private suspend fun WorkflowsStore.reviewAndConfirm(action: RoutineAction, id: String? = null): Boolean {
+        if (id != null && !openRoutineDetail(id)) return false
+        if (!reviewRoutine(uiState.value, action)) return false
+        return confirmRoutine(requireNotNull(uiState.value.routineReview))
+    }
+
+    private fun agentApprovals(
+        id: String = "prop-101",
+        owner: String = "owner",
+        reason: String = "Scheduled on your request",
+        expiration: String = "2099-01-01T00:00:00.000Z",
+    ): String {
+        val updated = "2026-12-08T07:00:00.000Z"
+        val payload = """{"title":"Lunch","start":"2027-01-01T12:00:00Z"}"""
+        val revision = """["$id","person","pending","schedule_event",$payload,"$reason","$expiration","$updated"]"""
+        return """{"ownerEntityId":"$owner","approvals":[{
+            "id":"$id","subjectUserId":"person","action":"schedule_event","payload":$payload,
+            "reason":"$reason","expiresAt":"$expiration","state":"pending","updatedAt":"$updated",
+            "createdAt":"$updated","revision":"${BinderJsonCodec.escape(revision)}"
+        }]}"""
+    }
+
+    private fun executionApprovals(
+        status: String = "pending",
+        digest: String = "a".repeat(64),
+        run: String = "run-1",
+        expires: Long = 4070908800000L,
+        supported: Boolean = true,
+    ): String {
+        val identity = """"runId":"$run","workflowId":"monthly-statement","workflowVersionId":"monthly-statement-v3""""
+        return """{$identity,"finished":false,"cancellationRequested":false,"approvals":[{
+            $identity,"nodeId":"preview","iteration":0,"requestDigest":"$digest","status":"$status",
+            "title":"Approve statement preview","operation":"Show preview","summary":"Review statement output before saving.",
+            "target":"Monthly statement","account":"personal","supported":$supported,"expiresAt":$expires
+        }]}"""
+    }
+
+    private val runDetails = """{"execution":{"id":"run-1","workflowId":"monthly-statement",
+        "workflowVersionId":"monthly-statement-v3","status":"running","startedAt":"2026-12-08T07:00:00Z","finished":false}}"""
+
+    private val stopPending = runDetails.replace(
+        """"finished":false""", """"finished":false,"cancellationRequestedAt":"2026-12-08T07:00:03Z"""",
+    )
+    private val stopped = runDetails.replace("running", "cancelled").replace("false", "true")
+
     private class FakeWorkflowsProbe(
         override val isConnected: Boolean = true,
-        private val responder: (BrokerRequestFrame) -> BrokerResponseFrame?,
+        private val responder: suspend (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
 
@@ -116,24 +165,8 @@ class WorkflowsLogicTest {
                         }
                     """.trimIndent(),
                 )
-                frame.method == "GET" && frame.path == WorkflowsApiRoutes.APPROVALS_PENDING -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """
-                        {
-                          "proposals": [
-                            {
-                              "id": "prop-101",
-                              "title": "Send weekly recap email",
-                              "summary": "Send summary to team@example.com",
-                              "operation": "gmail.send",
-                              "target": "Inbox",
-                              "state": "pending"
-                            }
-                          ]
-                        }
-                    """.trimIndent(),
-                )
+                frame.method == "GET" && frame.path == WorkflowsApiRoutes.APPROVALS_PENDING ->
+                    BrokerResponseFrame(frame.callId, 200, agentApprovals())
                 frame.method == "GET" && frame.path == "/api/workflow/workflows/monthly-statement/executions" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -154,35 +187,10 @@ class WorkflowsLogicTest {
                         }
                     """.trimIndent(),
                 )
-                frame.method == "GET" && frame.path == "/api/workflow/executions/run-1/approvals" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """
-                        {
-                          "runId": "run-1",
-                          "workflowId": "monthly-statement",
-                          "workflowVersionId": "monthly-statement-v3",
-                          "finished": false,
-                          "cancellationRequested": false,
-                          "approvals": [
-                            {
-                              "runId": "run-1",
-                              "workflowId": "monthly-statement",
-                              "workflowVersionId": "monthly-statement-v3",
-                              "nodeId": "preview",
-                              "iteration": 0,
-                              "requestDigest": "digest-abc",
-                              "status": "pending",
-                              "title": "Approve statement preview",
-                              "operation": "Show preview",
-                              "summary": "Review statement output before saving.",
-                              "target": "Monthly statement",
-                              "supported": true
-                            }
-                          ]
-                        }
-                    """.trimIndent(),
-                )
+                frame.method == "GET" && frame.path == "/api/workflow/executions/run-1/approvals" ->
+                    BrokerResponseFrame(frame.callId, 200, executionApprovals())
+                frame.method == "GET" && frame.path == "/api/workflow/executions/run-1" ->
+                    BrokerResponseFrame(frame.callId, 200, runDetails)
                 frame.method == "GET" && frame.path == "/api/triggers/desk-check/runs" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -190,13 +198,19 @@ class WorkflowsLogicTest {
                 )
                 frame.method == "POST" && frame.path == "/api/workflow/workflows/monthly-statement/activate" -> {
                     workflowActive = true
-                    BrokerResponseFrame(frame.callId, 200, """{"id":"monthly-statement","active":true}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"id":"monthly-statement","active":true,"versionId":"monthly-statement-v3"}""")
                 }
-                frame.method == "POST" && frame.path == "/api/workflow/workflows/monthly-statement/run" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"submissionId":"sub-1","execution":{"id":"run-2","workflowId":"monthly-statement","workflowVersionId":"monthly-statement-v3","status":"running","startedAt":"2026-12-08T14:05:00Z","finished":false,"output":""}}""",
-                )
+                frame.method == "POST" && frame.path == "/api/workflow/workflows/monthly-statement/run" -> {
+                    val body = WJsonParser.parse(frame.bodyJson) as WJson.Obj
+                    val id = (body.entries.getValue("submissionId") as WJson.Str).value
+                    assertEquals(4, java.util.UUID.fromString(id).version())
+                    assertTrue(body.entries["input"] is WJson.Obj)
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"submissionId":"$id","execution":{"id":"run-2","workflowId":"monthly-statement","workflowVersionId":"monthly-statement-v3","status":"running","startedAt":"2026-12-08T14:05:00Z","finished":false,"output":""}}""",
+                    )
+                }
                 frame.method == "PUT" && frame.path == "/api/triggers/desk-check" -> {
                     triggerEnabled = false
                     BrokerResponseFrame(
@@ -208,18 +222,13 @@ class WorkflowsLogicTest {
                 frame.method == "POST" && frame.path == "/api/workflow/executions/run-1/approvals/preview/0" -> BrokerResponseFrame(
                     frame.callId,
                     202,
-                    """{"approvals":[]}""",
+                    executionApprovals("approved"),
                 )
                 frame.method == "POST" && frame.path == "/api/approvals/prop-101/resolve" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"ok":true}""",
+                    frame.callId, 200, """{"requestId":"prop-101","decision":"reject","kind":"rejected","text":"Declined."}""",
                 )
-                frame.method == "POST" && frame.path == "/api/workflow/executions/run-1/cancel" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"ok":true}""",
-                )
+                frame.method == "POST" && frame.path == "/api/workflow/executions/run-1/cancel" ->
+                    BrokerResponseFrame(frame.callId, 202, stopped)
                 else -> BrokerResponseFrame(frame.callId, 200, "{}")
             }
         }
@@ -232,24 +241,37 @@ class WorkflowsLogicTest {
         assertEquals(2, store.uiState.value.runLogs.size)
         assertEquals(3, cache.loadRoutines().size)
 
-        assertTrue(store.toggleRoutineEnabled("monthly-statement"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.POWER, "monthly-statement"))
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/workflow/workflows/monthly-statement/activate" })
 
-        assertTrue(store.toggleRoutineEnabled("desk-check"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.POWER, "desk-check"))
         assertTrue(probe.requests.any { it.method == "PUT" && it.path == "/api/triggers/desk-check" && it.bodyJson!!.contains("\"expectedRevision\":2") })
 
-        assertTrue(store.runRoutineNow("monthly-statement"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.RUN, "monthly-statement"))
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/workflow/workflows/monthly-statement/run" })
 
         val wfApproval = store.uiState.value.approvals.first { it.source == ApprovalSource.WORKFLOW_EXECUTION }
-        assertTrue(store.decideApproval(wfApproval.id, approve = true))
+        assertTrue(store.openReview(wfApproval))
+        assertTrue(store.decideApproval(requireNotNull(store.uiState.value.review), approve = true))
         assertTrue(probe.requests.any { it.path == "/api/workflow/executions/run-1/approvals/preview/0" && it.bodyJson!!.contains("\"approved\":true") })
 
-        assertTrue(store.decideApproval("prop-101", approve = false))
-        assertTrue(probe.requests.any { it.path == "/api/approvals/prop-101/resolve" && it.bodyJson!!.contains("\"verdict\":\"Denied\"") })
+        val proposal = store.uiState.value.approvals.single { it.id == "prop-101" }
+        assertTrue(store.openReview(proposal))
+        assertTrue(store.decideApproval(requireNotNull(store.uiState.value.review), approve = false))
+        val post = probe.requests.single { it.path == "/api/approvals/prop-101/resolve" }
+        val actual = WJsonParser.parse(post.bodyJson) as WJson.Obj
+        assertEquals(setOf("decision", "revision"), actual.entries.keys)
+        assertEquals("reject", (actual.entries.getValue("decision") as WJson.Str).value)
+        assertEquals(proposal.revision, (actual.entries.getValue("revision") as WJson.Str).value)
 
-        assertTrue(store.stopExecution("run-1", "monthly-statement"))
-        assertTrue(probe.requests.any { it.path == "/api/workflow/executions/run-1/cancel" })
+        val shown = store.uiState.value
+        assertTrue(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertEquals("Run stopped", store.uiState.value.statusNotice)
+        assertFalse(store.uiState.value.runLogs.single { it.id == "run-1" }.canStop)
+        assertTrue(store.uiState.value.approvals.none { it.runId == "run-1" })
+        assertFalse(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertEquals(1, probe.requests.count { it.path == "/api/workflow/executions/run-1/cancel" })
     }
 
     @Test
@@ -258,12 +280,12 @@ class WorkflowsLogicTest {
         val probe = FakeWorkflowsProbe(isConnected = true) { frame ->
             when {
                 frame.method == "POST" && frame.path == WorkflowsApiRoutes.TRIGGERS -> {
-                    val triggerJson = """{"id":"evening-wrap","displayName":"Evening wrap","instructions":"Summarize unresolved tasks.","enabled":true,"revision":1,"triggerType":"cron","cronExpression":"0 19 * * *","timezone":"UTC"}"""
+                    val triggerJson = """{"id":"evening-wrap","displayName":"Evening wrap","instructions":"Summarize unresolved tasks.","enabled":false,"revision":1,"triggerType":"cron","cronExpression":"0 19 * * *","timezone":"UTC"}"""
                     currentTriggerJson = triggerJson
                     BrokerResponseFrame(frame.callId, 201, """{"trigger":$triggerJson}""")
                 }
                 frame.method == "PUT" && frame.path == "/api/triggers/evening-wrap" -> {
-                    val triggerJson = """{"id":"evening-wrap","displayName":"Evening wrap v2","instructions":"Summarize unresolved tasks and mail.","enabled":true,"revision":2,"triggerType":"cron","cronExpression":"30 19 * * 1-5","timezone":"UTC"}"""
+                    val triggerJson = """{"id":"evening-wrap","displayName":"Evening wrap v2","instructions":"Summarize unresolved tasks and mail.","enabled":false,"revision":2,"triggerType":"cron","cronExpression":"30 19 * * 1-5","timezone":"UTC"}"""
                     currentTriggerJson = triggerJson
                     BrokerResponseFrame(frame.callId, 200, """{"trigger":$triggerJson}""")
                 }
@@ -278,7 +300,9 @@ class WorkflowsLogicTest {
                 else -> BrokerResponseFrame(frame.callId, 200, """{"workflows":[],"triggers":[],"tasks":[],"proposals":[],"runs":[]}""")
             }
         }
-        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        val store = WorkflowsStore(
+            WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence(), zoneProvider = { ZoneId.of("UTC") },
+        )
         store.openNewTriggerEditor()
         store.updateEditorDraft {
             it.copy(
@@ -290,16 +314,24 @@ class WorkflowsLogicTest {
         }
         val evening = requireNotNull(store.uiState.value.editorDraft)
         store.updateEditorDraft { it.copy(timeInput = "7:") }
-        assertFalse(store.saveEditorDraft())
+        assertFalse(store.reviewAndConfirm(RoutineAction.SAVE))
         store.updateEditorDraft { evening.copy(preset = SchedulePreset.ONCE, onceDate = "2030-02-29") }
-        assertFalse(store.saveEditorDraft())
+        assertFalse(store.reviewAndConfirm(RoutineAction.SAVE))
         assertTrue(probe.requests.isEmpty())
         store.updateEditorDraft { evening }
-        assertTrue(store.saveEditorDraft())
+        assertTrue(store.reviewAndConfirm(RoutineAction.SAVE))
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/triggers" && it.bodyJson!!.contains("\"cronExpression\":\"0 19 * * *\"") })
 
+        val posted = probe.requests.single { it.method == "POST" && it.path == "/api/triggers" }
+        val created = WJsonParser.parse(posted.bodyJson) as WJson.Obj
+        assertEquals(WJson.Bool(false), created.entries["enabled"])
+        assertEquals(WJson.Str("inject_now"), created.entries["wakeMode"])
         assertTrue(store.openEditTriggerEditor("evening-wrap"))
+        val frames = WorkflowsScreenFrames()
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val visible = WorkflowEditorField.entries.map { it.label }.toSet() + setOf("Close editor", "Review workflow")
+        assertNull(actions.offer(Any(), frames.capture(store.uiState.value, visible)))
         store.updateEditorDraft {
             it.copy(
                 displayName = "Evening wrap v2",
@@ -308,10 +340,10 @@ class WorkflowsLogicTest {
                 timeInput = "19:30",
             )
         }
-        assertTrue(store.saveEditorDraft())
+        assertTrue(store.reviewAndConfirm(RoutineAction.SAVE))
         assertTrue(probe.requests.any { it.method == "PUT" && it.path == "/api/triggers/evening-wrap" && it.bodyJson!!.contains("\"expectedRevision\":1") })
 
-        assertTrue(store.deleteTrigger("evening-wrap"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.DELETE, "evening-wrap"))
         assertTrue(probe.requests.any { it.method == "DELETE" && it.path == "/api/triggers/evening-wrap?expectedRevision=2" })
     }
 
@@ -322,7 +354,7 @@ class WorkflowsLogicTest {
         val schedule = RoutineItem("quiet", AutomationKind.SCHEDULED_TASK, "Evening", "", enabled = false)
         val cache = InMemoryWorkflowsCachePersistence().apply {
             saveRoutines(listOf(schedule, schedule.copy(id = "active", enabled = true),
-                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER)))
+                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER, cronExpression = "0 9 * * *")))
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
@@ -500,10 +532,10 @@ class WorkflowsLogicTest {
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.isEmpty())
 
-        assertTrue(store.openEditTriggerEditor("prompt"))
-        render(timing)
-        assertNull(actions.offer(assistant, frame()))
-        store.closeEditor()
+        assertNotNull(WorkflowScheduleCodec.editor(store.uiState.value.routines.single { it.id == "prompt" }))
+        assertFalse(store.openEditTriggerEditor("prompt"))
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(probe.requests.isEmpty())
         render(home)
 
         var openedId: String? = null
@@ -537,25 +569,357 @@ class WorkflowsLogicTest {
         assertFalse(WorkflowsAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://other/x", null, 0, null, null)) {})
     }
 
+    // spec/app/workflows/runs.md, "Story: Stop a run"
     @Test
-    fun cancelExecutionEscapesSpecialCharactersInWorkflowIdJson() = runTest {
-        val probe = FakeWorkflowsProbe(isConnected = true) { frame ->
-            BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+    fun cancelExecutionOnlyPostsAnEmptyBodyAfterVerifyingRunAndWorkflow() = runTest {
+        var receipt = stopPending
+        var detail = runDetails
+        val probe = FakeWorkflowsProbe { frame ->
+            if (frame.method == "POST") BrokerResponseFrame(frame.callId, 202, receipt)
+            else BrokerResponseFrame(frame.callId, 200, detail)
         }
         val client = WorkflowsAgentClient(probe)
-        val trickyId = "wf\"evil\\id\nnext"
-        assertTrue(client.cancelExecution("run-9", trickyId))
-        val sent = probe.requests.single()
-        assertEquals("POST", sent.method)
-        assertEquals(WorkflowsApiRoutes.executionCancel("run-9"), sent.path)
-        val parsed = WJsonParser.parse(sent.bodyJson) as? WJson.Obj
-        assertNotNull(parsed)
-        assertEquals(trickyId, (parsed!!.entries["workflowId"] as? WJson.Str)?.value)
+        val row = requireNotNull(WorkflowsJsonCodec.parseSingleExecution(runDetails, "monthly-statement", "Statement"))
+        assertNull(client.cancelExecution(row.copy(automationId = "wf\"evil\\id\nnext")) { true })
+        assertNull(client.cancelExecution(row.copy(id = "run-9")) { true })
+        assertNull(client.cancelExecution(row.copy(workflowVersionId = "changed")) { true })
+        assertNull(client.cancelExecution(row.copy(startedAt = "2026-12-08T07:01:00Z")) { true })
+        assertTrue(probe.requests.none { it.method == "POST" })
+        val pending = requireNotNull(client.cancelExecution(row) { true })
+        assertTrue(pending.stopConfirmed)
+        assertFalse(pending.finished)
+        assertFalse(pending.canStop)
+        detail = stopPending
+        assertTrue(requireNotNull(client.cancelExecution(row) { true }).stopConfirmed)
+        val sent = probe.requests.single { it.method == "POST" }
+        assertEquals(WorkflowsApiRoutes.executionCancel("run-1"), sent.path)
+        assertEquals("{}", sent.bodyJson)
+
+        detail = runDetails
+        for (wrong in listOf(
+            runDetails, stopped.replace("true", "false"), stopped.replace("run-1", "other"),
+            stopped.replace("v3", "v4"), stopped.replace("07:00:00", "07:00:01"),
+            stopPending.replace("07:00:03", "06:59:59"), stopPending.replace("07:00:03", "bad"),
+        )) {
+            receipt = wrong
+            assertNull(client.cancelExecution(row) { true })
+        }
+        receipt = stopped.replace("cancelled", "finished")
+        assertFalse(requireNotNull(client.cancelExecution(row) { true }).stopConfirmed)
+    }
+
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    @Test
+    fun changingTheVisitDuringStopPreflightBlocksTheWriteAndARefusalAllowsRetry() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        var deny = true
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> BrokerResponseFrame(frame.callId, 200,
+                    """{"workflows":[{"id":"monthly-statement","name":"Statement","active":true,"versionId":"monthly-statement-v3"}]}""")
+                WorkflowsApiRoutes.workflowExecutions("monthly-statement") -> BrokerResponseFrame(frame.callId, 200,
+                    """{"executions":[${runDetails.substringAfter(":").dropLast(1)}]}""")
+                WorkflowsApiRoutes.executionApprovals("run-1") ->
+                    BrokerResponseFrame(frame.callId, 200, executionApprovals())
+                WorkflowsApiRoutes.executionDetail("run-1") -> {
+                    ready.await()
+                    BrokerResponseFrame(frame.callId, 200, runDetails)
+                }
+                WorkflowsApiRoutes.executionCancel("run-1") ->
+                    if (deny) BrokerResponseFrame(frame.callId, 409, "{}") else BrokerResponseFrame(frame.callId, 202, stopPending)
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val shown = store.uiState.value
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.stopExecution(shown, "run-1", "monthly-statement")
+        }
+        assertFalse(pending.isCompleted)
+        assertFalse(store.openReview(shown.approvals.single()))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        store.updateSearch("Other routine")
+        ready.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertTrue(probe.requests.none { it.method == "POST" })
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertTrue(store.uiState.value.runLogs.single().canStop)
+        assertTrue(store.openReview(shown.approvals.single()))
+        store.dismissReview()
+        deny = false
+        assertTrue(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertFalse(store.uiState.value.runLogs.single().canStop)
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        assertEquals("Cancellation requested", store.uiState.value.statusNotice)
+        assertEquals(2, probe.requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun oneShotUsesTheScheduleZoneAndPreservesTheMinuteAcrossTheDateBoundary() {
+        val draft = ScheduledWorkflowDraft(
+            displayName = "Check", instructions = "Check now", preset = SchedulePreset.ONCE,
+            onceDate = "2028-01-10", timeInput = "23:38", timezone = "America/New_York",
+        )
+        val wire = WJsonParser.parse(WorkflowsJsonCodec.encodeTriggerCreateBody(draft)) as WJson.Obj
+        assertEquals(WJson.Str("2028-01-11T04:38:00Z"), wire.entries["scheduledAtIso"])
+        assertFalse("cronExpression" in wire.entries)
+        val row = RoutineItem(
+            "check", AutomationKind.TRIGGER, "Check", "Check now", enabled = false,
+            scheduledAtIso = "2028-01-11T04:38:00.000Z", timezone = draft.timezone,
+        )
+        val reopened = requireNotNull(WorkflowScheduleCodec.editor(row))
+        assertEquals(draft.onceDate, reopened.onceDate)
+        assertEquals(draft.onceInstant(), reopened.onceInstant())
+        assertEquals(draft.hour, reopened.hour)
+        assertEquals(draft.minute, reopened.minute)
+        assertNull(WorkflowScheduleCodec.editor(row.copy(scheduledAtIso = "2028-01-11T04:38:59.000Z")))
+        assertNull(WorkflowScheduleCodec.editor(row.copy(scheduledAtIso = null, cronExpression = "0 10 * * 3")))
+        assertNull(WorkflowScheduleCodec.editor(row.copy(hasProgram = true)))
+        assertNull(WorkflowScheduleCodec.editor(row.copy(deliveryConversationId = "channel")))
+    }
+
+    @Test
+    fun invalidWallTimesAndEditsCannotSendPreviousValidInputOrFallbackCron() = runTest {
+        val probe = FakeWorkflowsProbe { null }
+        val store = WorkflowsStore(
+            WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence(),
+            nowProvider = { Instant.parse("2026-01-01T00:00:00Z").toEpochMilli() },
+            zoneProvider = { ZoneId.of("America/New_York") },
+        )
+        store.openNewTriggerEditor("Name", "Prompt")
+        for ((day, at) in listOf(
+            "" to "08:00", "2026-02-30" to "08:00", "2026-03-08" to "02:30", "2026-11-01" to "01:30",
+            "2025-12-30" to "10:00", "2026-10-01" to "1:", "2026-10-01" to "14:00 PM",
+        )) {
+            store.updateEditorDraft { it.copy(preset = SchedulePreset.ONCE, onceDate = day, timeInput = at) }
+            assertFalse(store.reviewAndConfirm(RoutineAction.SAVE))
+            assertEquals(at, store.uiState.value.editorDraft?.timeInput)
+        }
+        assertTrue(probe.requests.isEmpty())
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        assertTrue(runCatching { WorkflowsJsonCodec.encodeTriggerCreateBody(draft.copy(onceDate = "")) }.isFailure)
+    }
+
+    @Test
+    fun partialAndMalformedReadsRetainOnlyUnavailableKindsAndBlockStaleChanges() = runTest {
+        val cached = RoutineItem("cached", AutomationKind.TRIGGER, "Daily", "Prompt", enabled = true)
+        val oldWorkflow = cached.copy(id = "removed", kind = AutomationKind.WORKFLOW)
+        val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(cached, oldWorkflow)) }
+        var malformed = true
+        val probe = FakeWorkflowsProbe { frame ->
+            val json = when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[]}"""
+                WorkflowsApiRoutes.TRIGGERS -> if (malformed) """{"triggers":[{}]}""" else """{"triggers":[]}"""
+                WorkflowsApiRoutes.SCHEDULED_TASKS -> error("No response")
+                else -> """{}"""
+            }
+            BrokerResponseFrame(frame.callId, 200, json)
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
+        assertTrue(store.refreshAll())
+        assertTrue(store.uiState.value.incomplete)
+        assertNull(store.uiState.value.lastSyncedAtMs)
+        assertEquals(listOf(cached), cache.loadRoutines())
+        assertFalse(store.reviewAndConfirm(RoutineAction.POWER, "cached"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.DELETE, "cached"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.RUN, "cached"))
+        assertTrue(probe.requests.all { it.method == "GET" })
+        malformed = false
+        assertTrue(store.refreshAll())
+        assertTrue(cache.loadRoutines().isEmpty())
+    }
+
+    @Test
+    fun ninthWorkflowStillOffersItsApprovalAndRejectsChangedDigestOrWrongReceipt() = runTest {
+        val workflows = (1..9).joinToString(",") { n ->
+            val id = if (n == 9) "monthly-statement" else "other-$n"
+            """{"id":"$id","name":"Routine $n","active":true,"versionId":"v$n"}"""
+        }
+        var digest = "a".repeat(64)
+        val probe = FakeWorkflowsProbe { frame ->
+            val json = when {
+                frame.path == WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[$workflows]}"""
+                frame.path == WorkflowsApiRoutes.workflowExecutions("monthly-statement") ->
+                    """{"executions":[${runDetails.substringAfter(":").dropLast(1)}]}"""
+                frame.path.endsWith("/executions") -> """{"executions":[]}"""
+                frame.path.endsWith("/approvals") -> executionApprovals(digest = digest)
+                frame.method == "POST" -> executionApprovals("approved", digest = "c".repeat(64))
+                else -> "{}"
+            }
+            BrokerResponseFrame(frame.callId, 200, json)
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertEquals(9, store.uiState.value.routines.size)
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        digest = "b".repeat(64)
+        assertFalse(store.decideApproval(requireNotNull(store.uiState.value.review), true))
+        assertTrue(probe.requests.none { it.method == "POST" })
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        assertFalse(store.decideApproval(requireNotNull(store.uiState.value.review), true))
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        assertNull(store.uiState.value.review)
+    }
+
+    @Test
+    fun exactReviewDiesOnPauseReopenOwnerChangeAndExpiryWhileRechecking() = runTest {
+        var now = 1L
+        var response = agentApprovals()
+        var delayed = false
+        val release = CompletableDeferred<Unit>()
+        val probe = FakeWorkflowsProbe { frame ->
+            if (frame.path != WorkflowsApiRoutes.APPROVALS_PENDING) null else {
+                if (delayed) release.await()
+                BrokerResponseFrame(frame.callId, 200, response)
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence(), { now })
+        assertTrue(store.refreshAll())
+        val item = store.uiState.value.approvals.single()
+        assertFalse(store.openReview(item.copy()))
+        assertTrue(store.openReview(item))
+        val old = requireNotNull(store.uiState.value.review)
+        store.dismissReview()
+        assertTrue(store.openReview(item))
+        assertFalse(store.decideApproval(old, true))
+        response = agentApprovals(owner = "other")
+        assertFalse(store.decideApproval(requireNotNull(store.uiState.value.review), true))
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        val review = requireNotNull(store.uiState.value.review)
+        delayed = true
+        val check = async(start = CoroutineStart.UNDISPATCHED) { store.decideApproval(review, true) }
+        assertFalse(store.decideApproval(review, true))
+        now = requireNotNull(item.expiresAtMs)
+        release.complete(Unit)
+        assertFalse(check.await())
+        assertTrue(probe.requests.all { it.method == "GET" })
+        assertTrue(store.uiState.value.approvals.isEmpty())
+    }
+
+    @Test
+    fun mismatchedReceiptsOrMalformedApprovalsCannotBecomeSuccess() = runTest {
+        val codec = WorkflowsJsonCodec
+        assertFalse(codec.confirmsAgentDecision("""{"requestId":"other","decision":"approve","kind":"succeeded"}""", "id", true))
+        assertFalse(codec.confirmsAgentDecision("""{"requestId":"id","decision":"approve","kind":"blocked"}""", "id", true))
+        assertFalse(codec.confirmsTriggerRun("""{"ok":true,"result":{"status":"skipped"}}"""))
+        assertFalse(codec.taskFired("""{"fire":{"kind":"raced"}}"""))
+        assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("Lunch", "Dinner")))
+        assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("\"pending\"", "\"done\"")))
+        fun read(value: String) = codec.parseExecutionApprovals(value, "run-1", "monthly-statement", "monthly-statement-v3")
+        assertNull(read(executionApprovals(digest = "invalid")))
+        assertNull(read(executionApprovals(run = "other")))
+        assertNull(read(executionApprovals().replaceFirst("\"iteration\":0", "\"iteration\":0.1")))
+        assertNull(read(executionApprovals().replaceFirst("\"finished\":false", "\"finished\":false,\"finished\":false")))
+        assertTrue(read(executionApprovals().replaceFirst("\"finished\":false", "\"finished\":true"))!!.isEmpty())
+        val trigger = RoutineItem("id", AutomationKind.TRIGGER, "Test", "", enabled = false)
+        val probe = FakeWorkflowsProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"trigger":{"id":"other","displayName":"Test","enabled":true,
+              "revision":2,"triggerType":"cron","cronExpression":"0 9 * * *","timezone":"UTC"}}""")
+        }
+        assertNull(WorkflowsAgentClient(probe).toggleTrigger(trigger, true))
+    }
+
+    @Test
+    fun assistantCanOpenButNeverSubmitAReviewAndDismissalKeepsTheExactDraft() = runTest {
+        val probe = FakeWorkflowsProbe { null }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        store.openNewTriggerEditor("Digest", "Summarize my calendar")
+        store.updateEditorDraft { it.copy(preset = SchedulePreset.WEEKDAYS, timeInput = "9:45 PM") }
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        val frames = WorkflowsScreenFrames()
+        fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Review workflow"))
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val assistant = Any()
+        val target = requireNotNull(actions.offer(assistant, frame())).targets.single { it.label == "Review workflow" }
+        assertTrue(actions.perform(assistant, frame(), target.id, ScreenInput.Press) == true)
+        val review = requireNotNull(store.uiState.value.routineReview)
+        assertTrue(review.draft === draft)
+        assertTrue(review.timing.contains("9:45 PM"))
+        assertTrue(actions.offer(assistant, frame())?.targets.isNullOrEmpty())
+        assertTrue(WorkflowsContextBuilder.fromState(store.uiState.value).sensitive)
+        val redirect = VerifiedAgentOpen("alpha://workflows/approvals", null, 0, null, null)
+        assertFalse(WorkflowsAgentOpenHandler.apply(store, redirect) {})
+        store.dismissReview()
+        assertFalse(WorkflowsAgentOpenHandler.apply(store, redirect) {})
+        assertTrue(store.uiState.value.editorDraft === draft)
+        assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.SAVE))
+        assertFalse(store.confirmRoutine(review))
+        val next = requireNotNull(store.uiState.value.routineReview)
+        store.updateEditorDraft { it.copy(instructions = "Revised") }
+        assertFalse(store.confirmRoutine(next))
+        assertTrue(probe.requests.isEmpty())
+    }
+
+    @Test
+    fun onlyTheShownRevisionCanChangeAndEachConfirmationDispatchesOnce() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var revision = 2
+        val probe = FakeWorkflowsProbe { frame ->
+            val trigger = """{"id":"row","displayName":"Brief","instructions":"Summarize",
+                "revision":$revision,"enabled":false,"triggerType":"cron","cronExpression":"0 8 * * *","timezone":"UTC"}"""
+            when {
+                frame.method == "DELETE" -> {
+                    gate.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
+                frame.path == WorkflowsApiRoutes.TRIGGERS -> BrokerResponseFrame(
+                    frame.callId, 200, """{"triggers":[$trigger]}""",
+                )
+                else -> BrokerResponseFrame(frame.callId, 200, """{"runs":[]}""")
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertTrue(store.openRoutineDetail("row"))
+        val before = store.uiState.value
+        assertTrue(store.reviewRoutine(before, RoutineAction.POWER))
+        val stale = requireNotNull(store.uiState.value.routineReview)
+        assertEquals("Enable", stale.label)
+        revision++
+        assertTrue(store.refreshAll())
+        assertFalse(store.confirmRoutine(stale))
+        assertFalse(store.reviewRoutine(before, RoutineAction.RUN))
+        assertTrue(probe.requests.all { it.method == "GET" })
+        assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.DELETE))
+        val review = requireNotNull(store.uiState.value.routineReview)
+        val deleting = async(start = CoroutineStart.UNDISPATCHED) { store.confirmRoutine(review) }
+        assertFalse(store.confirmRoutine(review))
+        gate.complete(Unit)
+        assertTrue(deleting.await())
+        assertEquals("/api/triggers/row?expectedRevision=3", probe.requests.single { it.method == "DELETE" }.path)
     }
 
     @Test
     fun workflowsDockClearanceClearsAskAlphaDock() {
         assertTrue(WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
+    }
+
+    @Test
+    fun closedDetailIgnoresLateExecutionsAndSkipsApprovalLookups() = runTest {
+        val waitForReply = CompletableDeferred<Unit>()
+        val probe = FakeWorkflowsProbe { frame ->
+            waitForReply.await()
+            BrokerResponseFrame(
+                frame.callId,
+                200,
+                """{"executions":[{"id":"old","workflowId":"wf","workflowVersionId":"v1","status":"waiting-approval","finished":false}]}""",
+            )
+        }
+        val cache = InMemoryWorkflowsCachePersistence().apply {
+            saveRoutines(listOf(RoutineItem("wf", AutomationKind.WORKFLOW, "Sync", "Sync mail", enabled = true, status = "active")))
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
+        val request = async(start = CoroutineStart.UNDISPATCHED) { store.openRoutineDetail("wf") }
+        assertTrue(store.uiState.value.isLoadingDetail)
+        store.closeRoutineDetail()
+        waitForReply.complete(Unit)
+        assertFalse(request.await())
+        assertNull(store.uiState.value.selectedRoutineId)
+        assertTrue(store.uiState.value.selectedRoutineLogs.isEmpty())
+        assertFalse(store.uiState.value.isLoadingDetail)
+        assertEquals(1, probe.requests.size)
     }
 
     @Test
@@ -580,13 +944,13 @@ class WorkflowsLogicTest {
         assertTrue(store.openRoutineDetail("wf-1"))
         assertFalse(store.uiState.value.isLoadingDetail)
 
-        assertFalse(store.toggleRoutineEnabled("wf-1"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.POWER, "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
 
-        assertFalse(store.runRoutineNow("wf-1"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.RUN, "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
 
-        assertFalse(store.stopExecution("run-1", "wf-1"))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
     }
 }

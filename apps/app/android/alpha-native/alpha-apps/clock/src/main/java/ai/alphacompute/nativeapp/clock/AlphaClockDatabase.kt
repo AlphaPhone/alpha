@@ -94,9 +94,9 @@ object ClockDbSchema {
     }
 }
 
-class AlphaClockDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaClockDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
     context.applicationContext,
-    ClockDbSchema.DB_NAME,
+    ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(ClockDbSchema.DB_NAME, ownerScope),
     null,
     ClockDbSchema.DB_VERSION,
 ) {
@@ -192,6 +192,11 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 ClockDbSchema.TABLE_ALARMS,
                 "${ClockDbSchema.COL_ID} = ?",
                 arrayOf(alarmId),
+            )
+            dbHelper.writableDatabase.delete(
+                ClockDbSchema.TABLE_SYNC_META,
+                "${ClockDbSchema.COL_META_KEY} = ?",
+                arrayOf(snoozeKey(alarmId)),
             )
         }
     }

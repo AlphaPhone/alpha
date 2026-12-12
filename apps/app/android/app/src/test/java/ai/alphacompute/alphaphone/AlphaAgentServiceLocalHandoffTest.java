@@ -9,12 +9,26 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
+import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaAgentBroker;
+import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.HealthPolicy;
+import ai.eliza.os.agent.inference.InferenceHost;
+import ai.eliza.voice.LocalInferenceHost;
+import ai.eliza.voice.VoiceAssets;
+import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
+import ai.eliza.plugins.signin.CredentialPolicy;
+import ai.eliza.plugins.signin.DeviceCredentialStore;
+import ai.eliza.plugins.signin.DeviceCustody;
 import android.app.Application;
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -40,6 +54,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -58,6 +74,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -67,16 +85,34 @@ import org.robolectric.util.ReflectionHelpers;
  * still performs full teardown on explicit stop.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35)
+@Config(sdk = 35, shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+    instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
 public final class AlphaAgentServiceLocalHandoffTest {
+    @Implements(value = NativeSecureStore.class, isInAndroidSdk = false)
+    public static final class TestSlots {
+        private final Map<String, String> slots = new LinkedHashMap<>();
+
+        @Implementation protected String get(String key) { return slots.get(key); }
+        @Implementation protected void set(String key, String value) { slots.put(key, value); }
+        @Implementation protected boolean remove(String key) { return slots.remove(key) != null; }
+    }
+
     private Application app;
 
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+        var previous = AlphaLocalAgentRunner.shared(app);
+        if (ReflectionHelpers.getField(previous, "appContext") != app) {
+            assertTrue(previous.stopAndAwait(5_000L));
+            ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(previous, "serial");
+            launches.shutdown();
+            ReflectionHelpers.setStaticField(AlphaLocalAgentRunner.class, "instance", null);
+        }
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
+        AlphaAgentService.clearOwnerStopped(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
@@ -86,7 +122,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void tearDown() {
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
+        AlphaAgentService.clearOwnerStopped(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
@@ -174,9 +211,796 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertRetryClaimsOnlyItsOriginalChannel(true);
     }
 
+    @Test
+    public void localLaunchSurvivesProcessRestartAndClockRollbackWithoutReusingHandoffEpochs() {
+        var store = app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+        long prior = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+        assertTrue(store.edit().putLong("last-local-epoch", prior).commit());
+        var runner = ReflectionHelpers.callConstructor(AlphaLocalAgentRunner.class,
+            ReflectionHelpers.ClassParameter.from(Context.class, app));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        assertTrue(epoch > prior);
+        try {
+            boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                ReflectionHelpers.ClassParameter.from(String.class, "local"));
+            assertTrue(ready);
+            assertEquals(epoch, store.getLong("last-local-epoch", 0L));
+        } finally {
+            AgentService.channel().retire(epoch);
+        }
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void signingOutInLocalModeRestoresTheRunnerUnlessAnUpdateHoldsIt() {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopRuntime(app);
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertStoppedSnapshot(runner);
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertTrue(runner.isActive());
+        assertFalse(AlphaAgentService.suiteStatus(app).has("ownerScope"));
+        setUserForeground(false);
+        AlphaAgentService.onCloudCredentialNotice(app, false);
+        assertStoppedSnapshot(runner);
+    }
+
+    private void signIn(DeviceCredentialStore store, String user, String org) {
+        int attempt = store.beginSignIn();
+        var account = new CredentialPolicy.Account(user, org);
+        String id = "cred-" + attempt;
+        long expires = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30);
+        var token = new DeviceCredentialStore.Token(id, "test-fixture-" + id, account, expires);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
+    }
+
+    private static final class Journal implements DeviceCredentialStore.Slots {
+        final Map<String, String> values = new LinkedHashMap<>();
+        boolean locked;
+        boolean full;
+
+        @Override public String read(String slot) {
+            if (locked) throw new IllegalStateException("test-only private failure");
+            return values.get(slot);
+        }
+        @Override public void write(String slot, String value) {
+            if (full) throw new IllegalStateException("test-only private failure");
+            values.put(slot, value);
+        }
+        @Override public void remove(String slot) { values.remove(slot); }
+
+        DeviceCredentialStore open(java.util.function.LongSupplier now) {
+            return new DeviceCredentialStore(this, DeviceCredentialStore.authorityDigest(BuildConfig.CLOUD_API_ORIGIN), now);
+        }
+    }
+
+    @Test
+    public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
+        Journal journal = new Journal();
+        var store = journal.open(System::currentTimeMillis);
+        signIn(store, "alice", "first");
+        String record = journal.values.keySet().stream().filter(key -> key.endsWith(":credential")).findFirst().orElseThrow();
+        String key = journal.values.keySet().stream().filter(name -> name.endsWith(":key:1")).findFirst().orElseThrow();
+        String saved = journal.values.put(record, "{broken");
+        var installed = new AtomicLong();
+        var resumed = new AtomicLong();
+        var startup = new AlphaApplication.CredentialStartup(() -> journal.open(System::currentTimeMillis), reader -> {
+            assertEquals("alice", reader.current().account().userId());
+            installed.incrementAndGet();
+        }, resumed::incrementAndGet);
+        startup.run();
+        assertEquals(0L, installed.get());
+        assertEquals("{broken", journal.values.get(record));
+        journal.values.put(record, saved);
+        String secret = journal.values.remove(key);
+        startup.run();
+        assertEquals(0L, installed.get());
+        journal.values.put(key, "{broken");
+        startup.run();
+        assertEquals(0L, installed.get());
+        assertEquals(0L, resumed.get());
+        journal.values.put(key, secret);
+        startup.run();
+        startup.run();
+        assertEquals(1L, installed.get());
+        assertEquals(1L, resumed.get());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void unreadableStorageBlocksOwnerAndSignOutAndBacksOffUntilWritesSucceed() {
+        Journal journal = new Journal();
+        journal.locked = true;
+        var reads = new AtomicLong();
+        var installed = new AtomicLong();
+        var resumed = new AtomicLong();
+        var startup = new AlphaApplication.CredentialStartup(() -> {
+            reads.incrementAndGet();
+            return journal.open(System::currentTimeMillis);
+        }, reader -> {
+            assertEquals(null, reader.current());
+            installed.incrementAndGet();
+        }, resumed::incrementAndGet);
+        AlphaApplication alpha = new AlphaApplication();
+        alpha.attachBaseContext(new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return alpha; }
+        });
+        ReflectionHelpers.setField(alpha, "credentialStartup", startup);
+        startup.run();
+        JSONObject state = AlphaAgentService.suiteStatus(alpha);
+        assertEquals("failed", state.optString("state"));
+        assertEquals("credential", state.optString("failure"));
+        assertFalse(state.has("ownerScope") || state.has("alertOwnerScope"));
+        assertFalse(state.toString().contains("private failure"));
+        assertEquals(null, AlphaAgentCredentials.owner(alpha));
+        // Changing the configured mode triggers its own wake-up using the supplied application.
+        assertTrue(AlphaPreferencesProvider.writeForCore(alpha, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.ensureAgentStarted(alpha);
+        AlphaAgentService.startAgent(alpha);
+        AlphaAgentService.restartAgent(alpha);
+        assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+        var refusal = new AtomicReference<String>();
+        new AlphaCoreSignInHost(alpha).dispatch("settings", "signOut", new JSONObject(),
+            result -> org.junit.Assert.fail("unavailable storage cannot confirm sign-out"), (code, detail) -> refusal.set(code));
+        assertEquals("unavailable", refusal.get());
+        AlphaAgentService.stopForOwner(alpha);
+        var main = Shadows.shadowOf(android.os.Looper.getMainLooper());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(1L, reads.get());
+        journal.locked = false;
+        journal.full = true;
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(2L, reads.get());
+        assertEquals(0L, installed.get());
+        journal.full = false;
+        main.idleFor(java.time.Duration.ofSeconds(5));
+        assertEquals(2L, reads.get());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(3L, reads.get());
+        assertEquals(1L, installed.get());
+        assertEquals(1L, resumed.get());
+        assertTrue(AlphaApplication.credentialsReady(alpha));
+        AlphaAgentService.ensureAgentStarted(alpha);
+        assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+        AlphaAgentService.startAgent(app);
+        assertTrue(AlphaLocalAgentRunner.shared(app).isActive());
+    }
+
+    @Test
+    public void expiryFollowsTheLatestCredentialWithoutRepeatingRetirementOnWake() {
+        AtomicLong now = new AtomicLong(System.currentTimeMillis());
+        var store = new Journal().open(now::get);
+        var retired = new AtomicLong();
+        var expiry = new AlphaApplication.Expiry(store, retired::incrementAndGet);
+        signIn(store, "alice", "first");
+        expiry.run();
+        assertEquals(0L, retired.get());
+        store.signOut();
+        now.addAndGet(TimeUnit.DAYS.toMillis(31));
+        expiry.run();
+        assertEquals(0L, retired.get());
+        now.addAndGet(1L);
+        int attempt = store.beginSignIn();
+        var token = new DeviceCredentialStore.Token("second", "fixture", new CredentialPolicy.Account("bob", "second"), now.get() + 1000L);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, "second", token.keyExpiresAt()));
+        expiry.run();
+        assertEquals(0L, retired.get());
+        now.addAndGet(1000L);
+        expiry.run();
+        expiry.run();
+        assertEquals(1L, retired.get());
+    }
+
+    @Test
+    public void legacyLocalStateStaysWithAProvenDeviceOwnerButMixedStateIsNeverAutoAdopted() throws Exception {
+        Path legacy = Files.createDirectories(app.getFilesDir().toPath().resolve("local-state/device"));
+        Path history = Files.write(legacy.resolve("history"), new byte[] { 11, 22, 33 });
+        var local = AlphaAgentCredentials.deviceOwner(app, 0);
+        assertEquals("device", local.localDirectory());
+        assertEquals(local, AlphaAgentCredentials.deviceOwner(app, 3));
+        assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit());
+        var mixed = AlphaAgentCredentials.deviceOwner(app, 3);
+        assertEquals(mixed.scope(), mixed.localDirectory());
+        assertNotEquals("device", mixed.localDirectory());
+        org.junit.Assert.assertArrayEquals(new byte[] { 11, 22, 33 }, Files.readAllBytes(history));
+    }
+
+    @Test
+    public void typedDriveConsentRejectsStaleCredentialsMalformedChoicesAndOtherAndroidUsers() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        var consent = new AgentConfig.GoogleConsent(false, true, true);
+        var request = new JSONObject().put("gmailChanges", false).put("calendarEdits", true).put("driveChanges", true);
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, request));
+        assertFalse(AlphaAgentService.keepForAccount(app, "wrong", consent));
+        assertEquals(null, AlphaAgentService.kept(app));
+        request.put("expectedCredentialId", credential);
+        assertTrue(AlphaAgentService.keepGoogleChoices(app, request));
+        assertEquals(consent, AlphaAgentService.kept(app));
+        assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).getBoolean("google-drive-changes", false));
+        request.put("driveChanges", "false");
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> AlphaAgentService.keepGoogleChoices(app, request));
+        assertEquals(consent, AlphaAgentService.kept(app));
+        setUserForeground(false);
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, new AgentConfig.GoogleConsent(false, false)));
+        setUserForeground(true);
+        assertEquals(consent, AlphaAgentService.kept(app));
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, new AgentConfig.GoogleConsent(false, true, false)));
+        assertFalse(AlphaAgentService.kept(app).driveChanges());
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, consent));
+        store.signOut();
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, consent));
+        signIn(store, "bob", "second");
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, consent));
+        assertEquals(null, AlphaAgentService.kept(app));
+        store.signOut();
+    }
+
+    @Test
+    public void legacyGoogleConsentOnlyUpdatesAnUnlockedDeviceAndCannotOverwriteAnAccount() throws Exception {
+        var legacy = new JSONObject().put("gmailChanges", true).put("calendarEdits", false);
+        var previous = new AgentConfig.GoogleConsent(false, true);
+        assertTrue(AlphaAgentService.keep(app, previous));
+        var lock = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        try {
+            lock.setKeyguardLocked(true);
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+            assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
+            lock.setKeyguardLocked(false);
+            setUserForeground(false);
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        } finally {
+            setUserForeground(true);
+            lock.setKeyguardLocked(false);
+        }
+        assertEquals(previous, AlphaAgentService.kept(app));
+        assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true, true)));
+        assertTrue(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertEquals(new AgentConfig.GoogleConsent(true, false), AlphaAgentService.kept(app));
+
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        var account = new AgentConfig.GoogleConsent(false, true, true);
+        assertEquals(null, AlphaAgentService.kept(app));
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, account));
+        var owner = AlphaAgentCredentials.owner(app);
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, false)));
+        assertEquals(account, AlphaAgentService.kept(app));
+        store.signOut();
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertEquals(account, AlphaAgentService.kept(app, owner));
+        assertEquals(null, AlphaAgentService.kept(app));
+    }
+
+    @Test
+    public void signOutAndOrganizationChangesRetireConsentButOwnerHistorySurvivesReauthentication() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var device = AlphaAgentCredentials.owner(app);
+        assertTrue(device.device());
+        signIn(store, "alice", "first");
+        var first = AlphaAgentCredentials.owner(app);
+        assertFalse(first.device());
+        assertNotEquals(first.scope(), device.scope());
+        assertEquals("alice", AlphaAgentCredentials.localAccount(app, first).userId());
+        var consent = new AgentConfig.GoogleConsent(true, true, true);
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, consent));
+        assertEquals(consent, AlphaAgentService.kept(app));
+        store.signOut();
+        assertEquals(device.scope(), AlphaAgentCredentials.owner(app).scope());
+        assertEquals(null, AlphaAgentService.kept(app));
+        signIn(store, "alice", "second");
+        assertNotEquals(first.scope(), AlphaAgentCredentials.owner(app).scope());
+        org.junit.Assert.assertThrows(IllegalStateException.class, () -> AlphaAgentCredentials.localAccount(app, first));
+        assertEquals(null, AlphaAgentService.kept(app));
+        store.signOut();
+        signIn(store, "alice", "first");
+        var restored = AlphaAgentCredentials.owner(app);
+        assertEquals(first.scope(), restored.scope());
+        assertNotEquals(first.generation(), restored.generation());
+        assertEquals(null, AlphaAgentService.kept(app));
+        store.signOut();
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void switchingAndroidUsersRetiresTheResidentAndOnlyRestartsForAnUnlockedForegroundUser() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        var runner = AlphaLocalAgentRunner.shared(app);
+        AlphaAgentService.startAgent(app);
+        assertTrue(runner.isActive());
+        var retired = new AtomicBoolean();
+        var checked = new AtomicBoolean();
+        var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true));
+        receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
+        assertTrue(checked.get());
+        setUserForeground(false);
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_BACKGROUND));
+        assertTrue(retired.get());
+        assertFalse(runner.isActive());
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_FOREGROUND));
+        assertFalse(runner.isActive());
+        setUserForeground(true);
+        var users = Shadows.shadowOf(app.getSystemService(UserManager.class));
+        users.setUserUnlocked(false);
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_FOREGROUND));
+        assertFalse(runner.isActive());
+        users.setUserUnlocked(true);
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_FOREGROUND));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void anExplicitStopBlocksBrokerWakeupsUntilStartOrOwnerChange() {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.startAgent(app);
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.ensureAgentStarted(app);
+        AlphaAgentService.onAiPreferenceChanged(app);
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertFalse(runner.isActive());
+        AlphaAgentService.startAgent(app);
+        assertTrue(runner.isActive());
+        signIn(store, "alice", "first");
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+        AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
+        store.signOut();
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        assertTrue(runner.isActive());
+        assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(app)));
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void persistedStopFollowsItsOwnerAndCloudSignOutDoesNotBlockLocalMode() {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        AlphaAgentService.resetAutoStartStateForTest();
+        store.signOut();
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+        AlphaAgentService.onCloudSignInSettled(app, "signed-in-as");
+        AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void retryExhaustionDoesNotPreventTheNextOwnerFromStarting() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.stopAndAwait(5_000L));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.setField(runner, "restartAttempt", 4);
+        ReflectionHelpers.callInstanceMethod(runner, "failOrScheduleRestartLocked",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(String.class, "exit"),
+            ReflectionHelpers.ClassParameter.from(String.class, "Exited"));
+        AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(runner.exhausted());
+        assertEquals(epoch, runner.statusJson().getLong("epoch"));
+        assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
+        AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(app)));
+        assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        assertTrue(runner.stopAndAwait(5_000L));
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void retryRefreshesCurrentModelWithoutChangingTheLaunchBackend() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var original = Map.of("ALPHA_LLM_MODE", "own-key", "ALPHA_LOCAL_MODEL", "gemma-4-e2b-it-q4",
+            "ALPHA_VOICE_MODE", "local", AlphaSignalBridge.ENV_BRIDGE_TOKEN, "retired",
+            AlphaSignalBridge.ENV_BRIDGE_URL, "retired", AlphaContactsBridge.ENV_BRIDGE_TOKEN, "retired",
+            AlphaContactsBridge.ENV_BRIDGE_URL, "retired", "ALPHA_LOCAL_SPEECH_SOCKET", "retired");
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL, "qwen3.5-4b-q4"));
+        assertTrue(runner.stopAndAwait(5_000L));
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, false));
+        try {
+            var process = AlphaAgentService.localProcessEnvironment(app, original, owner, () -> true);
+            var replay = runner.providerEnvironment(epoch, owner, process);
+            assertEquals(Map.of("ALPHA_LLM_MODE", "own-key", "ALPHA_LOCAL_MODEL", "qwen3.5-4b-q4",
+                "ALPHA_VOICE_MODE", "cloud"), process);
+            assertTrue(replay.entrySet().containsAll(process.entrySet()));
+            assertFalse(replay.containsValue("retired"));
+            assertEquals("gemma-4-e2b-it-q4", original.get("ALPHA_LOCAL_MODEL"));
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+            assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL));
+            assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_VOICE_MODE));
+        }
+    }
+
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void localReadinessAndRestartReconcileTheShadeAndInvalidateUnavailableDigests() throws Exception {
+        var credentials = new Journal().open(System::currentTimeMillis);
+        var delivery = HostedDigestDelivery.start(app, credentials);
+        AlphaAgentNoticesPlugin.observe(app, credentials, null);
+        ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
+        ExecutorService ready = ReflectionHelpers.getStaticField(AlphaLocalAgentRunner.class, "NOTICES");
+        settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        var shown = app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE);
+        var refreshed = new AtomicLong();
+        try (var subscription = delivery.subscribe(refreshed::incrementAndGet)) {
+            for (int launch = 1; launch <= 2; launch++) {
+                assertTrue(shown.edit().putString("owner", "a".repeat(64)).commit());
+                ReflectionHelpers.callStaticMethod(AlphaLocalAgentRunner.class, "notifyReadyObservers");
+                ready.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+                assertFalse(shown.contains("owner"));
+                assertEquals(launch, refreshed.get());
+                assertEquals(null, delivery.read());
+            }
+        }
+    }
+
+    @Test
+    public void staleCloudReadyCallbackCannotCancelItsReplacement() {
+        Set<Runnable> callbacks = ReflectionHelpers.getStaticField(AgentService.class, "readyObservers");
+        var before = Set.copyOf(callbacks);
+        try {
+            ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "scheduleStartModeSyncLocked",
+                ReflectionHelpers.ClassParameter.from(Context.class, app),
+                ReflectionHelpers.ClassParameter.from(long.class, 17L));
+            Runnable stale = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "scheduleStartModeSyncLocked",
+                ReflectionHelpers.ClassParameter.from(Context.class, app),
+                ReflectionHelpers.ClassParameter.from(long.class, 18L));
+            assertFalse(callbacks.contains(stale));
+            Runnable current = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            stale.run();
+            assertTrue(callbacks.contains(current));
+            current.run();
+            assertFalse(callbacks.contains(current));
+        } finally {
+            ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "cancelPendingStartModeSyncLocked");
+        }
+    }
+
+    @Test
+    public void retryAndExhaustionRevokeTheChildsProvidersBeforeAnotherLaunch() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        String retired = "retired";
+        try {
+            for (int attempt : new int[] {0, 4}) {
+                long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                var environment = runner.providerEnvironment(epoch, owner, Map.of(
+                    AlphaContactsBridge.ENV_BRIDGE_TOKEN, retired,
+                    AlphaContactsBridge.ENV_BRIDGE_URL, "retired"));
+                assertTrue(environment.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN));
+                assertNotEquals(retired, environment.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN));
+                retired = environment.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
+                AlphaContactsBridge contacts = ReflectionHelpers.getStaticField(AlphaContactsBridge.class, "sharedInstance");
+                assertTrue(contacts.isRunning());
+                ReflectionHelpers.setField(runner, "restartAttempt", attempt);
+                ReflectionHelpers.callInstanceMethod(runner, "failOrScheduleRestartLocked",
+                    ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                    ReflectionHelpers.ClassParameter.from(String.class, "exit"),
+                    ReflectionHelpers.ClassParameter.from(String.class, "Child exited"));
+                assertFalse(contacts.isRunning());
+                assertEquals(null, contacts.bearerToken());
+                assertEquals(attempt == 0 ? "starting" : "failed", runner.statusJson().getString("state"));
+            }
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    private JSONObject publishResident(AlphaLocalAgentRunner runner, IAlphaAgentBroker broker) throws Exception {
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+        boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+            ReflectionHelpers.ClassParameter.from(String.class, "local"));
+        assertTrue(ready);
+        var state = new JSONObject(broker.getStatusJson());
+        assertEquals(epoch, state.getLong("epoch"));
+        assertEquals(owner.scope(), state.getString("ownerScope"));
+        return state;
+    }
+
+    @Test
+    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var installed = new PackageInfo();
+        installed.packageName = AlphaIpcContract.CORE_PACKAGE;
+        installed.applicationInfo = new ApplicationInfo(app.getApplicationInfo());
+        installed.applicationInfo.packageName = installed.packageName;
+        installed.applicationInfo.uid = android.os.Binder.getCallingUid();
+        installed.signatures = new Signature[] {new Signature(new byte[] {0x12, 0x34})};
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
+        Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
+        ThreadPoolExecutor io = ReflectionHelpers.getField(service, "ioWorkers");
+        io.setCorePoolSize(1);
+        io.setMaximumPoolSize(1);
+        var release = new CountDownLatch(1);
+        io.submit(() -> release.await(30, TimeUnit.SECONDS));
+        try {
+            signIn(credentials, "alice", "first");
+            var first = publishResident(runner, broker);
+            var headers = new JSONObject().put("X-Alpha-Owner-Scope", first.getString("ownerScope"))
+                .put("X-Alpha-Owner-Epoch", Long.toString(first.getLong("epoch")));
+            var outcome = new CompletableFuture<String>();
+            broker.request("queued-turn", "POST", "/api/conversations/11111111-2222-4333-8444-555555555555/messages",
+                new byte[0], null, headers.toString(), new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String id, int status, byte[] body, android.os.ParcelFileDescriptor fd) {
+                        outcome.complete("response");
+                    }
+                    @Override public void onError(String id, String code, String detail) {
+                        outcome.complete(code);
+                    }
+                });
+            assertFalse(outcome.isDone());
+            credentials.signOut();
+            assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+            var local = publishResident(runner, broker);
+            assertNotEquals(first.getString("ownerScope"), local.getString("ownerScope"));
+            signIn(credentials, "alice", "second");
+            assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+            var other = publishResident(runner, broker);
+            assertNotEquals(first.getString("ownerScope"), other.getString("ownerScope"));
+            credentials.signOut();
+            signIn(credentials, "alice", "first");
+            var restored = publishResident(runner, broker);
+            assertEquals(first.getString("ownerScope"), restored.getString("ownerScope"));
+            assertTrue(restored.getLong("epoch") > other.getLong("epoch"));
+            release.countDown();
+            assertEquals("NotReady", outcome.get(5, TimeUnit.SECONDS));
+            assertFalse(broker.abort("queued-turn"));
+        } finally {
+            release.countDown();
+            service.onDestroy();
+            credentials.signOut();
+            var channel = AgentService.channel();
+            channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    public void signalCapabilityRequiresTheExactServingOwnerAndLaunch() throws Exception {
+        var active = new AlphaAgentService.Session(7, "a".repeat(64));
+        var status = new JSONObject().put("state", "running").put("epoch", 7);
+        AlphaAgentService.describeSuiteSession(status, active, active);
+        assertEquals("android-loopback", status.getString("signalBackend"));
+        assertEquals(4, status.length());
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status, active, null);
+        assertFalse(status.has("signalBackend"));
+        assertEquals(active.ownerScope(), status.getString("ownerScope"));
+        AlphaAgentService.describeSuiteSession(status, null, active);
+        assertFalse(status.has("ownerScope"));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active);
+        assertFalse(status.has("signalBackend"));
+        status.put("state", "running").put("epoch", 8);
+        AlphaAgentService.describeSuiteSession(status, active, active);
+        assertFalse(status.has("signalBackend"));
+        assertFalse(status.has("ownerScope"));
+    }
+
+    @Test
+    public void lostCustodyOrForegroundDuringStartupCannotDisplaceTheServingChannel() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var channel = AgentService.channel();
+        long cloud = channel.policy().firstOpenable(1L);
+        Path socket = app.getCacheDir().toPath().resolve("handoff.sock");
+        assertTrue(channel.open(cloud, "cloud", socket));
+        try {
+            for (boolean background : new boolean[] {true, false}) {
+                ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+                long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                if (background) setUserForeground(false);
+                else assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
+                boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                    ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                    ReflectionHelpers.ClassParameter.from(Path.class, socket),
+                    ReflectionHelpers.ClassParameter.from(String.class, "local"));
+                assertFalse(ready);
+                assertEquals("owner", runner.statusJson().getString("failure"));
+                assertEquals(cloud, channel.policy().servingEpoch());
+                setUserForeground(true);
+            }
+        } finally {
+            setUserForeground(true);
+            channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    public void deviceScopeSurvivesRelaunchAndDisappearsWhenCustodyOrUserChanges() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var owner = AlphaAgentCredentials.owner(app);
+        assertTrue(owner != null && owner.device() && owner.scope().matches("[a-f0-9]{64}"));
+        AlphaAgentService.Session previous = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            ReflectionHelpers.setField(runner, "activeOwner", owner);
+            long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            try {
+                assertFalse(AlphaAgentService.suiteStatus(app).has("ownerScope"));
+                boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                    ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                    ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                    ReflectionHelpers.ClassParameter.from(String.class, "local"));
+                assertTrue(ready);
+                JSONObject result = AlphaAgentService.suiteStatus(app);
+                assertEquals(epoch, result.getLong("epoch"));
+                assertEquals(owner.scope(), result.getString("ownerScope"));
+                var current = AlphaAgentService.servingSession(app);
+                AtomicLong sends = new AtomicLong();
+                AlphaAgentService.dispatchMode(app, previous, sends::incrementAndGet);
+                assertEquals(0L, sends.get());
+                AlphaAgentService.dispatchMode(app, current, () -> {
+                    assertTrue(Thread.holdsLock(AgentService.channel().policy()));
+                    sends.incrementAndGet();
+                });
+                assertEquals(1L, sends.get());
+                previous = current;
+                var users = Shadows.shadowOf(app.getSystemService(UserManager.class));
+                users.setUserUnlocked(false);
+                try {
+                    assertEquals(null, AlphaAgentService.servingSession(app));
+                    var unavailable = AlphaAgentService.suiteStatus(app);
+                    assertFalse(unavailable.has("ownerScope"));
+                    assertFalse(unavailable.has("alertOwnerScope"));
+                } finally {
+                    users.setUserUnlocked(true);
+                }
+                setUserForeground(false);
+                assertFalse(AlphaAgentService.suiteStatus(app).has("ownerScope"));
+                AlphaAgentService.dispatchMode(app, current, sends::incrementAndGet);
+                assertEquals(1L, sends.get());
+                setUserForeground(true);
+                if (attempt == 1) {
+                    app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit();
+                    assertFalse(AlphaAgentService.suiteStatus(app).has("ownerScope"));
+                    AlphaAgentService.dispatchMode(app, current, sends::incrementAndGet);
+                    assertEquals(1L, sends.get());
+                }
+            } finally {
+                AgentService.channel().retire(epoch);
+                assertTrue(runner.stopAndAwait(5_000L));
+            }
+        }
+    }
+
+    private void observe(AlphaLocalAgentRunner runner, long epoch, HealthPolicy.ProbeReply probe, long uptimeMs) {
+        ReflectionHelpers.callInstanceMethod(runner, "observeProbe",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(HealthPolicy.Probed.class, new HealthPolicy.Probed(probe)),
+            ReflectionHelpers.ClassParameter.from(long.class, TimeUnit.MILLISECONDS.toNanos(uptimeMs)));
+    }
+
+    @Test
+    public void onlyStableHealthRestoresTheRetryBudgetAndThreeBusyProbesRetireTheChannel() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.setField(runner, "childEpoch", epoch);
+        boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+            ReflectionHelpers.ClassParameter.from(String.class, "local"));
+        assertTrue(ready);
+        try {
+            var ok = new HealthPolicy.Answered(200, new HealthPolicy.HealthBody(true, "ok", "running", epoch));
+            var busy = new HealthPolicy.Unanswered(true, true);
+            ReflectionHelpers.setField(runner, "restartAttempt", 4);
+            observe(runner, epoch, ok, 1_000L);
+            assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            observe(runner, epoch, ok, HealthPolicy.STABLE_RUN_MS);
+            assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            ReflectionHelpers.setField(runner, "restartAttempt", 4);
+            observe(runner, epoch - 1L, busy, 1_000L);
+            for (int i = 1; i < HealthPolicy.BUSY_RESTART_TICKS; i++) observe(runner, epoch, busy, 1_000L);
+            assertTrue(runner.isRunning());
+            observe(runner, epoch, busy, 1_000L);
+            assertTrue(runner.exhausted());
+            assertEquals(0L, AgentService.channel().policy().servingEpoch());
+            assertEquals("unhealthy", runner.statusJson().getString("failure"));
+        } finally {
+            AgentService.channel().retire(epoch);
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    public void joiningARetryDoesNotReopenTheRetiredLaunchOrResetItsBudget() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.setField(runner, "restartAttempt", 3);
+        ReflectionHelpers.callInstanceMethod(runner, "failOrScheduleRestartLocked",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(String.class, "exit"),
+            ReflectionHelpers.ClassParameter.from(String.class, "Exited"));
+        try {
+            Future<?> retry = ReflectionHelpers.getField(runner, "restartTask");
+            runner.start(Map.of(), null);
+            ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+            launches.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertFalse(retry.isCancelled());
+            assertEquals("starting", runner.statusJson().getString("state"));
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
+            assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     private void assertRetryClaimsOnlyItsOriginalChannel(boolean interveningCloudLaunch) throws Exception {
         AlphaLocalAgentRunner runner = ReflectionHelpers.callConstructor(AlphaLocalAgentRunner.class,
             ReflectionHelpers.ClassParameter.from(Context.class, app));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
         AgentChannel channel = AgentService.channel();
         Path socket = app.getCacheDir().toPath().resolve("handoff.sock");
         long cloud = channel.policy().firstOpenable(1L);
@@ -406,15 +1230,71 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse("Stopped status must not expose an error detail", status.has("error"));
     }
 
+    @Implements(value = VoiceAssets.class, isInAndroidSdk = false)
+    public static final class TestVoiceAssets {
+        static volatile Thread installer;
+
+        @Implementation protected static VoiceAssets.Bundle install(Context context) {
+            installer = Thread.currentThread();
+            return null;
+        }
+    }
+
+    @Implements(value = LocalInferenceHost.class, isInAndroidSdk = false)
+    public static final class DelayedSpeech {
+        static CountDownLatch starting;
+        static CountDownLatch release;
+        static volatile AtomicBoolean running;
+
+        @Implementation protected static InferenceHost start(Context context, String socket, VoiceAssets.Bundle bundle, File models) {
+            InferenceHost host = new InferenceHost(socket, "", models, null, 0L);
+            running = ReflectionHelpers.getField(host, "running");
+            running.set(true);
+            starting.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Speech setup blocked the caller");
+            } catch (InterruptedException interrupted) {
+                throw new AssertionError(interrupted);
+            }
+            return host;
+        }
+    }
+
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void speechInstallationOnTheRunnerCannotPublishAfterTheOwnerStops() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        DelayedSpeech.starting = new CountDownLatch(1);
+        DelayedSpeech.release = new CountDownLatch(1);
+        try {
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+            assertTrue(DelayedSpeech.starting.await(5, TimeUnit.SECONDS));
+            assertNotEquals(Thread.currentThread(), TestVoiceAssets.installer);
+            assertTrue(DelayedSpeech.running.get());
+            assertFalse(AlphaAgentService.localSpeechHostReady());
+            AlphaAgentService.stopForOwner(app);
+            assertStoppedSnapshot(runner);
+        } finally {
+            DelayedSpeech.release.countDown();
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+        assertFalse(DelayedSpeech.running.get());
+        assertFalse(AlphaAgentService.localSpeechHostReady());
+        AlphaAgentService.ensureAgentStarted(app);
+        assertStoppedSnapshot(runner);
+    }
+
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() throws Exception {
-        UnavailableVoiceBundle.requested = new CompletableFuture<>();
+        UnavailableVoiceBundle.requested.set(false);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
-        assertNotEquals("Voice asset installation must not block the service caller",
-            Thread.currentThread(), UnavailableVoiceBundle.requested.get(5, TimeUnit.SECONDS));
+        ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+        launches.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertTrue(UnavailableVoiceBundle.requested.get());
         assertTrue(runner.isActive());
 
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
@@ -427,6 +1307,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(prefs.getBoolean("google-gmail-changes", true));
         assertTrue(prefs.getBoolean("google-calendar-edits", false));
         assertTrue(runner.isActive());
+        assertEquals(new AgentConfig.GoogleConsent(false, true), AlphaAgentService.kept(app));
+        assertTrue(prefs.edit().remove("google-drive-changes").commit());
+        assertEquals(new AgentConfig.GoogleConsent(false, true, false), AlphaAgentService.kept(app));
+        assertTrue(prefs.edit().remove("google-consent-owner").commit());
+        assertEquals(null, AlphaAgentService.kept(app));
+        assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true)));
+        assertTrue(prefs.edit().remove("device-owner").commit());
+        assertEquals(null, AlphaAgentService.kept(app));
     }
 
     @Test
@@ -448,10 +1336,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
-        assertTrue(AlphaAgentService.isForegroundUser(app));
+        assertTrue(AlphaAgentService.isUnlockedForegroundUser(app));
 
         setUserForeground(false);
-        assertFalse(AlphaAgentService.isForegroundUser(app));
+        assertFalse(AlphaAgentService.isUnlockedForegroundUser(app));
 
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
         AlphaAgentService.startAgent(app);
@@ -482,7 +1370,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         controller.destroy();
 
         setUserForeground(true);
-        assertTrue(AlphaAgentService.isForegroundUser(app));
+        assertTrue(AlphaAgentService.isUnlockedForegroundUser(app));
         AlphaAgentService.startAgent(app);
         assertTrue(runner.isActive());
         AlphaAgentService.stopAgent(app);
@@ -542,7 +1430,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse("Cloud mode launcher must not start zero-cloud local runner on MY_PACKAGE_REPLACED", runner.isActive());
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
         RuntimeUpdatePause.configureStartAdmission(() -> false);
         receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
@@ -551,23 +1439,49 @@ public final class AlphaAgentServiceLocalHandoffTest {
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
         assertTrue("MY_PACKAGE_REPLACED must restart zero-cloud local runner on launcher flavor", runner.isActive());
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
 
         receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
         assertTrue("BOOT_COMPLETED must restart zero-cloud local runner on launcher flavor", runner.isActive());
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
 
         receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
         assertTrue("USER_UNLOCKED must restart zero-cloud local runner on launcher flavor", runner.isActive());
         AlphaAgentService.stopAgent(app);
         assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+        AlphaBootReceiver.bootstrapHeadlessCore(app, Intent.ACTION_USER_FOREGROUND);
+        AlphaBootReceiver.bootstrapHeadlessCore(app, "voice_interaction_ready");
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        AlphaAgentService.startAgent(app);
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        assertTrue(runner.isActive());
     }
 
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void deferredUpdateReleasesPauseAndRestartsZeroCloudLocalAgent() throws Exception {
+        assertDeferredUpdateResumesOnlyWithoutOwnerHold(false);
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void deferredUpdateCannotReleaseTheOwnersSignOutHold() throws Exception {
+        assertDeferredUpdateResumesOnlyWithoutOwnerHold(true);
+    }
+
+    private void assertDeferredUpdateResumesOnlyWithoutOwnerHold(boolean ownerStop) throws Exception {
         LauncherUpdateCoordinator.resetForTest();
         try {
             PackageInfo installed = new PackageInfo();
@@ -597,13 +1511,20 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
             assertFalse("The update pause drains the local agent before commit", runner.isActive());
 
+            if (ownerStop) AlphaAgentService.stopForOwner(app);
             installer.abandonSession(sessionId);
             ReflectionHelpers.callInstanceMethod(coordinator, "finishPreparation",
                 ReflectionHelpers.ClassParameter.from(LauncherUpdatePolicy.UpdateBarrier.Preparation.class, preparation),
                 ReflectionHelpers.ClassParameter.from(boolean.class, true));
 
             assertEquals(null, LauncherUpdateCoordinator.UpdatePause.store().read());
-            assertTrue("A deferred update that releases its pause restarts the zero-cloud local agent", runner.isActive());
+            assertEquals("Only the update hold was released", !ownerStop, runner.isActive());
+            if (ownerStop) {
+                AlphaAgentService.ensureAgentStarted(app);
+                assertFalse(runner.isActive());
+                AlphaAgentService.startAgent(app);
+                assertTrue(runner.isActive());
+            }
         } finally {
             LauncherUpdateCoordinator.resetForTest();
         }

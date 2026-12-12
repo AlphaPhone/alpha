@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "project": "packages/modules/AppSearch",
+  "revision": "85ee215beafd0236559a12b8764d6f78421db215",
+  "upstream": "https://github.com/GrapheneOS/platform_packages_modules_AppSearch/commit/4a8ffaab447b4917a935765725b41fb0ef16b409",
+  "purpose": "Expose the reviewed AppSearch SafeParcel sources, flags and annotation processor to GmsCompat and its library.",
+  "patch": "appsearch.patch",
+  "patchSha256": "8be3c4ca8fc8c148d4795ac409cbd57f4bf22868bae545aafd31ee7db1296a37",
+  "files": [
+    {
+      "path": "flags/Android.bp",
+      "beforeSha256": "d369d02ed9776cc31d803922b46144eb0d644ebeade4544ed88b2877a88e574d",
+      "afterSha256": "36bf5cab580a812a328d3a7edff7583cf518f9b909b460469ea9ed0688e57e68"
+    },
+    {
+      "path": "framework/Android.bp",
+      "beforeSha256": "b9332b6b8fb0752d9c3c63f2e1940a26fa4293c613042e2a3af50f83d5733fe8",
+      "afterSha256": "f8872066709cc65c5625b17087029b87b8da441eee7cc5834482b1e77699a51b"
+    },
+    {
+      "path": "safeparcel-processor/Android.bp",
+      "beforeSha256": "777acb83ffd3da70747105a38a8c20505f4134adac7e8416246a95e81224b3f6",
+      "afterSha256": "edf05e3f94e9205a404400410f2d6e4e543e93db967e28a0759b47254b309544"
+    }
+  ]
+}

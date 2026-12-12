@@ -7,7 +7,7 @@ import { deployment } from "@repo/deployment"
 import { packagedWorkflowWorker, pinnedCheckout, pinnedPack } from "@repo/eliza-harness"
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, driveChanges, entryCarried, gmailChanges, googleAdmitted,
-  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
+  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDriveReview, nativeDriveReviewLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, pageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
@@ -106,6 +106,10 @@ const telegramModuleName = "@elizaos/plugin-telegram"
 const signalModuleName = "@elizaos/plugin-signal"
 /** The bundled plugin whose `init` the entry wraps with `startedLater`. */
 const workflowPluginName = "@elizaos/plugin-workflow"
+/** The bundled Calendar plugin whose review gates the entry wraps for this phone. */
+const calendarPluginName = "@elizaos/plugin-calendar"
+/** The bundled Drive plugin whose review gates the entry wraps for this phone. */
+const drivePluginName = "@elizaos/plugin-drive"
 /** The bundled plugin whose Inbox read the entry configures for this phone. */
 const inboxPluginName = "@elizaos/plugin-inbox"
 /** The bundled plugin loaded before `@elizaos/agent/views` that registers Alpha's GUI `"back"` view. */
@@ -310,7 +314,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withBackNavigationView, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
@@ -318,6 +322,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     'const earlierVectorExtension = { name: "pgvector", setup: async (_pg, emscriptenOpts) => ({ emscriptenOpts, bundlePath: pathToFileURL(earlierVectorPath) }) }',
     'const openEarlierStore = (image) => openEarlierPGlite({ loadDataDir: image, ...(existsSync(earlierVectorPath) ? { extensions: { vector: earlierVectorExtension } } : {}) })',
     "",
+    'const residentAccount = ({ launch }) => launch.account ?? (launch.model.backend === "none" || launch.model.backend === "own-key" ? { userId: "local", organizationId: "device" } : undefined)',
     ...(includesSpeech ? [
       'const speechEngine = (context) => {',
       '  const socket = context.launch.environment?.ALPHA_LOCAL_SPEECH_SOCKET ?? context.launch.environment?.ALPHA_BROWSER_NOTES_SPEECH_SOCKET',
@@ -329,8 +334,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       '    engine !== undefined && (await Effect.runPromise(engine.speechReady(), { signal })).transcription === true)',
       '}',
       `const nativeSpeechScope = (context) => ({ method: "GET", path: ${JSON.stringify(localScope)}, handler: async ({ signal }) => {`,
-      '  const localMode = context.launch.environment?.ALPHA_LLM_MODE === "local" || context.launch.environment?.ALPHA_VOICE_MODE === "local" || context.launch.environment?.ALPHA_AI_MODE === "local" || context.launch.model.backend === "none"',
-      '  const account = context.launch.account ?? (localMode ? { userId: "local", organizationId: "device" } : undefined)',
+      '  const account = residentAccount(context)',
       '  const engine = context.launch.environment?.ALPHA_LOCAL_SPEECH_SOCKET === undefined ? undefined : speechEngine(context)',
       '  if (account === undefined || engine === undefined) return { status: 503, body: { error: "LOCAL_SPEECH_UNAVAILABLE" } }',
       '  try {',
@@ -343,8 +347,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       '} })',
     ] : []),
     `const nativeRuntimeScope = (context) => ({ method: "GET", path: ${JSON.stringify(nativeDigestScope)}, handler: () => {`,
-    '  const localMode = context.launch.environment?.ALPHA_LLM_MODE === "local" || context.launch.environment?.ALPHA_AI_MODE === "local" || context.launch.model.backend === "none"',
-    '  const account = context.launch.account ?? (localMode ? { userId: "local", organizationId: "device" } : undefined)',
+    '  const account = residentAccount(context)',
     '  if (account === undefined) return { status: 503, body: { error: "RESIDENT_ACCOUNT_UNAVAILABLE" } }',
     '  return { status: 200, body: { epoch: context.epoch, agentId: context.runtime.agentId, userId: account.userId, organizationId: account.organizationId } }',
     '} })',
@@ -356,6 +359,8 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         ? `{ ...plugin${index}.webSearchEdgePlugin, name: ${JSON.stringify(webSearchPluginName)} }`
         : `plugin${index}.default ?? plugin${index}.plugin`
       const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
+        : name === calendarPluginName ? `withCalendarReviews(${plugin})`
+        : name === drivePluginName ? `withDriveReviews(${plugin})`
         : name === inboxPluginName ? `withInboxReads(${plugin})`
         : name === filesPluginName ? `withBackNavigationView(${plugin})` : plugin
       return `    { packageName: ${JSON.stringify(name)}, plugin: ${wrapped} },`
@@ -458,6 +463,7 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
   if (route.path === nativeControlReceipt) return nativeControlReceiptLimit
   if (route.path === nativeControlInterrupt) return nativeControlInterruptLimit
   if (route.path === nativeControlNamed) return nativeControlNamedLimit
+  if (route.path === nativeDriveReview) return nativeDriveReviewLimit
   if (route.path === nativeMessagesReview || route.path === nativeMessagesReviewPrepare) return nativeMessagesReviewLimit
   return route.path === nativeNotesCleanup ? nativeNotesCleanupLimit : undefined
 }

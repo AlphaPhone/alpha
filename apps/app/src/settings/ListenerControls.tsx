@@ -28,7 +28,7 @@ export function ListenerControls({ runtime, common }: { runtime: SettingsRuntime
   const choose = state.report.on ? stop : consent;
   return (
     <ListGroup>
-      {position === "MayBeOn" ? <SettingsAndroidRow {...common} target="android-home" title="Microphone may be on" icon={<MicOff />} /> : null}
+      {position === "MayBeOn" ? <SettingsAndroidRow starting={common.starting} onAndroid={common.onAndroid} target="android-home" title="Microphone may be on" icon={<MicOff />} /> : null}
       {state.known && !state.mayBeOn ? (
         <SettingsSwitchRow title="Listening" detail={detail} icon={<Ear />} checked={state.report.on}
           saving={saving} onCheckedChange={can(choose) ? () => void send(choose) : undefined} />

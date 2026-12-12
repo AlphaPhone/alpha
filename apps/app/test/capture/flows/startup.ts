@@ -346,23 +346,22 @@ export const startup: AreaFlows = {
     },
     {
       id: "assistant-surface",
-      title: "Started by Android as the assistant: a blank page, not the assistant surface",
+      title: "Called up as the assistant",
       from: "launch",
-      stories: [surface],
+      stories: [surface, called, listen],
       phone: (world) => {
         world.launcher.assistant = true;
       },
       async run({ page, shot }) {
-        await place(page).waitFor({ timeout: 60_000 }).catch(() => undefined);
-        if (await place(page).isVisible()) await shot("the assistant surface opens on the access walkthrough");
-        while (await place(page).isVisible()) await skipStep(page);
-        const ask = page.getByRole("textbox", { name: "Ask Alpha" }).first();
-        await ask.waitFor({ timeout: 30_000 }).catch(() => page.waitForTimeout(3_000));
-        await shot("the assistant surface after the walkthrough");
-        if (await ask.isVisible()) {
-          await ask.click();
-          await shot("Ask Alpha focused on the assistant surface");
-        }
+        const close = page.locator("[data-alpha-assistant-surface]").getByRole("button", { name: "Close" });
+        await close.waitFor();
+        const ask = page.getByRole("textbox", { name: "Message Alpha" });
+        await ask.waitFor();
+        await shot("the assistant alone, ready for text");
+        await ask.fill("Plan tomorrow");
+        await shot("the assistant draft before closing");
+        await close.click();
+        await close.waitFor({ state: "hidden" });
       },
     },
     {
@@ -650,8 +649,8 @@ export const startup: AreaFlows = {
         await shot("the update cancelled: the walkthrough where it was");
         await onPhone(textAsk);
         await place(page).waitFor({ state: "detached" });
-        await page.waitForTimeout(2_000);
-        await shot("Android's text Ask Alpha called up: the walkthrough waits, and a blank page stands for Ask Alpha");
+        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
+        await shot("Android's text Ask Alpha called up while the walkthrough waits");
         await capture.press("back");
         await page.waitForTimeout(2_000);
         await shot("Back: the walkthrough where it was");
@@ -846,7 +845,7 @@ export const startup: AreaFlows = {
   unreachable: [
     { story: allSet, why: "The walkthrough always ends quietly: apps/app/src/startup/settingsAccess.vibe:171 and :214 send welcome with created:false only, and welcomeOwner and reportFinishTrouble (settingsAccess.vibe:354, :361) have no caller in apps/app/src (only re-exported at src/startup/index.tsx:42-43), so All set for a new account or a late error is never drawn" },
     { story: finished, why: "StartupAllSet (src/startup/Startup.tsx AllSetPanel) is never shown: src/startup/settingsAccess.vibe:171 and :214 welcome only with created:false, and welcomeOwner/reportFinishTrouble (settingsAccess.vibe:354, :361) are called by no source file" },
-    { story: listen, why: "No call reaches the page: summonAssistant and takeAssistantCall (apps/app/src/startup/boot.vibe:281-299) are only re-exported by src/startup/index.tsx:13-14 and called by no source file, and readFacts answers assistant:false for every start (boot.vibe:138)" },
-    { story: called, why: "The assistant-only surface (chat and Close, nothing of Home) is never presented: apps/app/src/startup/boot.vibe:138 hard-codes assistant:false in the facts Startup decides the surface from, so presentation(boot) is never AssistantOnly (src/startup/Startup.tsx:174); a launch Android marks as the assistant draws a blank page (startup/assistant-surface)" },
+
+
   ],
 };

@@ -1,8 +1,14 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderContextRegistryChannel
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
@@ -22,6 +28,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -42,13 +49,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var transport: AlphaAgentTransport
+    private val actions = FilesActionSource(this)
+    private var requestedAction: Job? = null
     private lateinit var thumbnailLoader: FilesThumbnailLoader
-    private val store = FilesStore()
+    private val store = FilesStore { previewBitmap = null }
 
     private val visit = MutableStateFlow<FilesVisit?>(null)
     private var displayedState: FilesUiState? = null
@@ -97,6 +112,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private var previewBitmap by mutableStateOf<Bitmap?>(null)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingDeleteEntryId: String? = null
+    private var overviewJob: Job? = null
 
     private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -151,7 +167,10 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        contextPublisher = AlphaContextPublisher.create(applicationContext, "files")
+        transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher(
+            "files", AndroidBinderContextRegistryChannel(applicationContext), clientTokenProvider = { actions },
+        )
         thumbnailLoader = FilesThumbnailLoader(applicationContext)
         store.setRootPath(AndroidFilesRepository.externalRootPath())
         syncPermissions()
@@ -165,8 +184,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 val uiState by store.uiState.collectAsState()
                 val contextSnapshot = remember(uiState) { FilesContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
+                val top by visit.collectAsState()
+                LaunchedEffect(isActivityResumed, top, contextSnapshot) {
+                    if (isActivityResumed && top != null && top === visit.value) {
                         contextPublisher.publish(contextSnapshot)
                     }
                 }
@@ -248,6 +268,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        requestedAction?.cancel()
+        actions.retire()
         if (visit.value != null) visit.value = FilesVisit()
         currentScreen()
         setIntent(intent)
@@ -256,19 +278,22 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
+        transport.connect()
         contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
-        isActivityResumed = true
         syncPermissions()
+        isActivityResumed = true
         refreshHomeOverview()
         refreshActiveListing()
     }
 
     override fun onPause() {
         isActivityResumed = false
+        requestedAction?.cancel()
+        actions.retire()
         visit.value = null
         currentScreen()
         contextPublisher.clear()
@@ -277,17 +302,25 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
+        transport.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
-        previewBitmap = null
+        requestedAction?.cancel()
+        actions.retire()
+        store.closePreview()
         thumbnailLoader.clear()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed) {
+            requestedAction?.cancel()
+            actions.retire()
+            contextPublisher.clear()
+        }
         visit.value = if (topResumed) visit.value ?: FilesVisit() else null
         currentScreen()
     }
@@ -295,7 +328,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     override fun currentScreen(): FilesScreenFrame? {
         val active = visit.value
         val frame = displayedState?.takeIf {
-            active != null && it === store.uiState.value && it.hasAllFilesAccess &&
+            isActivityResumed && active != null && it === store.uiState.value && it.hasAllFilesAccess &&
                 !it.isOpenDocumentMode && displayedBitmap === previewBitmap
         }?.let { state ->
             val visible = placements.visible(state.controlGroup)
@@ -308,9 +341,46 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 it.visit === active && it.state === state && it.visible == visible && it.previewReady == ready
             } ?: FilesScreenFrame(state, visible, ready, requireNotNull(active))
         }
+        if (mounted.value !== frame) actions.retire()
         screenRendered(frame)
         mounted.value = frame
         return frame
+    }
+
+    internal fun filesOwner() = transport.ownerSession.value
+
+    internal fun filesFrame(): FilesScreenFrame? = currentScreen()?.takeIf {
+        AlphaCrossAppIntents.isUnlocked(this) && storageGranted()
+    }
+
+    internal suspend fun runFilesAction(request: FilesActionReview, owner: ResidentSession, deadline: Long): String? {
+        val frame = request.frame
+        fun current() = owner === filesOwner() && frame === mounted.value && frame.visit === visit.value &&
+            frame.state === store.uiState.value && deadline > SystemClock.elapsedRealtime() && storageGranted() &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        if (!current()) return null
+        request.entry?.let { return if (openRequestedEntry(it)) "open" else null }
+        request.filter?.let { filter ->
+            if (filter.directory != null && AndroidFilesRepository.requestedEntry(filter.directory)?.isDirectory != true) return null
+            if (!current()) return null
+            overviewJob?.cancel()
+            return "filter".takeIf { applyRequestedFilter(filter, frame.visit) && owner === filesOwner() && storageGranted() &&
+                AlphaCrossAppIntents.isUnlocked(this) }
+        }
+        val name = request.folder ?: return null
+        val result = AndroidFilesRepository.createFolder(frame.state.currentDirectoryPath, name, ::current)
+        if (result.isFailure) return null
+        if (visit.value === frame.visit) {
+            refreshHomeOverview()
+            refreshActiveListing()
+        }
+        return "mkdir"
+    }
+
+    private fun storageGranted() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
     override fun describeScreen(state: FilesScreenFrame): ScreenSurface? {
@@ -326,69 +396,106 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
+    private suspend fun openRequestedEntry(entry: FileEntry): Boolean {
+        val active = visit.value ?: return false
+        when {
+            entry.isDirectory -> {
+                store.navigateToDirectory(entry.path ?: return false)
+                refreshActiveListing()
+                val loaded = listingJob?.await() ?: return false
+                return store.confirmFilesFrame(active, visit, loaded, mounted, ::currentScreen) {
+                    it.state.currentDirectoryPath == entry.path
+                } == true
+            }
+            FilesOrganizer.supportsBuiltInPreview(entry) -> {
+                openBuiltInPreview(entry)
+                val loaded = previewJob?.await() ?: return false
+                return store.confirmFilesFrame(active, visit, loaded, mounted, ::currentScreen) {
+                    it.previewReady && it.state.previewState?.entry == entry
+                } == true
+            }
+            else -> {
+                store.openInfo(entry)
+                return store.confirmFilesFrame(active, visit, store.uiState.value, mounted, ::currentScreen) {
+                    it.state.selectedInfoEntry == entry
+                } == true
+            }
+        }
+    }
+
+    private suspend fun applyRequestedFilter(filter: FilesRequestedAction.Filter, active: FilesVisit): Boolean {
+        store.applyFilter(filter)
+        refreshActiveListing()
+        val loaded = listingJob?.await() ?: return false
+        return store.confirmFilesFrame(active, visit, loaded, mounted, ::currentScreen) { filter.matches(it.state) } == true
+    }
+
+    private fun requestFilesAction(verified: VerifiedAgentOpen, action: String) {
+        requestedAction?.cancel()
+        requestedAction = lifecycleScope.launch {
+            var started = false
+            try {
+                val complete = withTimeoutOrNull(4_000L) {
+                    val (owner, active) = combine(transport.ownerSession, visit, store.uiState) { session, shown, state ->
+                        (session to shown).takeUnless { state.isLoading }
+                    }.first { pair -> pair?.first != null && pair.second != null } ?: return@withTimeoutOrNull false
+                    fun current() = owner === filesOwner() && active === visit.value && isActivityResumed &&
+                        verified.matchesSession(owner) && AlphaCrossAppIntents.isUnlocked(this@FilesActivity) && storageGranted()
+                    val state = store.uiState.value
+                    if (!current() || state.hasOwnerDialog || state.isOpenDocumentMode || state.menu != null ||
+                        state.previewState != null || state.selectedInfoEntry != null || (!state.atHome && state.section == FilesSection.TRASH)
+                    ) {
+                        return@withTimeoutOrNull false
+                    }
+                    val route = FilesRequestedAction.parse(verified, state.rootPath) ?: return@withTimeoutOrNull false
+                    overviewJob?.cancel()
+                    val before = store.uiState.value
+                    when (route) {
+                        is FilesRequestedAction.Open -> {
+                            val entry = AndroidFilesRepository.requestedEntry(route.path) ?: return@withTimeoutOrNull false
+                            if (!current() || before !== store.uiState.value) return@withTimeoutOrNull false
+                            started = true
+                            closePreview()
+                            store.closeInfo()
+                            openRequestedEntry(entry) && current()
+                        }
+                        is FilesRequestedAction.Filter -> {
+                            if (route.directory != null && AndroidFilesRepository.requestedEntry(route.directory)?.isDirectory != true) {
+                                return@withTimeoutOrNull false
+                            }
+                            if (!current() || before !== store.uiState.value) return@withTimeoutOrNull false
+                            started = true
+                            applyRequestedFilter(route, requireNotNull(active)) && current()
+                        }
+                    }
+                }
+                if (complete == true) verified.reply(true, filesReceipt(action))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_BROKEN)
+            } finally {
+                verified.reply(false, null, if (started) AlphaAgentOpenContract.FAIL_BROKEN else AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             val target = verified.parseTarget()
             val segment = target?.firstSegment()?.lowercase(java.util.Locale.ROOT)
-            when (segment) {
-                "mkdir" -> {
-                    lifecycleScope.launch {
-                        val ok = FilesAgentOpenHandler.applyMkdir(store, verified) { parentPath, folderName ->
-                            val result = AndroidFilesRepository.createFolder(parentPath, folderName)
-                            result.onFailure { err ->
-                                store.setStatusMessage(err.message ?: "Unable to create folder")
-                            }
-                            result.isSuccess
-                        }
-                        if (ok) {
-                            refreshHomeOverview()
-                            refreshActiveListing()
-                        }
-                    }
-                }
-                "open" -> {
-                    val state = store.uiState.value
-                    lifecycleScope.launch {
-                        try {
-                            val cleanRoot = FilesOrganizer.normalizePath(state.rootPath)
-                            val rawPath = target?.queryOrPayload("path")?.trim()
-                            val normalizedPath = rawPath?.let(FilesOrganizer::normalizePath)
-                            val targetDir = normalizedPath?.takeIf {
-                                (it == cleanRoot || it.startsWith("$cleanRoot/")) && !it.contains("..")
-                            }?.let { path ->
-                                val file = java.io.File(path)
-                                if (file.isDirectory) path else file.parent
-                            }?.let(FilesOrganizer::normalizePath)?.takeIf {
-                                it == cleanRoot || it.startsWith("$cleanRoot/")
-                            }
-                            if (targetDir != null && targetDir != state.currentDirectoryPath && store.uiState.value.visibleEntries.none {
-                                    it.path?.equals(rawPath, ignoreCase = true) == true
-                                }
-                            ) {
-                                store.navigateToDirectory(targetDir)
-                            }
-                            val freshState = store.uiState.value
-                            val entries = AndroidFilesRepository.loadSection(
-                                context = applicationContext,
-                                section = freshState.section,
-                                directoryPath = freshState.currentDirectoryPath,
-                            )
-                            store.replaceEntries(entries)
-                            applyFilesAgentOpen(verified)
-                        } catch (e: CancellationException) {
-                            verified.reply(false, null, ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY)
-                            throw e
-                        } catch (_: Throwable) {
-                            applyFilesAgentOpen(verified)
-                        }
-                    }
-                }
-                else -> {
-                    if (applyFilesAgentOpen(verified)) {
-                        refreshActiveListing()
-                    }
-                }
+            val access = store.uiState.value
+            if (!access.hasAllFilesAccess && FilesSection.fromWire(segment) !in access.mediaSections && segment != "scan") {
+                verified.reply(false, null, ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY)
+                return
+            }
+            val claimed = target?.payloadString("filesAction")
+            when {
+                segment == "mkdir" -> verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                claimed == "open" || claimed == "filter" -> requestFilesAction(verified, claimed)
+                segment == "open" || claimed != null -> verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                applyFilesAgentOpen(verified) -> refreshActiveListing()
             }
             return
         }
@@ -409,14 +516,6 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             store = store,
             verified = verified,
             onLaunchDocumentScan = ::launchDocumentScanner,
-            onOpenEntry = { entry ->
-                handleEntryClick(entry)
-                true
-            },
-            onCreateFolder = { name ->
-                performCreateFolder(name)
-                true
-            },
         )
     }
 
@@ -463,28 +562,23 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private fun openBuiltInPreview(entry: FileEntry) = loadPreview(entry, pageIndex = 0)
 
     private fun loadPreview(entry: FileEntry, pageIndex: Int) {
-        previewJob?.cancel()
-        previewBitmap = null
-        store.setPreviewState(QuickPreviewState.Loading(entry))
-        val started = store.uiState.value
-        previewJob = lifecycleScope.async {
-            val result = when (entry.kind) {
+        previewJob = store.loadPreview(lifecycleScope, entry) {
+            when (entry.kind) {
                 FileKind.TEXT -> AndroidFilesRepository.readTextPreview(applicationContext, entry)?.let {
                     QuickPreviewState.Text(entry, it.text, it.truncated)
                 } ?: QuickPreviewState.Error(entry, "Unable to read text file")
                 FileKind.IMAGE -> AndroidFilesRepository.loadImagePreview(applicationContext, entry)?.let {
+                    coroutineContext.ensureActive()
                     previewBitmap = it.bitmap
                     QuickPreviewState.Image(entry, it.width, it.height)
                 } ?: QuickPreviewState.Error(entry, "Unable to decode image")
                 FileKind.PDF -> AndroidFilesRepository.renderPdfPage(applicationContext, entry, pageIndex)?.let {
+                    coroutineContext.ensureActive()
                     previewBitmap = it.bitmap
                     QuickPreviewState.Pdf(entry, it.pageIndex, it.pageCount)
                 } ?: QuickPreviewState.Error(entry, "Unable to render PDF document")
                 else -> QuickPreviewState.Error(entry, "No built-in preview for ${entry.mimeType}")
             }
-            val unchanged = store.uiState.value === started
-            store.setPreviewState(result)
-            store.uiState.value.takeIf { unchanged && result !is QuickPreviewState.Error }
         }
     }
 
@@ -497,9 +591,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun closePreview() {
-        previewJob?.cancel()
         previewJob = null
-        previewBitmap = null
         store.closePreview()
     }
 
@@ -647,16 +739,17 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun requestMediaPermissions() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_AUDIO,
-            )
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+                if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
         }
-        mediaPermissionLauncher.launch(perms)
+        mediaPermissionLauncher.launch(perms.toTypedArray())
     }
 
     private fun syncPermissions() {
@@ -668,20 +761,32 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 Manifest.permission.READ_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
         }
-        val hasMedia = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-        } else {
-            hasAllFiles
+        fun granted(permission: String) =
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        val selected = !hasAllFiles && Build.VERSION.SDK_INT >= 34 &&
+            granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) &&
+            !(granted(Manifest.permission.READ_MEDIA_IMAGES) && granted(Manifest.permission.READ_MEDIA_VIDEO))
+        val media = buildSet {
+            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (selected || granted(Manifest.permission.READ_MEDIA_IMAGES)) add(FilesSection.IMAGES)
+                if (selected || granted(Manifest.permission.READ_MEDIA_VIDEO)) add(FilesSection.VIDEOS)
+                if (granted(Manifest.permission.READ_MEDIA_AUDIO)) add(FilesSection.AUDIO)
+            }
         }
-        store.setPermissions(hasAllFiles = hasAllFiles, hasMedia = hasMedia)
+        if (store.setPermissions(hasAllFiles, media, reselected = selected)) {
+            listingJob?.cancel()
+            overviewJob?.cancel()
+            previewJob = null
+            pendingDeleteEntryId = null
+            thumbnailLoader.clear()
+        }
         store.setStorageSummary(AndroidFilesRepository.loadStorageSummary())
     }
 
     private fun refreshHomeOverview() {
+        overviewJob?.cancel()
         if (!store.uiState.value.hasAllFilesAccess) return
-        lifecycleScope.launch {
+        overviewJob = lifecycleScope.launch {
             val overview = AndroidFilesRepository.loadHomeOverview(applicationContext)
             store.applyHomeOverview(overview)
         }
@@ -689,6 +794,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     private fun refreshActiveListing() {
         listingJob?.cancel()
+        if (store.uiState.value.needsPermissionGate) {
+            listingJob = null
+            store.setLoading(false)
+            return
+        }
         store.setLoading(true)
         val state = store.uiState.value
         listingJob = lifecycleScope.async {
@@ -698,6 +808,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     section = state.section,
                     directoryPath = state.currentDirectoryPath,
                 )
+                ensureActive()
                 val unchanged = store.uiState.value === state
                 store.replaceEntries(entries)
                 store.uiState.value.takeIf { unchanged }

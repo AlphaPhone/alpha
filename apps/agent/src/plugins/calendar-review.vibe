@@ -1,0 +1,173 @@
+// spec/app/calendar/sharing.md, "Story: Delete only after I said yes"; spec/agent/index.md, "Deleting a Calendar event from chat requires the first private owner reply to the exact question"
+module node {
+  import { Effect } from "effect"
+  import type { AgentPlugin } from "@elizaos/agent-host"
+  import { disclosureGateFailure, hasRoleAccess, listSubactionsFromParameters, readSubaction, serviceOf, type ActionResult, type Memory } from "@elizaos/core"
+  import {
+    calendarActionName, calendarAsk, calendarServiceKey, eventVersion, runCalendarAction,
+    type CalendarAccount, type CalendarFound, type CalendarHost,
+  } from "@elizaos/plugin-calendar"
+  import { isOwnerAloneTurn } from "@elizaos/plugin-drive"
+  import { calendarConfirmationLimit, calendarDeleteAllowed } from "../../gen/agent.effect.vibe"
+  import { asRecord, type AgentAction, type AgentRuntimeLike } from "./types.ts"
+
+  type Question = {
+    readonly account: CalendarAccount
+    readonly origin: string
+    readonly at: number
+    readonly prompt: string
+    readonly title: string
+    readonly target: string
+    readonly eventId: string
+    readonly notify: boolean
+  }
+
+  const pending = new WeakMap<CalendarHost, Map<string, Question>>()
+  const busy = new WeakSet<CalendarHost>()
+  const configured = new WeakSet<AgentAction>()
+
+  const reply = (text: string, data?: ActionResult["data"]): ActionResult =>
+    ({ success: false, text, userFacingText: text, verifiedUserFacing: true, data })
+  const refused = () => reply("Nothing was deleted. Open Calendar to review the event and try again.")
+  const uncertain = () => reply("I couldn't confirm the deletion. Check Calendar before trying again.")
+  const fold = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
+
+  function answer(text: string, title: string) {
+    const said = fold(text)
+    if (/[?？]/u.test(said)) return "Question"
+    if (/^(?:no|nope|never|cancel|stop|keep|don't|do not)\b/u.test(said)) return "No"
+    if (/^yes[.!]?$/u.test(said)) return "Yes"
+    return said !== "" && said === fold(title) ? "Title" : "Other"
+  }
+
+  function targetKey({ event, source }: CalendarFound): string {
+    return JSON.stringify([source, event.id, eventVersion(event), event.title, event.startAt, event.endAt])
+  }
+
+  async function answeredFirst(runtime: AgentRuntimeLike, message: Memory, held: Question): Promise<boolean> {
+    const recent = await runtime.getMemories({
+      roomId: message.roomId, tableName: "messages", orderBy: "createdAt", orderDirection: "desc", count: 12,
+    })
+    const ordered = recent.filter((row) => row.roomId === message.roomId)
+      .sort((one, other) => (other.createdAt ?? 0) - (one.createdAt ?? 0))
+    const [current, question, request] = ordered
+    if (!current || !question || !request || !current.createdAt || !question.createdAt || !request.createdAt ||
+        !(current.createdAt > question.createdAt && question.createdAt > request.createdAt)) return false
+    return current.id === message.id && current.entityId === message.entityId &&
+      fold(calendarAsk(current).text ?? "") === fold(calendarAsk(message).text ?? "") &&
+      question.entityId === runtime.agentId && question.content.text?.trim() === held.prompt &&
+      request.id === held.origin && request.entityId === message.entityId
+  }
+
+  const configure = (action: AgentAction) => {
+    if (action.name !== calendarActionName || configured.has(action)) return
+    configured.add(action)
+    const original = action.handler
+    const allowed = listSubactionsFromParameters(action.parameters)
+    action.description = action.description.replace(/Built-in delete .*$/u,
+      "Delete one occurrence only after asking. Re-call with the eventId on the owner's first reply. Never infer approval.")
+    action.parameters = action.parameters?.map((field) => field.name === "ownerAnswer"
+      ? { ...field, description: "Ignored for delete. Only the owner's actual reply can confirm." } : field)
+    action.handler = async (runtime, message, state, options, callback, responses) => {
+      const nested = options?.parameters
+      const input = { ...asRecord(typeof nested === "object" && nested !== null && !Array.isArray(nested) ? nested : options) }
+      const operation = readSubaction(input, { allowed })
+      if (!operation) return reply("I couldn't identify that Calendar action. Nothing was changed.")
+      if (operation !== "delete_event") {
+        return original(runtime, message, state, { ...options, parameters: { ...input, action: operation } }, callback, responses)
+      }
+      const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined
+      const service = () => serviceOf(runtime, calendarServiceKey)?.currentHost()
+      const owner = async () => isOwnerAloneTurn(message, state) && disclosureGateFailure(action.disclosureGate, message) === undefined &&
+        await hasRoleAccess(runtime, message, "OWNER")
+      const host = service()
+      if (!host || !message.id || !message.roomId || !message.entityId || busy.has(host) || signal?.aborted) return refused()
+      busy.add(host)
+      let dispatched = false
+      try {
+        if (!(await owner())) return refused()
+        const ask = calendarAsk(message)
+        const account = await Effect.runPromise(host.active())
+        const key = ask.conversation
+        if (!account || !key || !ask.text || account.agentId !== runtime.agentId || service() !== host) return refused()
+        const current = async () => await owner() && account === await Effect.runPromise(host.active()) &&
+          !signal?.aborted && service() === host
+        const questions = pending.get(host) ?? new Map<string, Question>()
+        pending.set(host, questions)
+        const held = questions.get(key)
+        if (held?.origin === ask.id) return refused()
+        questions.delete(key)
+        const now = Date.now()
+        for (const [room, question] of questions) {
+          if (question.account !== account || now - question.at >= calendarConfirmationLimit) questions.delete(room)
+        }
+        if (input.recurrenceScope != null && input.recurrenceScope !== "instance") return refused()
+        const first = held !== undefined && held.account === account && await answeredFirst(runtime, message, held)
+        if (held) {
+          const exact = held.account === account && (input.eventId == null || input.eventId === held.eventId)
+            && (input.notifyAttendees == null || input.notifyAttendees === held.notify)
+          const decision = answer(ask.text, held.title)
+          if (!calendarDeleteAllowed(now - held.at, first, decision, exact)) return refused()
+        }
+        if (!(await current())) return refused()
+        const read: { found: CalendarFound | undefined; asked: boolean } = { found: undefined, asked: false }
+        const preview = () => Effect.succeed({ kind: "refused", reason: "not_writable" } as const)
+        const guarded: CalendarHost = {
+          ...host,
+          find: (...args) => Effect.tap(host.find(...args), (row) => Effect.sync(() => { read.found = row })),
+          deleteQuestion: () => Effect.succeed(held === undefined ? undefined : {
+            eventId: held.eventId, askedIn: held.origin, askedAt: held.at, scope: "instance" as const,
+          }),
+          askToDelete: () => Effect.sync(() => { read.asked = true }),
+          settleDeleteQuestion: () => Effect.void,
+          change: (change) => {
+            if (change.kind !== "delete" || change.scope !== "instance") return preview()
+            if (!held) {
+              read.asked = true
+              return preview()
+            }
+            const exact = change.askedBy === ask.by && change.target.source.connectorAccountId === account.accountId &&
+              targetKey(change.target) === held.target && (change.notifyAttendees === true) === held.notify
+            return Effect.flatMap(Effect.promise(current), (live) => {
+              if (!live || dispatched || !calendarDeleteAllowed(Date.now() - held.at, first, answer(ask.text ?? "", held.title), exact)) return preview()
+              dispatched = true
+              return host.change(change)
+            })
+          },
+        }
+        const requested = Object.fromEntries(Object.entries({
+          subaction: "delete_event", eventId: held?.eventId ?? input.eventId, query: input.query,
+          calendarId: input.calendarId, account: input.account, timeMin: input.timeMin, timeMax: input.timeMax,
+          timeZone: input.timeZone, recurrenceScope: "instance", notifyAttendees: held?.notify ?? input.notifyAttendees === true,
+          ownerAnswer: held ? "yes" : undefined,
+        }).filter(([, value]) => value != null))
+        const result = await Effect.runPromise(runCalendarAction(guarded, ask, requested, message))
+        if (!(await current())) return dispatched ? uncertain() : refused()
+        if (held) return dispatched ? result : refused()
+        const found = read.found
+        if (!read.asked || !found || found.source.connectorAccountId !== account.accountId) return refused()
+        const { event } = found
+        if (!event.title.trim() || event.title.length > 240 || /[\p{Cc}\p{Cf}]/u.test(event.title) || !eventVersion(event)) return refused()
+        const notify = input.notifyAttendees === true
+        const prompt = "Delete “" + event.title + "” at " + event.startAt + (notify ? " and notify attendees" : "") +
+          "? Only this occurrence. Reply yes or its full title to confirm."
+        if (questions.size >= 32) return refused()
+        questions.set(key, { account, origin: ask.id, at: now, prompt, title: event.title,
+          target: targetKey(found), eventId: event.id, notify })
+        return reply(prompt, { requiresInput: true, eventId: event.id })
+      } catch {
+        return dispatched ? uncertain() : refused()
+      } finally {
+        busy.delete(host)
+      }
+    }
+  }
+
+  /** @public Wrap the bundled Calendar action. Its other actions and approval executor remain the SDK's. */
+  export function withCalendarReviews(plugin: AgentPlugin): AgentPlugin {
+    plugin.actions?.forEach(configure)
+    return plugin
+  }
+}
+
+export { withCalendarReviews } from node

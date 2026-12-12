@@ -19,8 +19,9 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -36,8 +37,24 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  private AlphaCloudSpeechAuthority authority;
  private AlphaUnifiedVoiceBridge unifiedBridge;
  private volatile boolean unifiedForeground = true;
- private volatile PluginCall pendingUnifiedStart;
- private volatile PluginCall resumedUnifiedStart;
+ private static final class UnifiedStart {
+  final PluginCall call;
+  final String sessionId;
+  final long epoch;
+  final boolean muted;
+  final AtomicBoolean opening = new AtomicBoolean();
+  volatile boolean ready;
+
+  UnifiedStart(PluginCall call, long epoch) {
+   this.call = call;
+   this.epoch = epoch;
+   String session = call.getString("sessionId");
+   sessionId = session == null || session.isBlank() ? UUID.randomUUID().toString() : session;
+   muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+  }
+ }
+
+ private final AtomicReference<UnifiedStart> pendingUnifiedStart = new AtomicReference<>();
  private final PasswordSurfaces.Listener secretSurface = visible -> {
   if (visible) {
    retireUnified("authority-changed", true);
@@ -74,11 +91,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  @Override protected void handleOnResume() {
   unifiedForeground = true;
   super.handleOnResume();
-  PluginCall resumed = resumedUnifiedStart;
-  resumedUnifiedStart = null;
-  if (resumed != null) {
-   beginUnifiedVoice(resumed);
-  }
+  beginUnifiedVoice(pendingUnifiedStart.get());
  }
 
  @Override protected void handleOnPause() {
@@ -129,54 +142,61 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
    call.reject("Voice is not in the foreground", "paused");
    return;
   }
-  boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
-  if (!muted && getPermissionState("microphone") != PermissionState.GRANTED) {
-   pendingUnifiedStart = call;
+  UnifiedStart request;
+  try {
+   request = new UnifiedStart(call, authorityEpoch());
+  } catch (RuntimeException unavailable) {
+   call.reject("Voice authority unavailable", "authority-changed");
+   return;
+  }
+  UnifiedStart prior = pendingUnifiedStart.getAndSet(request);
+  if (prior != null) prior.call.reject("Unified voice replaced", "cancelled");
+  if (!request.muted && getPermissionState("microphone") != PermissionState.GRANTED) {
    if (!launch(call, () -> requestPermissionForAlias("microphone", call, "unifiedMicrophoneReady"))) {
-    if (pendingUnifiedStart == call) pendingUnifiedStart = null;
+    pendingUnifiedStart.compareAndSet(request, null);
    }
    return;
   }
-  beginUnifiedVoice(call);
+  request.ready = true;
+  beginUnifiedVoice(request);
  }
 
- @PermissionCallback private void unifiedMicrophoneReady(PluginCall call) {
-  PluginCall pending = pendingUnifiedStart;
-  if (pending == null || call == null || !Objects.equals(pending.getCallbackId(), call.getCallbackId())) return;
-  pendingUnifiedStart = null;
+ @PermissionCallback void unifiedMicrophoneReady(PluginCall call) {
+  UnifiedStart request = pendingUnifiedStart.get();
+  if (request == null || request.call != call || request.ready) return;
   if (getPermissionState("microphone") != PermissionState.GRANTED) {
-   call.reject("Microphone permission denied", "permission-denied");
+   rejectUnified(request, "Microphone permission denied", "permission-denied");
    return;
   }
-  if (!unifiedForeground) {
-   PluginCall previousResumed = resumedUnifiedStart;
-   resumedUnifiedStart = call;
-   if (previousResumed != null && previousResumed != call) {
-    previousResumed.reject("Unified voice replaced", "cancelled");
-   }
-   return;
-  }
-  beginUnifiedVoice(call);
+  request.ready = true;
+  beginUnifiedVoice(request);
  }
 
- private void beginUnifiedVoice(PluginCall call) {
+ private void beginUnifiedVoice(UnifiedStart request) {
+  if (request == null || !request.ready || !unifiedForeground || pendingUnifiedStart.get() != request
+    || !request.opening.compareAndSet(false, true)) return;
   AlphaUnifiedVoiceBridge bridge = unifiedBridge;
   if (bridge == null) {
-   call.reject("Unified voice unavailable", "unavailable");
+   rejectUnified(request, "Unified voice unavailable", "unavailable");
    return;
   }
-  String sessionId = call.getString("sessionId");
-  if (sessionId == null || sessionId.isBlank()) sessionId = UUID.randomUUID().toString();
-  String environment = call.getString("environment", "production");
-  String credentialId = call.getString("credentialId", "");
-  String voiceId = call.getString("voiceId");
-  boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
-  boolean tts = !Boolean.FALSE.equals(call.getBoolean("tts", true));
-  boolean outputMuted = Boolean.TRUE.equals(call.getBoolean("outputMuted", false));
+  PluginCall call = request.call;
   try {
+   if (sensitiveSurfaceActive() || request.epoch != authorityEpoch()) {
+    rejectUnified(request, "Voice authority changed", "authority-changed");
+    return;
+   }
+   if (!request.muted && getPermissionState("microphone") != PermissionState.GRANTED) {
+    rejectUnified(request, "Microphone permission denied", "permission-denied");
+    return;
+   }
    AlphaUnifiedVoiceBridge.StartResult result = bridge.start(
-    new AlphaUnifiedVoiceBridge.StartConfig(sessionId, environment, credentialId, voiceId, muted, tts, outputMuted)
+    new AlphaUnifiedVoiceBridge.StartConfig(request.sessionId, call.getString("environment", "production"),
+     call.getString("credentialId", ""), call.getString("voiceId"), request.muted,
+     !Boolean.FALSE.equals(call.getBoolean("tts", true)), Boolean.TRUE.equals(call.getBoolean("outputMuted", false))),
+    request.epoch, () -> pendingUnifiedStart.get() == request
    );
+   if (!pendingUnifiedStart.compareAndSet(request, null)) return;
    call.resolve(new JSObject()
     .put("sessionId", result.sessionId)
     .put("sampleRate", result.sampleRate)
@@ -186,8 +206,12 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   } catch (Exception failure) {
    String message = failure.getMessage() == null ? "Unified voice could not start" : failure.getMessage();
    String code = "call-active".equals(message) ? "call-active" : "capture";
-   call.reject(message, code);
+   rejectUnified(request, message, code);
   }
+ }
+
+ private void rejectUnified(UnifiedStart request, String message, String code) {
+  if (pendingUnifiedStart.compareAndSet(request, null)) request.call.reject(message, code);
  }
 
  @PluginMethod public void updateUnifiedContext(PluginCall call) {
@@ -237,11 +261,13 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  }
 
  @PluginMethod public void stopUnifiedVoice(PluginCall call) {
-  rejectPendingUnified("cancelled");
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
-  if (bridge != null) {
-   bridge.stop(call.getString("sessionId"));
+  String session = call.getString("sessionId");
+  UnifiedStart request = pendingUnifiedStart.get();
+  if (request != null && (session == null || session.isBlank() || request.sessionId.equals(session))) {
+   rejectUnified(request, "Unified voice stopped", "cancelled");
   }
+  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  if (bridge != null) bridge.stop(session);
   call.resolve();
  }
 
@@ -302,12 +328,8 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  }
 
  private void rejectPendingUnified(String reason) {
-  PluginCall pending = pendingUnifiedStart;
-  pendingUnifiedStart = null;
-  if (pending != null) pending.reject("Unified voice stopped", reason);
-  PluginCall resumed = resumedUnifiedStart;
-  resumedUnifiedStart = null;
-  if (resumed != null) resumed.reject("Unified voice stopped", reason);
+  UnifiedStart request = pendingUnifiedStart.getAndSet(null);
+  if (request != null) request.call.reject("Unified voice stopped", reason);
  }
 
  private void retireUnified(String reason, boolean rejectPending) {

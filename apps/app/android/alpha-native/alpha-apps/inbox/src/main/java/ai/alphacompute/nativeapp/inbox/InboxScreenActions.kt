@@ -40,6 +40,7 @@ internal fun InboxStore.inboxScreenSurface(
     confirm: suspend (InboxUiState, (InboxScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
+    if (state !== uiState.value || !frame.visit.active) return null
     if (state.pendingAuthUrl != null || state.isSending || state.isOperating || frame.visible.isEmpty()) return null
     val controls = mutableListOf<ScreenControl>()
     fun button(label: String, action: suspend () -> Boolean?) {
@@ -69,13 +70,17 @@ internal fun InboxStore.inboxScreenSurface(
     val draft = state.composeDraft
     val layer = when {
         draft != null -> {
-            button(INBOX_CLOSE_COMPOSE) {
-                closeCompose()
-                drawn { it.composeDraft == null && it.selectedMessageId == state.selectedMessageId }
+            if (draft == ComposeDraft()) {
+                button(INBOX_CLOSE_COMPOSE) {
+                    if (uiState.value !== state) return@button false
+                    closeCompose()
+                    drawn { it.composeDraft == null && it.selectedMessageId == state.selectedMessageId }
+                }
             }
             fun field(label: String, replace: (String) -> ComposeDraft) {
                 if (label !in frame.visible) return
                 controls.add(ScreenControl.Field(label, multiline = label == INBOX_BODY) { value ->
+                    if (uiState.value !== state || !frame.visit.active) return@Field false
                     val next = replace(value)
                     updateComposeDraft { next }
                     confirm(uiState.value) { label in it.visible && it.state.composeDraft == next }

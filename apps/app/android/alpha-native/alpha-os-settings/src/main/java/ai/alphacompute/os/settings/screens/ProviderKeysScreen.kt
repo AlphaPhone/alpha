@@ -299,8 +299,8 @@ internal fun ByokLlmKeyEditorContent(
             onValueChange = onUpdateLlmApiKey,
             label = {
                 Text(
-                    if (state.savedLlm != null) {
-                        "API key (leave blank to keep ${state.savedLlm.maskedKey})"
+                    if (state.matchingLlm != null) {
+                        "API key (leave blank to keep ${state.matchingLlm?.maskedKey})"
                     } else {
                         "API key"
                     },
@@ -335,7 +335,7 @@ internal fun ByokLlmKeyEditorContent(
         ) {
             OutlinedButton(
                 onClick = onTestLlmKey,
-                enabled = !busy && (state.llmApiKeyInput.isNotBlank() || state.savedLlm != null),
+                enabled = !busy && (state.llmApiKeyInput.isNotBlank() || state.matchingLlm != null),
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.busyAction == "test-llm") {
@@ -348,7 +348,7 @@ internal fun ByokLlmKeyEditorContent(
             }
             Button(
                 onClick = onSaveLlmKey,
-                enabled = !busy && (state.llmApiKeyInput.isNotBlank() || state.savedLlm != null),
+                enabled = !busy && (state.llmApiKeyInput.isNotBlank() || state.matchingLlm != null),
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.busyAction == "save-llm") {
@@ -484,8 +484,8 @@ internal fun ByokVoiceKeyEditorContent(
             onValueChange = onUpdateVoiceApiKey,
             label = {
                 Text(
-                    if (state.savedVoice != null) {
-                        "Voice API key (leave blank to keep ${state.savedVoice.maskedKey})"
+                    if (state.matchingVoice != null) {
+                        "Voice API key (leave blank to keep ${state.matchingVoice?.maskedKey})"
                     } else {
                         "Voice API key"
                     },
@@ -520,7 +520,7 @@ internal fun ByokVoiceKeyEditorContent(
         ) {
             OutlinedButton(
                 onClick = onTestVoiceKey,
-                enabled = !busy && (state.voiceApiKeyInput.isNotBlank() || state.savedVoice != null),
+                enabled = !busy && (state.voiceApiKeyInput.isNotBlank() || state.matchingVoice != null),
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.busyAction == "test-voice") {
@@ -533,7 +533,7 @@ internal fun ByokVoiceKeyEditorContent(
             }
             Button(
                 onClick = onSaveVoiceKey,
-                enabled = !busy && (state.voiceApiKeyInput.isNotBlank() || state.savedVoice != null),
+                enabled = !busy && (state.voiceApiKeyInput.isNotBlank() || state.matchingVoice != null),
                 modifier = Modifier.weight(1f),
             ) {
                 if (state.busyAction == "save-voice") {

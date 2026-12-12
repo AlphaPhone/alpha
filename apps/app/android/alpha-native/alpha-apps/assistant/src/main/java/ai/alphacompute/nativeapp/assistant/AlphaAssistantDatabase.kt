@@ -1,16 +1,18 @@
 package ai.alphacompute.nativeapp.assistant
 
-import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 
 object AssistantDbSchema {
     const val DB_NAME = "alpha_assistant.db"
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
 
     const val TABLE_THREADS = "threads"
     const val TABLE_TURNS = "turns"
@@ -21,7 +23,9 @@ object AssistantDbSchema {
             id TEXT PRIMARY KEY NOT NULL,
             title TEXT NOT NULL,
             updated_label TEXT NOT NULL,
-            updated_epoch_sec INTEGER NOT NULL
+            updated_epoch_sec INTEGER NOT NULL,
+            resident_conversation_id TEXT,
+            original_thread_id TEXT
         )
     """
 
@@ -45,55 +49,46 @@ object AssistantDbSchema {
         )
     """
 
-    private val receiptObjectRegex = Regex("""\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-
     fun serializeReceipts(receipts: List<ToolCallReceipt>): String {
-        if (receipts.isEmpty()) return "[]"
-        return receipts.joinToString(prefix = "[", postfix = "]") { item ->
-            buildString {
-                append("""{"id":"""")
-                append(BinderJsonCodec.escape(item.id))
-                append("""","category":"""")
-                append(item.category.name)
-                append("""","title":"""")
-                append(BinderJsonCodec.escape(item.title))
-                append("""","summary":"""")
-                append(BinderJsonCodec.escape(item.summary))
-                append("""","tier":"""")
-                append(BinderJsonCodec.escape(item.executionTier))
-                append("""","verified":""")
-                append(item.verified)
-                append('}')
-            }
+        val encoded = JSONArray()
+        for (item in receipts) {
+            encoded.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("category", item.category.name)
+                    .put("title", item.title)
+                    .put("summary", item.summary)
+                    .put("tier", item.executionTier)
+                    .put("verified", item.verified),
+            )
         }
+        return encoded.toString()
     }
 
     fun deserializeReceipts(rawJson: String?): List<ToolCallReceipt> {
-        if (rawJson.isNullOrBlank() || rawJson.trim() == "[]") return emptyList()
-        return receiptObjectRegex.findAll(rawJson).mapNotNull { match ->
-            val segment = match.value
-            val id = BinderJsonCodec.extractStringField(segment, "id") ?: return@mapNotNull null
-            val categoryRaw = BinderJsonCodec.extractStringField(segment, "category")
+        if (rawJson.isNullOrBlank() || rawJson == "[]") return emptyList()
+        val array = runCatching { JSONArray(rawJson) }.getOrNull() ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.opt("id") as? String ?: return@mapNotNull null
+            val title = item.opt("title") as? String ?: return@mapNotNull null
             val category = ToolReceiptCategory.entries.firstOrNull {
-                it.name.equals(categoryRaw, ignoreCase = true)
-            } ?: ToolReceiptCategory.PHONE_USE
-            val title = BinderJsonCodec.extractStringField(segment, "title") ?: return@mapNotNull null
-            val summary = BinderJsonCodec.extractStringField(segment, "summary").orEmpty()
-            val tier = BinderJsonCodec.extractStringField(segment, "tier") ?: "Direct OS"
-            val verified = !segment.contains("\"verified\":false")
+                it.name.equals(item.optString("category"), ignoreCase = true)
+            } ?: return@mapNotNull null
             ToolCallReceipt(
                 id = id,
                 category = category,
                 title = title,
-                summary = summary,
-                executionTier = tier,
-                verified = verified,
+                summary = item.opt("summary") as? String ?: "",
+                executionTier = item.opt("tier") as? String ?: "",
+                verified = item.opt("verified") == true,
             )
-        }.toList()
+        }
     }
 }
 
 interface AssistantPersistence {
+    var selectedThreadId: String?
     fun loadThreads(): List<AssistantThread>
     fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long)
     fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int)
@@ -103,6 +98,7 @@ interface AssistantPersistence {
 }
 
 class InMemoryAssistantPersistence : AssistantPersistence {
+    override var selectedThreadId: String? = null
     private val headerOrder = LinkedHashMap<String, Pair<AssistantThread, Long>>()
     private val turnsByThread = LinkedHashMap<String, MutableList<Pair<Int, AssistantTurn>>>()
 
@@ -133,9 +129,9 @@ class InMemoryAssistantPersistence : AssistantPersistence {
     }
 }
 
-class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaAssistantDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
     context.applicationContext,
-    AssistantDbSchema.DB_NAME,
+    AssistantDbSchema.DB_NAME + "-" + session.ownerScope,
     null,
     AssistantDbSchema.DB_VERSION,
 ) {
@@ -147,6 +143,10 @@ class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE threads ADD COLUMN resident_conversation_id TEXT")
+            db.execSQL("ALTER TABLE threads ADD COLUMN original_thread_id TEXT")
+        }
         if (oldVersion < 2) {
             runCatching {
                 db.execSQL("ALTER TABLE ${AssistantDbSchema.TABLE_TURNS} ADD COLUMN quoted_text TEXT")
@@ -159,12 +159,26 @@ class SqliteAssistantPersistence(
     private val helper: AlphaAssistantDatabase,
 ) : AssistantPersistence {
 
+    override var selectedThreadId: String?
+        get() = helper.readableDatabase.rawQuery(
+            "SELECT meta_val FROM meta WHERE meta_key = 'selected_thread'", null,
+        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        set(value) {
+            val values = ContentValues().apply {
+                put("meta_key", "selected_thread")
+                put("meta_val", value.orEmpty())
+            }
+            helper.writableDatabase.insertWithOnConflict(
+                AssistantDbSchema.TABLE_META, null, values, SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+
     override fun loadThreads(): List<AssistantThread> {
         val db = helper.readableDatabase
         val headers = mutableListOf<AssistantThread>()
         db.query(
             AssistantDbSchema.TABLE_THREADS,
-            arrayOf("id", "title", "updated_label"),
+            arrayOf("id", "title", "updated_label", "resident_conversation_id", "original_thread_id"),
             null,
             null,
             null,
@@ -176,6 +190,8 @@ class SqliteAssistantPersistence(
                     id = cursor.getString(0),
                     title = cursor.getString(1),
                     updatedLabel = cursor.getString(2),
+                    conversationId = cursor.getString(3)?.takeIf { it.isNotBlank() },
+                    originalThreadId = cursor.getString(4),
                     turns = emptyList(),
                 )
             }
@@ -223,6 +239,8 @@ class SqliteAssistantPersistence(
             put("title", thread.title)
             put("updated_label", thread.updatedLabel)
             put("updated_epoch_sec", updatedEpochSec)
+            put("resident_conversation_id", thread.conversationId)
+            put("original_thread_id", thread.originalThreadId)
         }
         db.insertWithOnConflict(
             AssistantDbSchema.TABLE_THREADS,

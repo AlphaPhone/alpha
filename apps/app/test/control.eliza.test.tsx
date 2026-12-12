@@ -122,12 +122,16 @@ it('keeps the external screen private before approving Phone Use and verifies th
     foreground: {
       snapId: snap1,
       packageName: "org.mozilla.firefox",
-      webUri: fixtureUrl,
+      webUri: null,
       targetKind: "AllowedApp",
       protection: "ScreenClear",
     },
     leaseRequest: null,
   });
+
+  for (const privateValue of [fixtureUrl, fixtureNode, fixtureLink]) {
+    expect(JSON.stringify(initialState)).not.toContain(privateValue);
+  }
 
   const prompt1 = "Read the currently visible Firefox screen.";
   const reply1 = "I need your permission before reading Firefox.";

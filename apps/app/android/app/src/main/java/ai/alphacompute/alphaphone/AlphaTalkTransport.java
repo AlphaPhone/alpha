@@ -50,8 +50,9 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
   Context appContext = context.getApplicationContext();
   var credentials = new AlphaAgentCredentials(appContext);
   var channel = AgentService.channel();
-  long epoch = channel.policy().servingEpoch();
-  if (epoch <= 0) throw new IOException("Resident recognizer unavailable");
+  var session = AlphaAgentService.servingSession(appContext);
+  if (session == null) throw new IOException("Resident recognizer unavailable");
+  long epoch = session.epoch();
   var lease = new AlphaTalkTransport(appContext, credentials, channel, accountOf(appContext, credentials), epoch);
   AgentChannel.Response answer = lease.request("GET", SCOPE, null, false);
   if (answer.status() != 200) throw new IOException("Resident recognizer unavailable");
@@ -86,7 +87,8 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  @Override public void check() throws IOException {
-  if (!available() || channel.policy().servingEpoch() != epoch || !account.equals(accountOf(appContext, credentials))) {
+  var session = AlphaAgentService.servingSession(appContext);
+  if (!available() || session == null || session.epoch() != epoch || !account.equals(accountOf(appContext, credentials))) {
    throw new SecurityException("Resident speech authority changed");
   }
  }

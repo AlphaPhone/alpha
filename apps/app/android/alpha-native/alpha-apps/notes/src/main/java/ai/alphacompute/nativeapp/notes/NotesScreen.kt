@@ -12,6 +12,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -122,6 +126,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -167,11 +172,11 @@ private fun rememberNotesPalette(): NotesPalette {
                 border = Color(0xFF262626),
                 divider = Color(0xFF1F1F1F),
                 foreground = Color(0xFFFFFFFF),
-                muted = Color(0xFF8F8F8F),
-                faint = Color(0xFF5A5A5A),
+                muted = Color(0xFFA3A3A3),
+                faint = Color(0xFF969696),
                 accent = Color(0xFF0000FF),
                 onAccent = Color(0xFFFFFFFF),
-                danger = Color(0xFFEF4444),
+                danger = Color(0xFFFF737B),
             )
         } else {
             NotesPalette(
@@ -182,11 +187,11 @@ private fun rememberNotesPalette(): NotesPalette {
                 border = Color(0xFFE5E5E5),
                 divider = Color(0xFFEBEBEB),
                 foreground = Color(0xFF000000),
-                muted = Color(0xFF6B6B6B),
-                faint = Color(0xFFA3A3A3),
+                muted = Color(0xFF5D5D5D),
+                faint = Color(0xFF696969),
                 accent = Color(0xFF0000FF),
                 onAccent = Color(0xFFFFFFFF),
-                danger = Color(0xFFDC2626),
+                danger = Color(0xFFB4232C),
             )
         }
     }
@@ -261,6 +266,9 @@ private fun notePreviewSnippet(note: NoteEntry): String {
 @Composable
 internal fun NotesScreen(
     uiState: NotesUiState,
+    onSwitchStorage: () -> Unit,
+    accountSelected: Boolean,
+    accountAvailable: Boolean,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onListModeChange: (NotesListMode) -> Unit,
@@ -316,6 +324,9 @@ internal fun NotesScreen(
     if (editingNote == null || editor == null) {
         NotesHomeScreen(
             uiState = uiState,
+            onSwitchStorage = onSwitchStorage,
+            accountSelected = accountSelected,
+            accountAvailable = accountAvailable,
             palette = palette,
             folderCounts = folderCounts,
             onSearchChange = onSearchChange,
@@ -422,6 +433,9 @@ internal fun resolveNotesHomeBackAction(
 @Composable
 private fun NotesHomeScreen(
     uiState: NotesUiState,
+    onSwitchStorage: () -> Unit,
+    accountSelected: Boolean,
+    accountAvailable: Boolean,
     palette: NotesPalette,
     folderCounts: Map<String, Int>,
     onSearchChange: (String) -> Unit,
@@ -461,17 +475,28 @@ private fun NotesHomeScreen(
     var deletingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
 
-    val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
-    if (renamingFolder != null || deletingFolder != null || moveTargetNote != null) {
-        NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
-    }
+    val searchExpanded = uiState.listMode == NotesListMode.SEARCH
+    val showSearchBar = searchExpanded || uiState.searchQuery.isNotEmpty()
     val homeBackAction = resolveNotesHomeBackAction(
         isSelecting = isSelecting,
-        searchExpanded = uiState.showsSearch,
+        searchExpanded = searchExpanded,
         searchQuery = uiState.searchQuery,
     )
     BackHandler(enabled = homeBackAction != NotesHomeBackAction.PASS_THROUGH) {
-        onListModeChange(NotesListMode.LIST)
+        when (homeBackAction) {
+            NotesHomeBackAction.CLEAR_SELECTION -> onListModeChange(NotesListMode.LIST)
+            NotesHomeBackAction.CLOSE_SEARCH -> {
+                if (uiState.searchQuery.isNotEmpty()) {
+                    onSearchChange("")
+                }
+                onListModeChange(NotesListMode.LIST)
+            }
+            NotesHomeBackAction.PASS_THROUGH -> Unit
+        }
+    }
+    val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
+    if (renamingFolder != null || deletingFolder != null || moveTargetNote != null) {
+        NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
     }
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {
@@ -636,7 +661,7 @@ private fun NotesHomeScreen(
 
                             Box(
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(palette.pillFill)
                                     .clickable(onClick = onCreateVoiceNote)
@@ -653,7 +678,7 @@ private fun NotesHomeScreen(
 
                             Box(
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(palette.accent)
                                     .clickable(onClick = onCreateNote)
@@ -672,7 +697,7 @@ private fun NotesHomeScreen(
                                 Box {
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .clickable { onListModeChange(NotesListMode.OPTIONS) }
                                             .semantics { contentDescription = NotesScreenControl.LIST_OPTIONS.label }
@@ -774,6 +799,28 @@ private fun NotesHomeScreen(
                     }
                 }
 
+                if (!isSelecting && !showSearchBar) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (accountSelected) "Account notes" else "On this phone only",
+                            color = palette.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onSwitchStorage) {
+                            Text(
+                                text = when {
+                                    accountSelected -> "See phone notes"
+                                    accountAvailable -> "See account notes"
+                                    else -> "Connect to Alpha"
+                                },
+                            )
+                        }
+                    }
+                }
                 if (!isSelecting && uiState.folders.isNotEmpty()) {
                     val activeFolder = uiState.selectedFolder
                     if (activeFolder != null) {
@@ -900,7 +947,7 @@ private fun NotesHomeScreen(
                             shape = RoundedCornerShape(999.dp),
                             color = palette.pillFill,
                             modifier = Modifier
-                                .height(44.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { onListModeChange(NotesListMode.LIST) },
                         ) {
@@ -923,7 +970,7 @@ private fun NotesHomeScreen(
                             shape = RoundedCornerShape(999.dp),
                             color = palette.pillFill,
                             modifier = Modifier
-                                .height(44.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { onSelectFolder(null) },
                         ) {
@@ -950,7 +997,7 @@ private fun NotesHomeScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = palette.accent,
                                 modifier = Modifier
-                                    .height(46.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable(onClick = onCreateNote),
                             ) {
@@ -978,7 +1025,7 @@ private fun NotesHomeScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = palette.pillFill,
                                 modifier = Modifier
-                                    .height(46.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable(onClick = onCreateVoiceNote),
                             ) {
@@ -1390,8 +1437,8 @@ private fun NotesOverflowMenuItem(
     label: String,
     icon: ImageVector,
     palette: NotesPalette,
-    destructive: Boolean = false,
     modifier: Modifier = Modifier,
+    destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val contentColor = if (destructive) palette.danger else palette.foreground
@@ -1639,13 +1686,14 @@ private fun NoteGridCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .clickable { onToggleItem(item.id) }
+                                .toggleable(value = item.checked, role = Role.Checkbox) { onToggleItem(item.id) }
                                 .padding(vertical = 1.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.CheckBoxOutlineBlank,
-                                contentDescription = "Mark ${item.text} complete",
+                                contentDescription = null,
                                 tint = palette.muted,
                                 modifier = Modifier.size(17.dp),
                             )
@@ -1984,27 +2032,28 @@ private fun NoteEditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                         NoteTint.entries.forEach { tintOption ->
                             val control = NotesScreenControl.Tint(tintOption)
                             val swatch = resolveTintSwatchDot(tintOption, palette)
                             val chosen = note.tint == tintOption
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(48.dp)
+                                    .clickable(role = Role.RadioButton) { onSetTint(tintOption) }
+                                    .semantics {
+                                        contentDescription = control.label
+                                        selected = chosen
+                                    }
+                                    .onGloballyPositioned { onControlPlaced(control, it) }
+                                    .padding(13.dp)
                                     .clip(CircleShape)
                                     .background(swatch)
                                     .border(
                                         width = if (chosen) 1.5.dp else 0.75.dp,
                                         color = if (chosen) palette.foreground else palette.border,
                                         shape = CircleShape,
-                                    )
-                                    .clickable { onSetTint(tintOption) }
-                                    .semantics {
-                                        contentDescription = control.label
-                                        selected = chosen
-                                    }
-                                    .onGloballyPositioned { onControlPlaced(control, it) },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (chosen) {
@@ -2120,6 +2169,7 @@ private fun NoteEditorScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 48.dp)
                             .clickable(onClick = onAddChecklistItem)
                             .onGloballyPositioned { onControlPlaced(NotesScreenControl.ADD_ITEM, it) }
                             .padding(horizontal = 4.dp, vertical = 8.dp),
@@ -2717,7 +2767,7 @@ private fun ChecklistEditorRow(
                     .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
             )
         }
-        IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Remove item",
@@ -2875,7 +2925,7 @@ private fun VoiceStatusBanner(
                 color = palette.muted,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss status",
@@ -2926,7 +2976,7 @@ private fun VoiceClipCard(
                     color = palette.accent,
                     contentColor = palette.onAccent,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onTogglePlay),
                 ) {
@@ -2952,7 +3002,8 @@ private fun VoiceClipCard(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp),
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Voice note position" },
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2971,7 +3022,7 @@ private fun VoiceClipCard(
                     }
                 }
 
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Delete voice note",

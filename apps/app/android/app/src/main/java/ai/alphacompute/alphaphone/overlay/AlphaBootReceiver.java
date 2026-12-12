@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -34,13 +33,11 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (action == null) return;
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-            && !Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
             && !Intent.ACTION_USER_UNLOCKED.equals(action)
             && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             return;
         }
-        UserManager users = context.getSystemService(UserManager.class);
-        if (users != null && !users.isUserUnlocked()) {
+        if (!AlphaApplication.isUserUnlocked(context)) {
             Log.i(TAG, "Deferring Alpha boot startup until user unlock (" + action + ")");
             return;
         }
@@ -58,9 +55,8 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void restartLocalAgent(Context context, String trigger) {
         if (context == null || BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
-        AlphaAgentService.clearOwnerStopped(appContext);
         try {
-            AlphaAgentService.startAgent(appContext);
+            AlphaAgentService.ensureAgentStarted(appContext);
             Log.i(TAG, "Started zero-cloud local agent (" + trigger + ")");
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Local agent start deferred (" + trigger + "): " + unavailable.getMessage());
@@ -71,9 +67,8 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void bootstrapHeadlessCore(Context context, String trigger) {
         if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
-        AlphaAgentService.clearOwnerStopped(appContext);
         try {
-            AlphaAgentService.startAgent(appContext);
+            AlphaAgentService.ensureAgentStarted(appContext);
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Resident agent start deferred (" + trigger + "): " + unavailable.getMessage());
         }

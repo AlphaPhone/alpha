@@ -3,6 +3,7 @@ import { ConversationRecord } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Attachments } from "../gen/app__assistant__attachments.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Mailbox } from "../gen/app__inbox.effect.vibe";
@@ -94,7 +95,7 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   expect(userStored.map((row) => row.text)).toEqual([prompt]);
 }, 300_000);
 
-it('Ask my resident agent about one reviewed photo (spec/app/photos/viewer.md, "Story: Share what I am looking at"); (spec/app/assistant/composer.md, "A later reviewed photo replaces the chosen draft photo"); (spec/app/photos/viewer.md, "Removing its draft attachment closes only the exact photo still showing")', async () => {
+it('Ask my resident agent about one reviewed photo and reopen it after sending (spec/app/assistant/attachments.md, "Story: See what I sent"); (spec/app/photos/viewer.md, "Story: Share what I am looking at"); (spec/app/assistant/composer.md, "A later reviewed photo replaces the chosen draft photo"); (spec/app/photos/viewer.md, "Removing its draft attachment closes only the exact photo still showing")', async () => {
   const mine = owner();
   // spec/app/assistant/index.md, "Stored attachments are posted with their message, and a message whose attachments could not be stored never left": the WebView's IndexedDB keeps the draft's photos for the turn.
   vi.stubGlobal("indexedDB", memoryIndexedDB());
@@ -214,8 +215,30 @@ it('Ask my resident agent about one reviewed photo (spec/app/photos/viewer.md, "
   expect([button(`Remove ${source.name}`), Boolean(button(`Remove ${ordinary}`)), writing.editor.files, text, received])
     .toEqual([undefined, true, 2, prompt, []]);
 
+  const preview = async () => {
+    const before = await readShell();
+    const name = `Preview ${ordinary}`;
+    await waitForScreen(() => expect(button(name)?.disabled).toBe(false));
+    const thumbnail = button(name)?.querySelector("img")?.src;
+    expect(thumbnail).toBeTruthy();
+    await press(name, "preview");
+    await until(alpha, chat, Attachments, (state) => state.preview > 0);
+    await waitForScreen(() => {
+      const photo = document.querySelector<HTMLImageElement>('[role="dialog"][data-screen-withheld] img');
+      expect([photo?.alt, photo?.src]).toEqual([ordinary, thumbnail]);
+    });
+    await pressOnTop("Close", "closePreview");
+    await until(alpha, chat, Attachments, (state) => state.preview === 0);
+    const after = await readShell();
+    expect([after.assistant, after.trail]).toEqual([before.assistant, before.trail]);
+  };
+  await preview();
+  expect([(await readDraft()).editor.files, received]).toEqual([2, []]);
   await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
   await sendAndHear(alpha, chat, reply);
+  await until(alpha, chat, Composer, (state) => state.editor.files === 0);
+  await waitForScreen(() => expect(button(`Remove ${ordinary}`)).toBeUndefined());
+  await preview();
   expect(received).toEqual([expect.objectContaining({
     text: expect.stringContaining(prompt) as unknown,
     images: [

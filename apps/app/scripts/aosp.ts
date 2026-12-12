@@ -17,14 +17,18 @@ import {
 } from "@elizaos/os";
 import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
+import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
   alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeAfterSetup, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
+import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
 import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
+
+export { NATIVE_SUITE_APKS, type NativeSuiteApkSpec };
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -112,273 +116,6 @@ const NATIVE_SUITE_FORBIDDEN_PRIVAPP = new Set([
   "android.permission.WRITE_SECURE_SETTINGS",
 ]);
 
-export interface NativeSuiteApkSpec {
-  readonly moduleName: string;
-  readonly apkName: string;
-  readonly applicationId: string;
-  readonly partition: "system_ext" | "product";
-  readonly privileged: boolean;
-  readonly overrides: readonly string[];
-  readonly gradleAliases: readonly string[];
-  readonly isolatedAliases: readonly string[];
-  readonly launcherActivity: string | null;
-  readonly replacesThinPackage: string | null;
-}
-
-export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
-  {
-    moduleName: "AlphaOsSettings",
-    apkName: "AlphaOsSettings.apk",
-    applicationId: "ai.alphacompute.os.settings",
-    partition: "system_ext",
-    privileged: true,
-    overrides: [],
-    gradleAliases: ["alpha-os-settings-release.apk", "alpha-os-settings-debug.apk"],
-    isolatedAliases: [],
-    launcherActivity: "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
-    replacesThinPackage: "ai.alphacompute.settings",
-  },
-  {
-    moduleName: "AlphaOverlay",
-    apkName: "AlphaOverlay.apk",
-    applicationId: "ai.alphacompute.os.overlay",
-    partition: "system_ext",
-    privileged: true,
-    overrides: [],
-    gradleAliases: ["alpha-overlay-release.apk", "alpha-overlay-debug.apk"],
-    isolatedAliases: [],
-    launcherActivity: null,
-    replacesThinPackage: null,
-  },
-  {
-    moduleName: "AlphaAssistant",
-    apkName: "AlphaAssistant.apk",
-    applicationId: "ai.alphacompute.native.assistant",
-    partition: "product",
-    privileged: false,
-    overrides: ["QuickSearchBox"],
-    gradleAliases: ["alpha-native-assistant-release.apk", "alpha-native-assistant-debug.apk", "alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
-    isolatedAliases: [],
-    launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
-    replacesThinPackage: null,
-  },
-  {
-    moduleName: "AlphaNativePhone",
-    apkName: "AlphaNativePhone.apk",
-    applicationId: "ai.alphacompute.native.phone",
-    partition: "product",
-    privileged: false,
-    overrides: ["Dialer"],
-    gradleAliases: ["alpha-native-phone-release.apk", "alpha-native-phone-debug.apk"],
-    isolatedAliases: ["phone-release.apk", "phone-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.phone.PhoneActivity",
-    replacesThinPackage: "ai.alphacompute.phone",
-  },
-  {
-    moduleName: "AlphaMessages",
-    apkName: "AlphaMessages.apk",
-    applicationId: "ai.alphacompute.native.messages",
-    partition: "product",
-    privileged: false,
-    overrides: ["messaging"],
-    gradleAliases: ["alpha-native-messages-release.apk", "alpha-native-messages-debug.apk", "alpha-messages-release.apk", "alpha-messages-debug.apk"],
-    isolatedAliases: ["messages-release.apk", "messages-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.messages.MessagesActivity",
-    replacesThinPackage: "ai.alphacompute.messages",
-  },
-  {
-    moduleName: "AlphaNotes",
-    apkName: "AlphaNotes.apk",
-    applicationId: "ai.alphacompute.native.notes",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-notes-release.apk", "alpha-native-notes-debug.apk", "alpha-notes-release.apk", "alpha-notes-debug.apk"],
-    isolatedAliases: ["notes-release.apk", "notes-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.notes.NotesActivity",
-    replacesThinPackage: "ai.alphacompute.notes",
-  },
-  {
-    moduleName: "AlphaContacts",
-    apkName: "AlphaContacts.apk",
-    applicationId: "ai.alphacompute.native.contacts",
-    partition: "product",
-    privileged: false,
-    overrides: ["Contacts"],
-    gradleAliases: ["alpha-native-contacts-release.apk", "alpha-native-contacts-debug.apk"],
-    isolatedAliases: ["contacts-release.apk", "contacts-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.contacts.ContactsActivity",
-    replacesThinPackage: "ai.alphacompute.contacts",
-  },
-  {
-    moduleName: "AlphaBrowser",
-    apkName: "AlphaBrowser.apk",
-    applicationId: "ai.alphacompute.native.browser",
-    partition: "product",
-    privileged: false,
-    overrides: ["Browser2"],
-    gradleAliases: ["alpha-native-browser-release.apk", "alpha-native-browser-debug.apk"],
-    isolatedAliases: ["browser-release.apk", "browser-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.browser.BrowserActivity",
-    replacesThinPackage: "ai.alphacompute.browser",
-  },
-  {
-    moduleName: "AlphaInbox",
-    apkName: "AlphaInbox.apk",
-    applicationId: "ai.alphacompute.native.inbox",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-inbox-release.apk", "alpha-native-inbox-debug.apk"],
-    isolatedAliases: ["inbox-release.apk", "inbox-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.inbox.InboxActivity",
-    replacesThinPackage: "ai.alphacompute.inbox",
-  },
-  {
-    moduleName: "AlphaTelegram",
-    apkName: "AlphaTelegram.apk",
-    applicationId: "ai.alphacompute.native.telegram",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-telegram-release.apk", "alpha-native-telegram-debug.apk"],
-    isolatedAliases: ["telegram-release.apk", "telegram-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.telegram.TelegramActivity",
-    replacesThinPackage: "ai.alphacompute.telegram",
-  },
-  {
-    moduleName: "AlphaSlack",
-    apkName: "AlphaSlack.apk",
-    applicationId: "ai.alphacompute.native.slack",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-slack-release.apk", "alpha-native-slack-debug.apk"],
-    isolatedAliases: ["slack-release.apk", "slack-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.slack.SlackActivity",
-    replacesThinPackage: "ai.alphacompute.slack",
-  },
-  {
-    moduleName: "AlphaSignal",
-    apkName: "AlphaSignal.apk",
-    applicationId: "ai.alphacompute.native.signal",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-signal-release.apk", "alpha-native-signal-debug.apk"],
-    isolatedAliases: ["signal-release.apk", "signal-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.signal.SignalActivity",
-    replacesThinPackage: null,
-  },
-  {
-    moduleName: "AlphaCalendar",
-    apkName: "AlphaCalendar.apk",
-    applicationId: "ai.alphacompute.native.calendar",
-    partition: "product",
-    privileged: false,
-    overrides: ["Calendar"],
-    gradleAliases: ["alpha-native-calendar-release.apk", "alpha-native-calendar-debug.apk"],
-    isolatedAliases: ["calendar-release.apk", "calendar-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.calendar.CalendarActivity",
-    replacesThinPackage: "ai.alphacompute.calendar",
-  },
-  {
-    moduleName: "AlphaClock",
-    apkName: "AlphaClock.apk",
-    applicationId: "ai.alphacompute.native.clock",
-    partition: "product",
-    privileged: false,
-    overrides: ["DeskClock"],
-    gradleAliases: ["alpha-native-clock-release.apk", "alpha-native-clock-debug.apk"],
-    isolatedAliases: ["clock-release.apk", "clock-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.clock.ClockActivity",
-    replacesThinPackage: "ai.alphacompute.clock",
-  },
-  {
-    moduleName: "AlphaReminders",
-    apkName: "AlphaReminders.apk",
-    applicationId: "ai.alphacompute.native.reminders",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-reminders-release.apk", "alpha-native-reminders-debug.apk"],
-    isolatedAliases: ["reminders-release.apk", "reminders-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.reminders.RemindersActivity",
-    replacesThinPackage: "ai.alphacompute.reminders",
-  },
-  {
-    moduleName: "AlphaCamera",
-    apkName: "AlphaCamera.apk",
-    applicationId: NATIVE_CAMERA_PACKAGE,
-    partition: "product",
-    privileged: false,
-    overrides: ["Camera2"],
-    gradleAliases: ["alpha-native-camera-release.apk", "alpha-native-camera-debug.apk"],
-    isolatedAliases: ["camera-release.apk", "camera-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.camera.CameraActivity",
-    replacesThinPackage: "ai.alphacompute.camera",
-  },
-  {
-    moduleName: "AlphaPhotos",
-    apkName: "AlphaPhotos.apk",
-    applicationId: "ai.alphacompute.native.photos",
-    partition: "product",
-    privileged: false,
-    overrides: ["Gallery2"],
-    gradleAliases: ["alpha-native-photos-release.apk", "alpha-native-photos-debug.apk"],
-    isolatedAliases: ["photos-release.apk", "photos-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.photos.PhotosActivity",
-    replacesThinPackage: "ai.alphacompute.photos",
-  },
-  {
-    moduleName: "AlphaMaps",
-    apkName: "AlphaMaps.apk",
-    applicationId: "ai.alphacompute.native.maps",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-maps-release.apk", "alpha-native-maps-debug.apk"],
-    isolatedAliases: ["maps-release.apk", "maps-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.maps.MapsActivity",
-    replacesThinPackage: "ai.alphacompute.maps",
-  },
-  {
-    moduleName: "AlphaFiles",
-    apkName: "AlphaFiles.apk",
-    applicationId: "ai.alphacompute.native.files",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-files-release.apk", "alpha-native-files-debug.apk"],
-    isolatedAliases: ["files-release.apk", "files-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.files.FilesActivity",
-    replacesThinPackage: "ai.alphacompute.files",
-  },
-  {
-    moduleName: "AlphaWorkflows",
-    apkName: "AlphaWorkflows.apk",
-    applicationId: "ai.alphacompute.native.workflows",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-workflows-release.apk", "alpha-native-workflows-debug.apk"],
-    isolatedAliases: ["workflows-release.apk", "workflows-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
-    replacesThinPackage: "ai.alphacompute.workflows",
-  },
-  {
-    moduleName: "AlphaWallet",
-    apkName: "AlphaWallet.apk",
-    applicationId: "ai.alphacompute.native.wallet",
-    partition: "product",
-    privileged: false,
-    overrides: [],
-    gradleAliases: ["alpha-native-wallet-release.apk", "alpha-native-wallet-debug.apk"],
-    isolatedAliases: ["wallet-release.apk", "wallet-debug.apk"],
-    launcherActivity: "ai.alphacompute.nativeapp.wallet.WalletActivity",
-    replacesThinPackage: "ai.alphacompute.wallet",
-  },
-];
 const NATIVE_SUITE_STOCK_OVERRIDES = new Set(NATIVE_SUITE_APKS.flatMap((spec) => spec.overrides));
 const FORBIDDEN_BINARY_EXTENSIONS = new Set([".apk", ".apex", ".jar", ".dex", ".so", ".vdex", ".odex"]);
 const ANDROID_PACKAGE_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -408,7 +145,7 @@ const NATIVE_ABI: Readonly<Record<Target, "x86_64" | "arm64-v8a">> = { Cuttlefis
 const NATIVE_ARCH: Readonly<Record<Target, "x86_64" | "arm64">> = { Cuttlefish: "x86_64", Pixel10a: "arm64" };
 const NATIVE_ELF_MACHINE: Readonly<Record<"x86_64" | "arm64-v8a", number>> = { x86_64: 0x3e, "arm64-v8a": 0xb7 };
 const JNI_LIBRARY_NAME = /^lib[A-Za-z0-9_.+-]+\.so$/;
-const EXECUTABLE_NATIVE_LIBS = new Set(["libeliza_node.so"]);
+const EXECUTABLE_NATIVE_LIBS = new Set([headlessRuntime.resident]);
 const PLACEHOLDER = /^(unset|todo|tbd)$|placeholder/i;
 
 const PATCHES: Readonly<Record<string, { readonly patch: Patch; readonly manifest: string; readonly file: string }>> = {
@@ -2132,6 +1869,9 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
     enabled,
   );
   if (enabled) {
+    if (NATIVE_SUITE_APKS.find((apk) => apk.moduleName === "AlphaCamera")?.applicationId !== NATIVE_CAMERA_PACKAGE) {
+      problems.push("native-suite Camera package must match the secure camera overlay");
+    }
     for (const file of walkFiles(place(SUITE_NATIVE_DIR))) {
       if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
         problems.push(`native-suite must not contain binary artifact ${file}`);
@@ -2422,18 +2162,27 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
 
 function writeSuiteOverlayConfig(
   outputDir: string,
-  modules: { readonly launcher3: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus },
+  modules: {
+    readonly launcher3: SuiteModuleStatus;
+    readonly sandboxedPlay: SuiteModuleStatus;
+    readonly heliboard: SuiteModuleStatus;
+  },
 ): string {
   const overlayConfigDir = join(outputDir, "overlay-config");
   mkdirSync(overlayConfigDir, { recursive: true });
   const hasBranding = existsSync(place(SUITE_BRANDING_MAKEFILE));
   const immutablePackages = [
+    "android.auto_generated_rro_product__",
     ...(hasBranding ? ["ai.alphacompute.alpha.overlay.framework"] : []),
     "ai.alphacompute.alpha.overlay.roles",
     ...(modules.sandboxedPlay.enabled ? ["ai.alphacompute.alpha.overlay.webview"] : []),
     ...(modules.launcher3.enabled ? ["ai.alphacompute.alpha.overlay.launcher3"] : []),
+    ...(modules.heliboard.enabled
+      ? ["ai.alphacompute.alpha.overlay.heliboard.ime", "ai.alphacompute.alpha.overlay.heliboard.oled"]
+      : []),
     ...(hasBranding
       ? [
+        "ai.alphacompute.alpha.overlay.navigation",
         "ai.alphacompute.alpha.overlay.settingsprovider",
         "ai.alphacompute.alpha.overlay.settings",
         "ai.alphacompute.alpha.overlay.systemui",
@@ -2895,13 +2644,13 @@ const stageHeadlessCore = (options: {
       message: `Refusing suite stage: invalid native library in headless core APK (${invalidNatives.map((entry) => entry.entry).join(", ")})`,
     });
   }
-  if (natives.some((entry) => entry.library.name === "libeliza_node.so") && !forAbi.some((entry) => entry.library.name === "libeliza_node.so")) {
-    return yield* new StageRefused({
-      problems: [`headless core APK missing libeliza_node.so for ${abi}`],
-      message: `Refusing suite stage: headless core APK carries libeliza_node.so but not for ${abi}`,
-    });
+  const installed = new Set(forAbi.map((entry) => entry.library.name));
+  const missing = Object.values(headlessRuntime).filter((name) => !installed.has(name));
+  if (missing.length) {
+    const problems = missing.map((name) => `headless core APK missing ${name} for ${abi}`);
+    return yield* new StageRefused({ problems, message: `Refusing suite stage: ${problems.join("; ")}` });
   }
-  const nativeOverlay = forAbi.length === 0 ? undefined : {
+  const nativeOverlay = {
     abi,
     rule: "soong" as const,
     libraries: forAbi.map((entry) => ({ name: entry.library.name, sha256: entry.sha256 })),

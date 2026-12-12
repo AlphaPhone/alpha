@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Pinned MIT-licensed GrapheneOS Android 17 Sandboxed Google Play compatibility repositories and fail-closed verification metadata. Zero proprietary Google binaries are stored in Git or preinstalled in system partitions.",
+  "description": "Pinned GrapheneOS Android 17 compatibility sources, Android 17 platform port and verification metadata. Google apps are installed only on the data partition.",
   "androidRelease": "17",
   "aospTag": "android-17.0.0_r1",
   "license": "MIT",
@@ -19,7 +19,6 @@
     "minTimestampEpochSec": 1792550000
   },
   "installOrder": [
-    "com.google.android.gsf",
     "com.google.android.gms",
     "com.android.vending"
   ],
@@ -44,6 +43,14 @@
         {
           "path": "Android.bp",
           "sha256": "0fe7cce37b40cbb42147bbf447f78158ae2ddbb7dc47d3039d677e34fe553e9e"
+        },
+        {
+          "path": "lib/Android.bp",
+          "sha256": "33fa5e83586831ce2f2d3030389b63286ef93aaa674d806b38e818f85e499ed3"
+        },
+        {
+          "path": "gmscompat_config",
+          "sha256": "696e2af0cfd9ecdbd38266e4e06d182014b1b33b51f1197c8737a9cd1278d2fd"
         }
       ]
     },
@@ -60,6 +67,10 @@
         {
           "path": "Android.bp",
           "sha256": "8804ac522f8d280f30fbacdd95b6cc6bf6b378811f3c44f55ad327f7fd1601c9"
+        },
+        {
+          "path": "prebuilt/app-release.apk",
+          "sha256": "4a6d49e99c7b72b4d780780da40aec87a992fcba810b1aa30cb1ab64b61e5ee4"
         }
       ]
     },
@@ -75,11 +86,13 @@
       "verifiedFiles": [
         {
           "path": "core/java/android/app/compat/gms/GmsCompat.java",
-          "sha256": "b0f9c7895b121a796b2168f34e3b135c3c89f9e0a7002ec75cc9084cb48d230b"
+          "sha256": "b0f9c7895b121a796b2168f34e3b135c3c89f9e0a7002ec75cc9084cb48d230b",
+          "integratedSha256": "b50c917f69b49e74834d49fa3c142358a1360624c751c4d84b26c34cfde253de"
         },
         {
           "path": "core/java/com/android/internal/gmscompat/GmsHooks.java",
-          "sha256": "98e61bdfe4eacedaa7559e0ef6c38d12a01e789d72947f266720c51c63cbea71"
+          "sha256": "98e61bdfe4eacedaa7559e0ef6c38d12a01e789d72947f266720c51c63cbea71",
+          "integratedSha256": "c071b19035decfdae00dbbe99a13458d8db2d43dd713563a0e3849084c2516b8"
         },
         {
           "path": "core/java/com/android/internal/gmscompat/GmsInfo.java",

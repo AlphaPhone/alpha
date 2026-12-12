@@ -24,7 +24,7 @@ class TelegramMediaLoader<T : Any>(
     maxMedia: Int = DEFAULT_MEDIA_CACHE_ENTRIES,
 ) {
     private val photoCache = CancellationSafeImageCache<T>(maxEntries = maxPhotos)
-    private val mediaCache = CancellationSafeImageCache<T>(maxEntries = maxMedia)
+    private val mediaCache = CancellationSafeImageCache<T>(maxEntries = maxMedia, maxBytes = 16L * 1024 * 1024)
 
     fun photoCacheKey(peer: String, revision: String): String = "${peer.trim()}:${revision.trim()}"
 
@@ -144,10 +144,10 @@ internal fun rememberTelegramInlineImage(
 ): Pair<ImageBitmap?, Boolean> {
     val eligible = mediaLoader != null && media != null && media.isInlineImage
     val mediaId = media?.id.orEmpty()
-    var bitmap by remember(mediaLoader, chat, messageId, mediaId) {
+    var bitmap by remember(mediaLoader, chat, messageId, mediaId, eligible) {
         mutableStateOf(if (eligible) mediaLoader?.peekMedia(chat, messageId, mediaId) else null)
     }
-    var loading by remember(mediaLoader, chat, messageId, mediaId) {
+    var loading by remember(mediaLoader, chat, messageId, mediaId, eligible) {
         mutableStateOf(
             eligible &&
                 mediaLoader?.peekMedia(chat, messageId, mediaId) == null &&

@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import kotlinx.coroutines.test.runTest
@@ -41,7 +40,7 @@ class SignalUiDeSlopTest {
         val requestedPaths = mutableListOf<String>()
         var synced = false
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -59,7 +58,7 @@ class SignalUiDeSlopTest {
                     )
                     "/api/signal/account/sync" -> {
                         synced = true
-                        BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                        BrokerResponseFrame(frame.callId, 202, """{"ok":true,"requested":true}""")
                     }
                     "/api/signal/account/chats" -> {
                         val chats = if (synced) {
@@ -89,6 +88,7 @@ class SignalUiDeSlopTest {
         assertTrue(requestedPaths.contains("POST /api/signal/account/sync"))
         assertFalse(requestedPaths.any { it.contains("/api/alpha/signal/sync") })
         assertEquals(listOf("Alice"), store.uiState.value.chats.map { it.title })
+        assertEquals("Sync requested from your phone.", store.uiState.value.statusMessage)
         assertNull(store.uiState.value.errorBanner)
     }
 
@@ -97,7 +97,7 @@ class SignalUiDeSlopTest {
         val requestedPaths = mutableListOf<String>()
         var refuseSyncRoute = false
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -151,6 +151,7 @@ class SignalUiDeSlopTest {
         assertTrue(requestedPaths.contains("POST /api/signal/account/sync"))
         assertTrue(requestedPaths.contains("GET /api/signal/account/chats"))
         assertEquals(listOf("Bob"), store.uiState.value.chats.map { it.title })
+        assertTrue(store.uiState.value.statusMessage.orEmpty().contains("unavailable"))
         assertNull(store.uiState.value.errorBanner)
 
         refuseSyncRoute = true
@@ -159,6 +160,7 @@ class SignalUiDeSlopTest {
         assertFalse(store.uiState.value.syncingFromPhone)
         assertFalse(store.uiState.value.unreachable)
         assertTrue(requestedPaths.contains("GET /api/signal/account/chats"))
+        assertTrue(store.uiState.value.statusMessage.orEmpty().contains("unavailable"))
         assertNull(store.uiState.value.errorBanner)
     }
 }

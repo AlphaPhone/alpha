@@ -194,6 +194,13 @@ function createSettingsState() {
   };
 }
 
+function setStanding(billing, standing) {
+  const notice = (value) => value === "NoPlan" || value === "BillingNeeded" ? "NeedsPlan"
+    : value === "OfflineGrace" ? "KeptOffline" : null;
+  if (notice(billing.standing) !== notice(standing)) billing.dismissed = null;
+  billing.standing = standing;
+}
+
 function createAccountState() {
   return {
     tab: "overview", // overview | billing | ai | google
@@ -270,7 +277,7 @@ function accountStatusDot(S) {
   const signedIn = A.signedIn && S.scenario !== "signed-out";
   if (S.scenario === "offline") return ui.statusDot({ status: "warn", label: "Offline" });
   if (signedIn) return ui.statusDot({ status: "ok", label: "Signed in" });
-  if (A.ai.modelMode === "local") return ui.statusDot({ status: "ok", label: "On-device AI" });
+  if (A.ai.modelMode === "local" && activeChatModel(A.ai)) return ui.statusDot({ status: "ok", label: "On-device AI" });
   return ui.statusDot({ status: "idle", label: "Signed out" });
 }
 
@@ -320,11 +327,15 @@ function renderSignInView(S) {
   });
 }
 
+function activeChatModel(ai) {
+  return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
+}
+
 function renderAccountOverview(S) {
   const A = S.account;
   const signedIn = A.signedIn && S.scenario !== "signed-out";
-  const modelSummary = A.ai.modelMode === "local" ? "This phone (Gemma 4)"
-    : A.ai.modelMode === "key" ? "Your key (Cerebras)"
+  const modelSummary = A.ai.modelMode === "local" ? activeChatModel(A.ai)?.name || "Choose a model"
+    : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
   const agentStatus = S.scenario === "offline" ? "Offline" : rec.agentState;
@@ -392,13 +403,13 @@ function renderAccountOverview(S) {
 function renderAccountBilling(S) {
   const B = S.account.billing;
   const signedIn = S.account.signedIn && S.scenario !== "signed-out";
-  const standing = !signedIn ? "SignInRefused"
-    : S.scenario === "offline" ? "OfflineGrace"
+  if (!signedIn) return ui.alert({ id: "billing-signed-out", variant: "info", text: "Sign in to see your plan and invoices." });
+  const standing = S.scenario === "offline" ? "OfflineGrace"
     : S.scenario === "loading" ? "Checking"
     : B.standing;
 
   const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
-  const aiDot = S.account.ai.modelMode === "local"
+  const aiDot = S.account.ai.modelMode === "local" && activeChatModel(S.account.ai)
     ? ui.statusDot({ status: "ok", label: "On-device AI" })
     : standing === "Active" || standing === "Credits" || standing === "OfflineGrace"
       ? ui.statusDot({ status: "ok", label: "AI on" })
@@ -515,8 +526,8 @@ function renderAccountAi(S) {
         items: [["local", "On-Device"], ["cloud", "Alpha Cloud"], ["key", "Own API Key"]],
       })}
       <div style="font-size:var(--text-caption);color:var(--muted-foreground)">
-        ${AI.modelMode === "local" ? "On-Device (Gemma 4) — runs privately on this phone, even offline."
-          : AI.modelMode === "key" ? "Own API Key — uses your saved Cerebras text key."
+        ${AI.modelMode === "local" ? (activeChatModel(AI) ? esc(activeChatModel(AI).name) + " runs on this phone." : "Activate a downloaded chat model to finish setup.")
+          : AI.modelMode === "key" ? (AI.keys.cerebras.saved ? "Using your saved Cerebras text key." : "Save a text key to finish setup.")
           : signedIn ? "Alpha Cloud — routed through your Alpha account." : "Sign in to Alpha to use Alpha Cloud."}
       </div>
       ${AI.modelMode === "cloud" && !signedIn ? ui.button({ label: "Sign in", size: "sm", variant: "primary", act: "acct-signin-begin", id: "ai-cloud-signin-btn" }) : ""}`,
@@ -556,10 +567,10 @@ function renderAccountAi(S) {
           ${m.status === "active"
             ? ui.button({ label: "Unload", size: "sm", variant: "secondary", act: "acct-model-unload", attrs: { "data-id": m.id }, id: `ai-model-unload-${m.id}` })
             : m.status === "ready"
-              ? `${ui.button({ label: "Activate", size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
+              ? `${ui.button({ label: "Activate", disabled: m.badges.includes("Embeddings"), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
               : m.status === "downloading"
                 ? ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-model-cancel", attrs: { "data-id": m.id }, id: `ai-model-cancel-${m.id}` })
-                : ui.button({ label: "Download", size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
+                : ui.button({ label: "Download", disabled: m.badges.includes("Needs more RAM"), size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
         </span>
       </div>`),
     })}
@@ -1314,7 +1325,86 @@ function renderSettingsSubPage(S, ctx) {
   return "";
 }
 
+const HUB = [
+  ["Account", "Account", "user"],
+  ["LocalAI", "Resident Agent", "settings"],
+  ["LocalAI", "Local AI", "sparkles"],
+  ["ProviderKeys", "AI engine & API keys", "sliders"],
+  ["Passwords", "Passwords & autofill", "key"],
+  ["SystemUpdates", "System updates", "refresh"],
+  ["PhoneUse", "Phone Use", "phone"],
+  ["Summaries", "Notification summaries", "bell"],
+  ["Themes", "Themes & navigation", "palette"],
+  ["DevicePrivacy", "Device & privacy", "shield"],
+  ["Play", "Sandboxed Google Play", "grid"],
+  ["Linux", "Linux Terminal (AVF)", "terminal"],
+];
+
+const NATIVE_PAGES = {
+  Top: "Alpha OS", LocalAI: "Local AI", Summaries: "Notifications", Play: "Sandboxed Play", Linux: "Linux Terminal",
+};
+
+function renderNativeSettings(S, ctx) {
+  const sys = S.sys;
+  const page = sys.page;
+  const title = NATIVE_PAGES[page] || HUB.find(([id]) => id === page)?.[1];
+  if (!title) return;
+  const top = page === "Top";
+  const row = (label, action, attrs = {}, icon) => ui.listRow({
+    title: esc(label), act: action, attrs: { ...ui.native(label), ...attrs },
+    id: "os-" + label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    leading: icon && ui.icon(icon), trailing: action === "sys-page" ? ui.icon("chevronRight") : "",
+  });
+  const choice = (label, active) => row(label, "os-owner-control", { "aria-pressed": String(active), disabled: true });
+  const group = rows => ui.listGroup({ rows: rows.join("") });
+  let body;
+  if (top) {
+    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)));
+  } else if (page === "Themes") {
+    body = group(P.THEME_PACKS.map(t => row(t.label, "set-theme", {
+      "data-theme": t.id, "aria-pressed": String(t.id === S.themePack), disabled: t.id === S.themePack,
+    }))) + group([choice("Stock Android gestures", true), choice("Focused Home & Back", false)]);
+  } else if (page === "Summaries") {
+    body = group([
+      row("Smart bundles", "os-bundles", { role: "switch", "aria-checked": String(sys.smartBundles !== false) }),
+      row("Notification summaries", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
+    ]);
+  } else if (page === "PhoneUse") {
+    body = group([
+      row("Accessibility fallback", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
+      choice("Foreground display", true), choice("Background VirtualDisplay", false),
+      ...["Focus Mode", "Recording Mode"].map(mode => row("Preview diff for " + mode, "os-preview", { "data-mode": mode })),
+    ]);
+    if (sys.preview) body += ui.sheet({
+      title: "Preview: " + sys.preview,
+      id: "os-mode-preview",
+      body: `<div data-native-title="Preview: ${esc(sys.preview)}">Preview only. Your phone settings have not changed.</div>`,
+      actions: ui.button({ label: "Cancel", act: "os-cancel", attrs: ui.native("Cancel"), id: "os-cancel" }),
+    });
+  } else if (page === "Play") {
+    body = group([row("Install Play services", "os-owner-control", { disabled: true })]);
+  } else if (page === "LocalAI" || page === "Linux") {
+    body = group([row(page === "Linux" ? "Refresh status" : "Refresh local AI status", "os-status")])
+      + ui.banner({ text: sys.statusChecked ? "No device connected to this prototype." : "Device status unavailable." });
+  } else if (page === "Account" || page === "Passwords") {
+    body = renderSettingsSubPage(S, ctx);
+  } else if (page === "DevicePrivacy") {
+    body = renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
+  } else {
+    body = ui.banner({ text: page === "ProviderKeys" ? "Manage provider access on your phone. This prototype collects no keys."
+      : "Check for updates on your phone." });
+  }
+  return `<div class="view-layer" data-native-title="${esc(title)}" data-proto-id="view-settings-${esc(page.toLowerCase())}">
+    ${ui.header({ title, back: !top, backAct: "sys-back", backAttrs: ui.native("Back"), id: "os-header" })}
+    <div class="screen-scroll"><div class="sys-stack">${body}</div></div>
+  </div>`;
+}
+
 function renderSettingsView(S, ctx) {
+  if (P.nativeSuite) {
+    const settings = renderNativeSettings(S, ctx);
+    if (settings) return settings;
+  }
   const sys = S.sys;
   const p = sys.page;
   const isTop = p === "Top";
@@ -1398,8 +1488,15 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": (S) => {
-      S.account.signedIn = false;
-      S.account.notice = "Signed out";
+      const ai = S.account.ai;
+      for (const slot of Object.values(ai.keys)) {
+        slot.editing = false;
+        slot.draft = "";
+      }
+      S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
+      S.account.records.count = 0;
+      S.account.records.agentState = "Stopped";
+      S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
     },
     happy: (S) => {
       S.account.signedIn = true;
@@ -1414,6 +1511,7 @@ P.registerDomain("settings-account", {
       }
       S.account.sheetOpen = false;
       S.account.signIn.step = "Closed";
+      S.account.billing.dismissed = null;
       S.account.billing.stepUpOpen = false;
       S.account.billing.purchasePlan = null;
       S.account.billing.waitingStripe = false;
@@ -1439,12 +1537,13 @@ P.registerDomain("settings-account", {
   onBack: (S) => {
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
     if (S.view === "Settings") {
+      if (P.nativeSuite && S.sys.preview) { S.sys.preview = null; return true; }
       if (S.account.signIn.step !== "Closed") {
         S.account.signIn.step = "Closed";
         return true;
       }
       if (S.sys.page !== "Top") {
-        S.sys.page = PARENT_PAGE[S.sys.page] || "Top";
+        S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
         return true;
       }
     }
@@ -1533,8 +1632,18 @@ P.registerDomain("settings-account", {
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
     "acct-sheet-close": (S) => { S.account.sheetOpen = false; },
 
-    "sys-page": (S, el) => { S.sys.page = el.dataset.page || "Top"; },
-    "sys-back": (S) => { S.sys.page = PARENT_PAGE[S.sys.page] || "Top"; },
+    "os-bundles": (S) => { S.sys.smartBundles = S.sys.smartBundles === false; },
+    "os-preview": (S, el) => { S.sys.preview = el.dataset.mode; },
+    "os-cancel": (S) => { S.sys.preview = null; },
+    "os-status": (S) => { S.sys.statusChecked = true; },
+    "sys-page": (S, el) => {
+      S.sys.page = el.dataset.page || "Top";
+      S.sys.statusChecked = false;
+      S.sys.preview = null;
+    },
+    "sys-back": (S) => {
+      S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+    },
     "sys-open-google": (S) => { S.sys.page = "Account"; S.account.tab = "google"; },
 
     "sys-carrier-toggle-ids": (S) => { S.sys.carrier.showIds = !S.sys.carrier.showIds; },
@@ -1725,16 +1834,19 @@ P.registerDomain("settings-account", {
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
     "acct-retry-session": (S) => { S.account.trouble = null; },
     "acct-ask-signout": (S, _el, ctx) => {
+      const reviewed = S.account;
+      const email = reviewed.email;
       ctx.openConfirm({
         id: "account-signout-dialog",
         title: "Sign out of Alpha?",
-        description: "Removes saved Alpha Cloud sign-in on this device.",
+        description: `Sign out ${email} on this device? Listening and pending actions will stop.`,
         confirmLabel: "Sign out",
         cancelLabel: "Keep signed in",
         danger: true,
         onConfirm: () => {
-          S.account.signedIn = false;
-          S.account.notice = "Signed out";
+          if (S.account !== reviewed || !reviewed.signedIn || email !== reviewed.email) return;
+          ctx.applyScenario("signed-out");
+          ctx.navTo("Settings", { settingsPage: "Account" });
           ctx.showToast("Signed out");
         },
       });
@@ -1760,7 +1872,7 @@ P.registerDomain("settings-account", {
 
     /* Account Billing */
     "acct-billing-standing": (S, el) => {
-      S.account.billing.standing = el.dataset.standing || "Active";
+      setStanding(S.account.billing, el.dataset.standing || "Active");
       if (S.scenario === "offline" || S.scenario === "loading") S.scenario = "happy";
     },
     "acct-ask-switch-plan": (S, _el, ctx) => {
@@ -1783,7 +1895,7 @@ P.registerDomain("settings-account", {
         confirmLabel: "Cancel plan",
         cancelLabel: "Keep plan",
         danger: true,
-        onConfirm: () => { S.account.billing.standing = "NoPlan"; ctx.showToast("Plan cancelled"); },
+        onConfirm: () => { setStanding(S.account.billing, "NoPlan"); ctx.showToast("Plan cancelled"); },
       });
     },
     "acct-purchase-review": (S, el) => { S.account.billing.purchasePlan = el.dataset.plan || "Pro"; },
@@ -1794,7 +1906,7 @@ P.registerDomain("settings-account", {
     },
     "acct-stripe-done": (S, _el, ctx) => {
       S.account.billing.waitingStripe = false;
-      S.account.billing.standing = "Active";
+      setStanding(S.account.billing, "Active");
       S.account.billing.plan = "Pro";
       ctx.showToast("Alpha Pro active");
     },
@@ -1830,12 +1942,13 @@ P.registerDomain("settings-account", {
     "acct-voice-mode": (S, el) => { S.account.ai.voiceMode = el.dataset.mode || "cloud"; },
     "acct-model-download": (S, el, ctx) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (!m) return;
+      if (!m || m.status !== "available" || m.badges.includes("Needs more RAM")) return;
+      const attempt = m.attempt = (m.attempt || 0) + 1;
       m.status = "downloading";
       m.progress = 45;
       ctx.render();
       setTimeout(() => {
-        if (m.status === "downloading") { m.status = "ready"; m.progress = 100; ctx.showToast(`${m.name} ready`); }
+        if (m.attempt === attempt && m.status === "downloading" && S.account.ai.models.includes(m)) { m.status = "ready"; m.progress = 100; ctx.showToast(`${m.name} ready`); }
       }, 650);
       return false;
     },
@@ -1844,6 +1957,9 @@ P.registerDomain("settings-account", {
       if (m) { m.status = "available"; m.progress = 0; }
     },
     "acct-model-activate": (S, el, ctx) => {
+      const target = S.account.ai.models.find(m => m.id === el.dataset.id);
+      if (!target || target.status !== "ready" || target.badges.includes("Embeddings")) return;
+      S.account.ai.modelMode = "local";
       S.account.ai.models.forEach((m) => {
         if (m.status === "active") m.status = "ready";
         if (m.id === el.dataset.id) m.status = "active";
@@ -1853,7 +1969,9 @@ P.registerDomain("settings-account", {
     },
     "acct-model-unload": (S, el) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (m) m.status = "ready";
+      if (m?.status !== "active") return;
+      m.status = "ready";
+      S.account.ai.activeModelId = null;
     },
     "acct-model-ask-delete": (S, el, ctx) => {
       const id = el.dataset.id;
@@ -1865,7 +1983,13 @@ P.registerDomain("settings-account", {
         confirmLabel: "Delete",
         cancelLabel: "Keep",
         danger: true,
-        onConfirm: () => { if (m) { m.status = "available"; m.progress = 0; ctx.showToast("Model deleted"); } },
+        onConfirm: () => {
+          if (m?.status !== "ready" || !S.account.ai.models.includes(m)) return;
+          m.status = "available";
+          m.progress = 0;
+          if (S.account.ai.activeModelId === id) S.account.ai.activeModelId = null;
+          ctx.showToast("Model deleted");
+        },
       });
     },
     "acct-key-edit": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].editing = !S.account.ai.keys[k].editing; },

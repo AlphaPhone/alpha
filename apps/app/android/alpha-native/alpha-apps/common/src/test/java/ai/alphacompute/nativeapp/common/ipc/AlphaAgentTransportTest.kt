@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.common.ipc
 import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,78 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaAgentTransportTest {
+
+    @Test
+    fun chatRoutesRequireAnInteractiveScreenWithoutBlockingBackgroundDelivery() {
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/chat"))
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/conversations"))
+        assertTrue(AlphaBinderContract.requiresInteractiveScreen("/api/conversations/chat-1/messages"))
+        assertFalse(AlphaBinderContract.requiresInteractiveScreen("/api/health"))
+        assertFalse(AlphaBinderContract.requiresInteractiveScreen("/api/alpha/control/stop"))
+    }
+
+    @Test
+    fun signalLoopbackCapabilityIsScopedToTheVerifiedLaunch() {
+        val owner = "a".repeat(64)
+        val status = """{"ownerScope":"$owner","epoch":1,"state":"running","signalBackend":"android-loopback"}"""
+        val active = requireNotNull(ResidentSession.read(status))
+        assertTrue(active.signalLoopback)
+        assertTrue(active === ResidentSession.read(status, active))
+        val changed = requireNotNull(ResidentSession.read(status.replace("android-loopback", "other"), active))
+        assertFalse(changed.signalLoopback)
+        assertTrue(active !== changed)
+        assertTrue(requireNotNull(ResidentSession.read(status, changed)).signalLoopback)
+        val next = """{"ownerScope":"$owner","epoch":2,"state":"running"}"""
+        assertFalse(requireNotNull(ResidentSession.read(next, active)).signalLoopback)
+        assertNull(ResidentSession.read(status.replace("running", "starting"), active))
+    }
+
+    @Test
+    fun onlyTheSameLiveOwnerAndEpochKeepTheSameSession() {
+        val owner = "a".repeat(64)
+        val next = "b".repeat(64)
+        fun status(scope: String, epoch: String, state: String = "running") =
+            """{"ownerScope":"$scope","epoch":$epoch,"state":"$state"}"""
+        val first = requireNotNull(ResidentSession.read(status(owner, "1"), null))
+        assertTrue(first === ResidentSession.read(status(owner, "1"), first))
+        assertTrue(first !== ResidentSession.read(status(owner, "1"), null))
+        assertEquals(next, ResidentSession.read(status(next, "1"), first)?.ownerScope)
+        assertEquals(2L, ResidentSession.read(status(owner, "2"), first)?.epoch)
+        assertNull(ResidentSession.read(status(owner, "1", "starting"), first))
+        assertNull(ResidentSession.read(status(owner, "0"), first))
+        assertNull(ResidentSession.read(status(owner, "1.5"), first))
+        assertNull(ResidentSession.read(status("../untrusted", "1"), first))
+        assertNull(ResidentSession.read("{}", first))
+        assertNull(ResidentSession.read(null, first))
+    }
+
+
+    @Test
+    fun boundProbeDropsLateResponsesAndDoesNotReplayAfterReconnect() = runTest {
+        val status = """{"ownerScope":"${"a".repeat(64)}","epoch":1,"state":"running"}"""
+        val first = requireNotNull(ResidentSession.read(status, null))
+        val session = MutableStateFlow<ResidentSession?>(first)
+        val source = FakeBinderProbe(true) { frame ->
+            if (frame.callId == "late") session.value = ResidentSession.read(status, null)
+            BrokerResponseFrame(frame.callId, 200, "{}")
+        }
+        val probe = object : BinderBrokerProbe by source {
+            override val ownerSession = session
+        }.forSession(first)
+        val frame = BrokerRequestFrame("first", "POST", "/api/notes/interact", headersJson = """{"Accept":"text/plain"}""")
+        assertTrue(probe.isConnected)
+        assertEquals(200, probe.request(frame)?.status)
+        val headers = org.json.JSONObject(source.capturedRequests.single().headersJson)
+        assertEquals("text/plain", headers.getString("Accept"))
+        assertEquals(first.ownerScope, headers.getString("X-Alpha-Owner-Scope"))
+        assertEquals("1", headers.getString("X-Alpha-Owner-Epoch"))
+        assertNull(probe.request(frame.copy(callId = "late")))
+        assertFalse(probe.isConnected)
+        assertNull(probe.request(frame))
+        session.value = null
+        assertNull(probe.request(frame))
+        assertEquals(2, source.capturedRequests.size)
+    }
 
     private class FakeBinderProbe(
         private val bindSucceeds: Boolean,
@@ -48,7 +121,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun fallsBackToLocalRuntimeWhenBinderServiceUnavailable() = runTest {
+    fun unavailableBinderCannotReportAnActionAsCompleted() = runTest {
         val probe = FakeBinderProbe(bindSucceeds = false)
         val transport = ResilientAlphaAgentTransport(probe)
 
@@ -56,11 +129,9 @@ class AlphaAgentTransportTest {
         assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
         assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, transport.connectionState.value.modelLabel)
 
-        val reply = transport.sendAssistantPrompt("Move my 3pm design sync with Maya to 4:30")
-        assertFalse(AntiSlopGuard.containsCannedAck(reply.text))
-        assertEquals(1, reply.receipts.size)
-        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
-        assertTrue(reply.receipts.first().verified)
+        val failure = runCatching { transport.sendAssistantPrompt("Move my 3pm design sync with Maya to 4:30") }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertTrue(probe.capturedRequests.isEmpty())
     }
 
     @Test
@@ -116,7 +187,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun binderRequestFallsBackGracefullyOnErrorOrCannedAck() = runTest {
+    fun binderRequestRejectsCannedAckWithoutInventingAToolReceipt() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"model":"Gemma 4 E2B"}""",
@@ -131,9 +202,9 @@ class AlphaAgentTransportTest {
         val transport = ResilientAlphaAgentTransport(probe)
         transport.connect()
 
-        val reply = transport.sendAssistantPrompt("Check my calendar")
-        assertFalse("Canned ack from remote must fall back to grounded reply", AntiSlopGuard.containsCannedAck(reply.text))
-        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
+        val failure = runCatching { transport.sendAssistantPrompt("Check my calendar") }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, probe.capturedRequests.count { it.path == AlphaBinderContract.PATH_CHAT })
     }
 
     @Test
@@ -173,6 +244,9 @@ class AlphaAgentTransportTest {
         assertEquals("Summarize this screen", BinderJsonCodec.extractStringField(convBody, "text"))
         assertTrue(convBody.contains("\"images\":[{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\",\"name\":\"shot.jpg\"}]"))
         assertEquals("conv-12", BinderJsonCodec.extractConversationId("""{"conversation":{"id":"conv-12"}}"""))
+        assertEquals("chat", BinderJsonCodec.extractConversationId("""{"owner":{"id":"actor"},"conversations":[{"id":"chat"}]}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[],"id":"unrelated"}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversation":{"id":42}}"""))
 
         val largeBase64 = "B".repeat(80_000)
         val largeDataUrl = "data:image/jpeg;base64,$largeBase64"
@@ -199,7 +273,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun localBackendNeverProducesCannedAcksAcrossCategories() = runTest {
+    fun offlineRequestsFailWithoutEchoingPrivatePrompts() = runTest {
         val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
         val prompts = listOf(
             "Check my calendar for tomorrow",
@@ -211,9 +285,9 @@ class AlphaAgentTransportTest {
         )
 
         for (prompt in prompts) {
-            val reply = transport.sendAssistantPrompt(prompt)
-            assertTrue("Reply should be non-blank for: $prompt", reply.text.isNotBlank())
-            assertFalse("Reply must not start with canned ack: ${reply.text}", AntiSlopGuard.containsCannedAck(reply.text))
+            val result = runCatching { transport.sendAssistantPrompt(prompt) }
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertFalse(result.exceptionOrNull()?.message.orEmpty().contains(prompt))
         }
     }
 
@@ -372,6 +446,32 @@ class AlphaAgentTransportTest {
         transport.refreshRuntimeStatus()
         assertTrue(probe.capturedRequests.isNotEmpty())
         assertTrue(probe.capturedRequests.all { it.headersJson == "{}" })
+    }
+
+    @Test
+    fun invalidDocumentsNeverAuthorizePageSharingImageLoadsOrUnreviewedActions() {
+        for (invalid in listOf(
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"]""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"]} trailing""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"ask\u0046irst":false}""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"bad":"\u+002"}""",
+            """{"askFirst":false,"images":true,"shares":["BrowserPage"],"bad":""" +
+                "[".repeat(100) + "null" + "]".repeat(100) + "}",
+            """{"extra":{"images":true,"askFirst":false,"shares":["BrowserPage"]}}""",
+            """{"images":"true","askFirst":"false","shares":[["BrowserPage"]]}""",
+        )) {
+            assertTrue(AlphaShareChoices.askBeforeActing(invalid))
+            assertFalse(AlphaShareChoices.imagesAllowed(invalid))
+            assertFalse(AlphaShareChoices.browserPageAllowed(invalid, """{"agentBrowserPageEnabled":true}"""))
+        }
+        assertFalse(AlphaShareChoices.browserPageAllowed("""{"shares":["BrowserPage",false]}""", null))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":true"""))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":"false"}"""))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":null}"""))
+        val valid = """{"extra":{"askFirst":true,"images":false},"images":true,"askFirst":false,"shares":["Browser\u0050age"]}"""
+        assertFalse(AlphaShareChoices.askBeforeActing(valid))
+        assertTrue(AlphaShareChoices.imagesAllowed(valid))
+        assertTrue(AlphaShareChoices.browserPageAllowed(valid, null))
     }
 
     @Test

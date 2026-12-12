@@ -41,6 +41,8 @@ kotlin {
 dependencies {
     implementation(project(":alpha-apps:common"))
 
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+
     val cameraXVersion = "1.5.3"
     implementation("androidx.camera:camera-core:$cameraXVersion")
     implementation("androidx.camera:camera-camera2:$cameraXVersion")

@@ -1,21 +1,16 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.ParcelFileDescriptor
-import android.os.RemoteException
-import android.util.Log
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -24,12 +19,14 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
-
-private const val SYNC_LOG_TAG = "AlphaCalendarSync"
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 object CalendarRemoteRoutes {
     const val AGENT_CALENDAR_FEED = "/api/lifeops/calendar/feed"
@@ -41,11 +38,7 @@ object CalendarRemoteRoutes {
     const val CLOUD_GOOGLE_CALENDAR_FEED = "/api/v1/eliza/google/calendar/feed"
 
     const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
-    const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
-    const val CLOUD_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaCloudCallback"
-    const val TRANSACTION_CLOUD_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CLOUD_CALLBACK_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CLOUD_CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val MAX_BYTES = 2 * 1024 * 1024
 }
 
 data class CalendarRemoteSnapshot(
@@ -54,6 +47,7 @@ data class CalendarRemoteSnapshot(
     val agentConnected: Boolean = false,
     val cloudConnected: Boolean = false,
     val cloudAccountEmail: String? = null,
+    val incomplete: Boolean = false,
 )
 
 data class CloudRequestFrame(
@@ -102,7 +96,7 @@ object NoOpCloudBrokerProbe : CloudBrokerProbe {
     override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? = null
 }
 
-class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
+class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boolean) : CloudBrokerProbe {
     private val appContext = context.applicationContext
     @Volatile
     private var remote: IBinder? = null
@@ -110,6 +104,7 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
     private var bound: Boolean = false
     @Volatile
     private var readySignal: CompletableDeferred<Boolean> = CompletableDeferred()
+    @Volatile
     private var connection: ServiceConnection? = null
     @Volatile
     private var connectedListener: (() -> Unit)? = null
@@ -117,13 +112,14 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
     private var disconnectedListener: (() -> Unit)? = null
 
     override val isConnected: Boolean
-        get() = bound && remote?.isBinderAlive == true
+        get() = isCurrent() && bound && remote?.isBinderAlive == true
 
     override fun connect() {
         connect(onConnected = {}, onDisconnected = {})
     }
 
     override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit) {
+        if (!isCurrent() || !AlphaCrossAppIntents.hasTrustedCore(appContext)) return
         connectedListener = onConnected
         disconnectedListener = onDisconnected
         if (isConnected) {
@@ -137,6 +133,7 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
         }
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (connection !== this || !isCurrent()) return
                 remote = service
                 readySignal.complete(service != null)
                 if (service != null) {
@@ -145,17 +142,27 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (connection !== this) return
                 remote = null
-                bound = false
                 readySignal.complete(false)
+                readySignal = CompletableDeferred()
                 disconnectedListener?.invoke()
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                remote = null
-                bound = false
-                readySignal.complete(false)
-                disconnectedListener?.invoke()
+                if (connection !== this) return
+                val listener = connectedListener
+                val disconnected = disconnectedListener
+                disconnect()
+                disconnected?.invoke()
+                if (listener != null && disconnected != null) connect(listener, disconnected)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                if (connection !== this) return
+                val disconnected = disconnectedListener
+                disconnect()
+                disconnected?.invoke()
             }
         }
         val ok = runCatching {
@@ -171,8 +178,8 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
     }
 
     override fun disconnect() {
-        val conn = connection ?: return
-        if (bound) {
+        val conn = connection
+        if (bound && conn != null) {
             runCatching { appContext.unbindService(conn) }
         }
         remote = null
@@ -191,109 +198,15 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
 
     override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? {
         if (!isConnected && !awaitReady()) return null
+        val binding = connection ?: return null
         val binder = remote ?: return null
-        if (!binder.isBinderAlive) return null
-
-        val deferred = CompletableDeferred<CloudResponseFrame?>()
-        val callback = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    CalendarRemoteRoutes.CLOUD_CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(CalendarRemoteRoutes.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        data.readString()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bytes = when {
-                            pfd != null -> readPfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = status,
-                                bodyJson = String(bytes, StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    CalendarRemoteRoutes.CLOUD_CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(CalendarRemoteRoutes.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val codeStr = data.readString().orEmpty()
-                        val msg = data.readString().orEmpty()
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = 0,
-                                bodyJson = "",
-                                errorCode = codeStr,
-                                errorMessage = msg,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
-        }
-
-        val sent = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            try {
-                val payload = frame.bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
-                data.writeInterfaceToken(CalendarRemoteRoutes.PLATFORM_BROKER_DESCRIPTOR)
-                data.writeString(frame.callId)
-                data.writeString(frame.method)
-                data.writeString(frame.path)
-                data.writeString(frame.queryJson)
-                data.writeString(frame.headersJson)
-                data.writeByteArray(if (frame.bodyJson == null) null else payload)
-                data.writeInt(0)
-                data.writeString(null)
-                data.writeString(null)
-                data.writeStrongBinder(callback)
-                val ok = binder.transact(CalendarRemoteRoutes.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } finally {
-                data.recycle()
-                reply.recycle()
-            }
-        }
-        if (!sent) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-    }
-
-    private fun readPfd(pfd: ParcelFileDescriptor): ByteArray {
-        return pfd.use { descriptor ->
-            FileInputStream(descriptor.fileDescriptor).use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8_192)
-                var total = 0
-                val limit = 2 * 1024 * 1024
-                while (total < limit) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    out.write(buf, 0, read)
-                    total += read
-                }
-                out.toByteArray()
-            }
-        }
+        val request = BrokerRequestFrame(frame.callId, frame.method, frame.path, frame.bodyJson, frame.headersJson)
+        val response = request.requestPlatformCloud(
+            binder, frame.queryJson, timeoutMs, CalendarRemoteRoutes.MAX_BYTES,
+        ) { connection === binding && remote === binder && isConnected } ?: return null
+        return CloudResponseFrame(
+            response.callId, response.status, response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 
@@ -378,6 +291,17 @@ class BinderCalendarRemoteSyncClient(
         runCatching { cloudProbe.disconnect() }
     }
 
+    private suspend fun <T> brokerCall(block: suspend () -> T): T? {
+        currentCoroutineContext().ensureActive()
+        return try {
+            block().also { currentCoroutineContext().ensureActive() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun fetchRemoteSnapshot(
         windowStartMs: Long,
         windowEndMs: Long,
@@ -390,12 +314,13 @@ class BinderCalendarRemoteSyncClient(
         var agentConnected = false
         var cloudConnected = false
         var cloudEmail: String? = null
+        var incomplete = false
 
         if (agentLive || agentProbe.isConnected) {
             val encodedMin = urlEncode(timeMin)
             val encodedMax = urlEncode(timeMax)
             val encodedTz = urlEncode(zone.id)
-            val feedResp = runCatching {
+            val feedResp = brokerCall {
                 agentProbe.request(
                     BrokerRequestFrame(
                         callId = nextCallId("cal-feed"),
@@ -403,16 +328,15 @@ class BinderCalendarRemoteSyncClient(
                         path = "${CalendarRemoteRoutes.AGENT_CALENDAR_FEED}?timeMin=$encodedMin&timeMax=$encodedMax&timeZone=$encodedTz",
                     ),
                 )
-            }.getOrNull()
-            if (feedResp?.isSuccess == true) {
-                val stateField = BinderJsonCodec.extractStringField(feedResp.bodyJson, "state")
-                if (stateField != "unavailable") {
-                    agentConnected = true
-                    events += CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
-                }
+            }
+            val feed = feedResp?.takeIf { it.isSuccess }?.let { CalendarSyncJsonParser.readFeed(it.bodyJson) }
+            if (feed == null || !feed.complete) incomplete = true
+            if (feed != null) {
+                agentConnected = true
+                events += feed.events
             }
 
-            val calResp = runCatching {
+            val calResp = brokerCall {
                 agentProbe.request(
                     BrokerRequestFrame(
                         callId = nextCallId("cal-list"),
@@ -420,28 +344,25 @@ class BinderCalendarRemoteSyncClient(
                         path = CalendarRemoteRoutes.AGENT_CALENDAR_LIST,
                     ),
                 )
-            }.getOrNull()
+            }
             if (calResp?.isSuccess == true) {
                 val parsedCals = CalendarSyncJsonParser.parseLifeOpsCalendars(calResp.bodyJson)
                 if (parsedCals.isNotEmpty()) {
-                    agentConnected = true
-                    calendars += parsedCals
+                    calendars += dedupeCalendars(parsedCals)
                 }
             }
-            if (agentConnected && calendars.none { it.source == CalendarSource.AGENT }) {
-                calendars += CalendarAccount(
-                    id = "agent-primary",
-                    displayName = "Alpha Calendar",
-                    accountName = "Alpha",
-                    source = CalendarSource.AGENT,
-                    writable = true,
-                    isPrimary = false,
-                )
+            val writable = calendars.filter { it.writable }
+            events.replaceAll { event ->
+                val source = writable.singleOrNull {
+                    event.calendarId == it.id && event.source == it.source && event.grantId == it.grantId &&
+                        event.origin == it.origin
+                }
+                if (source != null && feed?.complete == true) event else event.copy(editable = false)
             }
         }
 
         if (cloudProbe.isConnected || cloudProbe.awaitReady()) {
-            val accountsResp = runCatching {
+            val accountsResp = brokerCall {
                 cloudProbe.request(
                     CloudRequestFrame(
                         callId = nextCallId("gcloud-accts"),
@@ -449,14 +370,14 @@ class BinderCalendarRemoteSyncClient(
                         path = CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS,
                     ),
                 )
-            }.getOrNull()
+            }
             var cloudAccounts = if (accountsResp?.isSuccess == true) {
                 CalendarSyncJsonParser.parseCloudGoogleAccounts(accountsResp.bodyJson)
             } else {
                 emptyList()
             }
-            val statusResp = if (cloudAccounts.isEmpty()) {
-                runCatching {
+            val statusResp = if (accountsResp?.status == 404) {
+                brokerCall {
                     cloudProbe.request(
                         CloudRequestFrame(
                             callId = nextCallId("gcloud-status"),
@@ -464,7 +385,7 @@ class BinderCalendarRemoteSyncClient(
                             path = CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS,
                         ),
                     )
-                }.getOrNull()
+                }
             } else {
                 null
             }
@@ -472,89 +393,60 @@ class BinderCalendarRemoteSyncClient(
                 cloudAccounts = CalendarSyncJsonParser.parseCloudGoogleAccounts(statusResp.bodyJson)
             }
 
-            cloudEmail = cloudAccounts.firstOrNull { !it.email.isNullOrBlank() }?.email
-                ?: BinderJsonCodec.extractStringField(accountsResp?.bodyJson, "email", "accountEmail")
-                ?: BinderJsonCodec.extractStringField(statusResp?.bodyJson, "email", "accountEmail")
-            val statusOk = cloudAccounts.isNotEmpty() ||
-                (statusResp?.isSuccess == true &&
-                    (statusResp.bodyJson.contains("\"connected\":true") || !cloudEmail.isNullOrBlank()))
-
-            if (statusOk) {
-                cloudConnected = true
-                val readableAccounts = cloudAccounts.filter { it.canReadCalendar }
-                val queryTargets = if (readableAccounts.isNotEmpty()) {
-                    readableAccounts
-                } else {
-                    listOf(
-                        CloudGoogleAccountSummary(
-                            grantId = "",
-                            email = cloudEmail,
-                            canReadCalendar = true,
-                            canWriteCalendar = false,
+            val queryTargets = cloudAccounts.filter { it.canReadCalendar }.distinctBy { it.grantId }
+            val accountResponse = statusResp ?: accountsResp
+            if (accountResponse?.isSuccess != true || !CalendarSyncJsonParser.hasAccountList(accountResponse.bodyJson)) {
+                incomplete = true
+            }
+            for (account in queryTargets) {
+                val queryParts = buildList {
+                    if (account.grantId.isNotBlank()) {
+                        add(""""grantId":"${BinderJsonCodec.escape(account.grantId)}"""")
+                    }
+                    add(""""calendarId":"primary"""")
+                    add(""""timeMin":"${BinderJsonCodec.escape(timeMin)}"""")
+                    add(""""timeMax":"${BinderJsonCodec.escape(timeMax)}"""")
+                    add(""""timeZone":"${BinderJsonCodec.escape(zone.id)}"""")
+                }
+                val cloudQuery = queryParts.joinToString(prefix = "{", postfix = "}")
+                val cloudEventsResp = brokerCall {
+                    cloudProbe.request(
+                        CloudRequestFrame(
+                            callId = nextCallId("gcloud-feed"),
+                            method = "GET",
+                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED,
+                            queryJson = cloudQuery,
                         ),
                     )
                 }
-                for (account in queryTargets) {
-                    val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
-                    val alreadyRepresented = calendars.any { existing ->
-                        existing.id == calAccountId ||
-                            (existing.source == CalendarSource.GOOGLE_CLOUD &&
-                                account.grantId.isNotBlank() &&
-                                existing.grantId == account.grantId)
-                    }
-                    if (!alreadyRepresented) {
-                        calendars += CalendarAccount(
-                            id = calAccountId,
-                            displayName = account.email?.takeIf { it.isNotBlank() } ?: "Google Calendar",
-                            accountName = account.email?.takeIf { it.isNotBlank() } ?: "Google",
-                            source = CalendarSource.GOOGLE_CLOUD,
-                            writable = false,
-                            isPrimary = false,
-                            grantId = account.grantId.takeIf { it.isNotBlank() },
-                        )
-                    }
-                    val queryParts = buildList {
-                        if (account.grantId.isNotBlank()) {
-                            add(""""grantId":"${BinderJsonCodec.escape(account.grantId)}"""")
-                        }
-                        add(""""calendarId":"primary"""")
-                        add(""""timeMin":"${BinderJsonCodec.escape(timeMin)}"""")
-                        add(""""timeMax":"${BinderJsonCodec.escape(timeMax)}"""")
-                        add(""""timeZone":"${BinderJsonCodec.escape(zone.id)}"""")
-                    }
-                    val cloudQuery = queryParts.joinToString(prefix = "{", postfix = "}")
-                    val cloudEventsResp = runCatching {
-                        cloudProbe.request(
-                            CloudRequestFrame(
-                                callId = nextCallId("gcloud-feed"),
-                                method = "GET",
-                                path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED,
-                                queryJson = cloudQuery,
-                            ),
-                        )
-                    }.getOrNull()
-                    if (cloudEventsResp?.isSuccess == true) {
-                        val parsedEvents = CalendarSyncJsonParser.parseGoogleCloudEvents(
-                            json = cloudEventsResp.bodyJson,
-                            accountEmail = account.email ?: cloudEmail,
-                            grantId = account.grantId.takeIf { it.isNotBlank() },
-                        )
-                        runCatching {
-                            Log.d(
-                                SYNC_LOG_TAG,
-                                "Google calendar feed ok: events=${parsedEvents.size} email=${account.email ?: cloudEmail}",
-                            )
-                        }
-                        events += parsedEvents
+                val feed = cloudEventsResp?.takeIf { it.isSuccess }?.let {
+                    CalendarSyncJsonParser.readFeed(it.bodyJson, account)
+                }
+                if (feed == null || !feed.complete) incomplete = true
+                if (feed == null) continue
+                cloudConnected = true
+                if (cloudEmail == null) cloudEmail = account.email
+                val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
+                val represented = calendars.any {
+                    it.source == CalendarSource.GOOGLE_CLOUD && if (account.grantId.isNotBlank()) {
+                        it.grantId == account.grantId
                     } else {
-                        runCatching {
-                            Log.w(
-                                SYNC_LOG_TAG,
-                                "Google calendar feed failed: status=${cloudEventsResp?.status} err=${cloudEventsResp?.errorCode}",
-                            )
-                        }
+                        it.id == calAccountId && it.grantId.isNullOrBlank() &&
+                            it.accountName.equals(account.email ?: "Google", ignoreCase = true)
                     }
                 }
+                if (!represented) {
+                    calendars += CalendarAccount(
+                        id = calAccountId,
+                        displayName = account.email?.takeIf { it.isNotBlank() } ?: "Google Calendar",
+                        accountName = account.email?.takeIf { it.isNotBlank() } ?: "Google",
+                        source = CalendarSource.GOOGLE_CLOUD,
+                        writable = false,
+                        isPrimary = false,
+                        grantId = account.grantId.takeIf { it.isNotBlank() },
+                    )
+                }
+                events += feed.events
             }
         }
 
@@ -564,13 +456,15 @@ class BinderCalendarRemoteSyncClient(
             agentConnected = agentConnected,
             cloudConnected = cloudConnected,
             cloudAccountEmail = cloudEmail,
+            incomplete = incomplete,
         )
     }
 
     override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {
         if (!agentLive && !agentProbe.isConnected) return null
+        if (!event.canWriteRemote || event.repeating) return null
         val body = CalendarSyncJsonParser.buildCreateEventBody(event, zone)
-        val response = runCatching {
+        val response = brokerCall {
             agentProbe.request(
                 BrokerRequestFrame(
                     callId = nextCallId("cal-create"),
@@ -579,34 +473,21 @@ class BinderCalendarRemoteSyncClient(
                     bodyJson = body,
                 ),
             )
-        }.getOrNull() ?: return null
-        if (!response.isSuccess) return null
-        val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
-        val createdId = parsed?.eventId ?: BinderJsonCodec.extractStringField(response.bodyJson, "id") ?: event.eventId
-        return event.copy(
-            id = "agent-$createdId",
-            eventId = createdId,
-            calendarId = parsed?.calendarId ?: event.calendarId,
-            source = parsed?.source ?: event.source,
-            providerVersion = parsed?.providerVersion ?: event.providerVersion,
-            grantId = parsed?.grantId ?: event.grantId,
-            cancellationMode = parsed?.cancellationMode ?: event.cancellationMode,
-            backedByLifeOps = true,
-        )
+        }
+        return CalendarMutation.CREATE.checked(response, event)
     }
 
     override suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {
         if (!agentLive && !agentProbe.isConnected) return null
-        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() }
-            ?: resolveProviderVersion(event, zone)
-            ?: return null
+        if (!event.canWriteRemote || !event.supportsEditing) return null
+        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() } ?: return null
         val body = CalendarSyncJsonParser.buildUpdateEventBody(
             event = event,
             zone = zone,
             expectedProviderVersion = expectedVersion,
         )
         val encodedId = urlEncode(event.eventId)
-        val response = runCatching {
+        val response = brokerCall {
             agentProbe.request(
                 BrokerRequestFrame(
                     callId = nextCallId("cal-patch"),
@@ -615,44 +496,20 @@ class BinderCalendarRemoteSyncClient(
                     bodyJson = body,
                 ),
             )
-        }.getOrNull() ?: return null
-        if (!response.isSuccess) return null
-        val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
-        return event.copy(
-            providerVersion = parsed?.providerVersion ?: event.providerVersion,
-            calendarId = parsed?.calendarId ?: event.calendarId,
-            grantId = parsed?.grantId ?: event.grantId,
-            backedByLifeOps = true,
-        )
-    }
-
-    override suspend fun deleteAgentEvent(eventId: String): Boolean {
-        return deleteAgentEvent(
-            CalendarEvent(
-                id = "agent-$eventId",
-                eventId = eventId,
-                calendarId = "agent-primary",
-                calendarName = "Alpha Agent",
-                source = CalendarSource.AGENT,
-                title = "",
-                startEpochMs = System.currentTimeMillis(),
-                endEpochMs = System.currentTimeMillis() + 3_600_000L,
-                backedByLifeOps = true,
-            ),
-        )
+        }
+        return CalendarMutation.EDIT.checked(response, event)
     }
 
     override suspend fun deleteAgentEvent(event: CalendarEvent): Boolean {
         if (!agentLive && !agentProbe.isConnected) return false
-        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() }
-            ?: resolveProviderVersion(event, ZoneId.systemDefault())
-            ?: return false
+        if (!event.canWriteRemote || event.repeating) return false
+        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() } ?: return false
         val encodedId = urlEncode(event.eventId)
         val query = CalendarSyncJsonParser.buildDeleteEventQuery(
             event = event,
             expectedProviderVersion = expectedVersion,
         )
-        val response = runCatching {
+        val response = brokerCall {
             agentProbe.request(
                 BrokerRequestFrame(
                     callId = nextCallId("cal-del"),
@@ -660,32 +517,8 @@ class BinderCalendarRemoteSyncClient(
                     path = "${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/$encodedId?$query",
                 ),
             )
-        }.getOrNull() ?: return false
-        return response.isSuccess
-    }
-
-    private suspend fun resolveProviderVersion(event: CalendarEvent, zone: ZoneId): String? {
-        val windowStart = (event.startEpochMs - 86_400_000L).coerceAtLeast(0L)
-        val windowEnd = maxOf(event.endEpochMs, event.startEpochMs) + 86_400_000L
-        val timeMin = urlEncode(Instant.ofEpochMilli(windowStart).toString())
-        val timeMax = urlEncode(Instant.ofEpochMilli(windowEnd).toString())
-        val tz = urlEncode(zone.id)
-        val feedResp = runCatching {
-            agentProbe.request(
-                BrokerRequestFrame(
-                    callId = nextCallId("cal-ver"),
-                    method = "GET",
-                    path = "${CalendarRemoteRoutes.AGENT_CALENDAR_FEED}?timeMin=$timeMin&timeMax=$timeMax&timeZone=$tz",
-                ),
-            )
-        }.getOrNull() ?: return null
-        if (!feedResp.isSuccess) return null
-        val feedEvents = CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
-        val matched = feedEvents.singleOrNull {
-            it.eventId == event.eventId && it.source == event.source &&
-                it.grantId == event.grantId && it.calendarId == event.calendarId
         }
-        return matched?.providerVersion?.takeIf { it.isNotBlank() }
+        return event.deletion.checked(response, event) != null
     }
 
     private fun urlEncode(value: String): String =
@@ -707,12 +540,12 @@ object CalendarSyncJsonParser {
     fun buildCreateEventBody(
         event: CalendarEvent,
         zone: ZoneId,
-        idempotencyKey: String = "native-cal-${UUID.randomUUID().toString().take(12)}",
+        idempotencyKey: String = CalendarMutation.CREATE.key(event, zone),
     ): String {
         val startIso = Instant.ofEpochMilli(event.startEpochMs).toString()
         val endIso = Instant.ofEpochMilli(event.endEpochMs).toString()
         val tz = if (event.isAllDay) "UTC" else zone.id
-        val explicitCalendarId = normalizeLifeOpsCalendarId(event.calendarId)
+        val explicitCalendarId = explicitCalendarId(event)
         return buildString {
             append("""{"title":"""").append(BinderJsonCodec.escape(event.title)).append('"')
             append(""","description":"""").append(BinderJsonCodec.escape(event.description)).append('"')
@@ -736,12 +569,12 @@ object CalendarSyncJsonParser {
         event: CalendarEvent,
         zone: ZoneId,
         expectedProviderVersion: String,
-        idempotencyKey: String = "native-cal-upd-${UUID.randomUUID().toString().take(12)}",
+        idempotencyKey: String = CalendarMutation.EDIT.key(event, zone),
     ): String {
         val startIso = Instant.ofEpochMilli(event.startEpochMs).toString()
         val endIso = Instant.ofEpochMilli(event.endEpochMs).toString()
         val tz = if (event.isAllDay) "UTC" else zone.id
-        val explicitCalendarId = normalizeLifeOpsCalendarId(event.calendarId)
+        val explicitCalendarId = explicitCalendarId(event)
         return buildString {
             append("""{"title":"""").append(BinderJsonCodec.escape(event.title)).append('"')
             append(""","notes":"""").append(BinderJsonCodec.escape(event.description)).append('"')
@@ -765,7 +598,7 @@ object CalendarSyncJsonParser {
     fun buildDeleteEventQuery(
         event: CalendarEvent,
         expectedProviderVersion: String,
-        idempotencyKey: String = "native-cal-del-${UUID.randomUUID().toString().take(12)}",
+        idempotencyKey: String = event.deletion.key(event),
     ): String {
         val mode = event.cancellationMode.takeIf { it in VALID_CANCELLATION_MODES }
             ?: CalendarEvent.DEFAULT_CANCELLATION_MODE
@@ -775,41 +608,57 @@ object CalendarSyncJsonParser {
             "cancellationMode" to mode,
             "notifyAttendees" to "false",
         )
-        normalizeLifeOpsCalendarId(event.calendarId)?.let { params += "calendarId" to it }
+        explicitCalendarId(event)?.let { params += "calendarId" to it }
         event.grantId?.takeIf { it.isNotBlank() }?.let { params += "grantId" to it }
         return params.joinToString("&") { (k, v) ->
             "${encodeQueryParam(k)}=${encodeQueryParam(v)}"
         }
     }
 
-    fun parseMutationEvent(json: String?): CalendarEvent? {
+    private fun parseObject(json: String?): JSONObject? {
         if (json.isNullOrBlank()) return null
-        val eventSlice = extractObjectSlice(json, "event") ?: return null
-        return parseLifeOpsEventObject(eventSlice)
+        return try {
+            JSONObject(json)
+        } catch (_: JSONException) {
+            null
+        }
     }
 
-    private val deniedWrite = Regex(""""readOnly"\s*:\s*true|"writable"\s*:\s*false""")
-    private val hasRole = Regex(""""accessRole"\s*:""")
+    private fun JSONObject.string(vararg names: String): String? =
+        names.firstNotNullOfOrNull { (opt(it) as? String)?.takeIf(String::isNotBlank) }
 
-    private fun mayWrite(obj: String): Boolean {
-        if (deniedWrite.containsMatchIn(obj)) return false
-        if (!hasRole.containsMatchIn(obj)) return true
-        return when (BinderJsonCodec.extractStringField(obj, "accessRole")?.lowercase()) {
-            "owner", "writer" -> true
-            else -> false
-        }
+    private fun JSONArray?.objects(): List<JSONObject> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { optJSONObject(it) }
+    }
+
+    private fun JSONObject.calendarUid(): String? {
+        val names = arrayOf("iCalUID", "iCalUId", "icalUid", "icsUid")
+        return (string(*names) ?: optJSONObject("metadata")?.string(*names))?.trim()
+    }
+
+    private fun JSONObject.writable(): Boolean =
+        (!has("readOnly") || opt("readOnly") == false) && (!has("writable") || opt("writable") == true) &&
+            (!has("accessRole") || string("accessRole") in setOf("owner", "writer"))
+
+    fun parseMutationEvent(json: String?): CalendarEvent? =
+        parseObject(json)?.optJSONObject("event")?.let(::parseLifeOpsEventObject)
+
+    fun parseMutationId(json: String?): String? {
+        val root = parseObject(json) ?: return null
+        return if (root.has("event")) root.optJSONObject("event")?.string("id") else root.string("id")
     }
 
     fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> {
         if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "calendars") ?: return emptyList()
-        return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id", "calendarId") ?: return@mapNotNull null
-            val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "name") ?: "Alpha Calendar"
-            val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "email", "account", "provider") ?: "Alpha Agent"
-            val provider = BinderJsonCodec.extractStringField(obj, "provider")
-            val grantId = BinderJsonCodec.extractStringField(obj, "grantId", "connectionId")?.takeIf { it.isNotBlank() }
-            val writable = mayWrite(obj)
+        return parseObject(json)?.optJSONArray("calendars").objects().mapNotNull { obj ->
+            val id = obj.string("id", "calendarId") ?: return@mapNotNull null
+            val summary = obj.string("summary", "title", "name") ?: "Alpha Calendar"
+            val account = obj.string("accountEmail", "email", "account", "provider") ?: "Alpha Agent"
+            val provider = obj.string("provider")
+            val grantId = obj.string("grantId")
+            val origin = obj.calendarOrigin()
+            val writable = origin != null && grantId != null && obj.has("accessRole") && obj.writable()
             val source = if (provider.equals("google", ignoreCase = true)) {
                 CalendarSource.GOOGLE_CLOUD
             } else {
@@ -821,31 +670,62 @@ object CalendarSyncJsonParser {
                 accountName = account,
                 source = source,
                 writable = writable,
-                isPrimary = obj.contains("\"primary\":true"),
-                grantId = grantId,
+                isPrimary = obj.opt("primary") == true,
+                grantId = grantId ?: obj.string("connectionId"),
+                origin = origin,
             )
         }
     }
 
-    fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
-        if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "events") ?: return emptyList()
-        return splitTopLevelObjects(arraySlice).mapNotNull(::parseLifeOpsEventObject)
+    internal data class Feed(val events: List<CalendarEvent>, val complete: Boolean)
+
+    internal fun hasAccountList(json: String): Boolean {
+        if (json.trimStart().startsWith("[")) return runCatching { JSONArray(json) }.isSuccess
+        val root = parseObject(json) ?: return false
+        return root.optJSONArray("accounts") != null || root.optJSONArray("data") != null || root.opt("connected") is Boolean
     }
 
-    private fun parseLifeOpsEventObject(obj: String): CalendarEvent? {
-        val id = BinderJsonCodec.extractStringField(obj, "id") ?: return null
-        val title = BinderJsonCodec.extractStringField(obj, "title", "summary") ?: "Untitled event"
-        val startRaw = BinderJsonCodec.extractStringField(obj, "startAt") ?: return null
-        val endRaw = BinderJsonCodec.extractStringField(obj, "endAt") ?: startRaw
-        val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
+    internal fun readFeed(json: String, account: CloudGoogleAccountSummary? = null): Feed? {
+        val root = parseObject(json) ?: return null
+        if (!root.isNull("error") || root.has("state") && root.string("state") !in setOf("complete", "partial")) return null
+        val rows = root.optJSONArray("events") ?: (if (account != null) root.optJSONArray("items") else null)
+            ?: return null
+        val events = if (account == null) {
+            rows.objects().mapNotNull(::parseLifeOpsEventObject)
+        } else {
+            fun validSource(source: JSONObject): Boolean {
+                val grant = source.string("grantId", "connectionId")
+                val calendar = source.string("calendarId")
+                return (grant == null || grant == account.grantId) &&
+                    (calendar == null || calendar == "primary" || calendar == account.email)
+            }
+            if (!validSource(root) || rows.objects().any { !validSource(it) }) return null
+            googleEvents(rows, account.email, account.grantId.takeIf { it.isNotBlank() })
+        }
+        if (events.size != rows.length()) return null
+        val complete = root.opt("state") != "partial" && (!root.has("truncated") || root.opt("truncated") == false) &&
+            root.isNull("nextPageToken")
+        return Feed(events, complete)
+    }
+
+    fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
+        if (json.isNullOrBlank()) return emptyList()
+        return parseObject(json)?.optJSONArray("events").objects().mapNotNull(::parseLifeOpsEventObject)
+    }
+
+    internal fun parseLifeOpsEventObject(obj: JSONObject): CalendarEvent? {
+        val id = obj.string("id") ?: return null
+        val title = obj.string("title", "summary") ?: "Untitled event"
+        val startRaw = obj.string("startAt") ?: return null
+        val endRaw = obj.string("endAt") ?: startRaw
+        val isAllDay = obj.opt("isAllDay") == true || (startRaw.length == 10 && !startRaw.contains('T'))
         val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return null
         val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
             ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
-        val calId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "agent-primary"
-        val calSummary = BinderJsonCodec.extractStringField(obj, "calendarSummary") ?: "Alpha Agent"
-        val provider = BinderJsonCodec.extractStringField(obj, "provider")
-        val grantId = BinderJsonCodec.extractStringField(obj, "grantId", "connectionId")?.takeIf { it.isNotBlank() }
+        val calId = obj.string("calendarId") ?: "agent-primary"
+        val calSummary = obj.string("calendarSummary") ?: "Alpha Agent"
+        val provider = obj.string("provider")
+        val grantId = obj.string("grantId")
         val source = if (provider.equals("google", ignoreCase = true)) {
             CalendarSource.GOOGLE_CLOUD
         } else {
@@ -853,7 +733,11 @@ object CalendarSyncJsonParser {
         }
         val providerVersion = extractProviderVersion(obj)
         val cancellationMode = resolveCancellationMode(obj, provider)
-        val editable = mayWrite(obj)
+        val origin = obj.calendarOrigin()
+        val repeating = obj.string("recurringEventId", "seriesId") != null ||
+            (!obj.isNull("recurrence") && obj.optJSONArray("recurrence")?.length() != 0)
+        val editable = origin != null && grantId != null && providerVersion != null && !repeating && obj.writable() &&
+            (origin.provider == "eliza" || googleRoleKnown(obj))
         return CalendarEvent(
             id = "agent-$id",
             eventId = id,
@@ -861,74 +745,64 @@ object CalendarSyncJsonParser {
             calendarName = calSummary,
             source = source,
             title = title,
-            description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
-            location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
+            description = obj.string("description").orEmpty(),
+            location = obj.string("location").orEmpty(),
             startEpochMs = startMs,
             endEpochMs = endMs,
             isAllDay = isAllDay,
             editable = editable,
             providerVersion = providerVersion,
-            grantId = grantId,
+            grantId = grantId ?: obj.string("connectionId"),
             cancellationMode = cancellationMode,
             backedByLifeOps = true,
             conferenceUrl = extractConferenceUrl(obj),
+            iCalUid = obj.calendarUid(),
+            repeating = repeating,
+            origin = origin,
         )
     }
 
-    private fun extractConferenceUrl(obj: String): String? {
-        val direct = BinderJsonCodec.extractStringField(
-            obj,
-            "hangoutLink",
-            "conferenceUrl",
-            "conferenceUri",
-            "meetingUrl",
-            "videoLink",
-        )
-        CalendarMeetingLinkExtractor.sanitizeMeetingUrl(direct)?.let { return it }
-        val confSlice = extractObjectSlice(obj, "conferenceData") ?: return null
-        val entryPoints = extractArraySlice(confSlice, "entryPoints") ?: return null
-        for (entry in splitTopLevelObjects(entryPoints)) {
-            val entryType = BinderJsonCodec.extractStringField(entry, "entryPointType")
-            if (entryType == null || entryType.equals("video", ignoreCase = true)) {
-                val uri = BinderJsonCodec.extractStringField(entry, "uri")
-                CalendarMeetingLinkExtractor.sanitizeMeetingUrl(uri)?.let { return it }
+    private fun extractConferenceUrl(obj: JSONObject): String? {
+        for (key in listOf("hangoutLink", "conferenceLink", "conferenceUrl", "conferenceUri", "meetingUrl", "videoLink")) {
+            CalendarMeetingLinkExtractor.sanitizeMeetingUrl(obj.string(key))?.let { return it }
+        }
+        val entries = obj.optJSONObject("conferenceData")?.optJSONArray("entryPoints").objects()
+        for (entry in entries) {
+            val type = entry.string("entryPointType")
+            if (type == null || type.equals("video", ignoreCase = true)) {
+                CalendarMeetingLinkExtractor.sanitizeMeetingUrl(entry.string("uri"))?.let { return it }
             }
         }
         return null
     }
 
-    private fun extractProviderVersion(obj: String): String? {
-        val metadataSlice = extractObjectSlice(obj, "metadata")
-        val metadataEtag = metadataSlice?.let { BinderJsonCodec.extractStringField(it, "etag") }?.takeIf { it.isNotBlank() }
-        if (metadataEtag != null) return metadataEtag
-        val directVersion = BinderJsonCodec.extractStringField(obj, "providerVersion", "etag")?.takeIf { it.isNotBlank() }
-        if (directVersion != null) return directVersion
-        return BinderJsonCodec.extractStringField(obj, "updatedAt")?.takeIf { it.isNotBlank() }
+    private fun extractProviderVersion(obj: JSONObject): String? =
+        obj.optJSONObject("metadata")?.string("etag") ?: obj.string("providerVersion", "etag", "updatedAt")
+
+    private fun googleRoleKnown(obj: JSONObject): Boolean {
+        val organizer = obj.optJSONObject("organizer")
+        if (organizer?.opt("self") == true) return true
+        if (obj.optJSONArray("attendees").objects().singleOrNull { it.opt("self") == true } != null) return true
+        val accountEmail = obj.string("accountEmail") ?: return false
+        return organizer?.string("email")?.equals(accountEmail, ignoreCase = true) == true
     }
 
-    private fun resolveCancellationMode(obj: String, provider: String?): String {
-        val explicit = BinderJsonCodec.extractStringField(obj, "cancellationMode")?.takeIf { it in VALID_CANCELLATION_MODES }
-        if (explicit != null) return explicit
+    private fun resolveCancellationMode(obj: JSONObject, provider: String?): String {
+        obj.string("cancellationMode")?.takeIf { it in VALID_CANCELLATION_MODES }?.let { return it }
         if (provider.equals("google", ignoreCase = true)) {
-            val organizerSlice = extractObjectSlice(obj, "organizer")
-            if (organizerSlice != null && organizerSlice.contains("\"self\":false")) {
-                return CalendarEvent.DECLINE_CANCELLATION_MODE
-            }
-            val attendeesSlice = extractArraySlice(obj, "attendees")
-            if (attendeesSlice != null) {
-                val ownAttendee = splitTopLevelObjects(attendeesSlice).firstOrNull { it.contains("\"self\":true") }
-                if (ownAttendee != null && !ownAttendee.contains("\"organizer\":true") &&
-                    (organizerSlice == null || !organizerSlice.contains("\"self\":true"))
-                ) {
-                    return CalendarEvent.DECLINE_CANCELLATION_MODE
-                }
-            }
+            val organizerIsSelf = obj.optJSONObject("organizer")?.opt("self")
+            val ownAttendee = obj.optJSONArray("attendees").objects().firstOrNull { it.opt("self") == true }
+            if (organizerIsSelf == true || ownAttendee?.opt("organizer") == true) return CalendarEvent.DEFAULT_CANCELLATION_MODE
+            if (ownAttendee != null || organizerIsSelf == false) return CalendarEvent.DECLINE_CANCELLATION_MODE
         }
         return CalendarEvent.DEFAULT_CANCELLATION_MODE
     }
 
-    internal fun normalizeLifeOpsCalendarId(calendarId: String?): String? {
-        val clean = calendarId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    private fun explicitCalendarId(event: CalendarEvent): String? = wireCalendarId(event.calendarId, event.origin)
+
+    internal fun wireCalendarId(calendarId: String, origin: CalendarOrigin?): String? {
+        if (origin != null) return calendarId
+        val clean = calendarId.trim().takeIf { it.isNotEmpty() } ?: return null
         return if (clean == "agent-primary" || clean == "local-primary" || clean == "google-primary") null else clean
     }
 
@@ -938,43 +812,35 @@ object CalendarSyncJsonParser {
     fun parseCloudGoogleAccounts(json: String?): List<CloudGoogleAccountSummary> {
         if (json.isNullOrBlank()) return emptyList()
         val trimmed = json.trim()
-        val rawObjects: List<String> = when {
-            trimmed.startsWith("[") -> splitTopLevelObjects(trimmed)
-            trimmed.startsWith("{") -> {
-                val arr = extractArraySlice(trimmed, "accounts")
-                    ?: extractArraySlice(trimmed, "data")
-                if (arr != null) {
-                    splitTopLevelObjects(arr)
-                } else {
-                    listOf(trimmed)
-                }
+        val rawObjects = if (trimmed.startsWith("[")) {
+            try {
+                JSONArray(trimmed).objects()
+            } catch (_: JSONException) {
+                return emptyList()
             }
-            else -> emptyList()
+        } else {
+            val root = parseObject(trimmed) ?: return emptyList()
+            when {
+                root.has("accounts") -> root.optJSONArray("accounts").objects()
+                root.has("data") -> root.optJSONArray("data").objects()
+                else -> listOf(root)
+            }
         }
         return rawObjects.mapNotNull { obj ->
-            if (Regex(""""connected"\s*:\s*false""").containsMatchIn(obj)) return@mapNotNull null
-            val identitySlice = extractObjectSlice(obj, "identity")
-            val email = BinderJsonCodec.extractStringField(identitySlice, "email", "accountEmail")
-                ?: BinderJsonCodec.extractStringField(obj, "email", "accountEmail")
-            val grantId = BinderJsonCodec.extractStringField(obj, "connectionId", "grantId", "id").orEmpty()
-            val explicitConnected = Regex(""""connected"\s*:\s*true""").containsMatchIn(obj)
-            if (!explicitConnected && email.isNullOrBlank() && grantId.isBlank()) {
-                return@mapNotNull null
-            }
-            val capsSlice = extractArraySlice(obj, "grantedCapabilities")
-            val canRead = if (capsSlice != null) {
-                capsSlice.contains("\"google.calendar.read\"")
-            } else {
-                true
-            }
-            val canWrite = if (capsSlice != null) {
-                capsSlice.contains("\"google.calendar.write\"")
-            } else {
-                false
-            }
+            if (obj.has("connected") && obj.opt("connected") != true) return@mapNotNull null
+            val email = obj.optJSONObject("identity")?.string("email", "accountEmail")
+                ?: obj.string("email", "accountEmail")
+            val grantId = obj.string("connectionId", "grantId", "id").orEmpty()
+            if (obj.opt("connected") != true && email == null && grantId.isBlank()) return@mapNotNull null
+            if (rawObjects.size > 1 && grantId.isBlank()) return@mapNotNull null
+            val capabilities = obj.optJSONArray("grantedCapabilities")
+            fun granted(capability: String): Boolean = capabilities != null &&
+                (0 until capabilities.length()).any { capabilities.opt(it) == capability }
+            val canRead = !obj.has("grantedCapabilities") || granted("google.calendar.read")
+            val canWrite = granted("google.calendar.write")
             CloudGoogleAccountSummary(
                 grantId = grantId,
-                email = email?.takeIf { it.isNotBlank() },
+                email = email,
                 canReadCalendar = canRead,
                 canWriteCalendar = canWrite,
             )
@@ -987,42 +853,39 @@ object CalendarSyncJsonParser {
         grantId: String? = null,
     ): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "events")
-            ?: extractArraySlice(json, "items")
-            ?: return emptyList()
+        val root = parseObject(json) ?: return emptyList()
+        return googleEvents(root.optJSONArray("events") ?: root.optJSONArray("items"), accountEmail, grantId)
+    }
+
+    private fun googleEvents(rows: JSONArray?, accountEmail: String?, grantId: String?): List<CalendarEvent> {
         val calName = accountEmail?.takeIf { it.isNotBlank() } ?: "Google Calendar"
-        return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id", "externalId") ?: return@mapNotNull null
-            val title = BinderJsonCodec.extractStringField(obj, "summary", "title")?.takeIf { it.isNotBlank() }
-                ?: "Untitled event"
-            val startObj = extractObjectSlice(obj, "start")
-            val endObj = extractObjectSlice(obj, "end")
-            val startRaw = BinderJsonCodec.extractStringField(obj, "startAt")
-                ?: BinderJsonCodec.extractStringField(startObj, "dateTime", "date")
+        return rows.objects().mapNotNull { obj ->
+            val id = obj.string("id", "externalId") ?: return@mapNotNull null
+            val title = obj.string("summary", "title") ?: "Untitled event"
+            val startRaw = obj.string("startAt") ?: obj.optJSONObject("start")?.string("dateTime", "date")
                 ?: return@mapNotNull null
-            val endRaw = BinderJsonCodec.extractStringField(obj, "endAt")
-                ?: BinderJsonCodec.extractStringField(endObj, "dateTime", "date")
-                ?: startRaw
-            val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
+            val endRaw = obj.string("endAt") ?: obj.optJSONObject("end")?.string("dateTime", "date") ?: startRaw
+            val isAllDay = obj.opt("isAllDay") == true || (startRaw.length == 10 && !startRaw.contains('T'))
             val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return@mapNotNull null
             val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
                 ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
             CalendarEvent(
                 id = "cloud-$id",
                 eventId = id,
-                calendarId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "google-primary",
+                calendarId = obj.string("calendarId") ?: "google-primary",
                 calendarName = calName,
                 source = CalendarSource.GOOGLE_CLOUD,
                 title = title,
-                description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
-                location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
+                description = obj.string("description").orEmpty(),
+                location = obj.string("location").orEmpty(),
                 startEpochMs = startMs,
                 endEpochMs = endMs,
                 isAllDay = isAllDay,
                 editable = false,
-                providerVersion = BinderJsonCodec.extractStringField(obj, "etag", "providerVersion"),
-                grantId = grantId ?: BinderJsonCodec.extractStringField(obj, "grantId"),
+                providerVersion = obj.string("etag", "providerVersion"),
+                grantId = grantId ?: obj.string("grantId"),
                 conferenceUrl = extractConferenceUrl(obj),
+                iCalUid = obj.calendarUid(),
             )
         }
     }
@@ -1038,93 +901,5 @@ object CalendarSyncJsonParser {
         }
         return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
-    }
-
-    private fun extractArraySlice(json: String, key: String): String? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[""")
-        val match = pattern.find(json) ?: return null
-        val start = match.range.last
-        var inString = false
-        var escaped = false
-        var depth = 0
-        for (i in start until json.length) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '[' -> depth += 1
-                ']' -> {
-                    depth -= 1
-                    if (depth == 0) return json.substring(start, i + 1)
-                }
-            }
-        }
-        return null
-    }
-
-    private fun extractObjectSlice(json: String, key: String): String? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*\{""")
-        val match = pattern.find(json) ?: return null
-        val start = match.range.last
-        var inString = false
-        var escaped = false
-        var depth = 0
-        for (i in start until json.length) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> depth += 1
-                '}' -> {
-                    depth -= 1
-                    if (depth == 0) return json.substring(start, i + 1)
-                }
-            }
-        }
-        return null
-    }
-
-    private fun splitTopLevelObjects(arrayJson: String): List<String> {
-        val objects = mutableListOf<String>()
-        var inString = false
-        var escaped = false
-        var depth = 0
-        var start = -1
-        for (i in arrayJson.indices) {
-            val ch = arrayJson[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> {
-                    if (depth == 0) start = i
-                    depth += 1
-                }
-                '}' -> {
-                    if (depth > 0) {
-                        depth -= 1
-                        if (depth == 0 && start >= 0) {
-                            objects += arrayJson.substring(start, i + 1)
-                            start = -1
-                        }
-                    }
-                }
-            }
-        }
-        return objects
     }
 }

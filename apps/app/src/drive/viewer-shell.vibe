@@ -11,7 +11,7 @@ import {
   isDriveRevisionConflict,
 } from "@elizaos/plugin-drive-client"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
-import * as Session from "../../gen/app__account__session.effect.vibe"
+import type * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Drive from "../../gen/app__drive.effect.vibe"
 import {
   type FileKind,
@@ -40,11 +40,12 @@ import { From, type Job, type SentBy, answer, contained, reacting, run, started,
 import {
   a1Column,
   extractDocTabs,
+  fileKindOfMime,
   toUiSheets,
   toUiSlides,
 } from "./mapping.ts"
 import type { DriveComment as ClientComment, DriveFile } from "@elizaos/plugin-drive-client"
-import { DriveStore, type DriveStoreSnapshot, type ViewerContent } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, driveStoreFor } from "./store.vibe"
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>
 
@@ -65,19 +66,21 @@ function viewerErrorOf(error: unknown): ViewerError {
   return "ViewerFailed"
 }
 
-effect function viewerContentCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
+effect function viewerContentCurrent(viewerId: number, ticket: number): boolean!!ViewerPorts {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.content.ticket === ticket
+  const store = driveStoreFor(try DriveStore, cur.account)
+  return !!store && !!store.fileByNumber(cur.itemId) && Viewer.isOpen(cur) && cur.viewerId === viewerId
+    && cur.content.status === "Loading" && cur.content.ticket === ticket
 }
 
 effect function viewerPdfDrawCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.pdfDraw.ticket === ticket
+  return Viewer.isOpen(cur) && cur.viewerId === viewerId && Viewer.canPdfPageDrawn(cur, ticket)
 }
 
 effect function viewerThumbCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.thumbRead.ticket === ticket
+  return Viewer.isOpen(cur) && cur.viewerId === viewerId && Viewer.canSlideThumbLoaded(cur, ticket)
 }
 
 function exceedsDecodedCap(kind: FileKind, byteLength: number): boolean {
@@ -104,7 +107,7 @@ function baseViewer(viewerId: number, file: DriveFile, kind: FileKind, comments:
     viewerId,
     file,
     kind,
-    revisionId: file.headRevisionId || "rev-1",
+    revisionId: file.headRevisionId ?? "",
     docTabs: [],
     docBodies: {},
     docSavedBodies: {},
@@ -129,6 +132,33 @@ function loadFailed(ticket: number, err: ViewerError): Event {
   return { type: "contentLoaded", ticket, ok: false, err, pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
 }
 
+effect function openPdfBytes(
+  ticket: number,
+  viewerId: number,
+  file: DriveFile,
+  bytes: Uint8Array<ArrayBuffer>,
+  ownerKey: string,
+  comments: readonly ClientComment[],
+): Event!!ViewerPorts {
+  const store = try DriveStore
+  if (bytes.byteLength === 0) return loadFailed(ticket, "ViewerFailed")
+  if (bytes.byteLength > pdfLimitBytes) return loadFailed(ticket, "ViewerTooLarge")
+  const rendered = try Effect.promise((signal) => renderDrivePdfPage(bytes, 1, ownerKey, signal))
+  if (!(try viewerContentCurrent(viewerId, ticket))) {
+    revokeTrackedBlobUrls(ownerKey)
+    return loadFailed(ticket, "ViewerFailed")
+  }
+  const pageCount = rendered.ok ? rendered.pageCount : 1
+  const pages = Array.from({ length: pageCount }, (_, i) => ({
+    pageNumber: i + 1,
+    ...(i === 0 && rendered.ok ? { imageUrl: rendered.imageUrl } : {}),
+    title: `${file.name} — Page ${i + 1}`,
+    body: i === 0 && !rendered.ok ? rendered.message : "",
+  }))
+  try store.update((now) => ({ ...now, viewer: { ...baseViewer(viewerId, file, "PdfFile", comments), pdfBytes: bytes, pdfPages: pages } }))
+  return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: pageCount, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
+}
+
 effect function loadOfflineViewer(
   ticket: number,
   viewerId: number,
@@ -140,32 +170,29 @@ effect function loadOfflineViewer(
   const store = try DriveStore
   const pin = cacheKey === null ? undefined : try readOfflinePin(cacheKey, file.id)
   if (pin === undefined) return loadFailed(ticket, "ViewerOffline")
+  const original = fileKindOfMime(file.mimeType)
+  if (pin.file.mimeType !== file.mimeType || kind !== Viewer.viewerKindFor(original, false, true)) return loadFailed(ticket, "ViewerFailed")
+  if (kind === "PdfFile" && (pin.mimeType !== "application/pdf" || pin.contentBase64.length > 4 * Math.ceil(pdfLimitBytes / 3))) {
+    return loadFailed(ticket, pin.mimeType === "application/pdf" ? "ViewerTooLarge" : "ViewerFailed")
+  }
   const bytes = base64ToBytes(pin.contentBase64)
+  if (pin.contentBase64 && !bytes.byteLength) return loadFailed(ticket, "ViewerFailed")
   if (exceedsDecodedCap(kind, bytes.byteLength)) {
     return loadFailed(ticket, "ViewerTooLarge")
   }
   if (!(try viewerContentCurrent(viewerId, ticket))) {
     return loadFailed(ticket, "ViewerFailed")
   }
-  const isPdf = kind === "PdfFile" || pin.mimeType === "application/pdf"
+  if (kind === "PdfFile") return try openPdfBytes(ticket, viewerId, file, bytes, ownerKey, [])
   const imageUrl = kind === "ImageFile" ? createTrackedBlobUrl(ownerKey, bytes, pin.mimeType) : undefined
   const mediaUrl = kind === "VideoFile" || kind === "AudioFile" ? createTrackedBlobUrl(ownerKey, bytes, pin.mimeType) : undefined
   const textContent = kind === "PlainTextFile" ? decodeUtf8Base64(pin.contentBase64) : undefined
   const htmlContent = kind === "HtmlFile" ? sanitizeDriveHtml(decodeUtf8Base64(pin.contentBase64)) : undefined
-  const offlineDocBody = kind === "GoogleDoc" ? decodeUtf8Base64(pin.contentBase64) : ""
   try store.update((now) => ({
     ...now,
     viewer: {
       ...baseViewer(viewerId, file, kind, []),
       revisionId: file.headRevisionId ?? "offline",
-      docTabs: kind === "GoogleDoc" ? [{ id: "main", title: file.name }] : [],
-      docBodies: kind === "GoogleDoc" ? ({ main: offlineDocBody } as Record<string, string>) : ({} as Record<string, string>),
-      docSavedBodies: kind === "GoogleDoc" ? ({ main: offlineDocBody } as Record<string, string>) : ({} as Record<string, string>),
-      sheets: kind === "GoogleSheet" ? [{ id: "0", name: "Sheet1", displayCells: [[decodeUtf8Base64(pin.contentBase64)]] }] : [],
-      slides: kind === "GoogleSlide" ? [{ id: "s1", theme: "paper", title: file.name, body: "Offline copy", notes: "" }] : [],
-      slideLayouts: [{ id: "TITLE_AND_BODY", displayName: "Title and body" }],
-      ...(isPdf ? { pdfBytes: bytes } : {}),
-      pdfPages: isPdf ? [{ pageNumber: 1, title: file.name, body: "Offline PDF copy" }] : [],
       ...(mediaUrl ? { mediaUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
       ...(textContent !== undefined ? { textContent } : {}),
@@ -177,11 +204,11 @@ effect function loadOfflineViewer(
     ticket,
     ok: true,
     err: "ViewerOk",
-    pages: isPdf ? 1 : 0,
+    pages: 0,
     duration: kind === "VideoFile" || kind === "AudioFile" ? 86_400 : 0,
-    tabCount: kind === "GoogleDoc" ? 1 : 0,
-    sheetCount: kind === "GoogleSheet" ? 1 : 0,
-    slideCount: kind === "GoogleSlide" ? 1 : 0,
+    tabCount: 0,
+    sheetCount: 0,
+    slideCount: 0,
   }
 }
 
@@ -208,7 +235,7 @@ effect function loadWorkspaceViewer(
       ...now,
       viewer: {
         ...baseViewer(viewerId, file, kind, comments),
-        revisionId: doc.revisionId || file.headRevisionId || "rev-1",
+        revisionId: doc.revisionId,
         doc,
         docTabs: tabs,
         docBodies: bodies,
@@ -223,15 +250,17 @@ effect function loadWorkspaceViewer(
     if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
     const spreadsheet = res.success
     const valuesBySheet = new Map<string, DriveSheetValueRange>()
-    const endRow = Math.min(200, Math.max(20, windowEndRow))
+    const endRow = Math.min(2000, Math.max(200, windowEndRow))
+    if (spreadsheet.sheets.length === 0) return loadFailed(ticket, "ViewerFailed")
     for (const s of spreadsheet.sheets.slice(0, 5)) {
-      const rangeStr = `'${s.title.replace(/'/gu, "''")}'!A1:Z${endRow}`
+      if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
+      const rangeStr = `'${s.title.replace(/'/gu, "''")}'!A1:AX${endRow}`
       const valuesRes = try Effect.result(client.getSheetValues(file.id, rangeStr, { valueRenderOption: "FORMATTED_VALUE" }, scope))
       if (Result.isFailure(valuesRes)) return loadFailed(ticket, viewerErrorOf(valuesRes.failure))
       valuesBySheet.set(s.title, valuesRes.success)
     }
     if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
-    const sheets = toUiSheets(spreadsheet, valuesBySheet)
+    const sheets = toUiSheets({ ...spreadsheet, sheets: spreadsheet.sheets.slice(0, 5) }, valuesBySheet)
     try store.update((now) => ({
       ...now,
       viewer: { ...baseViewer(viewerId, file, kind, comments), spreadsheet, sheets, freezeHeader: (spreadsheet.sheets[0]?.frozenRowCount ?? 1) > 0 },
@@ -247,7 +276,7 @@ effect function loadWorkspaceViewer(
   store.revisionNumber(file.id, presentation.revisionId)
   try store.update((now) => ({
     ...now,
-    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId || file.headRevisionId || "rev-1", presentation, slides, slideLayouts: layouts },
+    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId, presentation, slides, slideLayouts: layouts },
   }))
   return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: Math.max(1, slides.length) }
 }
@@ -269,21 +298,7 @@ effect function loadNativeViewer(
     const res = try Effect.result(client.getFileContent(file.id, { previewKind: "pdf" }, scope))
     if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
     const bytes = base64ToBytes(res.success.dataBase64)
-    if (bytes.byteLength > pdfLimitBytes) return loadFailed(ticket, "ViewerTooLarge")
-    const rendered = try Effect.promise(() => renderDrivePdfPage(bytes, 1, ownerKey))
-    if (!(try viewerContentCurrent(viewerId, ticket))) {
-      revokeTrackedBlobUrls(ownerKey)
-      return loadFailed(ticket, "ViewerFailed")
-    }
-    const pageCount = rendered.ok ? rendered.pageCount : 1
-    const pages = Array.from({ length: pageCount }, (_, i) => ({
-      pageNumber: i + 1,
-      ...(i === 0 && rendered.ok ? { imageUrl: rendered.imageUrl } : {}),
-      title: `${file.name} — Page ${i + 1}`,
-      body: i === 0 && !rendered.ok ? rendered.message : "",
-    }))
-    try store.update((now) => ({ ...now, viewer: { ...baseViewer(viewerId, file, kind, comments), pdfBytes: bytes, pdfPages: pages } }))
-    return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: pageCount, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
+    return try openPdfBytes(ticket, viewerId, file, bytes, ownerKey, comments)
   }
 
   if (kind === "VideoFile" || kind === "AudioFile") {
@@ -342,17 +357,20 @@ effect function loadContentEffect(
   transport: MediaTransport,
 ): Event!!ViewerPorts {
   const store = try DriveStore
-  const ses = try (try Session.Machine).get()
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
-  if (file === undefined) return loadFailed(ticket, "ViewerFailed")
+  if (!account?.connectionId || !file || !(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const ownerKey = viewerOwnerKey(viewerId)
   const driveState = try (try Drive.Machine).get()
+  if (driveState.account !== accountNum || !driveState.grant.read) return loadFailed(ticket, "ViewerFailed")
   if (!driveState.online) {
-    return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(ses.account > 0 ? String(ses.account) : "owner", account), ownerKey)
+    if (!driveState.offlinePinned.includes(itemNum)) return loadFailed(ticket, "ViewerOffline")
+    return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(store.snapshot().owner?.cacheId, account), ownerKey)
   }
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  if (kind !== fileKindOfMime(file.mimeType)) return loadFailed(ticket, "ViewerFailed")
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const commentsPage = cloudDriveClient(try Cloud).listComments(file.id, { pageSize: 25 }, scope) catch () => null
+  if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const comments = commentsPage?.comments ?? []
   if (kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide") {
     return try loadWorkspaceViewer(ticket, viewerId, file, kind, windowEndRow, scope, comments)
@@ -369,64 +387,78 @@ effect function saveContentEffect(
   requiredRevisionNum: number,
 ): Event!!ViewerPorts {
   const cloud = try Cloud
-  const store = try DriveStore
-  const account = store.accountByNumber(accountNum)
-  const viewer = store.snapshot().viewer
-  const file = viewer?.file ?? store.fileByNumber(itemNum)
-  if (viewer === null || viewer.viewerId !== viewerId || file === undefined) {
+  const store = driveStoreFor(try DriveStore, accountNum, true)
+  const account = store?.accountByNumber(accountNum)
+  const viewer = store?.snapshot().viewer
+  const file = store?.fileByNumber(itemNum)
+  const active = try (try Viewer.Machine).get()
+  if (!store || !account?.connectionId || !viewer || viewer.viewerId !== viewerId || !file || viewer.file.id !== file.id
+    || !Viewer.canSaveLanded(active, attemptId) || active.viewerId !== viewerId || !active.writable
+    || (kind !== "GoogleSheet" && !viewer.revisionId.trim())) {
     return { type: "saveFailed", attemptId, err: "ViewerFailed", known: true }
   }
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const client = cloudDriveClient(cloud)
 
-  const commitViewerSave = (savedRev: string | null | undefined, patch: Partial<ViewerContent>, lastNotice: string) => {
-    const nextRev = savedRev ?? `${viewer.revisionId || "rev"}-${attemptId}`
-    return store.update((now) => now.viewer?.viewerId === viewerId ? ({
+  const current = () => store.isCurrent() && store.snapshot().viewer?.viewerId === viewerId
+  const commitViewerSave = (revisionId: string, savedBodies: Readonly<Record<string, string>>, lastNotice: string) =>
+    store.update((now) => now.viewer?.viewerId === viewerId ? ({
       ...now,
-      viewer: { ...now.viewer, revisionId: nextRev, ...patch },
+      viewer: {
+        ...now.viewer,
+        revisionId,
+        docSavedBodies: savedBodies,
+        docPendingRequests: now.viewer.docPendingRequests.slice(viewer.docPendingRequests.length),
+        slidePendingRequests: now.viewer.slidePendingRequests.slice(viewer.slidePendingRequests.length),
+      },
       lastNotice,
     }) : now)
-  }
 
   const res = try Effect.result(effect {
     if (kind === "GoogleDoc") {
-      const vState = try (try Viewer.Machine).get()
-      const activeTab = viewer.docTabs[Math.max(0, vState.activeDocTab - 1)]?.id ?? viewer.docTabs[0]?.id ?? "main"
-      const tabArg = activeTab === "main" ? undefined : activeTab
-      const bodyText = viewer.docBodies[activeTab] ?? ""
-      const savedBody = viewer.docSavedBodies[activeTab] ?? ""
       const requests: Readonly<Record<string, unknown>>[] = []
-      if (bodyText !== savedBody) {
-        if (savedBody.length > 0) requests.push(buildDocDeleteRange(1, 1 + savedBody.length, tabArg))
-        if (bodyText.length > 0) requests.push(buildDocInsertText(1, bodyText, tabArg))
+      for (const tab of viewer.docTabs) {
+        const tabArg = tab.id === "main" ? undefined : tab.id
+        const bodyText = viewer.docBodies[tab.id] ?? ""
+        const savedBody = viewer.docSavedBodies[tab.id] ?? ""
+        if (bodyText !== savedBody) {
+          if (savedBody.length > 0) requests.push(buildDocDeleteRange(1, 1 + savedBody.length, tabArg))
+          if (bodyText.length > 0) requests.push(buildDocInsertText(1, bodyText, tabArg))
+        }
       }
       for (const req of viewer.docPendingRequests) requests.push(req)
-      if (requests.length === 0) requests.push(buildDocInsertText(1, "", tabArg))
-      const saved = try client.batchUpdateDoc(file.id, viewer.revisionId || "rev-1", requests, scope)
-      try commitViewerSave(saved.revisionId, { docSavedBodies: { ...viewer.docSavedBodies, [activeTab]: bodyText }, docPendingRequests: [] }, "Document saved")
+      if (requests.length === 0) return
+      const saved = try client.batchUpdateDoc(file.id, viewer.revisionId, requests, scope)
+      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "doc_save_unconfirmed" })
+      try commitViewerSave(saved.revisionId, viewer.docBodies, "Document saved")
       return
     }
     if (kind === "GoogleSheet") {
       for (const dirty of viewer.sheetDirtyCells) {
+        if (!current()) return
         const cellA1 = `'${dirty.sheetName.replace(/'/gu, "''")}'!${a1Column(dirty.col)}${dirty.row + 1}`
         try client.updateSheetValues(file.id, { range: cellA1, values: [[dirty.value]], valueInputOption: "USER_ENTERED" }, scope)
       }
+      if (!current()) return
       if (viewer.sheetPendingRequests.length > 0) {
         try client.batchUpdateSheet(file.id, viewer.sheetPendingRequests, scope)
       }
       try store.update((now) => now.viewer?.viewerId === viewerId ? ({
         ...now,
-        viewer: { ...now.viewer, sheetDirtyCells: [], sheetPendingRequests: [] },
+        viewer: {
+          ...now.viewer,
+          sheetDirtyCells: now.viewer.sheetDirtyCells.slice(viewer.sheetDirtyCells.length),
+          sheetPendingRequests: now.viewer.sheetPendingRequests.slice(viewer.sheetPendingRequests.length),
+        },
         lastNotice: "Spreadsheet saved",
       }) : now)
       return
     }
     if (kind === "GoogleSlide") {
-      const requests = viewer.slidePendingRequests.length > 0
-        ? viewer.slidePendingRequests
-        : [{ replaceAllText: { containsText: { text: "", matchCase: false }, replaceText: "" } }]
-      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId || "rev-1", requests, scope)
-      try commitViewerSave(saved.revisionId, { slidePendingRequests: [] }, "Presentation saved")
+      if (!viewer.slidePendingRequests.length) throw new DriveProtocolFailed({ code: "invalid-response", status: 400, errorCode: "missing_edit", reason: "slide_save_unavailable" })
+      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId, viewer.slidePendingRequests, scope)
+      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "slide_save_unconfirmed" })
+      try commitViewerSave(saved.revisionId, viewer.docSavedBodies, "Presentation saved")
       return
     }
     if (kind === "PlainTextFile") {
@@ -435,6 +467,7 @@ effect function saveContentEffect(
         dataBase64: encodeUtf8Base64(viewer.textContent ?? ""),
         expectedHeadRevisionId: viewer.revisionId || undefined,
       }, scope)
+      if (updated.id !== file.id || !updated.headRevisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "text_save_unconfirmed" })
       try store.rememberFiles([updated])
       try store.update((now) => now.viewer?.viewerId === viewerId ? ({
         ...now,
@@ -445,6 +478,7 @@ effect function saveContentEffect(
     }
   })
 
+  if (!current()) return { type: "saveFailed", attemptId, err: "ViewerFailed", known: false }
   if (Result.isSuccess(res)) {
     return { type: "saveLanded", attemptId }
   }
@@ -466,10 +500,13 @@ effect function drawPdfPageEffect(ticket: number, viewerId: number, page: number
     return { type: "pdfPageDrawn", ticket, ok: false }
   }
   const ownerKey = viewerOwnerKey(viewerId)
-  const rendered = try Effect.promise(() => renderDrivePdfPage(pdfBytes, page, ownerKey))
-  if (!(try viewerPdfDrawCurrent(viewerId, ticket))) {
+  const state = try (try Viewer.Machine).get()
+  const scoped = driveStoreFor(store, state.account)
+  if (!scoped || !(try viewerPdfDrawCurrent(viewerId, ticket))) return { type: "pdfPageDrawn", ticket, ok: false }
+  const rendered = try Effect.promise((signal) => renderDrivePdfPage(pdfBytes, page, ownerKey, signal))
+  if (!scoped.isCurrent() || !(try viewerPdfDrawCurrent(viewerId, ticket))) {
     const stillOpen = Viewer.isOpen(try (try Viewer.Machine).get())
-    if (!stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
+    if (!scoped.isCurrent() || !stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
     return { type: "pdfPageDrawn", ticket, ok: false }
   }
   if (!rendered.ok) {
@@ -488,11 +525,11 @@ effect function fetchSlideThumbEffect(ticket: number, viewerId: number, accountN
   const store = try DriveStore
   const viewer = store.snapshot().viewer
   const account = store.accountByNumber(accountNum)
-  if (viewer === null || viewer.viewerId !== viewerId) return { type: "slideThumbLoaded", ticket, ok: false }
+  if (!account?.connectionId || viewer === null || viewer.viewerId !== viewerId || !(try viewerThumbCurrent(viewerId, ticket))) return { type: "slideThumbLoaded", ticket, ok: false }
   const slide = viewer.slides[slideIndex - 1]
   if (slide === undefined) return { type: "slideThumbLoaded", ticket, ok: false }
   const client = cloudDriveClient(cloud)
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const res = try Effect.result(client.getSlideThumbnail(viewer.file.id, slide.id, "MEDIUM", scope))
   if (Result.isFailure(res)) return { type: "slideThumbLoaded", ticket, ok: false }
   if (!(try viewerThumbCurrent(viewerId, ticket))) return { type: "slideThumbLoaded", ticket, ok: false }
@@ -522,12 +559,12 @@ function carryViewer(fx: Out): Job<Event, ViewerPorts, SentBy<ViewerActor>> {
 const backoffWatcher = started(effect {
   const viewer = try Viewer.Machine
   try Stream.runForEach(
-    Stream.changes(Stream.map(viewer.changes, (v) => v.rateLimitBackoffMs)),
-    effect (waitMs) => {
-      if (waitMs <= 0) return
-      try Effect.sleep(waitMs)
+    Stream.changesWith(viewer.changes, (a, b) => a.viewerId === b.viewerId && a.saveAttempt.id === b.saveAttempt.id && a.rateLimitBackoffMs === b.rateLimitBackoffMs),
+    effect (pending) => {
+      if (pending.rateLimitBackoffMs <= 0) return
+      try Effect.sleep(pending.rateLimitBackoffMs)
       const cur = try viewer.get()
-      if (Viewer.canBackoffElapsed(cur)) {
+      if (cur.viewerId === pending.viewerId && cur.saveAttempt.id === pending.saveAttempt.id && Viewer.canBackoffElapsed(cur)) {
         try contained(viewer.send({ type: "backoffElapsed" }, From.owner), "drive viewer backoff elapsed")
       }
     },
