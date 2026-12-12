@@ -459,6 +459,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final ScreenJpeg screenJpeg;
+    private final Supplier<AlphaAgentService.Session> servingSession;
     private volatile BooleanSupplier askBeforeActingSupplier;
     private volatile BooleanSupplier aiEngineConfiguredSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
@@ -501,7 +502,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation,
         ScreenJpeg screenJpeg
     ) {
+        this(context, listener, speechDispatchOverride, screenObservation, screenJpeg, null);
+    }
+
+    AlphaOverlayChatClient(
+        Context context,
+        Listener listener,
+        SpeechDispatch speechDispatchOverride,
+        Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation,
+        ScreenJpeg screenJpeg,
+        Supplier<AlphaAgentService.Session> servingSession
+    ) {
         this.appContext = context.getApplicationContext();
+        this.servingSession = servingSession != null ? servingSession : () -> AlphaAgentService.servingSession(appContext);
         this.listener = listener;
         this.bridgeClient = new AlphaControlBridgeClient(this.appContext);
         this.speechDispatchOverride = speechDispatchOverride;
@@ -3033,8 +3046,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
     private String ensureConversationId(long turnGen, AgentChannel channel, long requestEpoch, long deadlineNanos) throws Exception {
         if (requestEpoch <= 0L || requestEpoch != channel.policy().servingEpoch()) return "";
-        if (!conversationId.isEmpty() && conversationEpoch == requestEpoch) {
-            return conversationId;
+        boolean configured = BuildConfig.ALPHA_CORE_HEADLESS && AlphaOverlayReset.configured(appContext);
+        var owner = configured ? servingSession.get() : null;
+        if (configured && (owner == null || owner.epoch() != requestEpoch)) return "";
+        var saved = owner == null ? null : AlphaOverlayReset.read(appContext, owner);
+        boolean pendingReset = saved != null && saved.fresh();
+        BooleanSupplier current = () -> isTurnCurrent(turnGen) && channel.policy().servingEpoch() == requestEpoch
+            && (owner == null || owner.equals(servingSession.get()));
+        String active = conversationId;
+        if (!active.isEmpty() && conversationEpoch == requestEpoch) {
+            if (pendingReset && !AlphaOverlayReset.bind(appContext, owner, saved, active, current)) return "";
+            return current.getAsBoolean() ? active : "";
         }
         if (!conversationId.isEmpty() || !conversationRoom.isEmpty() || conversationEpoch != 0L) {
             clearCachedConversation();
@@ -3042,7 +3064,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         while (isTurnCurrent(turnGen) && requestEpoch == channel.policy().servingEpoch()) {
             JSONObject conversation;
             try {
-                conversation = freshConversation ? null : listedConversation(channel, requestEpoch, handedConversation);
+                String wanted = handedConversation;
+                boolean fresh = freshConversation || (pendingReset && wanted.isEmpty());
+                conversation = fresh ? null : listedConversation(channel, requestEpoch, wanted);
                 if (!isTurnCurrent(turnGen)) return "";
                 if (conversation == null) conversation = conversationRequest(channel, requestEpoch, "POST", "{}".getBytes(StandardCharsets.UTF_8));
             } catch (ExecutionException failed) {
@@ -3066,6 +3090,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     clearCachedConversation();
                     return "";
                 }
+                if (pendingReset && !AlphaOverlayReset.bind(appContext, owner, saved, id, current)) return "";
+                if (!current.getAsBoolean()) return "";
                 conversationId = id;
                 conversationRoom = record.optString("roomId", "");
                 conversationEpoch = requestEpoch;

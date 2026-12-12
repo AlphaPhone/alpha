@@ -8,7 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** Shows the current provider beside the composer, including before the first turn. */
+/** Shows the current provider in the chat header, including before the first turn. */
 final class AlphaInferenceNotice implements AutoCloseable {
     private final TextView label;
     private final Handler main;

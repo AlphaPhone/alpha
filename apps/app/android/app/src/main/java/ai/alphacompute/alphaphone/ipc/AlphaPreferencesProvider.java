@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.overlay.AlphaOverlayReset;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
@@ -47,6 +48,19 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         String callingPkg = resolveAuthorizedCaller(context);
         if (callingPkg == null) {
             throw new SecurityException("Unauthorized AlphaPreferences caller UID " + Binder.getCallingUid());
+        }
+        if (AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
+            if (!"ai.alphacompute.os.settings".equals(callingPkg) || !callingPkg.equals(getCallingPackage())
+                || !Binder.getCallingUserHandle().equals(Process.myUserHandle())) {
+                throw new SecurityException("Only Settings may reset Ask Alpha");
+            }
+            String token = extras == null ? null : extras.getString("token");
+            long identity = Binder.clearCallingIdentity();
+            try {
+                return AlphaOverlayReset.request(context, method, token);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
         }
         Log.i(TAG, "call caller=" + callingPkg + " method=" + (method == null ? "" : method) + " key=" + (arg == null ? "" : arg));
         SharedPreferences store = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

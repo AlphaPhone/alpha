@@ -947,16 +947,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void disclosureRequiresACurrentProviderAndNamesOnlyVerifiedDestinations() {
         var served = new AlphaDirectConfigStore.LlmConfig(true, "user-entered", "https://api.cerebras.ai/v1/",
             "sensitive-model", "test-only-private-key", 9, 1);
-        assertEquals("Prompts and the context you share go to Cerebras using your key.",
-            AlphaAgentService.directProvider(served, 9).disclosure());
+        assertEquals("Cerebras",
+            AlphaAgentService.directProvider(served, 9).label);
         assertNull(AlphaAgentService.directProvider(served, 8));
         assertNull(AlphaAgentService.directProvider(null, 9));
         var custom = new AlphaDirectConfigStore.LlmConfig(true, "openai", "https://api.openai.com.example/v1/private",
             "sensitive-model", "test-only-private-key", 10, 1);
         assertEquals(HostedInference.CUSTOM, AlphaAgentService.directProvider(custom, 10));
-        assertEquals("Prompts and the context you share go to your configured provider using your key.",
-            AlphaAgentService.directProvider(custom, 10).disclosure());
-        assertEquals("Prompts and the context you share go to Alpha Cloud.", HostedInference.CLOUD.disclosure());
+        assertEquals("Custom provider",
+            AlphaAgentService.directProvider(custom, 10).label);
+        assertEquals("Alpha Cloud", HostedInference.CLOUD.label);
         assertNull(AlphaAgentService.inferenceDisclosure(null));
     }
 

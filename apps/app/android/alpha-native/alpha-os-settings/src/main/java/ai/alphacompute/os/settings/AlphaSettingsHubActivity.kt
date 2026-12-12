@@ -449,17 +449,25 @@ private fun AlphaSettingsNavApp(
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             val previewChoices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             val previewVisit = remember(entry) { SettingsProfilePreviewVisit() }
+            val reset = remember(entry, accountState.signIn.credentialId, accountState.signIn.signedIn) {
+                OverlayChatReset()
+            }
             val current = remember(entry, navController) { { navController.presents(entry) } }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
-                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null },
+                covered = {
+                    reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                },
                 readChoices = choices::read,
                 readCovered = {
-                    previewVisit.frame(viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button)
+                    if (reset.active) null else previewVisit.frame(
+                        viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
+                    )
                 },
             ) { back ->
                 PhoneUseScreen(
                     state = state.phoneUse,
+                    reset = reset,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,

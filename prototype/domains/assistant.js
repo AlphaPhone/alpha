@@ -720,9 +720,9 @@ function inferenceNotice(S) {
     && S.scenario !== "loading" && ["Active", "Credits", "OfflineGrace"].includes(account.billing.standing);
   const direct = model.modelMode === "key" && model.keys.cerebras.saved;
   if (!cloud && !direct) return "";
-  const recipient = cloud ? "Alpha Cloud" : "Cerebras using your key";
+  const recipient = cloud ? "Alpha Cloud" : "Cerebras";
   return `<div id="asst-inference" class="asst-inference" data-proto-id="asst-inference"
-    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">Prompts and the context you share go to ${recipient}.</div>`;
+    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">${recipient}</div>`;
 }
 
 function renderComposerFooter(S) {

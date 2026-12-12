@@ -461,17 +461,22 @@ internal fun AssistantScreen(
                         }
                     },
                     title = {
-                        val runtime = AssistantNavigationControl.OPEN_RUNTIME
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = runtime.label }
-                                .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
-                                .assistantControl(navigation, runtime),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            AlphaStarburstMark(size = 34.dp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val runtime = AssistantNavigationControl.OPEN_RUNTIME
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = runtime.label }
+                                    .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
+                                    .assistantControl(navigation, runtime),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                AlphaStarburstMark(size = 34.dp)
+                            }
+                            if (uiState.voiceInput?.mode != VoiceCaptureMode.MANUAL_INPUT_ONLY) {
+                                InferenceDisclosure(inferenceProvider)
+                            }
                         }
                     },
                     actions = {
@@ -491,7 +496,6 @@ internal fun AssistantScreen(
             },
             bottomBar = {
                 AssistantBottomDock(
-                    inferenceProvider = inferenceProvider,
                     navigation = navigation,
                     uiState = uiState,
                     onComposerChange = onComposerChange,
@@ -1222,7 +1226,9 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
 private fun InferenceDisclosure(provider: HostedInference?) {
     if (provider != null) {
         Text(
-            text = provider.disclosure(),
+            text = provider.label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1232,7 +1238,6 @@ private fun InferenceDisclosure(provider: HostedInference?) {
 
 @Composable
 private fun AssistantBottomDock(
-    inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
     uiState: AssistantUiState,
     onComposerChange: (String) -> Unit,
@@ -1264,7 +1269,6 @@ private fun AssistantBottomDock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (uiState.voiceInput?.mode != VoiceCaptureMode.MANUAL_INPUT_ONLY) InferenceDisclosure(inferenceProvider)
             if (!uiState.isVoiceSheetOpen) {
                 val notice = uiState.attachmentNotice
                 if (!notice.isNullOrBlank()) {

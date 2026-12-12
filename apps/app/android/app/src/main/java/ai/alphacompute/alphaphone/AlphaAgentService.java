@@ -291,7 +291,7 @@ public final class AlphaAgentService extends AgentService {
   public static String inferenceDisclosure(Context context) {
     if (context == null) return null;
     HostedInference provider = servingProvider(context, servingSession(context));
-    return provider == null ? null : provider.disclosure();
+    return provider == null ? null : provider.label;
   }
 
   private static HostedInference servingProvider(Context context, Session session) {
