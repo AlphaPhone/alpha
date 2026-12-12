@@ -344,10 +344,11 @@ class RemindersLogicTest {
             DEFAULT_REMINDER_LIST_NAME,
         )
         var visibleAfter = overview
+        var rowsAfter = emptyList<ReminderRow>()
         var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
         val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
             store.remindersScreenSurface(frame) { matches ->
-                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday(), rowsAfter))
                 if (matches(rendered)) true else null
             }
         }
@@ -410,6 +411,8 @@ class RemindersLogicTest {
         assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
         assertEquals(originalLists, store.uiState.value.lists)
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
+        assertNull(fill(REMINDERS_SEARCH_LABEL, "unmounted"))
+        visibleAfter = visibleAfter + REMINDERS_NO_MATCHES
         assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
         assertEquals("reminders-search", offer().layer)
         assertFalse(offer().targets.any { it.label == DEFAULT_REMINDER_LIST_NAME })
@@ -563,6 +566,60 @@ class RemindersLogicTest {
         assertEquals(true, press(REMINDERS_BACK_LABEL))
         assertNull(store.uiState.value.editorDraft)
         assertEquals(listOf(seeded), store.uiState.value.items)
+
+        val saved = ReminderRow(1, seeded)
+        val savedLabel = "Open reminder in position 1"
+        assertFalse(offer().targets.any { it.label == savedLabel })
+        store.updateQuickTitle("Still drafting")
+        rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday(), listOf(saved)))
+        visibleAfter = editorControls
+        assertEquals(true, press(savedLabel))
+        val opened = requireNotNull(rendered.state.editorDraft)
+        assertEquals(seeded.id, opened.editingItemId)
+        assertEquals(seeded.revision, opened.originalRevision)
+        val snapshot = RemindersContextBuilder.fromState(rendered.state)
+        assertNull(snapshot.focusedEntityId)
+        assertFalse(snapshot.toBoundedSnapshotJson().contains(seeded.title))
+        assertFalse(snapshot.toBoundedSnapshotJson().contains(seeded.id))
+        visibleAfter = listControls
+        rowsAfter = listOf(saved)
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertEquals("Still drafting", rendered.state.quickTitle)
+        visibleAfter = overview
+        rowsAfter = emptyList()
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        val results = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_CLEAR_SEARCH_LABEL, REMINDERS_NEW_LABEL)
+        visibleAfter = results
+        assertNull(fill(REMINDERS_SEARCH_LABEL, "beans"))
+        rowsAfter = listOf(saved)
+        assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
+        val staleRow = offer().targets.single { it.label == savedLabel }
+        store.updateSearch("beans")
+        assertEquals(false, actions.perform(assistant, rendered, staleRow.id, ScreenInput.Press))
+        assertNull(store.uiState.value.editorDraft)
+        val outdated = saved.copy(item = seeded.copy(revision = seeded.revision + 1))
+        rendered = requireNotNull(frames.capture(store.uiState.value, results, store.editorToday(), listOf(outdated, saved.copy(position = 2))))
+        assertFalse(offer().targets.any { it.label.startsWith("Open reminder") })
+        rendered = requireNotNull(frames.capture(store.uiState.value, results, store.editorToday(), listOf(saved)))
+        assertEquals(results + savedLabel, offer().targets.map { it.label }.toSet())
+        visibleAfter = editorControls
+        rowsAfter = emptyList()
+        assertEquals(true, press(savedLabel))
+        assertEquals(seeded.id, rendered.state.editorDraft?.editingItemId)
+        visibleAfter = results
+        assertNull(press(REMINDERS_BACK_LABEL))
+        rendered = requireNotNull(frames.capture(store.uiState.value, results, store.editorToday(), listOf(saved)))
+        visibleAfter = editorControls
+        assertEquals(true, press(savedLabel))
+        visibleAfter = results
+        rowsAfter = listOf(saved)
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertEquals("beans", rendered.state.searchQuery)
+        assertEquals(results + savedLabel, offer().targets.map { it.label }.toSet())
+        visibleAfter = overview
+        rowsAfter = emptyList()
+        assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
+        assertEquals(listOf(seeded), persistence.loadItems())
 
         assertTrue(store.openEditEditor(seeded.id))
         visibleAfter = editorControls

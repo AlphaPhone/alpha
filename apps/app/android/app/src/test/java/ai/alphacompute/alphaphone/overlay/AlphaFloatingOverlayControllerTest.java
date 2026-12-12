@@ -1497,6 +1497,22 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview), 1));
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
             nativeAction("reminders", "reminders-overview", "button", "Clear")), 1));
+        for (String layer : List.of("reminders-search", "reminders-list")) {
+            var anchor = layer.equals("reminders-search") ? nativeAction("reminders", layer, "field", "Search reminders")
+                : nativeAction("reminders", layer, "button", "Back");
+            var reminderRow = nativeAction("reminders", layer, "button", "Open reminder in position 82");
+            var rows = AlphaNativeScreen.Offer.parse(reminders, List.of(anchor, reminderRow), 2);
+            assertNotNull(rows);
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(reminderRow), 2));
+            for (String suffix : List.of("0", "02", "2 Private", "1000000000")) {
+                assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(anchor,
+                    nativeAction("reminders", layer, "button", "Open reminder in position " + suffix)), 2));
+            }
+            reminderRow.getExtras().putString("title", "private");
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(anchor, reminderRow), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
+            nativeAction("reminders", "reminders-overview", "button", "Open reminder in position 1")), 2));
         var quick = nativeAction("reminders", "reminders-list", "field", "New reminder...");
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,

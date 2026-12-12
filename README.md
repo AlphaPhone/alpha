@@ -381,7 +381,10 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
-| `live-reminders-list` | Empty overview with the default Reminders row visible | Ask Alpha opens Reminders and identifies Sort and filter and the empty quick entry field |
+| `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
+| `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17 | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents |
+| `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
+| `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |

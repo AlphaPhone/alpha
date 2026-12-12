@@ -804,13 +804,19 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const conversations = front === "Messages" && !!document.querySelector("[data-alpha-messages-header]")
     && !document.querySelector("[data-messages-return]") && world.telephony.sent.length === 0
     && await alpha.runtime.runPromise(Effect.flatMap(Messages, (machine) => Effect.map(machine.get(), (state) => state.pane === "Threads")));
-  const emptyList = front === "Reminders" && await alpha.runtime.runPromise(Effect.flatMap(Reminders, (machine) => Effect.map(machine.get(), (state) =>
-    state.view.tag === "CustomList" && state.view.listId === defaultListId && state.sync.status === "Loaded" && state.items.length === 0)));
+  // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
+  const reminders = front === "Reminders" ? await alpha.runtime.runPromise(Effect.flatMap(Reminders, (machine) => machine.get())) : undefined;
+  const emptyList = reminders?.view.tag === "CustomList" && reminders.view.listId === defaultListId
+    && reminders.sync.status === "Loaded" && reminders.items.length === 0;
+  const completedChoices = emptyList ? seeScreen(document)?.controls.flatMap(({ control }) =>
+    control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
+      ? [control.label] : []) : undefined;
   const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingSend) cards.push(pendingSend);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
   const exchanges = heard.slice(mark);
+  const reminderWrites = exchanges.filter(({ method, path }) => method !== "GET" && path.startsWith("/api/alpha/reminders")).length;
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
@@ -868,7 +874,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(pendingPhoto ? { pendingPhoto } : {}),
         ...(conversations ? { conversations } : {}),
         ...(sameTiles ? { sameTiles } : {}),
-        ...(emptyList ? { emptyList } : {}),
+        ...(emptyList ? { emptyList, showCompleted: reminders.filter.showCompleted, reminderWrites, completedChoices } : {}),
         ...(refreshedList ? { refreshedList } : {}),
         ...(ownerDiscarded ? { ownerDiscarded } : {}),
         ...(notesEditor ? { notesEditor: "blank" } : {}),

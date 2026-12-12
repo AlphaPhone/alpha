@@ -83,7 +83,7 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
-    private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
+    private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
     private static final String NATIVE_PHONE_VOICEMAIL = "phone-voicemail";
@@ -149,8 +149,11 @@ final class AlphaNativeScreen {
         new Control("field", "Phone"), new Control("field", "Second phone (optional)"), new Control("field", "Email"),
         new Control("field", "Company"), new Control("field", "Job title"), new Control("field", "Address"), new Control("field", "Notes"));
     private static final Pattern CONTACTS_DIRECTORY_POSITION = Pattern.compile("Open contact in position (?:[1-9]|[1-5][0-9]|60)");
-    private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
+    private static final String REMINDERS_PACKAGE = "ai.alphacompute.native.reminders";
+    private static final ComponentName NATIVE_REMINDERS = new ComponentName(REMINDERS_PACKAGE,
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
+    private static final String REMINDERS_SEARCH = "reminders-search";
+    private static final Control SEARCH_REMINDERS = new Control("field", "Search reminders");
     private static final String REMINDERS_LIST = "reminders-list";
     private static final String REMINDERS_FILTERS = "reminders-filters";
     private static final Set<String> REMINDER_SORTS = Set.of("Due date", "Priority", "Title", "Created");
@@ -443,12 +446,12 @@ final class AlphaNativeScreen {
             CONTACTS_NEW, CONTACTS_DRAFT,
             CONTACTS_EDIT, CONTACTS_DRAFT)),
         new App(NATIVE_REMINDERS, "Reminders", Map.ofEntries(
-            Map.entry("reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
+            Map.entry("reminders-overview", Set.of(REMINDERS_NEW, SEARCH_REMINDERS, new Control("button", "Clear"),
                 new Control("button", "Reminders"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
                 new Control("button", "Overdue"), new Control("button", "Completed"), new Control("button", "New list"))),
             Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
-            Map.entry("reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"))),
+            Map.entry(REMINDERS_SEARCH, Set.of(REMINDERS_NEW, SEARCH_REMINDERS, new Control("button", "Clear"))),
             Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
             Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
@@ -606,6 +609,10 @@ final class AlphaNativeScreen {
 
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_REMINDERS.equals(app.activity())) {
+            return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
+                && ThinNotesObservation.isReminderPosition(control.role(), control.label());
+        }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
         }
@@ -749,7 +756,7 @@ final class AlphaNativeScreen {
             App app = appAt(activity);
             if (app == null) return null;
             int controlLimit = switch (app.activity().getPackageName()) {
-                case NATIVE_NOTES -> NATIVE_NOTES_CONTROL_LIMIT;
+                case NATIVE_NOTES, REMINDERS_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
                 case CALENDAR_PACKAGE -> CALENDAR_MONTH.size();
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
                 default -> 16;
@@ -767,6 +774,7 @@ final class AlphaNativeScreen {
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             boolean cityResult = false;
+            boolean reminderRow = false;
             LocalDate calendarWeek = null;
             long revision = -1;
             String layer = null;
@@ -840,6 +848,7 @@ final class AlphaNativeScreen {
                     || targetsNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
+                if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (recent != null) {
                     if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
@@ -852,6 +861,7 @@ final class AlphaNativeScreen {
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
             if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
+            if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
@@ -980,7 +990,7 @@ final class AlphaNativeScreen {
                 case CONTACTS_EDIT -> "Edit contact";
                 case "reminders-overview", REMINDERS_LIST -> "Reminders";
                 case REMINDERS_NEW_LIST -> "New list";
-                case "reminders-search" -> "Search reminders";
+                case REMINDERS_SEARCH -> "Search reminders";
                 case REMINDERS_FILTERS -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
                 case REMINDERS_EDIT_EDITOR -> "Edit reminder";

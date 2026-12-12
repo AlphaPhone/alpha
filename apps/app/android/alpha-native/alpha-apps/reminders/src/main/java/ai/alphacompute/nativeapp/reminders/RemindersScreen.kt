@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -112,7 +113,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 
-private val DockClearanceBottom = 112.dp
+internal val DockClearanceBottom = 112.dp
 
 private data class OgRemindersPalette(
     val isDark: Boolean,
@@ -287,6 +288,7 @@ internal fun RemindersScreen(
     onClearNotice: () -> Unit,
     sourceSelector: @Composable () -> Unit = {},
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    onRowPlaced: (ReminderRow, LayoutCoordinates) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
@@ -316,6 +318,7 @@ internal fun RemindersScreen(
         }
     }
 
+    val listState = rememberLazyListState()
     val draft = uiState.editorDraft
     if (draft != null) {
         ReminderEditorFullPage(
@@ -355,48 +358,10 @@ internal fun RemindersScreen(
         else -> "Reminders"
     }
 
-    val searchMatches = remember(uiState.items, uiState.searchQuery, uiState.sortKey, uiState.sortAscending, searching) {
-        if (searching) {
-            RemindersOrganizer.searchItems(
-                items = uiState.items,
-                query = uiState.searchQuery,
-                sortKey = uiState.sortKey,
-                sortAscending = uiState.sortAscending,
-                zone = zone,
-            )
-        } else {
-            emptyList()
-        }
-    }
-
-    val detailGroups = remember(
-        uiState.items,
-        uiState.navView,
-        uiState.showCompleted,
-        uiState.priorityFilter,
-        uiState.sortKey,
-        uiState.sortAscending,
-        uiState.lists,
-        nowMs,
-        drilledIn,
-        searching,
-    ) {
-        if (drilledIn && !searching) {
-            val selected = RemindersOrganizer.selectViewItems(
-                items = uiState.items,
-                navView = uiState.navView,
-                showCompleted = uiState.showCompleted,
-                priorityFilter = uiState.priorityFilter,
-                sortKey = uiState.sortKey,
-                nowMs = nowMs,
-                sortAscending = uiState.sortAscending,
-                zone = zone,
-            )
-            RemindersOrganizer.groupItemsForView(selected, uiState.navView, uiState.lists, nowMs, zone)
-        } else {
-            emptyList()
-        }
-    }
+    val groups = remember(
+        uiState.items, uiState.navView, uiState.searchQuery, uiState.showCompleted, uiState.priorityFilter,
+        uiState.sortKey, uiState.sortAscending, uiState.lists, nowMs, zone,
+    ) { uiState.displayGroups(nowMs, zone) }
 
     Box(
         modifier = Modifier
@@ -460,6 +425,7 @@ internal fun RemindersScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -473,11 +439,13 @@ internal fun RemindersScreen(
             ) {
                 when {
                     searching -> {
+                        val searchMatches = groups.single().items
                         if (searchMatches.isEmpty()) {
                             item(key = "search-empty") {
                                 OgEmptyState(
                                     icon = Icons.Rounded.Search,
-                                    title = "No matches",
+                                    title = REMINDERS_NO_MATCHES,
+                                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_NO_MATCHES, onControlPlaced),
                                     palette = palette,
                                 )
                             }
@@ -494,7 +462,8 @@ internal fun RemindersScreen(
                                             )
                                         }
                                         OgReminderRow(
-                                            item = item,
+                                            row = ReminderRow(idx + 1, item),
+                                            onRowPlaced = onRowPlaced,
                                             listName = listNames[item.listId] ?: "Reminders",
                                             showListBadge = true,
                                             nowMs = nowMs,
@@ -654,7 +623,7 @@ internal fun RemindersScreen(
                             }
                         }
 
-                        if (detailGroups.isEmpty()) {
+                        if (groups.isEmpty()) {
                             item(key = "detail-empty") {
                                 val emptyIcon = when (smartView) {
                                     null -> Icons.Rounded.Checklist
@@ -667,7 +636,10 @@ internal fun RemindersScreen(
                                 )
                             }
                         } else {
-                            detailGroups.forEach { group ->
+                            var offset = 0
+                            groups.forEach { group ->
+                                val firstPosition = offset + 1
+                                offset += group.items.size
                                 item(key = "group-${group.key}") {
                                     OgListGroup(heading = group.heading, palette = palette) {
                                         group.items.forEachIndexed { idx, item ->
@@ -679,7 +651,8 @@ internal fun RemindersScreen(
                                                 )
                                             }
                                             OgReminderRow(
-                                                item = item,
+                                                row = ReminderRow(firstPosition + idx, item),
+                                                onRowPlaced = onRowPlaced,
                                                 listName = listNames[item.listId] ?: "Reminders",
                                                 showListBadge = smartView != null && smartView != ReminderSmartView.ALL,
                                                 nowMs = nowMs,
@@ -1444,7 +1417,8 @@ private fun OgToggleChip(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OgReminderRow(
-    item: ReminderItem,
+    row: ReminderRow,
+    onRowPlaced: (ReminderRow, LayoutCoordinates) -> Unit,
     listName: String,
     showListBadge: Boolean,
     nowMs: Long,
@@ -1458,6 +1432,7 @@ private fun OgReminderRow(
     onDelete: () -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
+    val item = row.item
     val overdue = RemindersOrganizer.isOgOverdue(item, nowMs, zone)
     val dueText = ReminderTimeMath.formatDueBadge(item, nowMs, zone)
     val snoozed = item.snoozedUntilMs != null && item.snoozedUntilMs > nowMs
@@ -1466,6 +1441,7 @@ private fun OgReminderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { onRowPlaced(row, it) }
             .clickable(role = Role.Button, onClick = onOpenEdit)
             .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.Top,
@@ -1757,9 +1733,10 @@ private fun OgEmptyState(
     icon: ImageVector,
     title: String,
     palette: OgRemindersPalette,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -488,7 +488,11 @@ public final class ThinNotesObservation {
 
     public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
         return signedRemindersApp(profile) && ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer))
-            && "button".equals(role) && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
+            && isReminderPosition(role, label);
+    }
+
+    public static boolean isReminderPosition(String role, String label) {
+        return "button".equals(role) && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean returnsFromReminderEditor(Profile profile, String layer, String role, String label) {
