@@ -149,6 +149,7 @@ class TelegramStore(
     private var listRequest = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
+    private var replyDraftRequest = 0L
     internal var chatVisit = 0L
         private set
 
@@ -159,7 +160,8 @@ class TelegramStore(
         if (!resumed) {
             if (!_uiState.value.authBusy) statusRequest++
             historyRequest++
-            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isSignedIn) }
+            replyDraftRequest++
+            _uiState.update { it.copy(loadingMessages = false, draftingReply = false, checkingIdentity = it.isSignedIn) }
             presence.setResumed(false)
         }
     }
@@ -904,20 +906,38 @@ class TelegramStore(
         }
     }
 
+    private fun canDraft(state: TelegramUiState): Boolean =
+        foreground && presence.isResumed && state.activeChat?.canPost == true &&
+            !state.ownerSheetOpen && !state.photoViewerOpen && state.actionTarget == null &&
+            !state.notOffered && !state.unreachable && !state.sendingMedia && !state.sendingMessage &&
+            state.editingMessage == null && state.mutatingMessageId == null && !state.needsSecureWindow()
+
     suspend fun generateAiDraftReply(): Boolean {
         val state = _uiState.value
         val chat = state.activeChat ?: return false
-        if (state.draftingReply || state.sendingMessage) return false
-        if (state.hasSensitiveConversation(chat)) {
-            _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
+        if (state.draftingReply) return false
+        if (!canDraft(state)) {
+            if (state.hasSensitiveConversation(chat)) {
+                _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
+            }
             return false
         }
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
         val visit = chatVisit
         val revision = composerRevision
-        val result = api.requestReplyDraft(chat, state.messages)
-        if (visit != chatVisit) return false
-        if (revision != composerRevision) {
+        val request = ++replyDraftRequest
+        val result = try {
+            api.requestReplyDraft(chat, state.messages)
+        } catch (cancelled: CancellationException) {
+            if (visit == chatVisit && request == replyDraftRequest) _uiState.update { it.copy(draftingReply = false) }
+            throw cancelled
+        }
+        if (visit != chatVisit || request != replyDraftRequest) return false
+        val live = _uiState.value
+        if (!live.draftingReply || revision != composerRevision ||
+            live.inChatSearchEdit !== state.inChatSearchEdit || live.activeChat?.title != chat.title ||
+            live.messages != state.messages || !canDraft(live)
+        ) {
             _uiState.update { it.copy(draftingReply = false) }
             return false
         }
@@ -1349,7 +1369,10 @@ class TelegramStore(
                 current.inChatSearchEdit !== state.inChatSearchEdit
             ) return@update current
             when (result) {
-                is TelegramApiResult.Ok -> current.copy(inChatSearchHits = result.value.messages)
+                is TelegramApiResult.Ok -> current.copy(
+                    inChatSearchHits = result.value.messages,
+                    draftingReply = current.draftingReply && current.inChatSearchHits == result.value.messages,
+                )
                 is TelegramApiResult.Error -> current.copy(errorBanner = result.message)
                 is TelegramApiResult.Unreachable -> current.copy(unreachable = true, errorBanner = result.message)
                 TelegramApiResult.NotOffered -> current.copy(notOffered = true)
@@ -1501,6 +1524,7 @@ class TelegramStore(
                 _uiState.update { current ->
                     current.copy(
                         messages = messages,
+                        draftingReply = current.draftingReply && current.messages == messages,
                         loadingMessages = false,
                         loadedChatId = chatId,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
