@@ -34,13 +34,15 @@ import { AccountClock } from "./clock.vibe";
 /** Runtime type available to every Account UI component. */
 export type AccountRuntime = ManagedRuntime.ManagedRuntime<Layer.Success<typeof accountMachines> | Resident, unknown>;
 
+type ResidentRuntime = ManagedRuntime.ManagedRuntime<Resident, unknown>;
+
 /**
  * A store over the one `held` gives in `runtime`, reading `empty` until the runtime can give it: taken at once when the
  * runtime is built, otherwise as its first screen subscribes, so a cold runtime never throws while drawing.
  */
 function attachedStore<T>(
-  runtime: AccountRuntime,
-  held: Effect.Effect<Readable<T>, unknown, Layer.Success<typeof accountMachines> | Resident>,
+  runtime: ResidentRuntime,
+  held: Effect.Effect<Readable<T>, unknown, Resident>,
   empty: T,
 ): Readable<T> {
   const listeners = new Set<() => void>();
@@ -94,7 +96,7 @@ function attachedStore<T>(
 }
 
 /** The store `make` builds for `runtime`, built once per runtime. */
-function heldFor<T>(stores: WeakMap<AccountRuntime, Readable<T>>, runtime: AccountRuntime, make: () => Readable<T>): Readable<T> {
+function heldFor<T>(stores: WeakMap<ResidentRuntime, Readable<T>>, runtime: ResidentRuntime, make: () => Readable<T>): Readable<T> {
   const known = stores.get(runtime);
   if (known !== undefined) return known;
   const made = make();
@@ -102,17 +104,17 @@ function heldFor<T>(stores: WeakMap<AccountRuntime, Readable<T>>, runtime: Accou
   return made;
 }
 
-const clockStores = new WeakMap<AccountRuntime, Readable<number>>();
+const clockStores = new WeakMap<ResidentRuntime, Readable<number>>();
 
 /** What `read` makes of Alpha's time as Account last told its screens, drawn again only when that changes. */
-export function useAccountTime<T>(runtime: AccountRuntime, read: (now: number) => T): T {
+export function useAccountTime<T>(runtime: ResidentRuntime, read: (now: number) => T): T {
   return useStore(heldFor(clockStores, runtime, () => attachedStore(runtime, AccountClock, 0)), read);
 }
 
-const shelfStores = new WeakMap<AccountRuntime, Readable<AccountDetailsSnapshot>>();
+const shelfStores = new WeakMap<ResidentRuntime, Readable<AccountDetailsSnapshot>>();
 
 /** Subscribes safely to non-machine display metadata held in AccountShelf without synchronous boot crashes. */
-export function useAccountShelf(runtime: AccountRuntime): AccountDetailsSnapshot {
+export function useAccountShelf(runtime: ResidentRuntime): AccountDetailsSnapshot {
   return useStore(heldFor(shelfStores, runtime, () => attachedStore(runtime, AccountShelf.use((service) => Effect.succeed(service)), emptyAccountDetailsSnapshot)));
 }
 

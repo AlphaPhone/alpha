@@ -17,13 +17,14 @@ async function messagesFromHome(world: ReturnType<typeof scene>) {
   const { alpha } = await open(world, only("home", "view:Messages"));
   await coverLifted(alpha);
   await until(alpha, alpha.runtime, Shell, (state) => state.image);
-  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges": the tile's name is its app's, with what waits there said after it
-  await page.getByRole("navigation", { name: "Apps on Home" })
-    .getByRole("button", { name: /^Messages(?![A-Za-z])/ }).click();
+  const tile = page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: /^Messages(?![A-Za-z])/ });
+  await expect.element(tile).toHaveAccessibleName(/^Messages,?\s*1 unread$/);
+  await tile.click();
   await until(alpha, alpha.runtime, Messages, (state) => state.threads === 1 && state.list.status === "Loaded");
   return alpha;
 }
 
+// spec/app/home/tiles.md, "Story: See what waits in an app"
 it(`Opens message actions while held and toggles them by tap (spec/app/messages/index.md, "Story: Act on a message")`, async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };

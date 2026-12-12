@@ -1,0 +1,89 @@
+// spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"
+module page {
+  import { sheetRelease } from "../../gen/app__shell__gestures.ts"
+
+  const controls = 'button, a, label, input, textarea, select, summary, [contenteditable], [role=button], [role=checkbox], [role=radio], [role=switch], [role=slider], [role=tab], [role=link], [role=textbox], [data-alpha-own-gesture], [data-alpha-assistant-in-layer]'
+  type Grip = { id: number; x: number; y: number; across: number; down: number; width: number; height: number; moved: boolean }
+
+  /**
+   * Follow one finger on the current panel. Dismiss through that panel's Escape path so a protected
+   * sheet can refuse, and a release never presses a control. @throws {never}
+   */
+  export function watchSheetDrag(panel: HTMLElement, onTop: () => boolean, dismiss: () => void): () => void {
+    let grip: Grip | undefined
+    let spring: Animation | undefined
+    const available = () => onTop() && panel.isConnected
+      && !panel.closest('[inert], [aria-hidden=true], [data-state=closed], [data-alpha-sheet-busy=true]')
+    const reset = () => {
+      const moved = grip?.moved
+      grip = undefined
+      if (!moved) return
+      const translate = panel.style.getPropertyValue("translate")
+      panel.style.removeProperty("translate")
+      if (panel.isConnected && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        spring = panel.animate([{ translate }, { translate: "none" }], { duration: 180, easing: "ease-out" })
+      }
+    }
+    const start = (event: TouchEvent) => {
+      reset()
+      const finger = event.touches.length === 1 ? event.touches[0] : undefined
+      const target = event.target
+      if (!finger || event.defaultPrevented || !available() || panel.style.getPropertyValue("translate")
+        || !(target instanceof Element) || target.closest(controls)) return
+      for (let node: Element | null = target; node; node = node.parentElement) {
+        if (node.scrollTop > 0) return
+        if (node === panel) break
+      }
+      spring?.finish()
+      const box = panel.getBoundingClientRect()
+      const width = panel.offsetWidth
+      const height = panel.offsetHeight
+      if (width <= 0 || height <= 0 || box.width <= 0 || box.height <= 0) return
+      const across = width / box.width
+      const down = height / box.height
+      const y = Math.round((finger.clientY - box.top) * down)
+      if (y < 0 || y >= 80) return
+      grip = { id: finger.identifier, x: Math.round(finger.clientX * across), y: Math.round(finger.clientY * down),
+        across, down, width, height, moved: false }
+    }
+    const distance = (held: Grip, finger: Touch | undefined) => {
+      if (!finger || held.id !== finger.identifier || !available()
+        || panel.offsetWidth !== held.width || panel.offsetHeight !== held.height) return undefined
+      const dx = Math.round(finger.clientX * held.across) - held.x
+      const dy = Math.round(finger.clientY * held.down) - held.y
+      return dy >= Math.abs(dx) ? dy : undefined
+    }
+    const move = (event: TouchEvent) => {
+      if (!grip) return
+      const pulled = distance(grip, event.touches.length === 1 ? event.touches[0] : undefined)
+      if (pulled === undefined || !event.cancelable || event.defaultPrevented) { reset(); return }
+      if (pulled === 0 && !grip.moved) return
+      event.preventDefault()
+      grip.moved = true
+      panel.style.setProperty("translate", `0 ${pulled}px`)
+    }
+    const end = (event: TouchEvent) => {
+      if (!grip) return
+      const pulled = distance(grip, event.touches.length === 0 ? event.changedTouches[0] : undefined)
+      const closes = pulled !== undefined && !event.defaultPrevented
+        && sheetRelease(onTop(), grip.moved, false, pulled) === "SheetCloses"
+      reset()
+      if (closes) dismiss()
+    }
+    panel.addEventListener("touchstart", start, { passive: true })
+    panel.addEventListener("touchmove", move, { passive: false })
+    panel.addEventListener("touchend", end)
+    panel.addEventListener("touchcancel", reset)
+    return () => {
+      panel.removeEventListener("touchstart", start)
+      panel.removeEventListener("touchmove", move)
+      panel.removeEventListener("touchend", end)
+      panel.removeEventListener("touchcancel", reset)
+      reset()
+      spring?.finish()
+    }
+  }
+}
+
+import { watchSheetDrag } from page
+export { watchSheetDrag }

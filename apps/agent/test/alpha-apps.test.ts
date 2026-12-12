@@ -2326,6 +2326,32 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(draftRequest, { displayed: [reviewedField, { role: "field", label: "the Message" }] }))
           .toMatchObject(proposal({ type: "screen_fill", label: "the Message", value: draftWords }));
         const notOffered = { toolChoice: "none", tools: [] };
+        const longerField = { ...reviewedField, label: "Message with title" };
+        const overlapRequest = "Fill the Message with title with private details";
+        const overlapping = { ...draftControl, hosted: true, displayed: [reviewedField, longerField] } as const;
+        expect(await ask(overlapRequest, { displayed: [longerField] })).toMatchObject(proposal({
+          type: "screen_fill", label: longerField.label, value: "private details",
+        }));
+        const privateValue = "synthetic-owner-private-value";
+        const privateSession = new SecretSwapSession({ stableKey: roomId, knownSecrets: { privateValue } });
+        const privateRequest = "Fill the Message with " + privateValue;
+        expect(privateSession.substituteText(privateValue)).toContain("__ELIZA_SECRET_");
+        const protectedDraft = { ...draftControl, hosted: true, secretSwapSession: privateSession } as const;
+        for (const result of [
+          await ask(overlapRequest, overlapping),
+          await ask("Fill Message with title with private details", overlapping),
+          await ask(overlapRequest, { ...overlapping, displayed: [reviewedField, { ...longerField, label: "Message with Title" }] }),
+          await ask(draftRequest, { ...draftControl, hosted: true, sensitive: true }),
+          await ask(privateRequest, protectedDraft),
+          await ask(privateRequest, { ...protectedDraft, shownPrefix: privateRequest }),
+          await ask("Fill the Message with __ELIZA_SECRET_unknown__", { ...draftControl, hosted: true }),
+        ]) {
+          expect(result).toMatchObject(notOffered);
+          expect(JSON.stringify(result)).not.toMatch(/private details|Bring a jacket|synthetic-owner-private-value|__ELIZA_SECRET_/u);
+        }
+        expect(await ask(privateRequest, { ...protectedDraft, hosted: false })).toMatchObject(inference);
+        expect(lastInference).not.toHaveProperty("tools");
+        expect(JSON.stringify(lastInference)).not.toContain(privateValue);
         for (const displayed of [
           [reviewedField, { ...reviewedField, label: "MESSAGE" }],
           [{ ...reviewedField, disabled: true }],

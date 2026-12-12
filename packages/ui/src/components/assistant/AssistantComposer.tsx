@@ -56,6 +56,8 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   still?: boolean;
   /** The draft's slot opening, or a draft too long to send, above the field and with no words on show. */
   notice?: AssistantDraftNoticeProps;
+  /** The id of the current provider description beside the composer. */
+  fieldDescriptionId?: string;
   /** Why nothing can be sent now: Alpha cannot be reached, or the screen is sensitive and is never sent. Said to a screen reader only; no text is written by the composer. */
   unavailable?: "away" | "sensitive";
   /** What waits to go with the message. */
@@ -140,7 +142,7 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<H
  * @model spec/app/assistant/composer.md
  */
 export function AssistantComposer({
-  variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false,
+  variant = "sheet", still = false, value, onValueChange, closed = false, notice, fieldDescriptionId, unavailable, attachments = [], limit = 4, quote, editing = false,
   onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, onShow, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
   onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, ...props
 }: AssistantComposerProps) {
@@ -295,6 +297,7 @@ export function AssistantComposer({
           data-alpha-composer=""
           data-story='spec/app/assistant/composer.md, "Story: Keep what I am writing"' data-quint="edit"
           aria-label={targeting ? placeholder : "Message Alpha"}
+          aria-describedby={fieldDescriptionId}
           placeholder={placeholder ?? (bar ? "Ask Alpha" : "Message Alpha")}
           rows={1}
           hidden={compact || stowed}

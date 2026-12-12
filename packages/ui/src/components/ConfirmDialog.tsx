@@ -3,7 +3,7 @@ import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import { cn } from "../lib/cn.ts";
 import { useLayerRef, usePortalContainer } from "../lib/layers.tsx";
 import { type ScreenShown, screenMark } from "../lib/screen.ts";
-import { aboveDock, overlay, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../lib/styles.ts";
+import { aboveDock, overlay, sheetGesture, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 
 type ScreenReview = {
@@ -70,7 +70,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !loading) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
         <AlertDialogPrimitive.Overlay className={confirmOverlay} />
-        <AlertDialogPrimitive.Content ref={layerRef} className={confirmPanel} {...(screenReview ? {} : screenMark(withheld ? "withheld" : screen))}
+        <AlertDialogPrimitive.Content ref={layerRef} {...sheetGesture} data-alpha-sheet-busy={loading || undefined} className={confirmPanel} {...(screenReview ? {} : screenMark(withheld ? "withheld" : screen))}
           aria-label={screenReview?.title} data-alpha-thin-layer={screenReview?.layer} {...(children ? {} : { "aria-describedby": undefined })}>
           <AlertDialogPrimitive.Title className={surfaceTitle} data-screen-withheld={privateReview}>{title}</AlertDialogPrimitive.Title>
           {children ? <AlertDialogPrimitive.Description asChild><div data-screen-withheld={privateReview} className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}

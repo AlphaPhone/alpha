@@ -49,6 +49,12 @@ class AssistantStateTest {
         assertNull(original.inferenceProvider.value)
         assertTrue(report("openai") === original)
         assertEquals(HostedInference.OPENAI, original.inferenceProvider.value)
+        val nextOwner = ResidentSession.read(
+            """{"state":"running","ownerScope":"${"b".repeat(64)}","epoch":5}""",
+            original,
+        )
+        assertTrue(nextOwner != null && nextOwner !== original)
+        assertNull(nextOwner?.inferenceProvider?.value)
         assertNull(report("private-model-or-key")?.inferenceProvider?.value)
         assertNull(report("cloud", state = "stopped"))
         assertTrue(report("cloud", epoch = 6) !== original)
