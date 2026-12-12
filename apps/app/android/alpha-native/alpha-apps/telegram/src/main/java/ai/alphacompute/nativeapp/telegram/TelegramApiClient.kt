@@ -86,9 +86,10 @@ class TelegramApiClient(
             is AgentHttpResult.Success -> {
                 val malformed = TelegramApiResult.Error("Malformed chats response.")
                 val json = res.json ?: return malformed
+                val peers = mutableSetOf<String>()
                 val chats = json.arrayOrNull("chats")?.items?.map { row ->
                     if (row !is JsonObject) return malformed
-                    parseChat(row) ?: return malformed
+                    parseChat(row)?.takeIf { peers.add(it.chat) } ?: return malformed
                 } ?: return malformed
                 val unread = json.intOrNull("unread") ?: chats.sumOf { it.unread }
                 val mentions = json.intOrNull("mentions") ?: chats.sumOf { it.mentions }
@@ -108,10 +109,11 @@ class TelegramApiClient(
             is AgentHttpResult.Success -> {
                 val malformed = TelegramApiResult.Error("Malformed history response.")
                 val rows = res.json?.arrayOrNull("messages")?.items ?: return malformed
+                val seen = mutableSetOf<Long>()
                 val messages = rows.map { row ->
                     if (row !is JsonObject) return malformed
                     val message = parseMessage(row) ?: return malformed
-                    if (message.chat != chat || message.id <= 0L) return malformed
+                    if (message.chat != chat || message.id <= 0L || !seen.add(message.id)) return malformed
                     message
                 }.sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
                 TelegramApiResult.Ok(messages)
@@ -133,8 +135,12 @@ class TelegramApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return TelegramApiResult.Error("Malformed search response.")
+                val rows = json.arrayOrNull("messages") ?: return TelegramApiResult.Error("Malformed search response.")
                 val chats = json.arrayOrNull("chats")?.objects()?.mapNotNull(::parseChat).orEmpty()
-                val messages = json.arrayOrNull("messages")?.objects()?.mapNotNull(::parseMessage).orEmpty()
+                val messages = rows.objects().mapNotNull(::parseMessage)
+                if (messages.size != rows.items.size || messages.any { chat != null && it.chat != chat } ||
+                    messages.distinctBy { it.chat to it.id }.size != messages.size
+                ) return TelegramApiResult.Error("Could not verify these search results.")
                 TelegramApiResult.Ok(TelegramSearchResults(query.trim(), chats, messages))
             }
             is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)

@@ -13,6 +13,8 @@ import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -147,6 +149,7 @@ internal fun TelegramScreen(
     onBackToPhone: () -> Unit,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -275,6 +278,7 @@ internal fun TelegramScreen(
                 onFilterChange = onFilterChange,
                 onSearchChange = onSearchChange,
                 onSearchPlaced = onSearchPlaced,
+                savedRows = savedRows,
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
@@ -902,6 +906,7 @@ private fun TelegramChatsListScreen(
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -1101,6 +1106,7 @@ private fun TelegramChatsListScreen(
                 TelegramChatRow(
                     chat = chat,
                     isSavedMessages = uiState.isSavedMessages(chat),
+                    savedRows = savedRows,
                     mediaLoader = mediaLoader,
                     onClick = { onOpenChat(chat.chat) },
                 )
@@ -1123,11 +1129,12 @@ internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String
 private fun TelegramChatRow(
     chat: TelegramChat,
     isSavedMessages: Boolean,
+    savedRows: ScreenPlacements<String>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onClick: () -> Unit,
 ) {
     val last = chat.lastMessage
-    val title = chat.title.telegramListLabel()
+    val title = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel()
     val isUnread = chat.unread > 0
     val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
     val receipt = TelegramReceiptResolver.resolveForChatList(chat)
@@ -1142,7 +1149,7 @@ private fun TelegramChatRow(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
+            modifier = (if (isSavedMessages) Modifier.screenPlacement(savedRows, chat.chat, TELEGRAM_SAVED_LABEL) else Modifier)
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 20.dp, vertical = 11.dp),
@@ -1396,7 +1403,7 @@ private fun TelegramConversationScreen(
                             }
                             Column {
                                 Text(
-                                    text = if (isSavedMessages) "Saved Messages" else chat.title,
+                                    text = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel(),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onBackground,

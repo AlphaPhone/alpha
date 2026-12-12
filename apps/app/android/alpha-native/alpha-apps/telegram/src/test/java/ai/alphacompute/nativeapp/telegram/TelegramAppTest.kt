@@ -43,6 +43,9 @@ class TelegramAppTest {
         var chatsGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var searchGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var resolveGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var draftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var searchReply: String? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var replyDraftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
@@ -98,7 +101,10 @@ class TelegramAppTest {
             val path = frame.path.substringBefore('?')
             if (path.endsWith("/chats")) chatsGate?.await()
             if (path.endsWith("/search")) searchGate?.await()
+            if (path.endsWith("/resolve")) resolveGate?.await()
+            if (path.endsWith("/reply-draft")) draftGate?.await()
             if (path.endsWith("/history")) historyGate?.await()
+            if (path.endsWith("/search")) searchReply?.let { return BrokerResponseFrame(frame.callId, 200, it) }
             if (path == "/api/messages/reply-draft") replyDraftGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
@@ -301,6 +307,22 @@ class TelegramAppTest {
         assertTrue(store.uiState.value.isSignedIn)
     }
 
+    private suspend fun assertLateDraftWithheld(
+        store: TelegramStore,
+        probe: FakeTelegramProbe,
+        whileDrafting: suspend () -> Unit,
+    ) = kotlinx.coroutines.coroutineScope {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.draftGate = gate
+        val late = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiDraftReply() }
+        assertTrue(store.uiState.value.draftingReply)
+        whileDrafting()
+        gate.complete(Unit)
+        assertFalse(late.await())
+        assertFalse(store.uiState.value.draftingReply)
+        assertEquals("", store.uiState.value.composerText)
+    }
+
     @Test
     fun leavingTelegramReleasesNoticesAndLateHistoryCannotMarkRead() = runTest {
         val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
@@ -323,6 +345,11 @@ class TelegramAppTest {
         store.refreshStatusAndData()
         assertFalse(store.uiState.value.checkingIdentity)
         assertEquals("user:2", probe.frontCalls.last())
+        assertLateDraftWithheld(store, probe) {
+            store.setResumed(false)
+            store.setResumed(true)
+            store.refreshStatusAndData()
+        }
         store.setResumed(false)
         val beforeSwitch = probe.frontCalls.size
         probe.userId = 8
@@ -514,14 +541,14 @@ class TelegramAppTest {
         assertTrue(store.uiState.value.chats.isEmpty())
     }
 
-    private suspend fun notice(store: TelegramStore, chat: String? = null): Boolean {
+    private suspend fun notice(store: TelegramStore, chat: String? = null, current: () -> Boolean = { true }): Boolean {
         val replies = mutableListOf<Boolean>()
         val verified = VerifiedAgentOpen(
             uri = "alpha://telegram/notice" + (chat?.let { "/$it" } ?: ""),
             claimId = "notice", ticket = 1, nonce = "notice", payload = null,
             replySink = AgentOpenReplySink { _, opened, _, _ -> replies += opened },
         )
-        val opened = TelegramAgentOpenHandler.apply(store, verified)
+        val opened = TelegramAgentOpenHandler.apply(store, verified, current)
         assertEquals(opened, replies.single())
         return opened
     }
@@ -560,6 +587,9 @@ class TelegramAppTest {
         probe.chatsPage = """{"chats":[]}"""
         assertTrue(notice(store, "user:2"))
         assertNull(store.uiState.value.activeChatId)
+        probe.chatsPage = """{"chats":[{"chat":"user:2"},{"chat":"user:2"}]}"""
+        assertFalse(notice(store, "user:2"))
+        assertNull(store.uiState.value.activeChatId)
         probe.chatsPage = null
         probe.historyPage = """{"messages":[{"id":33,"chat":"user:3","date":30,"text":"unrelated","out":false}]}"""
         assertFalse(notice(store, "user:2"))
@@ -592,7 +622,22 @@ class TelegramAppTest {
         history.complete(Unit)
         assertFalse(second.await())
         assertNull(store.uiState.value.activeChatId)
+        for (duringHistory in listOf(false, true)) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            if (duringHistory) probe.historyGate = gate else probe.chatsGate = gate
+            var current = true
+            val stale = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                notice(store, "user:2") { current }
+            }
+            assertFalse(stale.isCompleted)
+            current = false
+            gate.complete(Unit)
+            assertFalse(stale.await())
+        }
+        store.refreshStatusAndData()
         assertTrue(probe.readCalls.isEmpty())
+        assertTrue(notice(store, "user:2"))
+        assertEquals(listOf("user:2@20"), probe.readCalls)
     }
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
@@ -694,6 +739,18 @@ class TelegramAppTest {
         val sent = ordinary.messages.first { it.out }
         val before = probe.requestTimeouts.size
         val credential = "Login code 123456"
+        val search = ordinary.copy(inChatSearchOpen = true, inChatSearchQuery = "older")
+        assertFalse(search.copy(inChatSearchHits = listOf(sent)).needsSecureWindow())
+        for (hit in listOf(sent.copy(text = credential), sent.copy(chat = "user:3"))) {
+            val shown = search.copy(inChatSearchHits = listOf(hit))
+            assertTrue(shown.needsSecureWindow())
+            assertNull(frames.frame(shown))
+            val snapshot = TelegramContextBuilder.fromState(shown)
+            assertTrue(snapshot.sensitive)
+            assertNull(snapshot.focusedEntityId)
+            assertFalse(snapshot.toBoundedSnapshotJson().contains(credential))
+            assertFalse(shown.copy(inChatSearchOpen = false).needsSecureWindow())
+        }
         for ((thread, message) in listOf(
             chat.copy(title = credential) to sent,
             chat.copy(lastMessage = sent.copy(text = credential)) to sent,
@@ -715,9 +772,11 @@ class TelegramAppTest {
         assertEquals(before, probe.requestTimeouts.size)
         val restored = requireNotNull(frames.frame(ordinary))
         assertFalse(restored.visit === first.visit)
-        store.setInChatSearchOpen(true)
-        store.updateInChatSearchQuery("code")
-        assertTrue(store.runInChatSearch())
+        assertLateDraftWithheld(store, probe) {
+            store.setInChatSearchOpen(true)
+            store.updateInChatSearchQuery("code")
+            assertTrue(store.runInChatSearch())
+        }
         val searching = store.uiState.value
         assertEquals(credential, searching.inChatSearchHits.single().text)
         assertEquals(ordinary.messages, searching.messages)
@@ -731,6 +790,9 @@ class TelegramAppTest {
         store.updateInChatSearchQuery("")
         assertFalse(store.uiState.value.needsSecureWindow())
         assertFalse(requireNotNull(frames.frame(store.uiState.value)).visit === restored.visit)
+        probe.replyDraft = credential
+        assertFalse(store.generateAiDraftReply())
+        assertEquals("", store.uiState.value.composerText)
     }
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
@@ -876,6 +938,9 @@ class TelegramAppTest {
         assertFalse(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
+        val composer = offered().single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
+        assertEquals(false, actions.perform(assistant, current(), composer.id, ScreenInput.Fill("Login code 123456")))
+        assertEquals("On my way", store.uiState.value.composerText)
         val toggle = offered().single { it.label == TELEGRAM_CHAT_SEARCH_LABEL }
         assertNull(actions.perform(assistant, current(), toggle.id, ScreenInput.Press))
         assertFalse(offered().any { it.label == TELEGRAM_CHAT_QUERY_LABEL })
@@ -940,6 +1005,110 @@ class TelegramAppTest {
         assertTrue(store.backToPhoneEntry())
         assertEquals(TelegramAuthStage.PHONE_ENTRY, store.uiState.value.status?.stage)
         assertNull(store.uiState.value.status?.qrUrl)
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun agentNavigationPreservesDraftsAndChecksHistoryWithoutReadingOrSending() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val client = BinderResidentAgentClient(probe, "tg-agent-draft")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        suspend fun open(path: String, current: () -> Boolean = { true }): Boolean {
+            val receipts = mutableListOf<Boolean>()
+            val handoff = VerifiedAgentOpen(
+                uri = "alpha://telegram/$path",
+                claimId = "agent",
+                ticket = 1,
+                nonce = "fixture",
+                payload = null,
+                replySink = AgentOpenReplySink { _, ok, _, _ -> receipts.add(ok) },
+            )
+            val result = TelegramAgentOpenHandler.apply(store, handoff, current)
+            assertEquals(result, receipts.single())
+            return result
+        }
+
+        val named = "?username=sam_alpha"
+        assertFalse(open("chats/user:2") { false })
+        assertNull(store.uiState.value.activeChatId)
+        var foreground = true
+        val lookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.resolveGate = lookup
+        val replaced = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { open(named) { foreground } }
+        foreground = false
+        lookup.complete(Unit)
+        assertFalse(replaced.await())
+        assertNull(store.uiState.value.activeChatId)
+        probe.resolveGate = null
+        assertTrue(open("chats/user:2"))
+        val resolving = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.resolveGate = resolving
+        val late = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { open(named) }
+        store.updateComposer("Keep this draft")
+        resolving.complete(Unit)
+        assertFalse(late.await())
+        for (path in listOf(named, "?search=fixture", "list", "inbox", "chats/user:55")) {
+            assertFalse(open(path))
+            assertEquals("Keep this draft", store.uiState.value.composerText)
+            assertEquals("user:2", store.uiState.value.activeChatId)
+        }
+        store.updateComposer("")
+        val withDraft = "$named&draft=For+Sam"
+        assertFalse(open(withDraft))
+        assertEquals("", store.uiState.value.composerText)
+        assertFalse(open(named))
+        assertNull(store.uiState.value.loadedChatId)
+        probe.historyPage = """{"messages":[{"id":0,"chat":"user:55"}]}"""
+        assertFalse(open(named))
+        assertNull(store.uiState.value.loadedChatId)
+        probe.historyPage = """{"messages":[{"id":42,"chat":"user:55"},{"id":42,"chat":"user:55"}]}"""
+        assertFalse(open(named))
+        assertNull(store.uiState.value.loadedChatId)
+        probe.historyPage = """{"messages":[{"id":42,"chat":"user:55","text":"Fixture"}]}"""
+        assertTrue(open(named))
+        assertEquals("user:55", store.uiState.value.loadedChatId)
+        suspend fun delayedOpen(path: String, duringHistory: () -> Unit) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.historyGate = gate
+            foreground = true
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { open(path) { foreground } }
+            assertTrue(store.uiState.value.loadingMessages)
+            assertEquals("", store.uiState.value.composerText)
+            duringHistory()
+            gate.complete(Unit)
+            assertFalse(pending.await())
+        }
+        delayedOpen(withDraft) { foreground = false }
+        assertEquals("", store.uiState.value.composerText)
+        delayedOpen("chats/user:55?draft=For+Sam") { store.updateComposer("Mine") }
+        assertEquals("Mine", store.uiState.value.composerText)
+        store.updateComposer("")
+        delayedOpen(withDraft) {
+            store.updateComposer("Changed my mind")
+            store.updateComposer("")
+        }
+        assertEquals("", store.uiState.value.composerText)
+        assertFalse(open("$named&draft=Login+code+123456"))
+        assertEquals("", store.uiState.value.composerText)
+        assertTrue(open(withDraft))
+        assertEquals("For Sam", store.uiState.value.composerText)
+        store.updateComposer("")
+        probe.historyPage = """{"messages":[]}"""
+        assertFalse(open("chats/channel:9?draft=Read+only"))
+        assertEquals("", store.uiState.value.composerText)
+        assertTrue(open("chats/channel:9"))
+        store.refreshStatusAndData()
+        assertTrue(probe.readCalls.isEmpty())
+        probe.searchReply = "{}"
+        assertFalse(open("?search=fixture"))
+        probe.searchReply = """{"messages":[],"chats":[]}"""
+        assertTrue(open("?search=fixture"))
+        assertTrue(open("list"))
+        assertEquals("", store.uiState.value.searchQuery)
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
     }
 
     @Test

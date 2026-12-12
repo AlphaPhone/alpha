@@ -39,6 +39,7 @@ class SignalUiDeSlopTest {
     fun syncFromPhoneCallsAccountSyncEndpointAndRefreshesSyncedChats() = runTest {
         val requestedPaths = mutableListOf<String>()
         var synced = false
+        var chatResponse: String? = null
 
         val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
@@ -61,6 +62,7 @@ class SignalUiDeSlopTest {
                         BrokerResponseFrame(frame.callId, 202, """{"ok":true,"requested":true}""")
                     }
                     "/api/signal/account/chats" -> {
+                        chatResponse?.let { return BrokerResponseFrame(frame.callId, 200, it) }
                         val chats = if (synced) {
                             """[{"id":"c-1","type":"direct","title":"Alice","number":"+15550102","lastMessage":"Hi","lastMessageAt":1765000000000,"unreadCount":1}]"""
                         } else {
@@ -90,6 +92,29 @@ class SignalUiDeSlopTest {
         assertEquals(listOf("Alice"), store.uiState.value.chats.map { it.title })
         assertEquals("Sync requested from your phone.", store.uiState.value.statusMessage)
         assertNull(store.uiState.value.errorBanner)
+
+        val prior = store.uiState.value.chats
+        for (invalid in listOf(
+            "{}", """{"ok":false,"chats":[]}""", """{"chats":{}}""",
+            """{"chats":[null]}""", """{"chats":[{"id":"other"},{}]}""",
+            """{"chats":[{"id":"same"},{"chat":"same"}]}""",
+        )) {
+            chatResponse = invalid
+            assertFalse(store.syncFromPhone())
+            assertEquals(prior, store.uiState.value.chats)
+            assertTrue(!store.uiState.value.errorBanner.isNullOrBlank())
+            assertNull(store.uiState.value.statusMessage)
+            assertFalse(store.uiState.value.syncingFromPhone)
+        }
+
+        chatResponse = """{"chats":[]}"""
+        assertTrue(store.syncFromPhone())
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertNull(store.uiState.value.errorBanner)
+
+        chatResponse = """{"chats":[{"chat":"aci:fixture","kind":"DirectChat","title":"Fixture"}]}"""
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(listOf("aci:fixture"), store.uiState.value.chats.map { it.id })
     }
 
     @Test

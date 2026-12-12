@@ -453,6 +453,7 @@ final class AlphaNativeScreen {
                 "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
             "telegram-chats", Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH, new Control("button", "New chat"),
+                new Control("button", "Saved Messages"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),
                 new Control("button", "Unread"), new Control("button", "Archived")),
             "telegram-menu", Set.of(new Control("button", "Refresh")),

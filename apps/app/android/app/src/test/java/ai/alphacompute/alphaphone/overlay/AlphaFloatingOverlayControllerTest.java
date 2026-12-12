@@ -1514,6 +1514,10 @@ public final class AlphaFloatingOverlayControllerTest {
         var listSearch = nativeAction("telegram", "telegram-chats", "field", "Search Telegram");
         var listClear = nativeAction("telegram", "telegram-chats", "button", "Clear search");
         assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, listClear), 3));
+        var saved = nativeAction("telegram", "telegram-chats", "button", "Saved Messages");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, saved), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(
+            nativeAction("telegram", "telegram-chats", "button", "Private peer")), 3));
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listClear), 3));
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, clear), 3));
         clear.getExtras().putString("value", "private query");

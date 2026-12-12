@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 
+internal const val TELEGRAM_SAVED_LABEL = "Saved Messages"
 internal const val TELEGRAM_SEARCH_LABEL = "Search Telegram"
 internal const val TELEGRAM_NEW_CHAT_LABEL = "New chat"
 internal const val TELEGRAM_BACK_LABEL = "Back to chats"
@@ -21,6 +22,7 @@ internal const val TELEGRAM_USERNAME_LABEL = "Username (e.g. @alex)"
 class TelegramScreenFrame internal constructor(
     internal val state: TelegramUiState,
     internal val visit: Any = Any(),
+    internal val savedPeer: String? = null,
     internal val search: DrawnSearchPill<TelegramUiState>? = null,
 )
 
@@ -29,15 +31,17 @@ internal class TelegramScreenFrameCache {
     val chat = SearchPillFrames<TelegramUiState> { it.inChatSearchQuery }
     private var presented: TelegramScreenFrame? = null
 
-    fun frame(state: TelegramUiState?): TelegramScreenFrame? {
+    fun frame(state: TelegramUiState?, mountedSavedPeer: String? = null): TelegramScreenFrame? {
         val safe = state?.takeIf { it.canOfferScreen() }
         val open = safe?.takeUnless { it.newChatDialogOpen || it.chatsMenuOpen }
         list.foregroundChanged(open != null && open.activeChatId == null)
         chat.foregroundChanged(open?.activeChatId != null && open.inChatSearchOpen)
         val search = if (open?.activeChatId == null) list.capture(open) else chat.capture(open)
+        val saved = open?.takeIf { mountedSavedPeer != null && it.activeChatId == null && !it.loadingChats }
+            ?.let { list -> list.displayedChats.singleOrNull { it.chat == mountedSavedPeer && list.isSavedMessages(it) }?.chat }
         val previous = presented
-        if (previous?.state !== safe || previous?.search !== search) {
-            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), search) }
+        if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved) {
+            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search) }
         }
         return presented
     }
@@ -56,6 +60,9 @@ internal fun TelegramUiState.canOfferScreen(): Boolean =
     !needsSecureWindow() && !notOffered && !unreachable && !photoViewerOpen && actionTarget == null &&
         mutatingMessageId == null && profileTargetChat == null && !pinningMessage && forwardingToChatId == null &&
         editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia
+
+internal fun TelegramUiState.acceptsDraft(text: String): Boolean =
+    activeChat?.canPost == true && !sendingMessage && canOfferScreen() && !OtpRedactionGuard.containsCredential(text)
 
 internal fun TelegramStore.telegramScreenSurface(
     frame: TelegramScreenFrame,
@@ -123,6 +130,7 @@ internal fun TelegramStore.telegramScreenSurface(
                 if (active.canPost && !state.sendingMessage && !state.draftingReply) {
                     add(
                         ScreenControl.Field(TELEGRAM_MESSAGE_FIELD_LABEL, multiline = true) { value ->
+                            if (uiState.value !== state || !state.acceptsDraft(value)) return@Field false
                             updateComposer(value)
                             confirm {
                                 it.canOfferScreen() && !it.newChatDialogOpen && it.openedFromChat === state.openedFromChat &&
@@ -147,6 +155,14 @@ internal fun TelegramStore.telegramScreenSurface(
         layer = "telegram-chats",
         controls = buildList {
             searchControls(TELEGRAM_SEARCH_LABEL)
+            frame.savedPeer?.let { peer ->
+                add(ScreenControl.Button(TELEGRAM_SAVED_LABEL) {
+                    if (uiState.value !== state || !openForAgent(peer)) return@Button null
+                    val visit = chatVisit
+                    confirm { it.activeChatId == peer && it.loadedChatId == peer &&
+                        it.activeChat?.let(it::isSavedMessages) == true && chatVisit == visit && it.canOfferScreen() }
+                })
+            }
             add(ScreenControl.Button(TELEGRAM_NEW_CHAT_LABEL) {
                 setNewChatDialogOpen(true)
                 confirm { it.activeChatId == null && it.newChatDialogOpen }

@@ -364,7 +364,13 @@ public class SignalServiceProtoFieldsTest {
                     throw new IOException("Unused in test");
                 }
             };
-            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
+            List<String> syncTrace = new CopyOnWriteArrayList<>();
+            CountDownLatch committed = new CountDownLatch(2);
+            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn,
+                event -> {
+                    syncTrace.add(event);
+                    if (event.equals("sync CONTACTS COMMITTED")) committed.countDown();
+                });
             try {
                 int imported = engine.ingestSyncedContactsBlob(acct, decoded.syncContacts().blob());
                 assertEquals(4, imported);
@@ -442,8 +448,13 @@ public class SignalServiceProtoFieldsTest {
                 );
                 engine.ingestDecodedContent(acct, contactsSyncContent(untrusted), null, null, "m-null", 1L);
                 engine.ingestDecodedContent(acct, contactsSyncContent(untrusted), bobUuid.toString(), null, "m-foreign", 2L);
+                assertEquals(List.of("sync CONTACTS DECRYPTED", "sync CONTACTS DECODED", "sync CONTACTS COMMITTED"), syncTrace);
+                syncTrace.clear();
                 engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "m-self", 3L);
                 assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
+                assertTrue(committed.await(10, TimeUnit.SECONDS));
+                assertEquals(List.of("sync CONTACTS RECEIVED", "sync CONTACTS DECRYPTED",
+                    "sync CONTACTS DECODED", "sync CONTACTS COMMITTED"), syncTrace);
                 assertEquals(List.of("contacts-cdn-key-1", "contacts-cdn-key-1"), List.copyOf(downloadedKeys));
                 var replacement = new SignalEncryptedStore.AccountState(
                     acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
@@ -454,6 +465,7 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals(0, store.upsertSyncedContacts(acct, List.of(
                     new SignalProtoWire.ContactDetails(aliceUuid.toString(), null, "Stale name", 0, true)), 1));
                 assertEquals(0, engine.ingestSyncedContactsBlob(acct, untrusted));
+                assertEquals("sync CONTACTS STALE", syncTrace.get(syncTrace.size() - 1));
                 assertEquals("Alice Cooper", store.findChat(aliceUuid.toString()).title());
                 assertEquals(2, downloadedKeys.size());
             } finally {
@@ -619,7 +631,13 @@ public class SignalServiceProtoFieldsTest {
                     throw new IOException("Unused in test");
                 }
             };
-            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
+            List<String> syncTrace = new CopyOnWriteArrayList<>();
+            CountDownLatch committed = new CountDownLatch(2);
+            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn,
+                event -> {
+                    syncTrace.add(event);
+                    if (event.equals("sync GROUPS COMMITTED")) committed.countDown();
+                });
             try {
                 int imported = engine.ingestSyncedGroupsBlob(acct, decoded.syncGroups().blob());
                 assertEquals(1, imported);
@@ -646,8 +664,13 @@ public class SignalServiceProtoFieldsTest {
                 );
                 engine.ingestDecodedContent(acct, groupsSyncContent(untrusted), null, null, "g-null", 1L);
                 engine.ingestDecodedContent(acct, groupsSyncContent(untrusted), memberA.toString(), null, "g-foreign", 2L);
+                assertEquals(List.of("sync GROUPS DECRYPTED", "sync GROUPS DECODED", "sync GROUPS COMMITTED"), syncTrace);
+                syncTrace.clear();
                 engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "g-self", 3L);
                 assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
+                assertTrue(committed.await(10, TimeUnit.SECONDS));
+                assertEquals(List.of("sync GROUPS RECEIVED", "sync GROUPS DECRYPTED",
+                    "sync GROUPS DECODED", "sync GROUPS COMMITTED"), syncTrace);
                 assertEquals(List.of("groups-cdn-key-1", "groups-cdn-key-1"), List.copyOf(downloadedKeys));
                 var replacement = new SignalEncryptedStore.AccountState(
                     acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
@@ -656,6 +679,7 @@ public class SignalServiceProtoFieldsTest {
                 store.saveAccount(replacement);
                 assertEquals(0, store.upsertSyncedGroups(acct, parsed, 3));
                 assertEquals(0, engine.ingestSyncedGroupsBlob(acct, untrusted));
+                assertEquals("sync GROUPS STALE", syncTrace.get(syncTrace.size() - 1));
                 assertEquals(2, downloadedKeys.size());
             } finally {
                 engine.close();
@@ -684,7 +708,8 @@ public class SignalServiceProtoFieldsTest {
                     throw new IOException("Unused in test");
                 }
             };
-            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn);
+            List<String> syncTrace = new CopyOnWriteArrayList<>();
+            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn, syncTrace::add);
             try {
                 assertEquals(SignalDeviceSync.Result.NOT_LINKED, engine.prepareSync().dispatch(() -> true));
 
@@ -726,10 +751,12 @@ public class SignalServiceProtoFieldsTest {
                 assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked));
                 assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
                 assertEquals(SignalDeviceSync.Result.OFFLINE, engine.prepareSync().dispatch(() -> true));
+                assertEquals(List.of("sync REQUEST NOT_LINKED", "sync REQUEST PRIMARY", "sync REQUEST OFFLINE"), syncTrace);
                 var retired = engine.prepareSync();
                 engine.disconnect(true);
                 store.saveAccount(linked);
                 assertEquals(SignalDeviceSync.Result.STALE, retired.dispatch(() -> true));
+                assertEquals("sync REQUEST STALE", syncTrace.get(syncTrace.size() - 1));
 
                 store.recordMessage(
                     "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",

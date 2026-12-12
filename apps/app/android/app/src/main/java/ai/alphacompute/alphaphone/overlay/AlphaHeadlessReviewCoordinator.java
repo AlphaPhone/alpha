@@ -188,16 +188,16 @@ public final class AlphaHeadlessReviewCoordinator {
     /** Immutable pre-turn snapshot of active review cards preventing same-turn self-approval. */
     public record PendingReviewsSnapshot(
         List<PendingReviewSummary> summaries,
-        Set<String> allowedIds
+        Map<String, UUID> bindings
     ) {
-        public static final PendingReviewsSnapshot EMPTY = new PendingReviewsSnapshot(List.of(), Set.of());
+        public static final PendingReviewsSnapshot EMPTY = new PendingReviewsSnapshot(List.of(), Map.of());
 
         public boolean isEmpty() {
             return summaries == null || summaries.isEmpty();
         }
 
         public boolean containsId(String reviewId) {
-            return reviewId != null && allowedIds != null && allowedIds.contains(reviewId);
+            return reviewId != null && bindings != null && bindings.containsKey(reviewId);
         }
 
         public JSONArray toJsonArray() {
@@ -249,6 +249,7 @@ public final class AlphaHeadlessReviewCoordinator {
     ) {}
 
     private static final class ActiveReviewEntry {
+        final UUID binding = UUID.randomUUID();
         final String reviewId;
         final String kind;
         final String revisionKey;
@@ -337,7 +338,7 @@ public final class AlphaHeadlessReviewCoordinator {
             return PendingReviewsSnapshot.EMPTY;
         }
         List<PendingReviewSummary> summaries = new ArrayList<>();
-        Set<String> allowedIds = new LinkedHashSet<>();
+        Map<String, UUID> bindings = new LinkedHashMap<>();
         synchronized (activeReviews) {
             for (ActiveReviewEntry entry : activeReviews.values()) {
                 if (summaries.size() >= MAX_PENDING_REVIEWS) break;
@@ -353,7 +354,7 @@ public final class AlphaHeadlessReviewCoordinator {
                     detail,
                     "awaiting_decision"
                 ));
-                allowedIds.add(entry.reviewId);
+                bindings.put(entry.reviewId, entry.binding);
             }
         }
         if (summaries.isEmpty()) {
@@ -361,7 +362,7 @@ public final class AlphaHeadlessReviewCoordinator {
         }
         return new PendingReviewsSnapshot(
             Collections.unmodifiableList(summaries),
-            Collections.unmodifiableSet(allowedIds)
+            Collections.unmodifiableMap(bindings)
         );
     }
 
@@ -482,10 +483,11 @@ public final class AlphaHeadlessReviewCoordinator {
             boolean approved = "approve".equals(decision.decision());
             ActiveReviewEntry entry;
             synchronized (activeReviews) {
-                entry = activeReviews.remove(decision.reviewId());
-            }
-            if (entry == null) {
-                continue;
+                entry = activeReviews.get(decision.reviewId());
+                if (entry == null || !entry.binding.equals(preTurnSnapshot.bindings().get(decision.reviewId()))) {
+                    continue;
+                }
+                activeReviews.remove(decision.reviewId());
             }
             if (presenter != null) {
                 presenter.dismissReview(decision.reviewId());
