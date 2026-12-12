@@ -180,6 +180,13 @@ export function fitForRam(minRamMb: number, totalRamMb: number): LocalModelFit {
   return "insufficient"
 }
 
+/** A known shortfall rules out this model even if a stale catalog reports it as ready. */
+export function insufficientLocalModelRam(catalog: LocalLlmCatalogSnapshot, modelId: string): boolean {
+  const id = modelId.trim()
+  const model = catalog.models.find((entry) => entry.id === id) ?? PINNED_LOCAL_MODELS.find((entry) => entry.id === id)
+  return model !== undefined && (model.fit === "insufficient" || fitForRam(model.minRamMb, catalog.status.totalRamMb) === "insufficient")
+}
+
 module bridge {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
   import type { AiMode } from "./localLlm.vibe"
@@ -604,8 +611,10 @@ export effect function downloadLocalModel(
 export effect function cancelLocalModelDownload(modelId: string): boolean!! {
   if (!registered(pluginName)) return false
   return effect {
-    try timeout(tryPromise(() => localLlmPlugin().cancelDownload({ modelId })), "5 seconds")
-    return true
+    const response = try timeout(tryPromise(() => localLlmPlugin().cancelDownload({ modelId })), "5 seconds")
+    const receipt = asRecord(response)
+    return receipt?.ok === true && receipt.modelId === modelId &&
+      (receipt.cancelled === undefined || receipt.cancelled === true)
   } catch () => false
 }
 

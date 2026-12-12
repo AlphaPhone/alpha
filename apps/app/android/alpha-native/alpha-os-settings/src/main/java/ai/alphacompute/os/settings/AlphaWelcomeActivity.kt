@@ -1386,14 +1386,6 @@ private fun PowerYourAiStepContent(
                                         }
                                     }
                                 }
-                            } else if (plan != null && !plan.includedPlanUsage) {
-                                Button(
-                                    onClick = { onChoosePlan("pro") },
-                                    enabled = accountState.busyAction == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Buy plan")
-                                }
                             }
 
                             OutlinedButton(
@@ -2170,7 +2162,7 @@ private fun WizardBottomBar(
 internal fun readyChatModel(state: LocalAiState): LocalAiModelItem? =
     state.activeModel?.takeIf {
         state.loaded && state.brokerConnected && state.engineAvailable && state.mode == LocalAiMode.LOCAL &&
-            state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel
+            state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel && it.fit.fitsRam
     }
 
 internal fun configuredEngine(

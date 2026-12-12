@@ -49,6 +49,14 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await action("askAccess").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("askAccess").count()).toBe(0);
+  await phone.locator('[data-act="ph-set-tab"][data-tab="Albums"]').click();
+  await phone.getByRole("button", { name: "Photos tools" }).click();
+  await phone.locator('[data-act="ph-toggle-search"]').click();
+  await phone.getByRole("searchbox", { name: "Search photos and albums" }).fill("Nonexistent Album");
+  await phone.getByText("No matches", { exact: true }).waitFor();
+  expect(await phone.getByText("Recently deleted", { exact: true }).count()).toBe(0);
+  await phone.getByRole("button", { name: "Clear search" }).click();
+  await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
@@ -299,6 +307,18 @@ it('Moves to the next request after each decision (spec/app/approvals/proposal.m
   expect(next).not.toBe(first);
   await approve.click();
   expect(new Set([first, next, await decline.getAttribute("data-req-id")]).size).toBe(3);
+});
+
+it('Keeps incompatible downloads removable and out of use (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const { phone, scenario } = await preview("index");
+  await scenario("model-memory");
+  const installed = phone.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4"]');
+  await installed.getByText("Needs more RAM").waitFor();
+  expect(await installed.getByText("Ready", { exact: true }).count()).toBe(0);
+  expect(await installed.getByRole("button", { name: "Activate" }).isDisabled()).toBe(true);
+  expect(await installed.getByRole("button", { name: /Delete/ }).isEnabled()).toBe(true);
+  const absent = phone.locator('[data-proto-id="ai-model-qwen3.5-4b-q4"]');
+  expect(await absent.getByRole("button", { name: "Download" }).isDisabled()).toBe(true);
 });
 
 it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {

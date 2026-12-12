@@ -387,7 +387,8 @@ internal fun LocalAiScreen(
 
         if (prompt != null) {
             val pendingId = prompt.modelId
-            val pendingName = state.models.firstOrNull { it.id == pendingId }?.displayName ?: pendingId
+            val pending = state.models.firstOrNull { it.id == pendingId }
+            val pendingName = pending?.displayName ?: pendingId
             item(key = METERED_HEADER) {
                 val heading = remember(confirmation, prompt) { LocalAiMeteredConfirmationVisit.Placement(prompt) }
                 DisposableEffect(heading) {
@@ -440,7 +441,8 @@ internal fun LocalAiScreen(
                                 }
                                 Button(
                                     onClick = { onDownloadModel(pendingId, true) },
-                                    enabled = !state.busy,
+                                    enabled = !state.busy && pending != null && !pending.installed &&
+                                        !pending.isDownloading && pending.fit.fitsRam && pending.fit.fitsDisk,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Use cellular")
@@ -532,6 +534,17 @@ private fun LayoutCoordinates.isFullyVisibleIn(list: LazyListState, itemKey: Str
     return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
 }
 
+// spec/app/account/provider.md, "Story: See where my requests go"
+internal val LocalAiModelItem.deviceFitLabel: String
+    get() = when {
+        !fit.fitsRam -> "Needs more RAM"
+        !fit.fitsDisk -> "Hardware limit"
+        else -> "Fits device"
+    }
+
+internal val LocalAiModelItem.recommendedForDevice: Boolean
+    get() = recommended && fit.fitsRam && fit.fitsDisk
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalAiModelRow(
@@ -607,7 +620,7 @@ private fun LocalAiModelRow(
             }
         }
 
-        if (model.description.isNotBlank()) {
+        if (model.description.isNotBlank() && (!model.recommended || model.recommendedForDevice)) {
             Text(
                 text = model.description,
                 style = MaterialTheme.typography.bodyMedium,
@@ -619,12 +632,12 @@ private fun LocalAiModelRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (model.recommended) {
+            if (model.recommendedForDevice) {
                 StatusPill(label = "Recommended", tone = StatusTone.Active)
             }
             StatusPill(
-                label = if (model.fit.fits) "Fits device" else "Hardware limit",
-                tone = if (model.fit.fits) StatusTone.Ok else StatusTone.Warn,
+                label = model.deviceFitLabel,
+                tone = if (model.fit.fitsRam && model.fit.fitsDisk) StatusTone.Ok else StatusTone.Warn,
             )
             model.installedOptionalArtifacts.forEach { artifact ->
                 StatusPill(label = artifact, tone = StatusTone.Neutral)
@@ -736,7 +749,7 @@ private fun LocalAiModelRow(
                 else -> {
                     Button(
                         onClick = onDownload,
-                        enabled = !anyActionBusy && model.fit.fitsDisk,
+                        enabled = !anyActionBusy && model.fit.fitsRam && model.fit.fitsDisk,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(

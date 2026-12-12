@@ -55,6 +55,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<String> replies = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final List<AlphaOverlayChatClient.TurnError> failures = new CopyOnWriteArrayList<>();
         final List<String> leases = new CopyOnWriteArrayList<>();
         final CountDownLatch settled = new CountDownLatch(1);
         final AtomicReference<CountDownLatch> nextSettled = new AtomicReference<>(settled);
@@ -64,6 +65,11 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         @Override public void onAssistantDone(String finalText, boolean spoken) {
             replies.add(finalText);
             nextSettled.get().countDown();
+        }
+
+        @Override public void onAssistantError(AlphaOverlayChatClient.TurnError error) {
+            failures.add(error);
+            onAssistantError(error.message());
         }
 
         @Override public void onAssistantError(String message) {
@@ -554,6 +560,62 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         } finally {
             release.countDown();
             channel.retire(1L);
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    @Test
+    public void ownedScreenChatKeepsSafeFailureGuidanceWithoutPostingAgain() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Unexpected second turn", requests);
+        var listener = new RecordingListener();
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
+            .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+            new AlphaNativeScreen.Description(metadata, "Notes", current));
+        var mode = AlphaIpcContract.KEY_LLM_MODE;
+        String previous = AlphaPreferencesProvider.readForCore(app, mode);
+        assertTrue(channel.open(1, "owned", Path.of("/tmp/owned.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var calls = new AtomicInteger();
+            var none = AlphaOverlayChatClient.ErrorAction.NONE;
+            var account = AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT;
+            record Example(String mode, String kind, String message, boolean retry, AlphaOverlayChatClient.ErrorAction action) {}
+            for (var example : List.of(
+                new Example("local", "no_provider", "Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.", false, none),
+                new Example("cloud", "no_provider", AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR, true, AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI),
+                new Example("cloud", "credential_invalid", AlphaOverlayChatClient.AUTH_REQUIRED_ERROR, true, account),
+                new Example("cloud", "insufficient_credits", AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR, true, account),
+                new Example("cloud", "rate_limited", "Too many requests right now. Try again in about 6s.", true, none),
+                new Example("cloud", "applied", "Done · reply cut off", false, none),
+                new Example("cloud", "unconfirmed", "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, none),
+                new Example("cloud", "private diagnostic", "Alpha could not complete that turn.", false, none)
+            )) {
+                assertTrue(AlphaPreferencesProvider.writeForCore(app, mode, example.mode()));
+                var settled = new CountDownLatch(1);
+                listener.nextSettled.set(settled);
+                var failure = new JSONObject().put("kind", "failed").put("failureKind", example.kind())
+                    .put("text", "private text").put("message", "private detail").put("retryAfterMs", 5_500L);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                    calls.incrementAndGet();
+                    turn.reply(failure);
+                    turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                }, () -> null);
+                client.sendPrompt("Reply with the word peach only", null, true, false, offer, access);
+                assertTrue(settled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(example.message(), example.retry(), example.action())), listener.failures);
+                listener.failures.clear();
+                assertEquals(listener.errors.size(), calls.get());
+                assertTrue(listener.replies.isEmpty());
+                assertTrue(requests.isEmpty());
+            }
+        } finally {
+            channel.retire(1);
+            if (previous == null) AlphaPreferencesProvider.removeForCore(app, mode);
+            else AlphaPreferencesProvider.writeForCore(app, mode, previous);
         }
     }
 

@@ -17,6 +17,7 @@ import {
   hasIosDirectVoiceBridge,
   hasIosLocalVoiceBridge,
   hasIosQrScannerBridge,
+  insufficientLocalModelRam,
   isIOS,
   loadIosAgentHostConfig,
   loadIosPairedMacName,
@@ -24,6 +25,7 @@ import {
   parseAlphaPairingUri,
   PINNED_LOCAL_MODELS,
   readIosAgentHostConfig,
+  registered,
   saveIosPairedMacName,
   scanAlphaPairingQr,
   testIosRemoteAgentHost,
@@ -79,12 +81,12 @@ function formatGigabytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
-function fitBadge(model: LocalLlmModel): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
+function fitBadge(model: LocalLlmModel, blocked: boolean): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
+  if (blocked) return { status: "off", label: "Needs more RAM" };
   if (model.active) return { status: "ok", label: "Active" };
   if (model.installPhase === "downloading") return { status: "warn", label: `${model.downloadProgress ?? 0}%` };
   if (model.installPhase === "verifying") return { status: "warn", label: "Verifying" };
   if (model.downloaded) return { status: "ok", label: "Ready" };
-  if (model.fit === "insufficient") return { status: "off", label: "Needs more RAM" };
   if (model.fit === "tight") return { status: "warn", label: "Tight RAM" };
   return { status: "ok", label: "Fits" };
 }
@@ -2942,14 +2944,15 @@ function LocalModelsSection({
           </div>
         ) : null}
         {models.map((model) => {
-          const badge = fitBadge(model);
+          const blocked = insufficientLocalModelRam(localLlm.catalog, model.id);
+          const badge = fitBadge(model, blocked);
           const busy = localLlm.busyModelId === model.id;
           const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
           const detailParts = [
             formatGigabytes(model.sizeBytes),
             model.license,
-            model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
-            model.fitReason,
+            model.recommended && !blocked ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
+            blocked ? undefined : model.fitReason,
           ].filter(Boolean);
           return (
             <div key={model.id} className="border-t border-border first:border-t-0">
@@ -2982,9 +2985,9 @@ function LocalModelsSection({
                 ) : !model.downloaded ? (
                   <Button
                     size="sm"
-                    variant={model.recommended ? "primary" : "secondary"}
+                    variant={model.recommended && !blocked ? "primary" : "secondary"}
                     loading={busy}
-                    disabled={busy || model.fit === "insufficient"}
+                    disabled={busy || blocked || localLlm.loading}
                     onClick={() => { void localLlm.download(model.id, false); }}
                   >
                     {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
@@ -2995,7 +2998,7 @@ function LocalModelsSection({
                       <Button
                         size="sm"
                         loading={busy}
-                        disabled={busy}
+                        disabled={busy || blocked || localLlm.loading}
                         onClick={() => {
                           void localLlm.activate(model.id).then((ok) => {
                             if (ok) void setAccountAiMode(runtime, "local", model.id);
@@ -3042,7 +3045,7 @@ function LocalModelsSection({
         onCancel={localLlm.cancelDelete}
       >
         {deleteTarget
-          ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone. You can download it again later.`
+          ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone.`
           : undefined}
       </ConfirmDialog>
     </>
@@ -3159,9 +3162,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const voiceMode = shelf.voiceMode;
 
   const llmNeedsSignIn = aiMode === "cloud" && !signedIn;
-  const llmDotStatus: "ok" | "warn" = llmNeedsSignIn ? "warn" : "ok";
+  const selectedNeedsRam = insufficientLocalModelRam(localLlm.catalog, shelf.localModel);
+  const llmDotStatus: "ok" | "warn" = llmNeedsSignIn || (aiMode === "local" && selectedNeedsRam) ? "warn" : "ok";
   const llmDotLabel = aiMode === "local"
-    ? "On-device"
+    ? selectedNeedsRam ? "Needs more RAM" : "On-device"
     : aiMode === "own-key" || activeSends.recipient === "Cerebras"
       ? "Own key"
       : llmNeedsSignIn
@@ -3188,6 +3192,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "local"}
+            disabled={selectedNeedsRam || (localLlm.loading && registered("AlphaLocalLlm"))}
             onClick={() => {
               void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
             }}

@@ -160,7 +160,7 @@ pure def emit(out: List[Effect], s: Photos): Done = { state: s, out: out }
 
 pure def showsItems(s: Photos): bool = s.tab == Library or s.album != 0
 
-pure def unlocked(s: Photos): bool = P::allows(s.access) and s.visible and not(s.secure)
+pure def unlocked(s: Photos): bool = P::allows(s.access) and s.visible and not(s.secure) and not(s.locked)
 
 pure def fresh(s: Photos): bool =
   s.library.status == R::Loaded or (s.job.request.outcome != A::Unknown and s.shelf.write.outcome != A::Unknown)
@@ -237,7 +237,7 @@ review and saves no photo. Neither changes anything until an owner chooses.
 
 ```quint
 pure def canOpenImageChoice(s: Photos, browser: bool, by: Actor): bool =
-  by == Owner and browser and s.visible and not(s.secure) and s.tab == Library
+  by == Owner and browser and s.visible and not(s.secure) and not(s.locked) and s.tab == Library
     and not(s.selecting) and not(s.choosingImage) and s.shelf.dialog == AL::NoDialog
 
 pure def openImageChoice(s: Photos, browser: bool, by: Actor): Photos =
@@ -272,7 +272,7 @@ pure def chooserTakes(mime: str, bytes: int): bool =
 ### Photos asks Android for access only while it lacks it and has not asked before, and never from the lock screen
 
 ```quint
-pure def canAskAccess(s: Photos, by: Actor): bool = by == Owner and s.visible and not(s.secure) and P::canAsk(s.access)
+pure def canAskAccess(s: Photos, by: Actor): bool = by == Owner and s.visible and not(s.secure) and not(s.locked) and P::canAsk(s.access)
 
 pure def askAccess(s: Photos, by: Actor): Done = emit(List(AskAccess), { ...s, access: P::ask(s.access) })
 ```
@@ -283,7 +283,7 @@ pure def askAccess(s: Photos, by: Actor): Done = emit(List(AskAccess), { ...s, a
 
 ```quint
 pure def canPickItems(s: Photos, by: Actor): bool =
-  by == Owner and s.visible and not(s.secure) and s.access.grant == P::Limited
+  by == Owner and s.visible and not(s.secure) and not(s.locked) and s.access.grant == P::Limited
 
 pure def pickItems(s: Photos, by: Actor): Done = emit(List(PickItems), s)
 ```
@@ -295,7 +295,7 @@ both open the page of Android's Settings for Alpha's photo access.
 
 ```quint
 pure def canOpenSettings(s: Photos, by: Actor): bool =
-  by == Owner and s.visible and not(s.secure) and P::needsSettings(s.access)
+  by == Owner and s.visible and not(s.secure) and not(s.locked) and P::needsSettings(s.access)
 
 pure def openSettings(s: Photos, by: Actor): Done = emit(List(OpenSettings), s)
 ```
@@ -305,13 +305,15 @@ pure def openSettings(s: Photos, by: Actor): Done = emit(List(OpenSettings), s)
 Access to photos may come without access to videos, and the Videos filter
 is then let go. Losing access to the library empties the albums, returns to
 the Library tab, ends the selection, closes any dialog and stops the
-requests not yet sent; the grid is read again for Alpha's own captures.
+requests not yet sent. The grid is read again for Alpha's own captures.
+When the phone narrows access, the old grid and selection disappear before
+the next read. A locked library waits for the owner to reopen Photos.
 
 ```quint
 pure def fetching(page: bool, out: List[Effect], s: Photos): Done =
   val asked = R::ask(s.library)
   val permittedView = if (cameraVisit(s)) clearCameraAlbum(s) else clearCameraVisit(s)
-  if (s.visible)
+  if (s.visible and not(s.locked))
     emit((if (cameraVisit(s)) out else out.concat(dropCamera(s))).append(Fetch({
       ticket: asked.ticket, tab: s.tab, filter: s.filter, query: s.query, album: s.album,
       page: page, own: not(P::allows(s.access)), only: s.only,
@@ -335,7 +337,8 @@ pure def accessIs(s: Photos, grant: P::Grant, videos: bool, by: Actor): Done =
   val kinds = videos and P::allows(access)
   val told = { ...s, access: access, videos: kinds, filter: if (s.filter == Videos and not(kinds)) Everything else s.filter }
   val sameScope = access.grant == s.access.grant and kinds == s.videos
-  val permittedView = if (sameScope) told else clearCameraVisit(told)
+  val narrower = (s.access.grant == P::Granted and grant == P::Limited) or (s.videos and not(kinds))
+  val permittedView = if (sameScope) told else if (narrower) forgetting(false, told) else clearCameraVisit(told)
   if (P::allows(access)) listing(if (sameScope) List() else dropCamera(s), permittedView)
   else listing(List(Revoke), forgetting(true, permittedView))
 ```
@@ -343,11 +346,13 @@ pure def accessIs(s: Photos, grant: P::Grant, videos: bool, by: Actor): Done =
 ### Losing access to the library closes the Viewer and Recently deleted
 
 Access is held here alone; the Viewer and Recently deleted take what Photos
-lists and whether it has access as they open.
+lists and whether it has access as they open. A locked library closes
+both and discards the cached library just as revoking access does.
 
 ```quint
 pure def stepLosingAccessClosesWhatShowsTheLibrary(before: Photos, via: str, after: Photos, out: List[Effect]): bool =
-  (via == "accessIs" and not(P::allows(after.access))) iff out.some(e => match e { | Revoke => true | _ => false })
+  ((via == "accessIs" and not(P::allows(after.access))) or via == "lockedOut")
+    iff out.some(e => match e { | Revoke => true | _ => false })
 ```
 
 ### Videos are filtered only with access to them
@@ -361,7 +366,7 @@ pure def alwaysVideosNeedTheirAccess(s: Photos): bool =
 
 Albums are written and items changed only with access, while Photos shows
 on an unlocked phone. Android's access prompt, picker and Settings open
-only while Photos shows and not from the lock screen, whatever the access.
+only while Photos shows on an unlocked phone, whatever the access.
 Reading the library, such as Alpha's own captures, is not limited here.
 
 ```quint
@@ -369,9 +374,9 @@ pure def stepNothingChangesWithoutAccess(before: Photos, after: Photos, out: Lis
   out.every(e => match e {
     | WriteAlbum(w) => unlocked(before)
     | ChangeItems(c) => unlocked(before)
-    | AskAccess => before.visible and not(before.secure)
-    | PickItems => before.visible and not(before.secure)
-    | OpenSettings => before.visible and not(before.secure)
+    | AskAccess => before.visible and not(before.secure) and not(before.locked)
+    | PickItems => before.visible and not(before.secure) and not(before.locked)
+    | OpenSettings => before.visible and not(before.secure) and not(before.locked)
     | _ => true
   })
 ```
@@ -443,6 +448,9 @@ only items older than those listed; a page at a revision other than the
 first's, or one holding anything not older, means the library moved, and
 the first page is read again. A selection keeps only the items still
 listed, and "Add to album" closes when none of its selection is left.
+A failed read clears the grid, its selection and its dialogs, and stops
+unsent changes. Retry starts from the first page of the same tab, album
+and filter.
 
 When Camera opens its last capture, Photos can admit that exact phone item
 on the first unfiltered Library read if it is independently readable. This
@@ -476,7 +484,7 @@ pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int
   val kept = s.selected.intersect(whole)
   val capture = admittedCameraItem(s, cameraItem, owned)
   val expired = if (s.cameraItem == capture) List() else dropCamera(s)
-  if (not(ok)) emit(dropCamera(s), clearCameraVisit(answered))
+  if (not(ok)) emit(dropCamera(s), forgetting(false, answered))
   else if (s.paging and (revision != s.revision or not(allOlder(rows, s.rows)))) listing(List(), answered)
   else emit(expired, {
     ...answered, rows: whole, mine: own, starred: stars, cameraItem: capture, albums: if (items) s.albums else shown,
@@ -488,6 +496,10 @@ pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int
 pure def stepAPageKeepsWhatWasListed(before: Photos, via: str, after: Photos): bool =
   (via == "listed" and before.paging and after.library.status == R::Loaded)
     implies (before.rows.subseteq(after.rows) and allOlder(after.rows.exclude(before.rows), before.rows))
+
+pure def stepFailedReadClearsTheGrid(before: Photos, via: str, after: Photos): bool =
+  ((via == "listed" or via == "lockedOut") and after.library.status == R::Failed)
+    implies (after.rows.size() == 0 and not(after.selecting) and not(after.more) and after.shelf.dialog == AL::NoDialog)
 ```
 
 The grid reads small previews separately for the rows near the viewport.
@@ -497,13 +509,14 @@ outstanding preview answer obsolete.
 
 ### The phone can say its library is locked until the phone is unlocked
 
-Photos then lists nothing and says "Unlock the phone, then reopen Photos".
+Photos then forgets the grid, albums, search and selection and says
+"Unlock the phone, then reopen Photos". A library change cannot reopen it.
 
 ```quint
 pure def canLockedOut(s: Photos, ticket: int, by: Actor): bool = canListed(s, ticket, by)
 
 pure def lockedOut(s: Photos, ticket: int, by: Actor): Done =
-  emit(dropCamera(s), { ...forgetting(false, s), library: R::answer(s.library, false), locked: true })
+  emit(List(Revoke), { ...forgetting(true, s), library: R::answer(s.library, false), locked: true, filter: Everything, query: "" })
 
 pure def sometimesLocked(s: Photos): bool = s.locked and s.visible
 ```
@@ -626,7 +639,7 @@ the return.
 
 ```quint
 pure def canOpenAlbum(s: Photos, album: int, by: Actor): bool =
-  by == Owner and unlocked(s) and s.tab == Albums and s.album == 0 and s.albums.contains(album) and s.shelf.dialog == AL::NoDialog
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.tab == Albums and s.album == 0 and s.albums.contains(album) and s.shelf.dialog == AL::NoDialog
 
 pure def openAlbum(s: Photos, album: int, by: Actor): Done =
   listing(List(), { ...s, album: album, rows: Set(), mine: Set(), starred: Set(), selecting: false, selected: Set() })
@@ -670,8 +683,8 @@ pure def canShowView(s: Photos, secure: bool, only: Set[int], by: Actor): bool =
 
 pure def showView(s: Photos, secure: bool, only: Set[int], by: Actor): Done =
   if (secure)
-    listing(List(), { ...s, visible: true, secure: true, only: only, tab: Library, memory: false, album: 0, filter: Everything, query: "" })
-  else listing(List(), { ...s, visible: true, secure: false, only: Set(), memory: true })
+    listing(List(), { ...s, visible: true, locked: false, secure: true, only: only, tab: Library, memory: false, album: 0, filter: Everything, query: "" })
+  else listing(List(), { ...s, visible: true, locked: false, secure: false, only: Set(), memory: true })
 
 pure def alwaysNothingShownWhileHidden(s: Photos): bool =
   not(s.visible) implies (s.rows.size() == 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog and s.job.left.size() == 0)

@@ -19,7 +19,11 @@ import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
+import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.localllm.AlphaLocalInferenceHost;
+import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
+import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.CredentialPolicy;
@@ -35,9 +39,16 @@ import android.content.pm.PackageInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.os.ParcelFileDescriptor;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.After;
@@ -51,6 +62,7 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Verifies {@link AlphaPlatformBrokerService#keepGoogleConsent(boolean, boolean)} delegates to
@@ -94,9 +106,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue("Broker consent update in local mode must keep local runner active", runner.isActive());
     }
 
-    @Test
-    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
-    public void googleConsentCallsRequireALiveBrokerAndItsOwnAndroidUser() throws Exception {
+    private void installSignedCore(int... uids) {
         var packages = Shadows.shadowOf(app.getPackageManager());
         var core = new PackageInfo();
         core.packageName = AlphaIpcContract.CORE_PACKAGE;
@@ -106,10 +116,95 @@ public final class AlphaPlatformBrokerConsentTest {
         core.signingInfo = new SigningInfo();
         Shadows.shadowOf(core.signingInfo).setSignatures(core.signatures);
         packages.installPackage(core);
+        for (int uid : uids) packages.setPackagesForUid(uid, core.packageName);
+    }
+
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
+    @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void automaticAndOwnerDownloadsReachEachLiveObserverOnce() throws Exception {
+        int local = 12001;
+        installSignedCore(local);
+        var opened = new CountDownLatch(1);
+        var cancelled = new CountDownLatch(1);
+        var models = new AlphaLocalModelManager(Files.createTempDirectory(app.getCacheDir().toPath(), "models").toFile(),
+            () -> false, new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8192; }
+                @Override public long freeDiskMb() { return 16384; }
+            }, (url, from) -> {
+                opened.countDown();
+                try {
+                    cancelled.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException stopped) {
+                    throw new IOException(stopped);
+                }
+                throw new IOException("Transfer did not stop");
+            });
+        models.setMode("local", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
+        var staged = AlphaLocalLlmCatalog.byId(AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
+        Files.createDirectories(models.modelFile(staged).toPath().getParent());
+        try (var file = new RandomAccessFile(models.modelFile(staged), "rw")) {
+            file.setLength(staged.sizeBytes());
+        }
+        var original = AlphaLocalModelManager.shared(app);
+        AlphaLocalInferenceHost.shared(app);
+        var service = Robolectric.buildService(AlphaPlatformBrokerService.class);
+        var nativeEvents = new ArrayList<String>();
+        var overlayEvents = new CopyOnWriteArrayList<String>();
+        ReflectionHelpers.setStaticField(AlphaLocalModelManager.class, "sharedInstance", models);
+        try {
+            var host = service.create().get();
+            var broker = IAlphaPlatformBroker.Stub.asInterface(host.onBind(new Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER)));
+            ShadowBinder.setCallingUid(local);
+            String args = new JSONObject().put("modelId", staged.id()).toString();
+            broker.registerSignInObserver(new IAlphaEventCallback.Stub() {
+                @Override public void onEvent(String name, long index, String json) {
+                    if (!"downloadProgress".equals(name)) return;
+                    try {
+                        var event = new JSONObject(json);
+                        String phase = event.getString("phase");
+                        nativeEvents.add(phase);
+                        if ("cancelled".equals(phase)) {
+                            var result = AlphaCorePluginDispatch.invokeSyncJson(app, AlphaSuitePolicy.defaults(), "AlphaLocalLlm", "download", args);
+                            assertTrue(new JSONObject(result).getBoolean("ok"));
+                        }
+                    } catch (org.json.JSONException invalid) {
+                        throw new AssertionError(invalid);
+                    }
+                }
+                @Override public void onEnd(String subId, String kind, String failCode) {}
+            });
+            try (var subscription = AlphaCorePluginDispatch.subscribeLocalLlmProgress(app, event -> {
+                String phase = event.optString("phase");
+                overlayEvents.add(phase);
+                if ("cancelled".equals(phase)) cancelled.countDown();
+            })) {
+                models.fetchSelectedWhenLocal();
+                assertTrue(opened.await(5, TimeUnit.SECONDS));
+                assertTrue(new JSONObject(broker.corePluginCall("AlphaLocalLlm", "cancelDownload", "{}"))
+                    .getJSONObject("result").getBoolean("ok"));
+                assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+                Shadows.shadowOf(app.getMainLooper()).idle();
+                assertEquals(List.of("downloading", "cancelled", "installed"), nativeEvents);
+                assertEquals(nativeEvents, overlayEvents);
+            }
+            models.startDownload(staged.id(), false, null);
+        } finally {
+            ShadowBinder.reset();
+            ReflectionHelpers.setStaticField(AlphaLocalModelManager.class, "sharedInstance", original);
+            service.destroy();
+        }
+        Shadows.shadowOf(app.getMainLooper()).idle();
+        assertEquals(3, nativeEvents.size());
+        assertEquals(3, overlayEvents.size());
+    }
+
+    @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void googleConsentCallsRequireALiveBrokerAndItsOwnAndroidUser() throws Exception {
         int local = 12001;
         int otherUser = 112001;
-        packages.setPackagesForUid(local, core.packageName);
-        packages.setPackagesForUid(otherUser, core.packageName);
+        installSignedCore(local, otherUser);
         var host = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
         var broker = IAlphaPlatformBroker.Stub.asInterface(host.onBind(new Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER)));
         var custody = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);

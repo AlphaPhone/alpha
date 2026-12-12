@@ -389,6 +389,13 @@ its Try again, goes when another message is sent, typed or spoken, and
 when another chat is shown; the reply read again keeps its plain notice.
 Nothing is sent again, bought or upgraded by itself.
 
+In the native overlay an answer can fail even when the screen was
+available. Alpha names a provider, account or plan problem only when
+the agent returned that reason. It never shows raw provider diagnostics.
+If an action took effect before the reply was cut off, the owner sees
+that it took effect. If the outcome is uncertain, Alpha asks the owner
+to check the conversation and offers no immediate replay.
+
 ```quint
 type Fix = NoFix | SignInFix | FundingFix | RetryFix
 
