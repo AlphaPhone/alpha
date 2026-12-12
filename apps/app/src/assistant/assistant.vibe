@@ -1080,8 +1080,22 @@ effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, t
   Queue.endUnsafe(queue)
 }
 
+// spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
+function sameRequest(state: Comms.Comms, request: CommsRequest): boolean {
+  return state.requests.some((one) => one.about === request.about && one.request === request.text)
+}
+
+effect function clearAcceptedRequest(board: Board, request: CommsRequest): void!!Comms.Machine {
+  const draft = request.contact?.draft
+  const comms = try Comms.Machine
+  try contained(comms.send({ type: "requestSent", about: request.about }, From.owner, (state) =>
+    (draft === undefined || board.snapshot().contactDraft === draft) && sameRequest(state, request)), "clearing the accepted request")
+  if (draft !== undefined && board.snapshot().contactDraft === draft) board.change({ contactDraft: undefined })
+}
+
 function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType: string }>(
   plainWords: string | undefined,
+  request: CommsRequest | undefined,
   current: Conversation.Conversation,
   ticket: number,
   text: string,
@@ -1093,22 +1107,25 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   review: ReturnType<typeof screenPanelCommand>,
   pending: PendingReviewSnapshot,
 ) {
-  const plainCommand = plainWords !== undefined && Conversation.canFinishCommand(current, ticket)
+  const finish: Conversation.Event = request === undefined ? { type: "finishCommand", ticket } : { type: "finishCommsCommand", ticket }
+  const mayFinish = Conversation.enabled(current, finish)
+  const plainCommand = plainWords !== undefined && mayFinish
   const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
   const readableOpenFile = openFile !== undefined && openFile.mimeType === "text/plain" && !files.some((one) => one.id === openFile.id) ? openFile : undefined
   const filesShowing = context.showing.tag === "App" && context.showing.view === "Files"
   const attachesOpenFile = Locator.sendsOpenDocument("Typed", {
     filesShowing, readable: readableOpenFile !== undefined, sensitive: context.sensitive, currentTurn: true,
   })
-  const plainScreen = plainCommand && attachedPage === undefined && !attachesOpenFile
+  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.contact === undefined))
+    && attachedPage === undefined && !attachesOpenFile
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
-  const ownerReview = plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
+  const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
     : ownerReview ? { kind: "ownerReview" } as const
     : plainScreen && review !== undefined ? { kind: "panel", ...review } as const
     : screenRead === undefined ? undefined : { kind: "screen", read: screenRead } as const
-  return { readableOpenFile, attachesOpenFile, command }
+  return { readableOpenFile, attachesOpenFile, command, finish }
 }
 
 function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
@@ -1123,7 +1140,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const chats = try history.get()
     const known = board.known(chats.chosen)
     const text = (request?.text ?? board.outgoing).trim()
-    const localPanel = request === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
+    const localPanel = request?.contact === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
     const composer = try (try Composer.Machine).get()
     const held = request === undefined ? composer.held : Composer.blankMessage
     const stage = board.staged
@@ -1186,8 +1203,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
-    const { readableOpenFile, attachesOpenFile, command } = phoneCommandForTurn(
-      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
+    // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
+    const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
+      plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
     )
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
@@ -1202,8 +1220,15 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       if (command.kind !== "ownerReview") board.lastPost = undefined
       const live = effect {
         const state = try conversation.get()
-        return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
+        return Conversation.enabled(state, finish) && state.context.revision === context.revision
           && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
+      }
+      if (request !== undefined) {
+        const subject = try (try Comms.Machine).get()
+        if (subject.key !== request.about || !sameRequest(subject, request)) {
+          board.drop(pageTicket, mine)
+          return try endRefused(queue, ticket, true)
+        }
       }
       const voiceAnswer = command.kind === "mode" ? (try executeVoiceModeCommand(command.mode, live)).text : undefined
       // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
@@ -1220,7 +1245,8 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
           : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
         try ignore(reply.send({ type: "done", turn: ticket, units: answer.length }))
-        Queue.offerUnsafe(queue, { type: "finishCommand", ticket })
+        if (request !== undefined) try clearAcceptedRequest(board, request)
+        Queue.offerUnsafe(queue, finish)
       }
       Queue.endUnsafe(queue)
       return
@@ -1347,13 +1373,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type !== "refuse")) {
-      const comms = try Comms.Machine
-      const current = (try comms.get()).requests.find((one) => one.about === request.about)
-      const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
-      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, From.owner), "clearing the accepted request")
-      if (contactDraft !== undefined && board.snapshot().contactDraft === contactDraft) board.change({ contactDraft: undefined })
-    }
+    if (request !== undefined && (heard || event.type !== "refuse")) try clearAcceptedRequest(board, request)
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
       if (recentVoice.ids.length > 0) board.markUnifiedSynced(known.record.id, recentVoice.ids)
@@ -2675,8 +2695,7 @@ const bound = started(effect {
 // spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
 effect function postRequest(request: CommsRequest): void!!ContactAttachmentScope {
   const comms = try (try Comms.Machine).get()
-  const text = comms.requests.find((one) => one.about === request.about)?.request ?? ""
-  if (comms.key !== request.about || text !== request.text) return
+  if (comms.key !== request.about || !sameRequest(comms, request)) return
   const conversation = try Conversation.Machine
   const where = try conversation.get()
   const ticket = where.turn.send.id + 1
