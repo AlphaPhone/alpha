@@ -632,7 +632,7 @@ private fun RecentsTab(
                 val publishRow: () -> Unit = {
                     if (geometry.active && geometry.headline != null) {
                         val panel = if (!settled) null else if (isExpanded) RecentPanel.OPEN else RecentPanel.CLOSED
-                        onRecentRowDrawn(mount, DrawnRecentRow(mount, geometry.headlineVisible(), panel, panel?.let(geometry::panelDrawn) == true))
+                        onRecentRowDrawn(mount, DrawnRecentRow(mount, geometry.headlineVisible(), panel, panel != null && geometry.panelDrawn(panel)))
                     }
                 }
                 DisposableEffect(mount) {
@@ -817,17 +817,10 @@ private fun RecentsTab(
                             }
                             if (matchedContact != null) {
                                 item(key = "act-contact") {
-                                    val mounted = remember(entry.id, matchedContact.id, isExpanded) {
-                                        MountedRecentContact(RecentContactTarget(entry.id, matchedContact.id))
-                                    }
-                                    DisposableEffect(mounted) {
-                                        onDispose { onContactDrawn(mounted, false) }
-                                    }
+                                    val target = RecentContactTarget(entry.id, matchedContact.id)
                                     FilledTonalButton(
-                                        onClick = { onOpenContact(mounted.target) },
-                                        modifier = Modifier.onGloballyPositioned {
-                                            onContactDrawn(mounted, isExpanded && it.fullyVisible())
-                                        },
+                                        onClick = { onOpenContact(target) },
+                                        modifier = Modifier.mountedPhoneRow(target, onContactDrawn, ::MountedRecentContact, isExpanded),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -840,7 +833,7 @@ private fun RecentsTab(
                                     val source = ContactDraftSource.Recent(entry.id, entry.phoneNumber)
                                     FilledTonalButton(
                                         onClick = { onAddContact(source) },
-                                        modifier = Modifier.mountedContactDraftSource(source, isExpanded, onContactDraftSourceDrawn),
+                                        modifier = Modifier.mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource, isExpanded),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -878,11 +871,13 @@ private class RecentRowGeometry {
     var headline: LayoutCoordinates? = null
     var panel: LayoutCoordinates? = null
 
-    fun headlineVisible(): Boolean = active && headline?.fullyVisible() == true
+    fun headlineVisible(bottom: Float = Float.POSITIVE_INFINITY): Boolean = active && headline?.fullyVisible(bottom) == true
 
-    fun panelDrawn(disclosure: RecentPanel): Boolean {
+    fun panelDrawn(disclosure: RecentPanel, bottom: Float = Float.POSITIVE_INFINITY): Boolean {
         val placed = panel?.takeIf { it.isAttached }
-        return active && (if (disclosure == RecentPanel.OPEN) placed?.boundsInWindow()?.isEmpty == false else placed == null)
+        if (!active || disclosure == RecentPanel.CLOSED) return active && placed == null
+        val bounds = placed?.boundsInWindow() ?: return false
+        return !bounds.isEmpty && bounds.top < bottom
     }
 }
 
@@ -1068,10 +1063,18 @@ private class ContactRowGeometry {
 private fun Modifier.mountedContactRow(
     source: PositionedContact,
     onDrawn: (MountedContactRow, Boolean) -> Unit,
+): Modifier = mountedPhoneRow(source, onDrawn, ::MountedContactRow, source.position.number in screenRowPositions)
+
+@Composable
+private fun <Source : Any, Mount : Any> Modifier.mountedPhoneRow(
+    source: Source,
+    onDrawn: (Mount, Boolean) -> Unit,
+    mount: (Source, (Float) -> Boolean) -> Mount,
+    shown: Boolean = true,
 ): Modifier {
-    if (source.position.number !in screenRowPositions) return this
+    if (!shown) return this
     val geometry = remember(source) { ContactRowGeometry() }
-    val mounted = remember(source) { MountedContactRow(source) { geometry.bounds?.fullyVisible() == true } }
+    val mounted = remember(source) { mount(source) { bottom -> geometry.bounds?.fullyVisible(bottom) == true } }
     DisposableEffect(mounted) {
         onDispose {
             geometry.bounds = null
@@ -1080,7 +1083,7 @@ private fun Modifier.mountedContactRow(
     }
     return onGloballyPositioned {
         geometry.bounds = it
-        onDrawn(mounted, mounted.stillVisible())
+        onDrawn(mounted, it.fullyVisible())
     }
 }
 
@@ -1115,7 +1118,7 @@ private fun KeypadTab(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onAddToContacts(source) }
-                            .mountedContactDraftSource(source, true, onContactDraftSourceDrawn)
+                            .mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource)
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
@@ -1347,21 +1350,10 @@ private fun KeypadTab(
     }
 }
 
-private fun LayoutCoordinates.fullyVisible(): Boolean {
+private fun LayoutCoordinates.fullyVisible(bottom: Float = Float.POSITIVE_INFINITY): Boolean {
     if (!isAttached) return false
     val bounds = boundsInWindow()
-    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
-}
-
-@Composable
-private fun Modifier.mountedContactDraftSource(
-    source: ContactDraftSource,
-    shown: Boolean,
-    onDrawn: (MountedContactDraftSource, Boolean) -> Unit,
-): Modifier {
-    val mounted = remember(source) { MountedContactDraftSource(source) }
-    DisposableEffect(mounted) { onDispose { onDrawn(mounted, false) } }
-    return onGloballyPositioned { onDrawn(mounted, shown && it.fullyVisible()) }
+    return !bounds.isEmpty && bounds.bottom <= bottom && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

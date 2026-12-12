@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -103,7 +104,7 @@ class ScreenPlacements<Group : Any>(private val main: Group, private val changed
         changed()
     }
 
-    fun visible(group: Group): Set<String> {
+    fun visible(group: Group, include: (String, Rect) -> Boolean = { _, _ -> true }): Set<String> {
         val targets = mutableSetOf<String>()
         for (item in mounted.values) {
             if (!item.coordinates.isAttached) continue
@@ -113,7 +114,7 @@ class ScreenPlacements<Group : Any>(private val main: Group, private val changed
             }
             val bounds = item.coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < item.coordinates.size.width ||
-                bounds.height + 1 < item.coordinates.size.height
+                bounds.height + 1 < item.coordinates.size.height || !include(item.label, bounds)
             ) continue
             if (!targets.add(item.label)) return emptySet()
         }

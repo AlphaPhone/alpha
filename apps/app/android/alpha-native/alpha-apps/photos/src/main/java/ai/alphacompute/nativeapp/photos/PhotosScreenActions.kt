@@ -100,12 +100,13 @@ internal class PhotoPlacements(private val changed: () -> Unit) {
         changed()
     }
 
-    fun visible(): Map<PhotoTarget, PhotoMount> = buildMap {
+    fun visible(rowBottom: Float): Map<PhotoTarget, PhotoMount> = buildMap {
         for ((target, placement) in placed) {
             val (mount, coordinates, bottomInset) = placement
             if (!coordinates.isAttached) continue
             val bounds = coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height) continue
+            if ((target is PhotoTarget.Item || target is PhotoTarget.Album) && bounds.bottom > rowBottom) continue
             if (bottomInset > 0) {
                 if (bounds.bottom > coordinates.findRootCoordinates().boundsInWindow().bottom - bottomInset) continue
             }

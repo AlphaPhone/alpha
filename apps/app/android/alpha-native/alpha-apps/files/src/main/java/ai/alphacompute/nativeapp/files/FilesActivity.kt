@@ -331,7 +331,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             isActivityResumed && active != null && it === store.uiState.value && it.hasAllFilesAccess &&
                 !it.isOpenDocumentMode && displayedBitmap === previewBitmap
         }?.let { state ->
-            val visible = placements.visible(state.controlGroup)
+            val group = state.controlGroup
+            val rowBottom = rowViewportBottom()
+            val visible = placements.visible(group) { label, bounds ->
+                group !== FilesControlGroup.MAIN || !label.startsWith(FOLDER_PREFIX) || bounds.bottom <= rowBottom
+            }
             val ready = when (state.previewState) {
                 is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null
                 is QuickPreviewState.Text -> true

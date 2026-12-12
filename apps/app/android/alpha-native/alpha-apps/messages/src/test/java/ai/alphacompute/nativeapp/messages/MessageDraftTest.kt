@@ -28,7 +28,7 @@ class MessageDraftTest {
         store.startOrOpenChat("", phone, "private draft")
         val state = store.uiState.value
         val caller = Any()
-        val mounts = MessagesScreenMounts()
+        val mounts = MessagesScreenMounts { Float.POSITIVE_INFINITY }
         val access = MessagesScreenAccess(mounts)
         val visit = MessagesScreenAccess.Visit(a).also { it.rendered = state }
         access.replace(visit)
@@ -48,7 +48,7 @@ class MessageDraftTest {
     @Test
     fun newEpochKeepsTheDraftButRequiresARedrawAndNewControlIds() = runTest {
         val store = MessagesStore()
-        val mounts = MessagesScreenMounts()
+        val mounts = MessagesScreenMounts { Float.POSITIVE_INFINITY }
         val access = MessagesScreenAccess(mounts)
         val caller = Any()
         val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
@@ -83,7 +83,7 @@ class MessageDraftTest {
         store.draftOwnerChanged(DEVICE_DRAFTS)
         store.openNewChatWithDraft(message = "device edit")
         val state = store.uiState.value
-        val access = MessagesScreenAccess(MessagesScreenMounts())
+        val access = MessagesScreenAccess(MessagesScreenMounts { Float.POSITIVE_INFINITY })
         assertNull(access.frame(state, null, false))
         val device = MessagesScreenAccess.Visit(null).also { it.rendered = state }
         access.replace(device)

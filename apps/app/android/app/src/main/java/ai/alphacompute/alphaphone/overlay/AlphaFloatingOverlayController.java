@@ -155,8 +155,6 @@ public final class AlphaFloatingOverlayController implements
     private static final int COLOR_SCRIM_LIGHT = 0x26000000;
     private static final int PILL_SHADOW_INSET_H_DP = 10;
     private static final int PILL_SHADOW_INSET_TOP_DP = 8;
-    private static final int PILL_SHADOW_INSET_BOTTOM_DP = 10;
-    private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final int FALLBACK_STATUS_BAR_HEIGHT_DP = 32;
     private static final int WIDE_DOCK_MIN_WIDTH_DP = 296;
     private static final int WIDE_DOCK_MAX_WIDTH_DP = 388;
@@ -3991,7 +3989,7 @@ public final class AlphaFloatingOverlayController implements
             dp(PILL_SHADOW_INSET_H_DP),
             dp(PILL_SHADOW_INSET_TOP_DP),
             dp(PILL_SHADOW_INSET_H_DP),
-            dp(PILL_SHADOW_INSET_BOTTOM_DP)
+            dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP)
         );
         root.addView(pillRingFrame, pillLp);
 
@@ -4008,7 +4006,8 @@ public final class AlphaFloatingOverlayController implements
         FrameLayout ringFrame = new FrameLayout(hostContext);
         ringFrame.setClipChildren(false);
         ringFrame.setClipToPadding(false);
-        ringFrame.setPadding(dp(2), dp(2), dp(2), dp(2));
+        int ring = dp(AlphaIpcContract.DOCK_RING_DP);
+        ringFrame.setPadding(ring, ring, ring, ring);
         ringFrame.setBackground(roundedRect(Color.TRANSPARENT, Color.TRANSPARENT, 0, dp(33)));
 
         LinearLayout pill = new DockTouchContainer(hostContext);
@@ -4016,7 +4015,7 @@ public final class AlphaFloatingOverlayController implements
         pill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setMinimumHeight(dp(58));
+        pill.setMinimumHeight(dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP));
         pill.setPadding(dp(8), dp(6), dp(8), dp(6));
         pill.setElevation(dp(3));
         pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(31)));
@@ -8649,7 +8648,7 @@ public final class AlphaFloatingOverlayController implements
         }
         int targetHeightPx = activePlacement.cameraBubble()
             ? dp(48)
-            : (activePlacement.wideBar() ? dp(58) : dp(54));
+            : (activePlacement.wideBar() ? dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP) : dp(54));
         pillContainer.setContentDescription(null);
         pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         boolean cameraBubble = activePlacement.cameraBubble();
@@ -8737,7 +8736,7 @@ public final class AlphaFloatingOverlayController implements
             pillContainer.setPadding(dp(2), dp(2), dp(2), dp(2));
         } else if (activePlacement.wideBar()) {
             pillContainer.setMinimumWidth(0);
-            pillContainer.setMinimumHeight(dp(58));
+            pillContainer.setMinimumHeight(dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP));
             pillContainer.setPadding(voiceBarMode ? dp(14) : dp(8), dp(6), dp(8), dp(6));
         } else {
             pillContainer.setMinimumWidth(0);
@@ -8920,7 +8919,7 @@ public final class AlphaFloatingOverlayController implements
         int prevHeightPx = previousPlacement != null && !previousPlacement.wideBar()
             && previousPlacement.placement() != AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL
             ? dp(54)
-            : dp(58);
+            : dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP);
         Drawable stowedBg = buildStowedPillBackground();
         pendingMorphStartHeightPx = prevHeightPx;
         pendingMorphStartVisualHeightPx = prevHeightPx;
@@ -9052,12 +9051,12 @@ public final class AlphaFloatingOverlayController implements
             cancelPillWidthAnimator();
             applyPillWidthPx(currentWidthPx);
             final boolean capsuleMorph = stowingToPill || expandingFromStowed;
-            final int startContainerH = pendingMorphStartHeightPx > 0 ? pendingMorphStartHeightPx : dp(58);
-            final int endContainerH = pendingMorphTargetHeightPx > 0 ? pendingMorphTargetHeightPx : dp(58);
+            final int startContainerH = pendingMorphStartHeightPx > 0 ? pendingMorphStartHeightPx : dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP);
+            final int endContainerH = pendingMorphTargetHeightPx > 0 ? pendingMorphTargetHeightPx : dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP);
             final int startVisW = stowingToPill ? currentWidthPx : dp(STOWED_PILL_WIDTH_DP);
             final int endVisW = stowingToPill ? dp(STOWED_PILL_WIDTH_DP) : targetWidthPx;
             final int startVisH = stowingToPill
-                ? (pendingMorphStartVisualHeightPx > 0 ? pendingMorphStartVisualHeightPx : dp(58))
+                ? (pendingMorphStartVisualHeightPx > 0 ? pendingMorphStartVisualHeightPx : dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP))
                 : dp(STOWED_PILL_HEIGHT_DP);
             final int endVisH = stowingToPill ? dp(STOWED_PILL_HEIGHT_DP) : endContainerH;
             final int startFill = stowingToPill ? activePalette.surface() : Color.WHITE;
@@ -9664,7 +9663,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private int measureNavBottomInset(WindowManager wm) {
-        int fallback = dp(FALLBACK_NAV_BAR_HEIGHT_DP);
+        int fallback = dp(AlphaIpcContract.DOCK_NAV_MIN_DP);
         if (wm == null || Build.VERSION.SDK_INT < 30) return fallback;
         try {
             int bottom = wm.getCurrentWindowMetrics()
