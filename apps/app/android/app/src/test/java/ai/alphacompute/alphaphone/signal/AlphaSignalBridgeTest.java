@@ -753,6 +753,7 @@ public final class AlphaSignalBridgeTest {
         private String provisioningUri;
         private String deviceName;
         private boolean closed;
+        private boolean syncRequested;
 
         FakeSignalBackend(SignalEncryptedStore store) {
             this.store = store;
@@ -908,6 +909,10 @@ public final class AlphaSignalBridgeTest {
             if (acct == null || !acct.isLinked()) {
                 throw new SignalClientEngine.BridgeException(409, "Conflict", "NOT_LINKED", "Not linked");
             }
+            if (syncRequested) {
+                throw new SignalClientEngine.BridgeException(429, "Too Many Requests", "RATE_LIMITED", "Signal sync was already requested recently");
+            }
+            syncRequested = true;
             return new JSONObject().put("ok", true).put("requested", true).put("chatCount", store.chatCount());
         }
 

@@ -233,6 +233,7 @@ public class SignalServiceProtoFieldsTest {
         ByteArrayOutputStream selfEntry = new ByteArrayOutputStream();
         writeString(selfEntry, 1, "+14155550199");
         writeBytes(selfEntry, 13, uuidBytes(selfUuid));
+        writeVarint(selfEntry, 10, 4L);
 
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         byte[] aliceBytes = aliceEntry.toByteArray();
@@ -400,6 +401,12 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals(bobUuid.toString(), listed.get(1).id());
                 assertEquals("+14155550103", listed.get(2).id());
                 assertEquals(selfUuid.toString(), listed.get(3).id());
+
+                assertEquals(0, store.upsertSyncedContacts(
+                    List.of(new SignalProtoWire.ContactDetails(null, "+14155550104", "Dana", 0, false)),
+                    10
+                ));
+                assertNull(store.findChat("+14155550104"));
 
                 store.recordMessage(
                     aliceUuid.toString(),

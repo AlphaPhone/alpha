@@ -776,7 +776,6 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String finalType = (chatType != null && !chatType.isBlank())
                 ? chatType
                 : (prior != null ? prior.type() : (resolvedChatId.startsWith("group:") ? "group" : "direct"));
-            // Never overwrite an established group or synced contact display name with a raw phone/UUID.
             boolean priorHasDisplayName = prior != null
                 && prior.title() != null
                 && !prior.title().isBlank()
@@ -1096,8 +1095,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     /**
      * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
-     * atomic encrypted-store write, inserting newly synced contacts and enriching existing direct chats
-     * while preserving message history and conversation flags.
+     * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
+     * lists in its inbox (a positive inbox position or archived), while preserving message history and
+     * conversation flags.
      */
     public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
         synchronized (lock) {
@@ -1135,6 +1135,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     }
                 }
                 if (prior != null && "group".equals(prior.type())) {
+                    continue;
+                }
+                if (prior == null && contact.inboxPosition() <= 0 && !contact.archived()) {
                     continue;
                 }
 

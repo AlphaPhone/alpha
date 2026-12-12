@@ -563,7 +563,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private void handleSignalSyncIntercept(String owner, String callId, String method, IAlphaRequestCallback cb) {
-        if (owner == null || !owner.startsWith(SIGNAL_PACKAGE + ":")) {
+        if (owner == null || !owner.startsWith("ipc-" + SIGNAL_PACKAGE + "-")) {
             notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Signal sync route not permitted");
             return;
         }

@@ -46,6 +46,7 @@ public final class AlphaAgentBrokerSignalSyncTest {
         service.setChannelSupplierForTest(() -> closedChannel);
         service.setEnsureAgentStartedForTest(startCalls::incrementAndGet);
 
+        AtomicInteger syncCalls = new AtomicInteger(0);
         AlphaSignalBridge bridge = new AlphaSignalBridge(new SignalClientEngine.SignalBackend() {
             @Override public JSONObject status() throws JSONException {
                 return new JSONObject().put("ok", true);
@@ -71,7 +72,10 @@ public final class AlphaAgentBrokerSignalSyncTest {
                 return new JSONObject().put("ok", true);
             }
 
-            @Override public JSONObject requestSync() throws JSONException {
+            @Override public JSONObject requestSync() throws SignalClientEngine.BridgeException, JSONException {
+                if (syncCalls.getAndIncrement() > 0) {
+                    throw new SignalClientEngine.BridgeException(429, "Too Many Requests", "RATE_LIMITED", "Signal sync was already requested recently");
+                }
                 return new JSONObject().put("ok", true).put("requested", true).put("chatCount", 0);
             }
 
@@ -87,7 +91,7 @@ public final class AlphaAgentBrokerSignalSyncTest {
         AtomicReference<String> body1 = new AtomicReference<>();
         CountDownLatch latch1 = new CountDownLatch(1);
         service.executeRequestForTest(
-            "ai.alphacompute.native.signal:101",
+            "ipc-ai.alphacompute.native.signal-101",
             "sync-1",
             "POST",
             "/api/signal/account/sync",
@@ -114,7 +118,7 @@ public final class AlphaAgentBrokerSignalSyncTest {
         AtomicReference<String> body2 = new AtomicReference<>();
         CountDownLatch latch2 = new CountDownLatch(1);
         service.executeRequestForTest(
-            "ai.alphacompute.native.signal:101",
+            "ipc-ai.alphacompute.native.signal-101",
             "sync-2",
             "POST",
             "/api/signal/account/sync",
@@ -139,7 +143,7 @@ public final class AlphaAgentBrokerSignalSyncTest {
         AtomicInteger statusGet = new AtomicInteger(-1);
         CountDownLatch latchGet = new CountDownLatch(1);
         service.executeRequestForTest(
-            "ai.alphacompute.native.signal:101",
+            "ipc-ai.alphacompute.native.signal-101",
             "sync-get",
             "GET",
             "/api/signal/account/sync",
@@ -162,7 +166,7 @@ public final class AlphaAgentBrokerSignalSyncTest {
         AtomicReference<String> nonSignalError = new AtomicReference<>();
         CountDownLatch latchOther = new CountDownLatch(1);
         service.executeRequestForTest(
-            "ai.alphacompute.native.slack:202",
+            "ipc-ai.alphacompute.native.slack-202",
             "sync-other",
             "POST",
             "/api/signal/account/sync",

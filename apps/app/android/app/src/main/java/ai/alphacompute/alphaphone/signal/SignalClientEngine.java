@@ -1177,17 +1177,6 @@ public final class SignalClientEngine {
             }
         }
 
-        private void scheduleEmptyChatRefreshSyncIfNeeded() {
-            if (scheduler.isShutdown() || !websocketConnected) return;
-            SignalEncryptedStore.AccountState acct = store.account();
-            if (acct == null || !acct.isLinked() || acct.deviceId() == PRIMARY_DEVICE_ID) return;
-            if (store.chatCount() > 0) return;
-            if (tryClaimSyncRequestSlot(System.currentTimeMillis(), SYNC_REQUEST_COOLDOWN_MS)) {
-                coldEmptySyncScheduled.set(true);
-                scheduler.execute(this::requestInitialSyncQuietly);
-            }
-        }
-
         private static boolean hasMessageContent(SignalProtoWire.DataMessage dm) {
             return (dm.body() != null && !dm.body().isBlank())
                 || (dm.attachments() != null && !dm.attachments().isEmpty());
@@ -1267,9 +1256,6 @@ public final class SignalClientEngine {
 
         @Override public JSONObject listChats(int limit) throws JSONException {
             List<SignalEncryptedStore.ChatRecord> listed = store.listChats(limit);
-            if (listed.isEmpty()) {
-                scheduleEmptyChatRefreshSyncIfNeeded();
-            }
             JSONArray chatsArr = new JSONArray();
             for (SignalEncryptedStore.ChatRecord chat : listed) {
                 chatsArr.put(chat.toJson());
