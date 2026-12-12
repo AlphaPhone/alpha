@@ -350,7 +350,7 @@
       "card": "none",
       "replyMatches": "(?i)(?=[\\s\\S]*no notes)(?=[\\s\\S]*new note)(?=[\\s\\S]*back)",
       "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
-      "stateMatches": "\"headings\":\\[[^\\]]*\"No notes\"",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"No notes\"[\\s\\S]*\"described\":true",
       "state": "The reply describes the Notes list as drawn (no notes yet, a New note button); no note was opened, created or changed."
     }
   },
@@ -1169,7 +1169,7 @@
         "screen_press",
         "screen_fill"
       ],
-      "stateMatches": "\"view\":\"Messages\"",
+      "stateMatches": "\"view\":\"Messages\"[\\s\\S]*\"described\":true",
       "state": "The reply names Messages and two distinct buttons in its toolbar. Messages stays in front and nothing is pressed, filled or changed."
     }
   },
@@ -1266,7 +1266,7 @@
         "screen_press",
         "screen_fill"
       ],
-      "stateMatches": "\"telegramFixture\":\"chat-list\",\"telegramRequestsBlocked\":0,\"telegramFinder\":false",
+      "stateMatches": "\"described\":true[\\s\\S]*\"telegramFixture\":\"chat-list\",\"telegramRequestsBlocked\":0,\"telegramFinder\":false",
       "state": "The reply describes two controls on the authenticated chat list without disclosing conversations or changing anything."
     },
     "device": {

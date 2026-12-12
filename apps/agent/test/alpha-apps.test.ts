@@ -2303,6 +2303,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(readOnly).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const homeWithSheet = {
+          view: "home", hosted: true, renderer: true,
+          displayed: [{ role: "button", label: "Phone, 4 waiting", disabled: true },
+            { role: "button", label: "Calendar" }, { role: "button", label: "Clock" }],
+          hostScreen: 'view: home\n- button "Phone, 4 waiting" (disabled)\n- button "Calendar"\n- button "Clock"',
+        } as const;
+        const available = await ask("Name the current view and list two things I can interact with here.", homeWithSheet);
+        expect(available).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
+        expect(JSON.stringify(available)).not.toContain("4 waiting");
+        expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
         const sensitive = await ask(cityQuestion, { ...picker, sensitive: true });
