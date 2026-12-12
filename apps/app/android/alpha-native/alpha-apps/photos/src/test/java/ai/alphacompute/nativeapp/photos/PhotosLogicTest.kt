@@ -26,11 +26,11 @@ class PhotosLogicTest {
         store.openViewer(original.uriString)
         store.setInfoSheetOpen(true)
         val request = store.uiState.value.infoRequest
-        store.setLoadingLibrary(true)
+        store.beginLibraryRead()
         store.replaceItems(listOf(original.copy()))
         assertEquals(original, store.uiState.value.activeViewerItem)
         assertSame(original, store.uiState.value.items.single())
-        store.setLoadingLibrary(true)
+        store.beginLibraryRead()
         store.replaceItems(listOf(original.copy(), sampleItems.last()))
         assertSame(original, store.uiState.value.activeViewerItem)
         store.replaceItems(listOf(changed))
@@ -38,6 +38,67 @@ class PhotosLogicTest {
         assertNull(store.uiState.value.activeViewerItem)
         assertFalse(store.uiState.value.isInfoSheetOpen)
         assertNull(store.uiState.value.activeExif)
+    }
+
+    // spec/app/photos/index.md, "Story: Give Photos access"
+    @Test
+    fun denialSurvivesResumeAndLimitedAccessOffersOnlySupportedReselection() {
+        val store = PhotosStore()
+        assertEquals(PhotosAccess.ASK, store.uiState.value.access)
+        repeat(2) {
+            store.setPermissionState(PhotosPermissionState.DENIED, askedLibrary = true)
+            assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        }
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true)
+        assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true, supportsReselection = true)
+        assertEquals(PhotosAccess.RESELECT, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.FULL, askedLibrary = true, supportsReselection = true)
+        assertNull(store.uiState.value.access)
+    }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
+    @Test
+    fun onlyCompletedReadsCanReportAnEmptyLibraryAndFailuresClearPrivateMedia() {
+        val store = PhotosStore()
+        assertNull(store.uiState.value.emptyReason)
+        for (grant in listOf(PhotosScope(true, false), PhotosScope(false, true), PhotosScope(false, false, true))) {
+            store.setPermissionState(grant.permission)
+            assertNull(store.uiState.value.emptyReason)
+            store.replaceItems(emptyList())
+            for (tab in PhotosTab.entries) {
+                store.selectTab(tab)
+                assertEquals(PhotosEmptyReason.LIMITED, store.uiState.value.emptyReason)
+            }
+        }
+        store.selectTab(PhotosTab.ALL)
+        store.updateSearch("missing")
+        assertEquals(PhotosEmptyReason.SEARCH, store.uiState.value.emptyReason)
+        store.updateSearch("")
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openViewer(sampleItems.first().uriString)
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.FULL, readFailed = true)
+        store.replaceItems(sampleItems)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isLoadingExif)
+        assertNull(store.uiState.value.emptyReason)
+        assertNull(PhotosScreenFrames().capture(store.uiState.value, emptyMap()))
+        store.beginLibraryRead()
+        assertNull(store.uiState.value.emptyReason)
+        store.replaceItems(emptyList())
+        assertEquals(PhotosEmptyReason.LIBRARY, store.uiState.value.emptyReason)
+        store.openExternalViewItem(sampleItems.first())
+        store.setPermissionState(PhotosPermissionState.LOCKED, externalReadGranted = true)
+        store.openExternalViewItem(sampleItems.first())
+        store.replaceItems(sampleItems)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.access)
+        assertNull(store.uiState.value.emptyReason)
+        assertTrue(PhotosContextBuilder.fromState(store.uiState.value).sensitive)
     }
 
     @Test

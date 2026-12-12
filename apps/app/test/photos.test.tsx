@@ -410,6 +410,20 @@ it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit
   expect(localStorage.getItem(kept + ".unreadable")).toBeNull();
 });
 
+it.each([
+  ["denied", "Denied", "Photos access needed"],
+  ["selected", "Limited", "Only selected items are visible"],
+  ["full", "Granted", "No photos"],
+] as const)('Show the scope of an empty Photos shelf with %s access (spec/app/photos/index.md, "Story: Give Photos access")', async (scope, grant, message) => {
+  const world = { ...scene(), phone: true };
+  world.photos.rows.splice(0);
+  world.photos.access = { scope, images: scope, videos: scope };
+  const { alpha, runtime } = await mountPhotos(world);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === grant);
+  await drawn(() => expect(document.body.textContent).toContain(message));
+  if (scope !== "full") expect(document.body.textContent).not.toContain("No photos");
+});
+
 it('Keep Viewer open on Limited-to-Limited library updates and offer both Limited permission actions (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/viewer.md, "Story: Look at a photo or video")', async () => {
   const world = { ...scene(), phone: true };
   const { alpha, runtime } = await mountPhotos(world);

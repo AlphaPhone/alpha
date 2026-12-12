@@ -474,6 +474,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile String handedConversation = "";
     private volatile boolean freshConversation;
     private volatile VoiceCapture voiceCapture;
+    private volatile long voiceGeneration;
     private volatile String confirmedRecorder = "";
     private volatile VoiceCapture drainingCapture;
     private volatile String pendingForkContext = "";
@@ -1995,6 +1996,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Returns true while voice capture, paused voice, a turn whose reply will be spoken, or spoken reply playback is active. */
     public boolean isVoiceActivityActive() {
         return voiceCapture != null || speaking.get() || voicePaused.get() || spokenTurn.get() != 0L;
+    }
+
+    long voiceGeneration() {
+        return voiceGeneration;
     }
 
     boolean recorderStarted() {
@@ -3880,6 +3885,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         lastVoiceRoute = capture.route;
         if (!canAcquireRecorder(capture)) return;
+        if (BuildConfig.DEBUG && voiceCapture != capture) voiceGeneration++;
         voiceCapture = capture;
         if (drainingCapture != null) {
             listener.onVoiceState(true, "Starting microphone...");

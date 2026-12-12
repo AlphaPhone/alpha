@@ -1395,8 +1395,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             prefix.complete("Let me check");
             ShadowLooper.shadowMainLooper().idle();
             assertTrue(client.handoffConfirmed());
+            long recording = client.voiceGeneration();
             client.toggleVoiceInput(listener.transcripts::add);
             client.carrySheetVoiceCapture(listener.transcripts::add);
+            assertEquals(recording, client.voiceGeneration());
             assertTrue(client.finishAmbientRecording());
             ShadowLooper.shadowMainLooper().idle();
             assertEquals(List.of("Let me check my calendar"), listener.drafts);
@@ -1612,10 +1614,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
         try {
             client.continueHandedOffVoice("", "first", listener.transcripts::add);
+            long recording = client.voiceGeneration();
             client.pauseVoiceCapture();
             client.resumeVoiceCapture();
             client.resumeVoiceCapture();
             assertEquals(2, starts.get());
+            assertEquals(BuildConfig.DEBUG ? recording + 1 : 0, client.voiceGeneration());
             assertTrue(client.finishAmbientRecording());
             client.continueHandedOffVoice("", "stale", listener.transcripts::add);
             client.pauseVoiceCapture();

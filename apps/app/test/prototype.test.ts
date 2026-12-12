@@ -23,6 +23,34 @@ async function preview(file: string) {
   return { action, phone, page, scenario };
 }
 
+it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
+  const { action, phone, scenario, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("photos-locked");
+  await phone.getByText("Unlock to continue", { exact: true }).waitFor();
+  expect(await action("askAccess").count()).toBe(0);
+  expect(await action("openSettings").count()).toBe(0);
+  await scenario("photos-denied");
+  await phone.getByText("Photos access needed").waitFor();
+  expect(await phone.getByText("No photos", { exact: true }).count()).toBe(0);
+  expect(await action("askAccess").count()).toBe(0);
+  await action("openSettings").click();
+  await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
+  await scenario("photos-limited");
+  await phone.getByText("Only selected items are visible").waitFor();
+  await action("pickItems").click();
+  await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
+  expect(await action("pickItems").count()).toBe(1);
+  expect(await action("openSettings").count()).toBe(1);
+  await scenario("photos-error");
+  await action("retry").click();
+  await phone.getByText("No photos", { exact: true }).waitFor();
+  await scenario("photos-ask");
+  await action("askAccess").click();
+  await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
+  expect(await action("askAccess").count()).toBe(0);
+});
+
 it('Opens Calendar from the agenda (spec/app/home/cards.md, "Story: Open my day from a card")', async () => {
   const { action, phone } = await preview("index");
   await action("openCard").click();

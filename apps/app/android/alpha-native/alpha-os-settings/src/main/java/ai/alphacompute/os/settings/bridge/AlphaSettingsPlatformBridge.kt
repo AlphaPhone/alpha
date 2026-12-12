@@ -9,6 +9,8 @@ import ai.alphacompute.ipc.PfdStreams
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -55,12 +58,13 @@ data class CorePluginReply(
 
 interface SettingsPlatformBridge {
     val isPlatformConnected: Boolean
-    val isAgentConnected: Boolean
+    val residentSession: StateFlow<ResidentSession?>
 
     fun start()
     fun close()
 
     suspend fun agentRequest(
+        session: ResidentSession,
         method: String,
         path: String,
         bodyJson: String? = null,
@@ -137,8 +141,7 @@ class AndroidSettingsPlatformBridge(
     override val isPlatformConnected: Boolean
         get() = platformBroker != null
 
-    override val isAgentConnected: Boolean
-        get() = agentProbe.isConnected || agentLifecycleBroker != null
+    override val residentSession get() = agentProbe.ownerSession
 
     private val platformEventCallback = object : IAlphaEventCallback.Stub() {
         override fun onEvent(subId: String?, index: Long, eventJson: String?) {
@@ -279,6 +282,7 @@ class AndroidSettingsPlatformBridge(
     }
 
     override suspend fun agentRequest(
+        session: ResidentSession,
         method: String,
         path: String,
         bodyJson: String?,
@@ -286,7 +290,7 @@ class AndroidSettingsPlatformBridge(
     ): SettingsBrokerReply = withContext(Dispatchers.IO) {
         ensureAgentBound()
         val response = runCatching {
-            agentProbe.request(
+            agentProbe.forSession(session).request(
                 frame = BrokerRequestFrame(
                     callId = "settings-agent-${UUID.randomUUID()}",
                     method = method,

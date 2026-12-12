@@ -750,6 +750,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(BuildConfig.DEBUG, output.toString().contains("screenMatched=true screenWindow=true screenRestricted=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("voiceGeneration="));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -1536,6 +1537,28 @@ public final class AlphaFloatingOverlayControllerTest {
             var fullDraft = AlphaNativeScreen.Offer.parse(clock, mounted, 3);
             assertNotNull(fullDraft);
             assertTrue(fullDraft.summary().contains("Repeat on Sunday"));
+            var monday = nativeAction("clock", layer, "toggle-on", "Repeat on Monday");
+            var sunday = nativeAction("clock", layer, "toggle-off", "Repeat on Sunday");
+            var repeat = AlphaNativeScreen.Offer.parse(clock, List.of(monday, sunday), 4);
+            assertNotNull(repeat);
+            assertTrue(repeat.summary().contains("Repeat on Monday (on)"));
+            assertTrue(repeat.summary().contains("Repeat on Sunday (off)"));
+            JSONObject drawing = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, repeat));
+            var toggle = drawing.getJSONObject("screen").getJSONArray("controls").getJSONObject(0);
+            assertEquals("toggle", toggle.getString("role"));
+            assertEquals("on", toggle.getString("value"));
+            var press = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+                .put("role", "button").put("label", "Repeat on Monday");
+            assertNotNull(repeat.measured(AlphaNativeScreen.Operation.parse(press)));
+            assertNull(repeat.measured(AlphaNativeScreen.Operation.parse(press.put("role", "field").put("value", "off"))));
+            var duplicate = nativeAction("clock", layer, "button", "Repeat on Tuesday");
+            duplicate.getExtras().putString("label", "Repeat on Monday");
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(monday, duplicate), 4));
+            for (String invalid : List.of("Cancel", "Repeat on Holiday", "Weekdays")) {
+                assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", layer, "toggle-on", invalid)), 4));
+            }
+            monday.getExtras().putInt("mask", 127);
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(monday), 4));
             assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(mounted.get(6),
                 nativeAction("clock", layer, "button", "AM")), 4));
         }

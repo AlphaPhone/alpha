@@ -419,6 +419,13 @@ pure def sometimesOwnBeforeAsking(s: Photos): bool =
 > told when they are loading, empty, locked, or could not be read, with a
 > way to try again.
 
+Photos says the library is empty only after a successful read with full
+access. With limited access and no visible items, Photos explains what
+it can show and offers to change the selection. A search without results
+says **No matches**. If access expires or a read fails, Photos clears the
+old thumbnails and shows the access or retry action. A locked phone shows
+only the prompt to unlock and reopen Photos.
+
 In standalone Photos, Ask Alpha can press **Clear filter** on the current
 unlocked Library, including an empty filtered result. Photos confirms it
 when the next unfiltered read appears in the same Library. Changing the

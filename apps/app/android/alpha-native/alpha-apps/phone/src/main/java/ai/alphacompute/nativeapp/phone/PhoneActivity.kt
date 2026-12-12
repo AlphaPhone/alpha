@@ -11,7 +11,10 @@ import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -27,7 +30,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
@@ -65,11 +67,34 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private var renderedState: PhoneUiState? = null
     private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
     private var isActivityResumed by mutableStateOf(false)
-    private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private var callLogAsked by mutableStateOf(false)
 
     private fun requestRefresh() {
+        if (!isActivityResumed) return
         store.discardRevokedRows()
-        refreshes.trySend(Unit)
+        store.beginProviderRead()
+    }
+
+    private fun onCallLogAction(notice: RecentsNotice) {
+        if (!isActivityResumed) return
+        if (getPreferences(MODE_PRIVATE).getBoolean(LOG_ASKED, false)) callLogAsked = true
+        if (!store.uiState.value.acceptsRecentsAction(notice, callLogAsked)) return
+        val granted = checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        if (notice == RecentsNotice.RETRY || granted) {
+            requestRefresh()
+            return
+        }
+        when (notice) {
+            RecentsNotice.ALLOW -> {
+                callLogAsked = true
+                getPreferences(MODE_PRIVATE).edit().putBoolean(LOG_ASKED, true).apply()
+                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
+            }
+            RecentsNotice.SETTINGS -> startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+            )
+            else -> Unit
+        }
     }
 
     private val permissionLauncher = registerForActivityResult(
@@ -87,11 +112,6 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "phone")
         voicemailPlayer = VoicemailAudioPlayer(applicationContext)
         store.discardRevokedRows()
-        lifecycleScope.launch {
-            for (request in refreshes) {
-                if (isActivityResumed) withContext(providerDispatcher) { store.refreshFromSystemProviders() }
-            }
-        }
         if (savedInstanceState == null) handleIntent(intent)
 
         lifecycleScope.launch {
@@ -111,6 +131,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
             AlphaAppTheme {
                 CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
                     val uiState = store.uiState.collectAsState().value
+                    LaunchedEffect(isActivityResumed, uiState.providerRead) {
+                        val ticket = uiState.providerRead ?: return@LaunchedEffect
+                        if (isActivityResumed) withContext(providerDispatcher) { store.refreshFromSystemProviders(ticket) }
+                    }
                     val shownCall = uiState.activeCall
                     fun matchesLiveCall() = shownCall != null && shownCall == TelecomCallBridge.liveCall.value
                     val contextSnapshot = remember(uiState) { PhoneContextBuilder.fromState(uiState) }
@@ -200,12 +224,13 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
                         onAnswerCall = { if (matchesLiveCall()) store.answerCall() },
                         onEndCall = { if (matchesLiveCall()) store.endCall() },
+                        callLogAsked = callLogAsked,
+                        onCallLogAction = ::onCallLogAction,
                         onRequestPermissions = {
                             permissionLauncher.launch(
                                 arrayOf(
                                     Manifest.permission.READ_CONTACTS,
                                     Manifest.permission.WRITE_CONTACTS,
-                                    Manifest.permission.READ_CALL_LOG,
                                     Manifest.permission.CALL_PHONE,
                                 ),
                             )
@@ -277,6 +302,8 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     override fun onResume() {
         super.onResume()
+        callLogAsked = getPreferences(MODE_PRIVATE).getBoolean(LOG_ASKED, false) ||
+            shouldShowRequestPermissionRationale(Manifest.permission.READ_CALL_LOG)
         isActivityResumed = true
         contactPhotoLoader.clearAll()
         requestRefresh()
@@ -284,6 +311,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        store.leavePhone()
         if (store.uiState.value.voicemailPlayback.isPlaying) {
             voicemailPlayer.stop()
             store.updateVoicemailPlayback(voicemailPlayer.pollState())
@@ -336,6 +364,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     }
 
     companion object {
+        private const val LOG_ASKED = "asked_call_log"
         const val EXTRA_TAB = "tab"
     }
 }

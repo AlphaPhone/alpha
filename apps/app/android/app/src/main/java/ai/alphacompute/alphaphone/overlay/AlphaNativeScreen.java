@@ -857,7 +857,11 @@ final class AlphaNativeScreen {
                         selected ? "selected" : null)) != null) return null;
                     continue;
                 }
-                Control control = Control.parse(extras.get("role"), label);
+                Object role = extras.get("role");
+                boolean repeatDay = NATIVE_CLOCK.equals(activity) && clockAlarmDraft(place) && label.startsWith("Repeat on ");
+                String state = repeatDay && "toggle-on".equals(role) ? "on"
+                    : repeatDay && "toggle-off".equals(role) ? "off" : null;
+                Control control = Control.parse(state == null ? role : "button", label);
                 if (control == null || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
@@ -891,7 +895,8 @@ final class AlphaNativeScreen {
                     if (decoded == null || (choices != null && !choices.equals(decoded))) return null;
                     choices = decoded;
                 }
-                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
+                var described = state == null ? control : new Control("toggle", label);
+                byControl.put(described, new OfferedAction(action, null, null, consequence(app, place, control), false, state));
             }
             if (NATIVE_CLOCK.equals(activity)) {
                 if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
