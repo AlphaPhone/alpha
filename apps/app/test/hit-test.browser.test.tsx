@@ -6476,6 +6476,9 @@ describe("Browser hit-test", () => {
         return canvas !== null && canvas !== previous;
       }).toBe(true);
       expect(thinBridge()?.status(success)).toBe("pending");
+      // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+      const credits = page.getByRole("button", { name: "Map credits", exact: true });
+      await expect.element(credits).not.toBeInTheDocument();
       drawn.resolve(mapStyle());
       await expect.poll(() => thinBridge()?.status(success)).toBe("applied");
       await expect.element(retry).not.toBeInTheDocument();
@@ -6485,8 +6488,6 @@ describe("Browser hit-test", () => {
       const replacement = mounted.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
       expect(replacement?.width).toBeGreaterThan(0);
       expect(replacement?.height).toBeGreaterThan(0);
-      // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
-      const credits = page.getByRole("button", { name: "Map credits", exact: true });
       const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
       await expect.element(credits).toBeEnabled();
       const toggle = credits.element();
