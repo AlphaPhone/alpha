@@ -391,6 +391,27 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     });
   });
 
+  it("gives ordinary resident streams the native turn budget even without an enrolled screen", async () => {
+    const frames: Record<string, unknown>[] = [];
+    await withUdsHost("alpha-uds-budget-", (frame, socket) => {
+      frames.push(frame);
+      socket.end(`${JSON.stringify({ id: frame.id, event: "done", ok: true, text: "Ready", finishReason: "stop" })}\n`);
+    }, async (controller) => {
+      const messages = [{ role: "user", content: "A brief reply" }];
+      const signal = new AbortController().signal;
+      await controller.generate({ messages, stream: true, signal });
+      await controller.generate({ messages, onStreamChunk: () => {}, signal });
+      await controller.generate({ messages, stream: true });
+      await controller.generate({ messages, signal });
+    });
+    expect(frames.map(({ op, timeoutMs }) => [op, timeoutMs])).toEqual([
+      ["generate_stream", 180_000],
+      ["generate_stream", 180_000],
+      ["generate_stream", undefined],
+      ["generate", undefined],
+    ]);
+  });
+
   it('sends UDS cancel on AbortSignal abort without waiting for prefill completion (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
     const frames: Record<string, unknown>[] = [];
     let generateStarted!: () => void;
@@ -423,6 +444,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
         await expect(pending).rejects.toThrow("The local model call was aborted");
         const cancelFrame = await cancelPromise;
         const generateFrame = frames.find((entry) => entry.op === "generate_stream");
+        expect(generateFrame?.timeoutMs).toBe(180_000);
         expect(cancelFrame.op).toBe("cancel");
         expect(cancelFrame.targetId).toBe(generateFrame?.id);
       },
