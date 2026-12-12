@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -17,6 +19,117 @@ import org.junit.Test
 class MapsTransportTest {
     private val origin = GeoPoint(36.0, -122.0)
     private val target = GeoPoint(37.0, -121.0)
+
+    @Test
+    fun landmarkSearchKeepsTheRequestedAreaWithoutRestrictingOrdinaryPlaceSearches() = runTest {
+        val ferryBuilding = GeoPoint(37.7955, -122.3937)
+        val near = """{"name":"Market Cafe","lat":"37.7951","lon":"-122.3934"}"""
+        val far = """{"name":"Coffee County","lat":"31.55","lon":"-82.85"}"""
+        val urls = mutableListOf<String>()
+        val gateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String {
+                urls += url
+                return if (urls.size == 1) "[$far,$near]" else "[$far]"
+            }
+        }
+        val store = MapsStore(remoteService = HybridMapsRemoteService(Probe { null }, gateway))
+        val local = store.submitSearch("coffee", searchCenter = ferryBuilding)
+        assertEquals(listOf("Market Cafe"), local.map { it.name })
+        assertEquals(local.single().point, store.uiState.value.cameraCenter)
+        assertTrue(urls.single().contains("&bounded=1"))
+        assertTrue(urls.single().contains("q=%5Bcafe%5D"))
+        assertTrue(urls.single().contains("viewbox=-122.40370,37.80550,-122.38370,37.78550"))
+        assertEquals("coffee", store.uiState.value.searchQuery)
+        assertEquals("Blue Bottle Coffee", MapsSearchArea(ferryBuilding, "Blue Bottle Coffee").nominatimQuery)
+
+        // A provider ignoring the bounds must not move the map to a distant namesake.
+        assertTrue(store.submitSearch("coffee", searchCenter = ferryBuilding).isEmpty())
+        assertEquals(2, urls.size)
+        assertTrue(store.uiState.value.searchResults.isEmpty())
+        assertEquals(local.single().point, store.uiState.value.cameraCenter)
+
+        val global = store.submitSearch("Coffee County")
+        assertEquals("Coffee County", global.single().name)
+        assertFalse(urls.last().contains("&bounded=1"))
+    }
+
+    @Test
+    fun explicitSearchAcceptsNearbyResultsAcrossTheDateLine() = runTest {
+        val gateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String) = """[{"name":"Across","lat":"1.0","lon":"-179.97"},
+                {"name":"Far","lat":"1.0","lon":"0.0"}]"""
+        }
+        val store = MapsStore(remoteService = HybridMapsRemoteService(Probe { null }, gateway))
+        val result = store.submitSearch("pier", searchCenter = GeoPoint(1.0, 179.95))
+        assertEquals(listOf("Across"), result.map { it.name })
+    }
+
+    @Test
+    fun agentCategoryNeedsAFreshFixOrAnchorButManualAndNamedSearchStillWork() = runTest {
+        var now = 100_000L
+        val requested = mutableListOf<String>()
+        val remote = HybridMapsRemoteService(Probe { request ->
+            requested += request.path
+            CloudProxyResponse(request.callId, 200, """{"places":[]}""")
+        }, Fallback())
+        val store = MapsStore(remoteService = remote, elapsedMs = { now })
+        val errors = mutableListOf<String?>()
+        suspend fun ask(query: String): Boolean {
+            val open = VerifiedAgentOpen(
+                uri = "alpha://maps/search?q=$query",
+                claimId = "test",
+                ticket = 1,
+                nonce = null,
+                payload = null,
+                replySink = AgentOpenReplySink { _, _, _, error -> errors += error },
+            )
+            return MapsAgentOpenHandler.apply(store, open) { null }
+        }
+        assertFalse(ask("CoFfee"))
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 10f)
+        assertEquals(origin, store.currentLocation())
+        now += MAPS_MAX_FIX_AGE_MS + 1
+        assertFalse(ask("coffee"))
+        assertEquals(listOf("LocationUnavailable", "LocationUnavailable"), errors)
+        assertTrue(requested.isEmpty())
+        assertTrue(ask("Coffee%20County"))
+        assertTrue(ask("coffee&lat=36&lng=-122"))
+        store.submitSearch("coffee")
+        assertEquals(3, requested.size)
+    }
+
+    @Test
+    fun onlyOutOfAreaCloudMatchesUseBoundedFallback() = runTest {
+        val far = """{"name":"Coffee County","coordinate":{"latitude":31.55,"longitude":-82.85}}"""
+        val local = """{"name":"Local cafe","coordinate":{"latitude":36.001,"longitude":-122.002}}"""
+        var body = """{"places":[$far]}"""
+        val urls = mutableListOf<String>()
+        val gateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String {
+                urls += url
+                return """[{"name":"Nearby cafe","lat":"36.002","lon":"-122.003"}]"""
+            }
+        }
+        val remote = HybridMapsRemoteService(Probe { CloudProxyResponse(it.callId, 200, body) }, gateway)
+        val store = MapsStore(remoteService = remote)
+        assertEquals("Nearby cafe", store.submitSearch("coffee", origin).single().name)
+        assertTrue(urls.single().contains("&bounded=1"))
+        assertEquals("Coffee County", store.submitSearch("Coffee County").single().name)
+        body = """{"places":[$far,$local]}"""
+        assertEquals("Local cafe", store.submitSearch("coffee", origin).single().name)
+        body = """{"places":[]}"""
+        assertTrue(store.submitSearch("coffee", origin).isEmpty())
+        assertEquals(MapsDataSource.ALPHA_CLOUD, store.uiState.value.searchSource)
+        assertEquals(1, urls.size)
+        var current = true
+        val retired = HybridMapsRemoteService(Probe {
+            current = false
+            CloudProxyResponse(it.callId, 200, """{"places":[$far]}""")
+        }, gateway, isCurrent = { current })
+        assertTrue(runCatching { retired.searchAround(MapsSearchArea(origin, "coffee")) }.exceptionOrNull() is CancellationException)
+        assertEquals(1, urls.size)
+    }
 
     @Test
     fun mismatchedCloudCallCannotSupplySearchResults() = runTest {
@@ -231,11 +344,11 @@ class MapsTransportTest {
         assertEquals(3, attempts)
     }
 
-    private class Probe(private val reply: suspend () -> CloudProxyResponse?) : MapsCloudBrokerProbe {
+    private class Probe(private val reply: suspend (CloudProxyRequest) -> CloudProxyResponse?) : MapsCloudBrokerProbe {
         override val isConnected = true
         override fun connect() = Unit
         override fun disconnect() = Unit
-        override suspend fun request(request: CloudProxyRequest, timeoutMs: Long) = reply()
+        override suspend fun request(request: CloudProxyRequest, timeoutMs: Long) = reply(request)
     }
 
     private class Fallback : MapsHttpGateway {

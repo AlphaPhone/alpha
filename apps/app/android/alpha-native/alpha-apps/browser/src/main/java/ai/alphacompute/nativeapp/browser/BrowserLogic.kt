@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface BrowserNavAction {
-    data class LoadUrl(val url: String) : BrowserNavAction
+    data class LoadUrl(val url: String, val siteQuery: String? = null) : BrowserNavAction
     data object GoBack : BrowserNavAction
     data object GoForward : BrowserNavAction
     data object Reload : BrowserNavAction
@@ -191,6 +191,7 @@ class BrowserStore(
     val uiState: StateFlow<BrowserUiState>
 
     private var commandSeq = 1L
+    private var searchReview: Any? = null
     private var savedTabs: List<PersistedTabEntry>? = null
     private var damagedBookmarks: List<BookmarkEntry>? = null
     private var libraryRead: BrowserUiState? = null
@@ -289,7 +290,78 @@ class BrowserStore(
         }
     }
 
-    fun navigateActiveTab(rawUrl: String): Boolean {
+    fun navigateActiveTab(rawUrl: String): Boolean = navigateActiveTab(rawUrl, null)
+
+    internal fun searchFromAgent(query: String, site: String?): Boolean {
+        val words = query.trim()
+        if (words.isEmpty() || words.length > 512 || words.any { it.isISOControl() }) return false
+        if (site == null) return openUrlInNewTab(_uiState.value.searchEngine.buildSearchUrl(words)) != null
+        val target = BrowserUrlEngine.sanitizeWebUrl(site) ?: return false
+        if (!BrowserUrlEngine.isSecureUrl(target) || BrowserUrlEngine.isSensitivePageUrl(target)) return false
+        if (openNewTab(isPrivate = false) == null) return false
+        return navigateActiveTab(target, words)
+    }
+
+    internal fun isCurrentSearch(tabId: String, seq: Long): Boolean {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return false
+        return !state.clearing && !tab.isPrivate && tab.id == tabId && tab.lastCommand?.seq == seq &&
+            (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.siteQuery != null
+    }
+
+    internal fun completeSiteSearch(
+        tabId: String,
+        seq: Long,
+        form: String?,
+        field: String?,
+        reviewRedirect: (String, String, String, () -> Unit) -> Unit = { _, _, _, _ -> },
+    ) {
+        if (!isCurrentSearch(tabId, seq)) return
+        val tab = _uiState.value.activeTab ?: return
+        val action = tab.lastCommand?.action as? BrowserNavAction.LoadUrl ?: return
+        val query = action.siteQuery ?: return
+        fun origin(raw: String?): String? {
+            val url = BrowserUrlEngine.sanitizeWebUrl(raw) ?: return null
+            if (!BrowserUrlEngine.isEligibleForPageTextExtraction(url)) return null
+            val parsed = java.net.URI(url)
+            val port = if (parsed.port in setOf(-1, 443)) "" else ":${parsed.port}"
+            return parsed.host.lowercase(java.util.Locale.ROOT) + port
+        }
+        val requested = origin(action.url) ?: return
+        val shown = origin(tab.url) ?: return
+        if (!tab.isSecure || !tab.committed || tab.isLoading || tab.pageTextSensitive || tab.errorMessage != null) return
+
+        val engine = _uiState.value.searchEngine
+        val fallback = form == null && field == null && requested == shown
+        val words = if (fallback) "$query $requested" else query
+        val destination = when {
+            fallback -> engine.buildSearchUrl(words)
+            form != null && origin(form) == shown && field in setOf("q", "search", "query") &&
+                '?' !in form && '#' !in form -> "$form?$field=${java.net.URLEncoder.encode(words, "UTF-8")}"
+            else -> {
+                _uiState.update { it.copy(statusBanner = "Check the site and use its search field to continue.") }
+                return
+            }
+        }
+        val recipient = if (fallback) java.net.URI(engine.queryUrlPrefix).host else shown
+        val owner = ownerSession.value
+        val review = Any()
+        searchReview = review
+        fun search() {
+            if (searchReview !== review) return
+            searchReview = null
+            val state = _uiState.value
+            val current = state.activeTab ?: return
+            if (owner === ownerSession.value && (!fallback || state.searchEngine == engine) &&
+                isCurrentSearch(tabId, seq) && current.navigationGeneration == tab.navigationGeneration &&
+                current.url == tab.url && current.isSecure && current.committed &&
+                !current.isLoading && !current.pageTextSensitive && current.errorMessage == null
+            ) navigateActiveTab(destination)
+        }
+        if (requested == recipient) search() else reviewRedirect(requested, recipient, words, ::search)
+    }
+
+    private fun navigateActiveTab(rawUrl: String, siteQuery: String?): Boolean {
         if (_uiState.value.clearing && _uiState.value.activeTab?.isPrivate != true) return false
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl)
         if (safeUrl == null) {
@@ -297,7 +369,7 @@ class BrowserStore(
             return false
         }
         val activeId = _uiState.value.activeTab?.id ?: openNewTab(isPrivate = false) ?: return false
-        val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl))
+        val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl, siteQuery))
         val stamp = nowMs()
         _uiState.update { state ->
             state.copy(
@@ -341,6 +413,7 @@ class BrowserStore(
             _uiState.update { it.copy(statusBanner = "Update Android System WebView to use private tabs.") }
             return null
         }
+        searchReview = null
         val tab = createFreshTab(isPrivate = isPrivate)
         _uiState.update { state ->
             state.copy(
@@ -360,6 +433,7 @@ class BrowserStore(
 
     fun selectTab(tabId: String) {
         val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (target.id != _uiState.value.activeTabId) searchReview = null
         _uiState.update { state ->
             state.copy(
                 activeTabId = target.id,
@@ -1332,7 +1406,7 @@ object BrowserAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val ok = store.openNewTab(isPrivate = false) != null && store.submitOmnibox(rawQuery)
+                val ok = store.searchFromAgent(rawQuery, target.queryOrPayload("site"))
                 if (ok) {
                     verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
                 } else {

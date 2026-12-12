@@ -103,12 +103,14 @@ class TelegramApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return TelegramApiResult.Error("Malformed history response.")
-                val messages = json.arrayOrNull("messages")
-                    ?.objects()
-                    ?.mapNotNull(::parseMessage)
-                    .orEmpty()
-                    .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
-                TelegramApiResult.Ok(messages)
+                val rows = json.arrayOrNull("messages") ?: return TelegramApiResult.Error("Malformed history response.")
+                val messages = rows.objects().mapNotNull(::parseMessage)
+                if (messages.size != rows.items.size || messages.any { it.chat != chat } ||
+                    messages.distinctBy { it.id }.size != messages.size
+                ) {
+                    return TelegramApiResult.Error("Could not verify this chat's history.")
+                }
+                TelegramApiResult.Ok(messages.sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id }))
             }
             is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
@@ -127,8 +129,12 @@ class TelegramApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return TelegramApiResult.Error("Malformed search response.")
+                val rows = json.arrayOrNull("messages") ?: return TelegramApiResult.Error("Malformed search response.")
                 val chats = json.arrayOrNull("chats")?.objects()?.mapNotNull(::parseChat).orEmpty()
-                val messages = json.arrayOrNull("messages")?.objects()?.mapNotNull(::parseMessage).orEmpty()
+                val messages = rows.objects().mapNotNull(::parseMessage)
+                if (messages.size != rows.items.size || messages.any { chat != null && it.chat != chat } ||
+                    messages.distinctBy { it.chat to it.id }.size != messages.size
+                ) return TelegramApiResult.Error("Could not verify these search results.")
                 TelegramApiResult.Ok(TelegramSearchResults(query.trim(), chats, messages))
             }
             is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)

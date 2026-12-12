@@ -2317,7 +2317,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     channel,
                     convId,
                     requestBody,
-                    turnHeaders,
+                    devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode),
                     seeScreen ? screen : null,
                     speakReply,
                     reply,
@@ -3278,7 +3278,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                     () -> current.getAsBoolean() && devClient == deviceActionClient &&
                                         epoch == conversationEpoch && convId.equals(activeConversationId()) &&
                                         owner.getAsBoolean() && !isActiveContextSensitive(),
-                                    reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview);
+                                    reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
+                                    reply.calendarDraftAllowed);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
@@ -3363,6 +3364,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         private static final Set<String> VALID_STEP_STATUSES = Set.of("running", "done", "proposed", "not_done");
         private static final int MAX_PROGRESS_STEPS = 12;
         final boolean quiet;
+        final boolean calendarDraftAllowed;
         final StringBuilder words = new StringBuilder();
         int stepCount;
         String activity = "";
@@ -3406,6 +3408,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
         StreamedReply(String prompt, AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews) {
             quiet = QUIET.matcher(prompt).find();
+            calendarDraftAllowed = AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(prompt);
             this.preTurnReviews = preTurnReviews != null
                 ? preTurnReviews
                 : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;

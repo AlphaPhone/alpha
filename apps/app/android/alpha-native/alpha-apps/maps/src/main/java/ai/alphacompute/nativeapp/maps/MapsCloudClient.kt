@@ -249,10 +249,42 @@ class AndroidMapsHttpGateway(
     }
 }
 
+/** An explicit search area constrains both provider requests and the places the user sees. */
+class MapsSearchArea(val center: GeoPoint, val query: String) {
+    private val amenity = amenityFor(query)
+    val categorySearch: Boolean get() = amenity != null
+    val nominatimQuery: String get() = amenity?.let { "[$it]" } ?: query
+    // Nominatim only accepts amenity searches in a small bounded viewbox.
+    val halfSpan: Double get() = if (categorySearch) 0.01 else DEFAULT_HALF_SPAN
+
+    fun contains(point: GeoPoint): Boolean =
+        center.valid() && point.valid() &&
+            kotlin.math.abs(point.latitude - center.latitude) <= halfSpan &&
+            kotlin.math.abs(MapsProjection.normalizeLongitude(point.longitude - center.longitude)) <= halfSpan
+
+    companion object {
+        const val DEFAULT_HALF_SPAN = 0.25
+
+        // The six search shortcuts in apps/app/src/maps/Maps.tsx. Match complete queries only.
+        internal fun amenityFor(query: String): String? = when (query.trim().lowercase(Locale.ROOT)) {
+            "coffee", "cafe", "café" -> "cafe"
+            "food", "restaurant" -> "restaurant"
+            "gas station" -> "fuel"
+            "pharmacy" -> "pharmacy"
+            "groceries" -> "supermarket"
+            "gym" -> "fitness_centre"
+            else -> null
+        }
+    }
+}
+
 interface MapsRemoteService {
     fun connect()
     fun disconnect()
     suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome
+
+    /** A supplied search area is a constraint. The map or phone position alone is only a hint. */
+    suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome = searchPlaces(area.query, area.center)
     suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan?
 }
 
@@ -294,7 +326,11 @@ class HybridMapsRemoteService(
         return response?.bodyText
     }
 
-    override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+    override suspend fun searchPlaces(query: String, near: GeoPoint?) = search(query, near, area = null)
+
+    override suspend fun searchAround(area: MapsSearchArea) = search(area.query, area.center, area)
+
+    private suspend fun search(query: String, near: GeoPoint?, area: MapsSearchArea?): MapsSearchOutcome {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) {
             return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
@@ -302,9 +338,13 @@ class HybridMapsRemoteService(
 
         val started = visit
         requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
-            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { return it }
+            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { cloud ->
+                if (area == null || cloud.places.isEmpty()) return cloud
+                val local = cloud.places.filter { area.contains(it.point) }
+                if (local.isNotEmpty()) return cloud.copy(places = local)
+            }
 
-        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near)
+        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, area)
         requireCurrent(started)
         val nominatimJson = httpGateway.getText(url)
         requireCurrent(started)
@@ -368,16 +408,17 @@ object MapsJsonCodec {
         return """{"from":{"latitude":${String.format(Locale.US, "%.6f", from.latitude)},"longitude":${String.format(Locale.US, "%.6f", from.longitude)}},"to":{"latitude":${String.format(Locale.US, "%.6f", to.latitude)},"longitude":${String.format(Locale.US, "%.6f", to.longitude)}},"mode":"${mode.wireName}"}"""
     }
 
-    fun buildNominatimSearchUrl(query: String, near: GeoPoint?): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+    fun buildNominatimSearchUrl(query: String, near: GeoPoint?, area: MapsSearchArea? = null): String {
+        val encoded = URLEncoder.encode(area?.nominatimQuery ?: query.trim(), StandardCharsets.UTF_8.name())
         val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
         if (near == null) return base
-        val delta = 0.25
+        val delta = area?.halfSpan ?: MapsSearchArea.DEFAULT_HALF_SPAN
         val left = MapsProjection.normalizeLongitude(near.longitude - delta)
         val right = MapsProjection.normalizeLongitude(near.longitude + delta)
         val top = MapsProjection.clampLatitude(near.latitude + delta)
         val bottom = MapsProjection.clampLatitude(near.latitude - delta)
-        return String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
+        val url = String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
+        return if (area != null) "$url&bounded=1" else url
     }
 
     fun buildOsrmRouteUrl(from: GeoPoint, to: GeoPoint, mode: TravelMode): String {

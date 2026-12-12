@@ -119,8 +119,7 @@ data class TelegramUiState(
 
     fun isSavedMessages(chat: TelegramChat): Boolean {
         val ownerId = status?.user?.id
-        return (ownerId != null && ownerId > 0L && chat.chat == "user:$ownerId") ||
-            chat.title.equals("Saved Messages", ignoreCase = true)
+        return isSignedIn && ownerId != null && ownerId > 0L && chat.chat == "user:$ownerId"
     }
 }
 
@@ -141,6 +140,7 @@ class TelegramStore(
     private var statusRequest = 0L
     private var listRequest = 0L
     private var historyRequest = 0L
+    private var markReadOnRefresh = false
     private var composerRevision = 0L
     internal var chatVisit = 0L
         private set
@@ -188,7 +188,7 @@ class TelegramStore(
                     if (openChat != null && presence.isResumed) {
                         presence.renew()
                         if (account != accountRevision || !presence.isResumed) return
-                        loadHistory(openChat, markAsRead = !isBackgroundPoll, isBackgroundPoll = isBackgroundPoll)
+                        loadHistory(openChat, markAsRead = markReadOnRefresh && !isBackgroundPoll, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
             }
@@ -385,11 +385,12 @@ class TelegramStore(
             uiState.value.searchEdit === state.searchEdit
     }
 
-    suspend fun openChat(chatId: String, prefillDraft: String? = null) {
+    suspend fun openChat(chatId: String, prefillDraft: String? = null, markAsRead: Boolean = true) {
         val existing = _uiState.value.chats.firstOrNull { it.chat == chatId }
             ?: _uiState.value.contactMatches.firstOrNull { it.chat == chatId }
             ?: _uiState.value.searchResults?.chats?.firstOrNull { it.chat == chatId }
         val visit = ++chatVisit
+        markReadOnRefresh = markAsRead
         _uiState.update { state ->
             state.copy(
                 draftingReply = false,
@@ -426,7 +427,41 @@ class TelegramStore(
         }
         presence.select(chatId)
         if (chatVisit != visit) return
-        loadHistory(chatId, markAsRead = true)
+        loadHistory(chatId, markAsRead = markAsRead)
+    }
+
+    private fun canNavigateForAgent() = uiState.value.run {
+        foreground && isSignedIn && !checkingIdentity && !ownerSheetOpen && !authBusy &&
+            !chatsMenuOpen && !photoViewerOpen && actionTarget == null && composerText.isEmpty() &&
+            editingMessage == null && replyingToMessage == null && pendingMedia == null &&
+            !sendingMessage && !sendingMedia && !draftingReply && pendingProposal == null
+    }
+
+    internal suspend fun openListForAgent(search: String?, current: () -> Boolean): Boolean {
+        if (!current() || !canNavigateForAgent()) return false
+        val account = accountRevision
+        val nextVisit = chatVisit + 1
+        val edit = uiState.value.searchEdit
+        closeChat()
+        if (!current() || accountRevision != account || chatVisit != nextVisit || uiState.value.searchEdit !== edit ||
+            !canNavigateForAgent()
+        ) return false
+        updateSearchQuery(search.orEmpty())
+        if (!search.isNullOrBlank() && !runSearch()) return false
+        return current() && accountRevision == account && chatVisit == nextVisit && canNavigateForAgent() &&
+            uiState.value.activeChatId == null && uiState.value.searchQuery == search.orEmpty()
+    }
+
+    internal suspend fun openForAgent(chatId: String, draft: String? = null): Boolean {
+        if (!canNavigateForAgent()) return false
+        val before = uiState.value
+        val account = accountRevision
+        val nextVisit = chatVisit + 1
+        openChat(chatId, prefillDraft = draft, markAsRead = false)
+        val after = uiState.value
+        return account == accountRevision && chatVisit == nextVisit && after.canOfferScreen() &&
+            after.status?.user?.id == before.status?.user?.id && after.activeChatId == chatId && after.loadedChatId == chatId &&
+            after.composerText == draft?.trim().orEmpty()
     }
 
     suspend fun closeChat() {
@@ -1335,12 +1370,20 @@ class TelegramStore(
         _uiState.update { it.copy(newChatUsername = raw) }
     }
 
-    suspend fun resolveAndOpenUsername(rawName: String, prefillDraft: String? = null): Boolean {
+    suspend fun resolveAndOpenUsername(
+        rawName: String,
+        prefillDraft: String? = null,
+        agentVisit: (() -> Boolean)? = null,
+    ): Boolean {
         val cleaned = rawName.trim().removePrefix("@")
-        if (cleaned.isEmpty()) return false
+        if (cleaned.isEmpty() || (agentVisit != null && (!agentVisit() || !canNavigateForAgent()))) return false
         val visit = chatVisit
+        val account = accountRevision
+        val edit = composerRevision
         val res = api.resolveUsername(cleaned)
-        if (visit != chatVisit) return false
+        if (visit != chatVisit || account != accountRevision ||
+            (agentVisit != null && (!agentVisit() || edit != composerRevision || !canNavigateForAgent()))
+        ) return false
         return when (res) {
             is TelegramApiResult.Ok -> {
                 val user = res.value
@@ -1358,6 +1401,7 @@ class TelegramStore(
                         openedFromChat = resolvedChat,
                     )
                 }
+                if (agentVisit != null) return openForAgent(chatId, prefillDraft)
                 openChat(chatId, prefillDraft = prefillDraft)
                 true
             }
@@ -1629,7 +1673,12 @@ object TelegramContextBuilder {
 }
 
 object TelegramAgentOpenHandler {
-    suspend fun apply(store: TelegramStore, verified: VerifiedAgentOpen): Boolean {
+    suspend fun apply(store: TelegramStore, verified: VerifiedAgentOpen, current: () -> Boolean = { true }): Boolean {
+        fun unavailable(): Boolean {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
+        if (!current()) return unavailable()
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "telegram")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -1642,40 +1691,21 @@ object TelegramAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (!chatId.isNullOrBlank()) {
-            if (!store.uiState.value.isSignedIn) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                return false
-            }
-            store.openChat(chatId, prefillDraft = draft)
+            if (!store.openForAgent(chatId, draft) || !current()) return unavailable()
             verified.reply(true, """{"view":"telegram","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
         val username = target.queryOrPayload("username", "user")
         if (!username.isNullOrBlank()) {
-            if (!store.uiState.value.isSignedIn) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                return false
-            }
-            val opened = store.resolveAndOpenUsername(username, prefillDraft = draft)
-            if (!opened) {
-                verified.reply(false, null, "NotFound")
-                return false
-            }
+            val opened = store.resolveAndOpenUsername(username, prefillDraft = draft, agentVisit = current)
+            if (!opened || !current()) return unavailable()
             verified.reply(true, """{"view":"telegram","username":"${BinderJsonCodec.escape(username)}"}""", null)
             return true
         }
         val search = target.queryOrPayload("search", "q", "query")
-        if (!search.isNullOrBlank()) {
-            if (!store.uiState.value.isSignedIn) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                return false
-            }
-            store.closeChat()
-            store.updateSearchQuery(search)
-            store.runSearch()
-        } else if (store.uiState.value.isSignedIn && (firstLower == "list" || firstLower == "inbox")) {
-            store.closeChat()
-        }
+        if ((!search.isNullOrBlank() || firstLower == "list" || firstLower == "inbox") &&
+            !store.openListForAgent(search, current)
+        ) return unavailable()
         verified.reply(true, """{"view":"telegram"}""", null)
         return true
     }

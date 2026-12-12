@@ -213,9 +213,17 @@ class MapsStore(
                 statusMessage = null,
             )
         }
-        val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
         val outcome = try {
-            remoteService.searchPlaces(trimmed, near)
+            val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
+            val area = near?.let { MapsSearchArea(it, trimmed) }
+                ?.takeIf { searchCenter != null || it.categorySearch }
+            if (area == null) {
+                remoteService.searchPlaces(trimmed, near)
+            } else {
+                // Ignore distant namesakes even if a provider treats the requested bounds as a hint.
+                val results = remoteService.searchAround(area)
+                results.copy(places = results.places.filter { area.contains(it.point) })
+            }
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isSearching = false) }
             throw e
@@ -995,12 +1003,27 @@ object MapsAgentOpenHandler {
             val request = store.retireRequest()
             if (center == null && store.currentLocation() == null) {
                 val fix = awaitLocation()
-                if (request != store.requestId) return null
+                if (request != store.requestId) {
+                    refuse()
+                    return null
+                }
                 if (fix != null && store.currentLocation() == null) {
                     store.onUserLocationUpdated(fix, accuracyMeters = null, isApproximate = true)
                 }
             }
-            return store.search(query, request, center).takeIf { request == store.requestId }
+            val requiresFix = center == null && MapsSearchArea.amenityFor(query) != null
+            val anchor = if (requiresFix) store.currentLocation() else center
+            if (requiresFix && anchor == null) {
+                store.showStatusMessage("Current location unavailable. Choose a search area.")
+                verified.reply(false, null, "LocationUnavailable")
+                return null
+            }
+            val places = store.search(query, request, anchor)
+            if (request != store.requestId) {
+                refuse()
+                return null
+            }
+            return places
         }
 
         when (segment) {
@@ -1015,7 +1038,7 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val found = search(searchQuery, point) ?: return refuse()
+                val found = search(searchQuery, point) ?: return false
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }
@@ -1034,7 +1057,7 @@ object MapsAgentOpenHandler {
                     ?: name?.takeIf { it.isNotBlank() }
                     ?: address?.takeIf { it.isNotBlank() }
                 if (!navQuery.isNullOrBlank()) {
-                    val found = search(navQuery) ?: return refuse()
+                    val found = search(navQuery) ?: return false
                     found.firstOrNull()?.let { return directions(it) }
                 }
                 verified.reply(false, null, "NotFound")
@@ -1095,7 +1118,7 @@ object MapsAgentOpenHandler {
                 val placeQuery = query?.takeIf { it.isNotBlank() }
                     ?: if (segment == "place") name?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } else null
                 if (!placeQuery.isNullOrBlank()) {
-                    val found = search(placeQuery) ?: return refuse()
+                    val found = search(placeQuery) ?: return false
                     if (segment == "place") {
                         found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
                     }

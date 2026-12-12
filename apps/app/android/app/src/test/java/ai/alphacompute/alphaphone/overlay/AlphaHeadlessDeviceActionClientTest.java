@@ -427,7 +427,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "contacts.show.v1", "contacts.draft.v1", "contacts.write.v1", "contacts.write.v2",
             "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
             "calendar.next-read.v1", "calendar.availability-read.v1",
-            "browser.open-new-tab.v1", "browser.search.v1"
+            "browser.open-new-tab.v1", "browser.search.v1", "browser.open-direct.v1"
         );
         assertEquals(expected, state.capabilities());
         assertFalse(state.capabilities().contains("sms.send.v1"));
@@ -435,7 +435,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(state.capabilities().contains("phone.call.v1"));
         assertFalse(state.capabilities().contains("camera.capture-photo.v1"));
         assertFalse(state.capabilities().contains("camera.capture-lens.v1"));
-        assertFalse(state.capabilities().contains("browser.open-direct.v1"));
+        assertTrue(state.capabilities().contains("browser.open-direct.v1"));
+        assertFalse(state.headers().get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES)
+            .toString().contains("browser.open-direct.v1"));
+        assertEquals(state.headers(), client.browserTurnHeaders(state.headers(), AlphaFilesReply.Mode.TYPED));
 
         JSONObject regJson = new JSONObject(calls.get(2).body());
         JSONArray regCaps = regJson.getJSONArray("capabilities");
@@ -1543,9 +1546,11 @@ public final class AlphaHeadlessDeviceActionClientTest {
             AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("alpha phone", null)
         );
         assertEquals(
-            "alpha://browser/search?q=site%3Aexample.com%20release%20notes",
-            AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("release notes", "example.com")
+            "alpha://browser/search?q=release%20notes&site=https%3A%2F%2Fexample.com%2F",
+            AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("release notes", "https://example.com/")
         );
+        assertNull(AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("words", "http://example.com/"));
+        assertNull(AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("words", "https://owner@example.com/"));
         assertEquals("2026-12-09T18:00:00.000Z", AlphaHeadlessDeviceActionClient.formatIsoMillisUtc(
             Instant.parse("2026-12-09T18:00:00Z").toEpochMilli()
         ));
@@ -1662,6 +1667,93 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
+    // spec/app/calendar/editor.md: opening an owner-finished draft never saves an event.
+    @Test public void onlyTheCurrentOwnersDirectGuestFreeCalendarDraftCanSkipReview() throws Exception {
+        for (String scenario : List.of("direct", "spoken", "ask-first", "midnight", "fall-back", "review-mode", "workflow", "guests",
+            "invites", "stale-turn", "stale-window", "other-message", "other-installation", "no-authority",
+            "requires-review", "owner-review", "owner-invite", "edit", "read", "ask-changed-at-claim", "window-changed-at-claim")) {
+            FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+            AtomicBoolean ask = new AtomicBoolean(Set.of("ask-first", "midnight", "fall-back").contains(scenario));
+            AtomicBoolean current = new AtomicBoolean(!scenario.equals("stale-window"));
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, ask::get);
+            String id = "prop-calendar-" + scenario;
+            JSONObject fields = new JSONObject().put("title", "Standup")
+                .put("start", "2026-12-10T09:00:00.000Z").put("end", "2026-12-10T10:00:00.000Z")
+                .put("timeZone", "UTC");
+            if (scenario.equals("ask-first")) fields.put("start", "2026-12-12T23:30:00.000Z").put("end", "2026-12-12T23:45:00.000Z");
+            if (scenario.equals("midnight")) fields.put("start", "2026-12-13T07:45:00.000Z").put("end", "2026-12-13T08:15:00.000Z");
+            if (scenario.equals("fall-back")) fields.put("start", "2026-11-01T08:30:00.000Z").put("end", "2026-11-01T09:30:00.000Z");
+            JSONObject operation = new JSONObject().put("type", "calendar_create_local").put("fields", fields);
+            if (scenario.equals("guests")) fields.put("guests", new JSONArray().put("guest@example.test"));
+            if (scenario.equals("invites")) operation.put("attendees", new JSONArray().put("guest@example.test"));
+            if (scenario.equals("edit")) operation = new JSONObject().put("type", "calendar_edit_local")
+                .put("event", new JSONObject().put("title", "Standup"))
+                .put("change", new JSONObject().put("time", "11:00"));
+            if (scenario.equals("read")) operation = new JSONObject().put("type", "calendar_read_day")
+                .put("date", "2026-12-10").put("days", 1);
+            JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:00:00Z", operation);
+            JSONObject payload = proposal.getJSONObject("payload");
+            payload.put("requestMessageId", scenario.equals("other-message") ? "previous" : "owner-message");
+            if (scenario.equals("other-installation")) payload.put("installationId", "different");
+            if (scenario.equals("workflow")) payload.put("workflow", new JSONObject().put("id", "schedule"));
+
+            JSONObject data = new JSONObject().put("state", "pending").put("executed", false)
+                .put("proposalId", scenario.equals("no-authority") ? "other" : id);
+            if (scenario.equals("requires-review")) data.put("approvalRequired", true).put("awaitingUserInput", true);
+            else data.put("approvalRequired", false).put("directRequest", true).put("awaitingDeviceExecution", true);
+            var reply = AlphaFilesReply.from(new JSONObject().put("type", "done").put("userMessageId", "owner-message")
+                .put("actionResults", new JSONArray().put(new JSONObject().put("action", "PROPOSE_DEVICE_ACTION").put("data", data))));
+            var mode = scenario.equals("review-mode") ? AlphaFilesReply.Mode.REVIEW
+                : scenario.equals("spoken") ? AlphaFilesReply.Mode.SPOKEN : AlphaFilesReply.Mode.TYPED;
+            String prompt = switch (scenario) {
+                case "owner-review" -> "Ask me first before opening a draft with no guests";
+                case "owner-invite" -> "Create Standup and invite the team with no guests";
+                default -> "Open a new calendar event draft titled Alpha QA Cedar tomorrow from 3:30 PM to 3:45 PM with no guests";
+            };
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, mode,
+                () -> !scenario.equals("stale-turn"), current::get, null, ignored -> {},
+                AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(prompt));
+            List<RecordedRpc> calls = new ArrayList<>();
+            var delegate = fullCapabilitiesApproveRpc(calls, proposal);
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                if (path.endsWith("/claim")) {
+                    if (scenario.equals("ask-changed-at-claim")) ask.set(true);
+                    if (scenario.equals("window-changed-at-claim")) current.set(false);
+                }
+                return delegate.request(method, path, body, headers);
+            };
+            AtomicBoolean reviewed = new AtomicBoolean(false);
+            AtomicReference<String> card = new AtomicReference<>();
+            var result = client.pollAndReviewPendingProposals(rpc, 1L,
+                (key, kind, title, detail, approve, cancel, choose) -> {
+                    reviewed.set(true);
+                    card.set(detail);
+                    choose.accept(false);
+                }, turn).get(0).get(5, TimeUnit.SECONDS);
+            if (scenario.equals("ask-first")) assertTrue(card.get().contains("Dec 12, 2026, 3:30 PM to 3:45 PM GMT-8"));
+            if (scenario.equals("midnight")) assertTrue(card.get().contains("Dec 12, 2026, 11:45 PM to Dec 13, 2026, 12:15 AM GMT-8"));
+            if (scenario.equals("fall-back")) assertTrue(card.get().contains("1:30 AM GMT-7 to 1:30 AM GMT-8"));
+            if (scenario.equals("direct") || scenario.equals("spoken")) {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, result);
+                assertFalse(scenario, reviewed.get());
+                assertEquals(scenario, List.of("calendar-create:Standup"), exec.events);
+                JSONObject receipt = lastReceipt(calls).getJSONObject("result");
+                assertEquals("calendar-draft", receipt.getString("kind"));
+                assertEquals("opened", receipt.getString("status"));
+            } else if (scenario.endsWith("-at-claim")) {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, result);
+                assertTrue(scenario, exec.events.isEmpty());
+                assertEquals("failed", lastReceipt(calls).getString("outcome"));
+            } else {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, result);
+                assertTrue(scenario, reviewed.get());
+                assertTrue(scenario, exec.events.isEmpty());
+                assertFalse(scenario, calls.stream().anyMatch(call -> call.path().endsWith("/claim")));
+            }
+        }
+    }
+
     @Test public void askFirstOffRunsSafeDirectOpensWithoutReviewButStillReviewsMessagesDeletesAndWorkflows() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
         AtomicBoolean askFirst = new AtomicBoolean(false);
@@ -1688,9 +1780,20 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "2026-12-09T19:00:00Z",
             new JSONObject().put("type", "browser_navigate").put("url", "https://example.com")
         );
+        navProp.getJSONObject("payload").put("requestMessageId", "browser-turn");
+        var reply = new AlphaFilesReply("browser-turn", Map.of("prop-direct-nav", AlphaFilesReply.Authority.DIRECT));
+        var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+            () -> true, () -> true, null, ignored -> {});
+        var rpc = fullCapabilitiesApproveRpc(navCalls, navProp);
+        var headers = client.ensureEnrolled(rpc, 1L).headers();
+        var key = AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES;
+        assertTrue(client.browserTurnHeaders(headers, turn.mode()).get(key).toString().contains("browser.open-direct.v1"));
+        assertFalse(client.browserTurnHeaders(headers, AlphaFilesReply.Mode.REVIEW).get(key).toString().contains("browser.open-direct.v1"));
+        assertFalse(headers.get(key).toString().contains("browser.open-direct.v1"));
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
-            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(navCalls, navProp), 1L, failIfReviewed)
+            client.pollAndReviewPendingProposals(rpc, 1L,
+                (id, kind, title, detail, yes, no, choose) -> failIfReviewed.review(title, detail, yes, no, choose), turn)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         assertEquals(0, reviewCount.get());
@@ -1983,7 +2086,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "contacts.show.v1", "contacts.draft.v1", "contacts.write.v1", "contacts.write.v2",
             "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
             "calendar.next-read.v1", "calendar.availability-read.v1",
-            "browser.open-new-tab.v1", "browser.search.v1"
+            "browser.open-new-tab.v1", "browser.search.v1", "browser.open-direct.v1"
         };
         return approveRpcWithCaps(calls, proposalObj, caps);
     }
