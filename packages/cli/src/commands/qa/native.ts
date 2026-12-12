@@ -905,6 +905,14 @@ const readRepeat = (prompt: string, monday: boolean): LiveStep => ({
   reply: new RegExp("^New alarm\\s+Visible controls include " + repeatDays.map((day) =>
     "(?=.*Repeat on " + day + " \\(" + (monday && day === "Monday" ? "on" : "off") + "\\))").join(""), "u"),
 });
+const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches => ({ has, selected, fields }) =>
+  has("Cancel") && has("One-time") && has("Snooze duration") && has(duration) && !has("Close snooze duration")
+  && fields.length === 1 && fields[0]?.text === "" && selected("Vibrate") === vibrate
+  && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
+const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
+  && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
+const deepFolders: Matches = ({ has, fields }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
+  && has("Row 61") && has("Row 62") && has("Row 63") && !has("Row 01") && !has("Empty folder");
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
@@ -1311,6 +1319,18 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-files-scroll", app: "Files", initial: deepFolders,
+    criterion: "Ask Alpha identifies visible folders past position 60 without their names and opens the right empty folder",
+    steps: [
+      { prompt: "What controls are visible", after: deepFolders,
+        reply: /^Files\s+Visible controls include (?=.*Open folder in position 61\b)(?!.*(?:AlphaRows5594|Row |position 1\b))/u },
+      { prompt: "Press Open folder in position 61", reply: /^Done\.$/u,
+        after: ({ has }) => has("Row 61") && has("Parent folder") && has("Empty folder") && !has("Row 62") },
+      { prompt: "Press Parent folder", reply: /^Done\.$/u,
+        after: ({ has }) => has("AlphaRows5594") && has("Parent folder") && !has("Empty folder") && (has("Row 01") || has("Row 61")) },
+    ],
+  },
+  {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
     initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
     steps: [
@@ -1384,6 +1404,20 @@ export const liveJourneys: readonly LiveJourney[] = [
       readRepeat("What controls are available", true),
       { prompt: "Tap Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(false) },
       readRepeat("What controls are visible right now", false),
+    ],
+  },
+  {
+    id: "live-clock-snooze", app: "Clock", initial: lowerAlarm("10m", true),
+    criterion: "Ask Alpha changes the snooze duration, vibration and sound in one unsaved alarm without scheduling it",
+    steps: [
+      { prompt: "Press Snooze duration", reply: /^Done\.$/u, after: snoozePicker },
+      { prompt: "What controls are visible", after: snoozePicker,
+        reply: /^Snooze duration\s+Visible controls include (?=.*Close snooze duration)(?=.*\b5m\b)(?=.*10m \(selected\))(?=.*15m)(?=.*20m)(?=.*30m)(?!.*(?:Vibrate|Alarm label|Cancel))/u },
+      { prompt: "Press 15m", reply: /^Done\.$/u, after: lowerAlarm("15m", true) },
+      { prompt: "Press Vibrate", reply: /^Done\.$/u, after: lowerAlarm("15m", false) },
+      { prompt: "What controls are available", after: lowerAlarm("15m", false),
+        reply: /^New alarm\s+Visible controls include (?=.*Snooze duration)(?=.*Vibrate \(off\))(?=.*Mute alarm sound)(?!.*(?:Save|Close snooze duration|Increase hour))/u },
+      { prompt: "Press Mute alarm sound", reply: /^Done\.$/u, after: lowerAlarm("15m", false, true) },
     ],
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
