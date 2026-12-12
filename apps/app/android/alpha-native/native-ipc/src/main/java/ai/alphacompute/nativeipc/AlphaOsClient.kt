@@ -1587,9 +1587,16 @@ class AlphaOsClient(
         }.getOrDefault(false)
         if (!canResolve) return
         agentServiceBound = runCatching {
-            ctx.bindService(intent, agentConnection, Context.BIND_AUTO_CREATE)
+            ctx.bindService(intent, agentConnection, agentBrokerBindFlags())
         }.getOrDefault(false)
     }
+
+    internal fun agentBrokerBindFlags(sdkInt: Int = android.os.Build.VERSION.SDK_INT): Int =
+        if (sdkInt >= android.os.Build.VERSION_CODES.Q) {
+            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
+        } else {
+            Context.BIND_AUTO_CREATE
+        }
 
     private fun discoverAppFunctions(bridge: AppFunctionsBridge?): List<DiscoveredAppFunction> {
         val discovered = runCatching {

@@ -43,6 +43,9 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             return;
         }
         Context appContext = context.getApplicationContext();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            AlphaAgentService.clearOwnerStopped(appContext);
+        }
         if (imageGrantsSecureSettings(appContext) && phonesFirstBoot(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             bootstrapHeadlessCore(appContext, action);

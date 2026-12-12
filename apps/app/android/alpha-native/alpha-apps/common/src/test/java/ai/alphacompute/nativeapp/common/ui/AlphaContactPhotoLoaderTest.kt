@@ -30,6 +30,9 @@ class AlphaContactPhotoLoaderTest {
             ContactPhotoLookupKeys.canonicalPhoneKey("114155555"),
             ContactPhotoLookupKeys.canonicalPhoneKey("224155555"),
         )
+        assertNotEquals(ContactPhotoLookupKeys.canonicalPhoneKey("+441234567890"),
+            ContactPhotoLookupKeys.canonicalPhoneKey("441234567890"))
+        assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("user:4155550142"))
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("12"))
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("   "))
 

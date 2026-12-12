@@ -148,10 +148,12 @@ class MapsStore(
         statusMessage = null,
     )
 
-    suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> =
-        search(explicitQuery, retireRequest())
+    suspend fun submitSearch(
+        explicitQuery: String = _uiState.value.searchQuery,
+        searchCenter: GeoPoint? = null,
+    ): List<MapPlace> = search(explicitQuery, retireRequest(), searchCenter)
 
-    internal suspend fun search(explicitQuery: String, request: Long): List<MapPlace> {
+    internal suspend fun search(explicitQuery: String, request: Long, searchCenter: GeoPoint? = null): List<MapPlace> {
         if (request != requestId) return emptyList()
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
@@ -176,7 +178,7 @@ class MapsStore(
                 statusMessage = null,
             )
         }
-        val near = currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
+        val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
         val outcome = try {
             remoteService.searchPlaces(trimmed, near)
         } catch (e: CancellationException) {
@@ -399,7 +401,7 @@ class MapsStore(
             if (parsed.targetPoint != null) {
                 focusCamera(parsed.targetPoint, zoom = parsed.zoom)
             }
-            val results = submitSearch(parsed.query)
+            val results = submitSearch(parsed.query, searchCenter = parsed.targetPoint)
             if (parsed.startNavigation) {
                 val first = results.firstOrNull() ?: return
                 selectPlace(first)
@@ -898,8 +900,10 @@ object MapsAgentOpenHandler {
             verified.reply(false, null, "AlreadyNavigating")
             return false
         }
-        val lat = target.queryOrPayload("lat", "latitude")?.toDoubleOrNull()
-        val lng = target.queryOrPayload("lng", "lon", "longitude")?.toDoubleOrNull()
+        val latRaw = target.queryOrPayload("lat", "latitude")
+        val lngRaw = target.queryOrPayload("lng", "lon", "longitude")
+        val lat = latRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val lng = lngRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
@@ -933,16 +937,16 @@ object MapsAgentOpenHandler {
             return true
         }
 
-        suspend fun search(query: String): List<MapPlace>? {
+        suspend fun search(query: String, center: GeoPoint? = null): List<MapPlace>? {
             val request = store.retireRequest()
-            if (store.currentLocation() == null) {
+            if (center == null && store.currentLocation() == null) {
                 val fix = awaitLocation()
                 if (request != store.requestId) return null
                 if (fix != null && store.currentLocation() == null) {
                     store.onUserLocationUpdated(fix, accuracyMeters = null, isApproximate = true)
                 }
             }
-            return store.search(query, request).takeIf { request == store.requestId }
+            return store.search(query, request, center).takeIf { request == store.requestId }
         }
 
         when (segment) {
@@ -957,7 +961,12 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val found = search(searchQuery) ?: return retired()
+                val center = when {
+                    lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> GeoPoint(lat, lng)
+                    latRaw != null || lngRaw != null -> return retired()
+                    else -> null
+                }
+                val found = search(searchQuery, center) ?: return retired()
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }

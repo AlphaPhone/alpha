@@ -319,6 +319,14 @@ object MessagesOrganizer {
     }
 }
 
+/** Formatting can identify an existing recipient. Country-code aliases only navigate, never redirect a draft or send. */
+private fun List<MessageThread>.forAddress(address: String, navigationOnly: Boolean = false): MessageThread? {
+    val exact = singleOrNull { SmsSendGate.sameRecipient(address, it.phoneNumber) }
+    if (exact != null || !navigationOnly || address.any { it == ',' || it == ';' }) return exact
+    val key = MessagesNotificationContract.canonicalAddressKey(address)
+    return if (key.isEmpty()) null else singleOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
+}
+
 class MessagesStore(
     private val smsProvider: SmsSystemProvider = NoOpSmsSystemProvider(),
     initialThreads: List<MessageThread> = emptyList(),
@@ -417,7 +425,7 @@ class MessagesStore(
                 val sysThreads = page.threads
                 val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
                 val matchedSys = activeLocal?.let { local ->
-                    sysThreads.firstOrNull { sys -> SmsSendGate.sameRecipient(local.phoneNumber, sys.phoneNumber) }
+                    sysThreads.forAddress(local.phoneNumber)
                 }
                 val mergedThreads = if (activeLocal != null && matchedSys == null) {
                     listOf(activeLocal) + sysThreads
@@ -467,7 +475,7 @@ class MessagesStore(
     fun openThread(threadId: String) {
         _uiState.update { state ->
             val thread = state.threads.firstOrNull { it.id == threadId } ?: return@update state
-            val opened = state.enterThread(threadId)
+            val opened = if (state.activeThreadId == threadId && state.readConversationVisit == null) state else state.enterThread(threadId)
             if (threadId.startsWith("sys-thread-")) opened
             else opened.copy(threads = state.threads.map { if (it === thread) it.copy(unreadCount = 0) else it })
         }
@@ -711,6 +719,7 @@ class MessagesStore(
             if (!accepts(state)) return null
             val next = state.copy(
                 newChatDraft = if (open) state.newChatDraft ?: NewChatDraft() else null,
+                lastSendError = if (open || state.newChatDraft != null) null else state.lastSendError,
                 attachmentVisit = state.attachmentVisit.takeUnless { open },
             )
             if (_uiState.compareAndSet(state, next)) return next
@@ -727,7 +736,7 @@ class MessagesStore(
             val draft = state.newChatDraft ?: return null
             if (!accepts(state)) return null
             val next = draft.edit(field, value)
-            if (_uiState.compareAndSet(state, state.copy(newChatDraft = next))) return next
+            if (_uiState.compareAndSet(state, state.copy(newChatDraft = next, lastSendError = null))) return next
         }
     }
 
@@ -826,6 +835,22 @@ class MessagesStore(
     ) {
         val rawName = recipientName.trim()
         val cleanPhone = phoneNumber.trim().ifEmpty { rawName }
+        val threads = _uiState.value.threads
+        val byName = phoneNumber.isBlank() && rawName.any(Char::isLetter)
+        val existing = if (byName) {
+            threads.singleOrNull { it.senderName.equals(rawName, ignoreCase = true) }
+        } else {
+            threads.forAddress(cleanPhone, navigationOnly = !userInitiatedSend && initialMessage.isBlank())
+        }
+        if (userInitiatedSend && SmsSendGate.destination(cleanPhone) == null) {
+            _uiState.update { state ->
+                state.copy(
+                    newChatDraft = state.newChatDraft ?: NewChatDraft(rawName, phoneNumber, initialMessage),
+                    lastSendError = "Enter the recipient’s phone number to continue.",
+                )
+            }
+            return
+        }
         val resolvedName = if (rawName.isEmpty() || rawName == cleanPhone) {
             smsProvider.resolveContactName(cleanPhone)?.trim()?.takeIf { it.isNotEmpty() } ?: cleanPhone
         } else {
@@ -834,15 +859,9 @@ class MessagesStore(
         val cleanName = resolvedName.ifEmpty { cleanPhone }
         if (cleanName.isEmpty()) return
 
-        val threads = _uiState.value.threads
-        val existing = threads.firstOrNull { thread ->
-            SmsSendGate.sameRecipient(cleanPhone, thread.phoneNumber)
-        } ?: if (!userInitiatedSend && initialMessage.isBlank() && cleanPhone.none { it == ',' || it == ';' }) {
-            val key = MessagesNotificationContract.canonicalAddressKey(cleanPhone)
-            threads.singleOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
-        } else null
         if (existing != null) {
             openThread(existing.id)
+            setNewChatDialogOpen(false)
             if (initialMessage.isNotBlank()) {
                 if (userInitiatedSend) {
                     sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
@@ -850,7 +869,6 @@ class MessagesStore(
                     updateComposer(initialMessage.trim())
                 }
             }
-            setNewChatDialogOpen(false)
             return
         }
 
@@ -978,6 +996,10 @@ object MessagesAgentOpenHandler {
         }
         val recipientPhone = target.queryOrPayload("to", "phone", "phoneNumber")
         if (!recipientPhone.isNullOrBlank()) {
+            if (SmsSendGate.destination(recipientPhone) == null) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
             val recipientName = target.queryOrPayload("name", "recipient") ?: recipientPhone
             val draftBody = target.queryOrPayload("body", "draft", "text").orEmpty()
             store.startOrOpenChat(

@@ -210,10 +210,13 @@ internal fun InboxScreen(
             InboxComposeView(
                 draft = uiState.composeDraft,
                 pendingReplacement = uiState.pendingComposeDraft,
-                fromEmail = uiState.activeAccount?.email,
+                canReplace = uiState.composeSender == null || uiState.composeAccount != null,
+                fromEmail = uiState.composeAccount?.email,
+                senderChoices = if (uiState.composeAccountId == null && uiState.accounts.size > 1) uiState.accounts else emptyList(),
                 isSending = uiState.isSending,
-                canSend = uiState.activeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
+                canSend = uiState.composeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
                 snackbarHostState = snackbarHostState,
+                onSelectSender = onSelectAccount,
                 onUpdateDraft = onUpdateDraft,
                 onSend = onSendDraft,
                 onClose = onCloseCompose,
@@ -1944,10 +1947,13 @@ private fun RemoteMessageImageItem(
 private fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
+    canReplace: Boolean,
     fromEmail: String?,
+    senderChoices: List<GoogleMailAccount>,
     isSending: Boolean,
     canSend: Boolean,
     snackbarHostState: SnackbarHostState,
+    onSelectSender: (String) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSend: () -> Unit,
     onClose: () -> Unit,
@@ -1965,7 +1971,7 @@ private fun InboxComposeView(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onConfirmReplaceDraft) {
+                TextButton(onClick = onConfirmReplaceDraft, enabled = canReplace) {
                     Text("Replace draft")
                 }
             },
@@ -2005,7 +2011,7 @@ private fun InboxComposeView(
                     actions = {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = canSend && !isSending && draft.toText.isNotBlank(),
+                            enabled = canSend && !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,
@@ -2044,7 +2050,30 @@ private fun InboxComposeView(
                 .imePadding()
                 .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
         ) {
-            if (!fromEmail.isNullOrBlank()) {
+            if (fromEmail.isNullOrBlank()) {
+                if (senderChoices.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Choose an account to send this draft.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        senderChoices.forEach { account ->
+                            OutlinedButton(onClick = { onSelectSender(account.connectionId) }) {
+                                Text(account.email)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "The sending account is unavailable. Reconnect it to send this draft.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    )
+                }
+            } else {
                 Text(
                     text = "From $fromEmail",
                     style = MaterialTheme.typography.bodyMedium,

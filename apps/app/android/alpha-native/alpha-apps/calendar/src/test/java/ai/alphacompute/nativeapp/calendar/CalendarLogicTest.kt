@@ -883,6 +883,20 @@ class CalendarLogicTest {
             override suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean = false
             override suspend fun deleteReviewed(review: CalendarDeletionReview, scope: CalendarDeleteScope) = CalendarDeleteOutcome.CONFLICT
         }
+        val explicit = CalendarStore(
+            systemProvider = object : CalendarSystemProvider by noCalendarProvider {
+                override fun readCalendars() = listOf(CalendarAccount("8", "Work", "owner", CalendarSource.DEVICE, true))
+            },
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        explicit.refreshLocalCalendar()
+        val blocked = explicit.openNewEventDraft(prefillTitle = "Keep draft")
+        assertNull(explicit.saveDraft(blocked))
+        explicit.refreshLocalCalendar()
+        assertTrue(explicit.uiState.value.events.isEmpty())
+        assertEquals("Keep draft", explicit.uiState.value.draft?.title)
+
         val persistentStore = InMemoryLocalCalendarEventStore()
 
         val firstLaunch = CalendarStore(
@@ -1551,6 +1565,107 @@ class CalendarLogicTest {
         )
         assertFalse(CalendarAgentOpenHandler.apply(store, openMissing, utc))
         assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, missingReplies.single())
+    }
+
+    // spec/app/calendar/editor.md, "Story: Keep each account's draft with that account"
+    @Test
+    fun delayedRemoteSaveLeavesTheNewDraftAndSelectionAlone() = runTest {
+        for (succeeds in listOf(false, true)) {
+            val release = CompletableDeferred<Unit>()
+            val account = CalendarAccount("primary", "Work", "one", CalendarSource.AGENT, true, true, "resident")
+            val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+                override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                    CalendarRemoteSnapshot(calendars = listOf(account), agentConnected = true)
+
+                override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {
+                    release.await()
+                    return if (succeeds) event else null
+                }
+            }
+            val broadcaster = CountingDayBroadcaster()
+            val store = CalendarStore(
+                remoteSyncClient = client, widgetBroadcaster = broadcaster,
+                zoneProvider = { utc }, todayProvider = { fixedToday },
+            )
+            store.syncRemoteSources()
+            val before = broadcaster.count
+            val visit = store.openNewEventDraft(date = fixedToday.plusDays(1), prefillTitle = "First")
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.saveDraft(visit) }
+            assertFalse(pending.isCompleted)
+            assertTrue(store.closeDraft(visit))
+            store.openNewEventDraft(prefillTitle = "Second")
+            val replacement = store.uiState.value
+            release.complete(Unit)
+            val saved = pending.await()
+            val after = store.uiState.value
+            assertEquals(replacement.draft, after.draft)
+            assertEquals(replacement.selectedDate, after.selectedDate)
+            assertEquals(replacement.selectedEventId, after.selectedEventId)
+            if (succeeds) {
+                assertEquals("First", requireNotNull(saved).title)
+                assertEquals(saved, after.events.single())
+                assertEquals(before + 1, broadcaster.count)
+            } else {
+                assertNull(saved)
+                assertTrue(after.events.isEmpty())
+                assertEquals(before, broadcaster.count)
+            }
+        }
+    }
+
+    // spec/app/calendar/editor.md, "Story: Keep each account's draft with that account"
+    @Test
+    fun staleAndUnqualifiedCalendarsCannotRedirectASave() = runTest {
+        val rows = CalendarSyncJsonParser.parseLifeOpsCalendars(
+            """{"calendars":[
+                {"id":"primary","provider":"google","accessRole":"owner","grantId":"one","side":"owner","connectorAccountId":"work"},
+                {"id":"primary","provider":"google","accessRole":"writer","grantId":"two","side":"owner","connectorAccountId":"other"},
+                {"id":"primary","provider":"eliza"},
+                {"id":"reader","provider":"google","accessRole":"reader","grantId":"read","side":"owner","connectorAccountId":"home"}
+            ]}""",
+        )
+        val first = rows[0]
+        val second = rows[1]
+        val writes = mutableListOf<CalendarEvent>()
+        val unqualified = rows[2].copy(id = "agent-primary", writable = true)
+        var available = rows + unqualified
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(calendars = available, events = writes.toList(), agentConnected = true)
+
+            override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent {
+                writes += event
+                return event
+            }
+
+            override suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent {
+                writes += event
+                return event
+            }
+        }
+        val store = CalendarStore(remoteSyncClient = client, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.syncRemoteSources()
+        val visit = store.openNewEventDraft(prefillTitle = "Account test")
+        assertFalse(store.selectDraftCalendar(visit, rows[3]))
+        assertFalse(store.selectDraftCalendar(visit, rows[2]))
+        assertTrue(store.selectDraftCalendar(visit, unqualified))
+        assertNull(store.saveDraft(visit))
+        assertTrue(store.selectDraftCalendar(visit, first))
+        available = listOf(second)
+        store.syncRemoteSources()
+        assertNull(store.saveDraft(visit))
+        assertTrue(writes.isEmpty())
+        assertTrue(requireNotNull(store.uiState.value.draft).matchesCalendar(first))
+        assertTrue(store.selectDraftCalendar(visit, second))
+        val saved = requireNotNull(store.saveDraft(visit))
+        assertEquals("two", writes.single().grantId)
+
+        available = listOf(first)
+        store.syncRemoteSources()
+        val edit = requireNotNull(store.openEditEventDraft(saved.id))
+        assertFalse(requireNotNull(store.uiState.value.draft).matchesCalendar(first))
+        assertNull(store.saveDraft(edit))
+        assertEquals(1, writes.size)
     }
 
     @Test

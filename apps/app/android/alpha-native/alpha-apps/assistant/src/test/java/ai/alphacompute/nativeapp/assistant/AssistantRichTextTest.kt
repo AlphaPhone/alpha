@@ -33,6 +33,12 @@ class AssistantRichTextTest {
         assertEquals("\"coffee nearby\" near you", card.title)
         assertEquals(listOf("Share location"), card.lines)
         assertEquals("geo:0,0?q=coffee%20nearby", AssistantRichTextParser.buildMapsUriString(card))
+        val anchoredRaw = """[MAPSCARD]{"kind":"places","query":"coffee & tea","near":{"name":"Ferry Building","latitude":37.7955,"longitude":-122.3937},"places":[{"name":"Cafe","latitude":37.7956,"longitude":-122.3938}]}[/MAPSCARD]"""
+        val anchored = AssistantRichTextParser.parse(anchoredRaw, streaming = false).cards.single()
+        assertEquals("geo:37.795500,-122.393700?q=coffee%20%26%20tea", AssistantRichTextParser.buildMapsUriString(anchored))
+        val invalid = AssistantRichTextParser.parse(anchoredRaw.replace("37.7955", "91.0"), streaming = false).cards.single()
+        assertEquals("geo:0,0?q=coffee%20%26%20tea", AssistantRichTextParser.buildMapsUriString(invalid))
+
 
         val routeRaw = "[MAPSCARD]{\"kind\":\"route\",\"origin\":{\"name\":\"Office\"},\"destination\":{\"name\":\"Airport\"},\"travelMode\":\"drive\",\"distanceMeters\":12500,\"durationSeconds\":1080}[/MAPSCARD]"
         val route = AssistantRichTextParser.parse(routeRaw, streaming = false)

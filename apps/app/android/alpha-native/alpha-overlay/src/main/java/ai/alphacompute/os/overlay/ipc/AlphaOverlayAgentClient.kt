@@ -788,7 +788,12 @@ class AlphaOverlayAgentClient internal constructor(
             val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
                 setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
             }
-            return appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            val bindFlags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
+            } else {
+                Context.BIND_AUTO_CREATE
+            }
+            return appContext.bindService(intent, connection, bindFlags)
         }
 
         override fun unbindService(connection: ServiceConnection) {

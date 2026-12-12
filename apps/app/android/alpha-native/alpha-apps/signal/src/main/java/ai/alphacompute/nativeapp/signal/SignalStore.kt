@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.signal
 import ai.alphacompute.nativeapp.chatkit.ConversationPresence
 import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
+import ai.alphacompute.nativeapp.common.canonicalPhoneKey
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -1263,6 +1264,15 @@ class SignalStore(
         }
     }
 
+    private inline fun updateChat(origin: SignalUiState, change: (SignalUiState) -> SignalUiState) {
+        _uiState.update { current ->
+            if (current.chatVisit === origin.chatVisit && current.activeChatId == origin.activeChatId &&
+                current.status?.aci == origin.status?.aci) {
+                change(current)
+            } else current
+        }
+    }
+
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
@@ -1280,10 +1290,10 @@ class SignalStore(
         }
         val replyId = replyTarget?.numericId
         if (replyTarget != null && replyId == null) {
-            _uiState.update { it.copy(errorBanner = "Cannot reply to this message on the current Signal bridge.") }
+            updateChat(state) { it.copy(errorBanner = "Cannot reply to this message on the current Signal bridge.") }
             return false
         }
-        _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
+        updateChat(state) { it.copy(sendingMessage = true, errorBanner = null) }
         val visit = chatVisit
         val revision = ++composerRevision
         return try {
@@ -1297,7 +1307,7 @@ class SignalStore(
                 is SignalApiResult.Ok -> {
                     val sent = res.value
                     if (sent.chatId != chatId) {
-                        _uiState.update {
+                        updateChat(state) {
                             it.copy(
                                 sendingMessage = false,
                                 errorBanner = "Could not verify the destination. Check the conversation before retrying.",
@@ -1306,7 +1316,7 @@ class SignalStore(
                         return false
                     }
                     historyRequest++
-                    _uiState.update { current ->
+                    updateChat(state) { current ->
                         val merged = (current.messages.filterNot { it.id == sent.id } + sent)
                             .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
                         val updatedChats = current.chats.map { row ->
@@ -1346,20 +1356,20 @@ class SignalStore(
                     true
                 }
                 is SignalApiResult.Error -> {
-                    _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
+                    updateChat(state) { it.copy(sendingMessage = false, errorBanner = res.message) }
                     false
                 }
                 is SignalApiResult.Unreachable -> {
-                    _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
+                    updateChat(state) { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
                     false
                 }
                 SignalApiResult.NotOffered -> {
-                    _uiState.update { it.copy(sendingMessage = false, notOffered = true) }
+                    updateChat(state) { it.copy(sendingMessage = false, notOffered = true) }
                     false
                 }
             }
         } catch (cancelled: CancellationException) {
-            if (chatVisit == visit) _uiState.update { it.copy(sendingMessage = false) }
+            if (chatVisit == visit) updateChat(state) { it.copy(sendingMessage = false) }
             throw cancelled
         }
     }
@@ -1374,12 +1384,12 @@ class SignalStore(
             return false
         }
         val numericId = target.numericId ?: run {
-            _uiState.update { it.copy(errorBanner = "Cannot edit this message on the current Signal bridge.") }
+            updateChat(state) { it.copy(errorBanner = "Cannot edit this message on the current Signal bridge.") }
             return false
         }
         val newText = state.composerText.trim()
         if (newText.isEmpty() || state.sendingMessage || state.mutatingMessageId != null) return false
-        _uiState.update { it.copy(sendingMessage = true, mutatingMessageId = target.id, errorBanner = null) }
+        updateChat(state) { it.copy(sendingMessage = true, mutatingMessageId = target.id, errorBanner = null) }
         val visit = chatVisit
         val revision = ++composerRevision
         return try {
@@ -1388,7 +1398,7 @@ class SignalStore(
             when (res) {
                 is SignalApiResult.Ok -> {
                     val serverMsg = res.value
-                    _uiState.update { current ->
+                    updateChat(state) { current ->
                         current.copy(
                             messages = current.messages.map { msg ->
                                 if (msg.id == target.id) {
@@ -1397,7 +1407,11 @@ class SignalStore(
                                     msg
                                 }
                             },
-                            editingMessage = current.editingMessage.takeUnless { revision == composerRevision && it === target },
+                            editingMessage = when {
+                                current.editingMessage !== target -> current.editingMessage
+                                revision == composerRevision -> null
+                                else -> serverMsg ?: target.copy(text = newText, edited = true, editCount = target.editCount + 1)
+                            },
                             composerText = if (revision == composerRevision) "" else current.composerText,
                             sendingMessage = false,
                             mutatingMessageId = null,
@@ -1408,11 +1422,11 @@ class SignalStore(
                     true
                 }
                 is SignalApiResult.Error -> {
-                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, errorBanner = res.message) }
+                    updateChat(state) { it.copy(sendingMessage = false, mutatingMessageId = null, errorBanner = res.message) }
                     false
                 }
                 is SignalApiResult.Unreachable -> {
-                    _uiState.update {
+                    updateChat(state) {
                         it.copy(
                             sendingMessage = false,
                             mutatingMessageId = null,
@@ -1423,12 +1437,12 @@ class SignalStore(
                     false
                 }
                 SignalApiResult.NotOffered -> {
-                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, notOffered = true) }
+                    updateChat(state) { it.copy(sendingMessage = false, mutatingMessageId = null, notOffered = true) }
                     false
                 }
             }
         } catch (cancelled: CancellationException) {
-            if (chatVisit == visit) _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null) }
+            if (chatVisit == visit) updateChat(state) { it.copy(sendingMessage = false, mutatingMessageId = null) }
             throw cancelled
         }
     }
@@ -1440,7 +1454,7 @@ class SignalStore(
             return false
         }
         val numericId = messageId.trim().toLongOrNull()?.takeIf { it > 0L } ?: run {
-            _uiState.update { it.copy(errorBanner = "Cannot react to this message on the current Signal bridge.") }
+            updateChat(state) { it.copy(errorBanner = "Cannot react to this message on the current Signal bridge.") }
             return false
         }
         val cleanEmoji = emoji.trim()
@@ -1452,7 +1466,7 @@ class SignalStore(
             is SignalApiResult.Ok -> {
                 val updatedMsg = res.value
                 if (updatedMsg != null) {
-                    _uiState.update { current ->
+                    updateChat(state) { current ->
                         current.copy(
                             messages = current.messages.map { if (it.id == updatedMsg.id) updatedMsg else it },
                             errorBanner = null,
@@ -1464,15 +1478,15 @@ class SignalStore(
                 true
             }
             is SignalApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
+                updateChat(state) { it.copy(errorBanner = res.message) }
                 false
             }
             is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                updateChat(state) { it.copy(unreachable = true, errorBanner = res.message) }
                 false
             }
             SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(notOffered = true) }
+                updateChat(state) { it.copy(notOffered = true) }
                 false
             }
         }
@@ -1483,11 +1497,11 @@ class SignalStore(
         val chatId = state.activeChatId ?: return false
         val target = state.pendingDeleteMessage ?: return false
         if (currentMessage(target)?.text != target.text) {
-            _uiState.update { it.copy(pendingDeleteMessage = null, errorBanner = "Message changed. Review it again.") }
+            updateChat(state) { it.copy(pendingDeleteMessage = null, errorBanner = "Message changed. Review it again.") }
             return false
         }
         val numericId = target.numericId ?: run {
-            _uiState.update {
+            updateChat(state) {
                 it.copy(
                     pendingDeleteMessage = null,
                     errorBanner = "Cannot delete this message on the current Signal bridge.",
@@ -1497,7 +1511,7 @@ class SignalStore(
         }
         if (state.mutatingMessageId != null) return false
         val effectiveForEveryone = forEveryone && target.isOutbound
-        _uiState.update { it.copy(pendingDeleteMessage = null, mutatingMessageId = target.id, errorBanner = null) }
+        updateChat(state) { it.copy(pendingDeleteMessage = null, mutatingMessageId = target.id, errorBanner = null) }
         val visit = chatVisit
         return try {
             val res = api.deleteMessage(chatId, numericId, effectiveForEveryone)
@@ -1505,7 +1519,7 @@ class SignalStore(
             when (res) {
                 is SignalApiResult.Ok -> {
                     val serverMsg = res.value
-                    _uiState.update { current ->
+                    updateChat(state) { current ->
                         val wasEditing = current.editingMessage?.id == target.id
                         val nextMessages = if (effectiveForEveryone && serverMsg?.deletedForEveryone == true) {
                             current.messages.map { if (it.id == target.id) serverMsg else it }
@@ -1526,20 +1540,20 @@ class SignalStore(
                     true
                 }
                 is SignalApiResult.Error -> {
-                    _uiState.update { it.copy(mutatingMessageId = null, errorBanner = res.message) }
+                    updateChat(state) { it.copy(mutatingMessageId = null, errorBanner = res.message) }
                     false
                 }
                 is SignalApiResult.Unreachable -> {
-                    _uiState.update { it.copy(mutatingMessageId = null, unreachable = true, errorBanner = res.message) }
+                    updateChat(state) { it.copy(mutatingMessageId = null, unreachable = true, errorBanner = res.message) }
                     false
                 }
                 SignalApiResult.NotOffered -> {
-                    _uiState.update { it.copy(mutatingMessageId = null, notOffered = true) }
+                    updateChat(state) { it.copy(mutatingMessageId = null, notOffered = true) }
                     false
                 }
             }
         } catch (cancelled: CancellationException) {
-            if (chatVisit == visit) _uiState.update { it.copy(mutatingMessageId = null) }
+            if (chatVisit == visit) updateChat(state) { it.copy(mutatingMessageId = null) }
             throw cancelled
         }
     }
@@ -1548,22 +1562,28 @@ class SignalStore(
         val state = _uiState.value
         val chat = state.activeChat ?: return false
         if (!isActiveAccount() || !state.canRequestAiDraft) return false
-        _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
+        updateChat(state) { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
         val visit = chatVisit
         val revision = composerRevision
-        val res = api.requestReplyDraft(chat, state.messages)
+        val res = try {
+            api.requestReplyDraft(chat, state.messages)
+        } catch (cancelled: CancellationException) {
+            updateChat(state) { it.copy(draftingReply = false) }
+            throw cancelled
+        }
         if (visit != chatVisit) return false
         val current = _uiState.value
-        if (revision != composerRevision || !isActiveAccount() || current.messages != state.messages ||
+        if (current.chatVisit !== state.chatVisit || current.replyingToMessage != state.replyingToMessage ||
+            current.editingMessage != state.editingMessage || revision != composerRevision || !isActiveAccount() || current.messages != state.messages ||
             current.reviewingAction || current.containsCredentials || current.activeChat?.canWrite != true
         ) {
-            _uiState.update { it.copy(draftingReply = false) }
+            updateChat(state) { it.copy(draftingReply = false) }
             return false
         }
         return when (res) {
             is ReplyDraftResult.Drafted -> {
                 composerRevision++
-                _uiState.update {
+                updateChat(state) {
                     it.copy(
                         composerText = res.draft,
                         draftingReply = false,
@@ -1572,11 +1592,11 @@ class SignalStore(
                 true
             }
             ReplyDraftResult.Empty -> {
-                _uiState.update { it.copy(draftingReply = false, statusMessage = "No suggestion available.") }
+                updateChat(state) { it.copy(draftingReply = false, statusMessage = "No suggestion available.") }
                 false
             }
             is ReplyDraftResult.Failed -> {
-                _uiState.update { it.copy(draftingReply = false, errorBanner = res.reason) }
+                updateChat(state) { it.copy(draftingReply = false, errorBanner = res.reason) }
                 false
             }
         }
@@ -1840,12 +1860,12 @@ class SignalStore(
         if (!state.isLinked) return
         val needle = parsed.chatQuery?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val phone = needle.takeIf { input -> input.all { it.isDigit() || it in "+- ()." } }
-            ?.filter(Char::isDigit)?.takeIf { it.length >= 7 }
+            ?.let(::canonicalPhoneKey)?.takeIf { it.count(Char::isDigit) >= 7 }
         val candidates = state.chatsById.values.ifEmpty { state.chats }
         val byId = candidates.filter { it.id == needle || it.aci?.equals(needle, ignoreCase = true) == true }
         val matched = when {
             byId.isNotEmpty() -> byId.singleOrNull()
-            phone != null -> candidates.singleOrNull { it.number?.filter(Char::isDigit) == phone }
+            phone != null -> candidates.singleOrNull { it.number?.let(::canonicalPhoneKey) == phone }
             else -> candidates.singleOrNull { it.title.equals(needle, ignoreCase = true) }
         }
         if (matched == null) {

@@ -173,6 +173,9 @@ final class AlphaOverlayRichText {
         }
         if (card.latitude() != null && card.longitude() != null) {
             String coords = String.format(Locale.US, "%.6f,%.6f", card.latitude(), card.longitude());
+            if ("places".equals(card.kind()) && !query.isEmpty()) {
+                return Uri.parse("geo:" + coords + "?q=" + Uri.encode(query));
+            }
             if (!query.isEmpty()) {
                 return Uri.parse("geo:" + coords + "?q=" + Uri.encode(coords + "(" + query + ")"));
             }
@@ -540,7 +543,13 @@ final class AlphaOverlayRichText {
                         }
                     }
                 }
-                return new CardSpec("MAPSCARD", "places", title, lines, attribution, "Open in Maps", query, null, null, false, "");
+                Double lat = near != null ? extractCoord(near, "latitude", "lat") : null;
+                Double lng = near != null ? extractCoord(near, "longitude", "lng", "lon") : null;
+                if (lat == null || lng == null || Math.abs(lat) > 90.0 || Math.abs(lng) > 180.0) {
+                    lat = null;
+                    lng = null;
+                }
+                return new CardSpec("MAPSCARD", "places", title, lines, attribution, "Open in Maps", query, lat, lng, false, "");
             }
             case "route": {
                 JSONObject origin = obj.optJSONObject("origin");

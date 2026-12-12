@@ -111,7 +111,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
+        AlphaAgentService.clearOwnerStopped(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
@@ -121,7 +122,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void tearDown() {
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
+        AlphaAgentService.clearOwnerStopped(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
@@ -237,7 +239,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void signingOutInLocalModeRestoresTheRunnerUnlessAnUpdateHoldsIt() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         var runner = AlphaLocalAgentRunner.shared(app);
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         RuntimeUpdatePause.configureStartAdmission(() -> false);
         AlphaAgentService.onCloudSignInSettled(app, "signed-out");
         assertStoppedSnapshot(runner);
@@ -1412,13 +1414,22 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
         receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
         assertTrue("BOOT_COMPLETED must restart zero-cloud local runner on launcher flavor", runner.isActive());
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
 
         receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
         assertTrue("USER_UNLOCKED must restart zero-cloud local runner on launcher flavor", runner.isActive());
         AlphaAgentService.stopAgent(app);
         assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+        AlphaBootReceiver.bootstrapHeadlessCore(app, Intent.ACTION_USER_FOREGROUND);
+        AlphaBootReceiver.bootstrapHeadlessCore(app, "voice_interaction_ready");
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        assertTrue(runner.isActive());
     }
 
     @Test

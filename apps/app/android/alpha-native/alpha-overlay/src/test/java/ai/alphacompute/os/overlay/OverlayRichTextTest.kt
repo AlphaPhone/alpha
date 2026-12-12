@@ -25,6 +25,12 @@ class OverlayRichTextTest {
         assertEquals("\"coffee\" near SoMa", card.title)
         assertEquals(listOf("Sightglass \u2022 270 7th St"), card.lines)
         assertEquals("geo:0,0?q=coffee", OverlayRichTextParser.buildMapsUriString(card))
+        val anchoredRaw = """[MAPSCARD]{"kind":"places","query":"coffee & tea","near":{"name":"Ferry Building","latitude":37.7955,"longitude":-122.3937},"places":[{"name":"Cafe","latitude":37.7956,"longitude":-122.3938}]}[/MAPSCARD]"""
+        val anchored = OverlayRichTextParser.parse(anchoredRaw, streaming = false).cards.single()
+        assertEquals("geo:37.795500,-122.393700?q=coffee%20%26%20tea", OverlayRichTextParser.buildMapsUriString(anchored))
+        val invalid = OverlayRichTextParser.parse(anchoredRaw.replace("37.7955", "91.0"), streaming = false).cards.single()
+        assertEquals("geo:0,0?q=coffee%20%26%20tea", OverlayRichTextParser.buildMapsUriString(invalid))
+
 
         val placeRaw = "[MAPSCARD]{\"kind\":\"place\",\"place\":{\"name\":\"Tartine\",\"formattedAddress\":\"600 Guerrero St\",\"latitude\":37.7614,\"longitude\":-122.4241}}[/MAPSCARD]"
         val placeParsed = OverlayRichTextParser.parse(placeRaw, streaming = false)

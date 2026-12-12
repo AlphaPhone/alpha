@@ -28,6 +28,7 @@ data class TelegramUiState(
     val passwordInput: String = "",
     val filter: TelegramChatFilter = TelegramChatFilter.ALL,
     val searchQuery: String = "",
+    val contactMatches: List<TelegramChat> = emptyList(),
     val chats: List<TelegramChat> = emptyList(),
     val loadingChats: Boolean = false,
     val searchResults: TelegramSearchResults? = null,
@@ -81,9 +82,23 @@ data class TelegramUiState(
         get() = signOutConfirmOpen || profileTargetChat != null || editProfileOpen ||
             forwardingMessage != null || pendingDeleteMessage != null || newChatDialogOpen
 
+    val displayedChats: List<TelegramChat>
+        get() {
+            val needle = searchQuery.trim()
+            if (needle.isEmpty()) return chats
+            val local = chats.filter { chat ->
+                chat.title.contains(needle, ignoreCase = true) ||
+                    chat.username?.contains(needle, ignoreCase = true) == true ||
+                    chat.lastMessage?.text?.contains(needle, ignoreCase = true) == true ||
+                    (isSavedMessages(chat) && "Saved Messages".contains(needle, ignoreCase = true))
+            }
+            return (local + contactMatches + searchResults?.chats.orEmpty()).distinctBy { it.chat }
+        }
+
     val activeChat: TelegramChat?
         get() = activeChatId?.let { id ->
             chats.firstOrNull { it.chat == id }
+                ?: contactMatches.firstOrNull { it.chat == id }
                 ?: searchResults?.chats?.firstOrNull { it.chat == id }
                 ?: openedFromChat?.takeIf { it.chat == id }
         }
@@ -305,16 +320,14 @@ class TelegramStore(
     }
 
     suspend fun setFilter(filter: TelegramChatFilter) {
-        _uiState.update { it.copy(filter = filter) }
+        _uiState.update { it.copy(filter = filter, chats = emptyList(), contactMatches = emptyList()) }
         refreshChats()
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
-            state.copy(
-                searchQuery = query,
-                searchResults = if (query.isBlank()) null else state.searchResults,
-            )
+            if (state.searchQuery == query) state
+            else state.copy(searchQuery = query, searchResults = null, contactMatches = emptyList(), loadingChats = false)
         }
     }
 
@@ -346,32 +359,35 @@ class TelegramStore(
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
+        val query = if (!isBackgroundPoll && state.chats.isEmpty()) "" else state.searchQuery.trim()
         val request = ++listRequest
         val account = accountRevision
-        val res = api.listChats(filter = state.filter, query = state.searchQuery)
-        if (request != listRequest || account != accountRevision) return
-        val latest = _uiState.value
-        if (!latest.isSignedIn || latest.status?.user?.id != state.status?.user?.id) return
-        when (res) {
-            is TelegramApiResult.Ok -> {
-                val sorted = sortChats(res.value.chats)
-                _uiState.update { current ->
+        val result = api.listChats(filter = state.filter, query = query)
+        _uiState.update { current ->
+            if (request != listRequest || account != accountRevision || !current.isSignedIn || current.status?.user?.id != state.status?.user?.id ||
+                current.filter != state.filter || (query.isNotEmpty() && current.searchQuery.trim() != query)
+            ) return@update current
+            when (result) {
+                is TelegramApiResult.Ok -> {
+                    val sorted = sortChats(result.value.chats)
                     current.copy(
-                        chats = sorted,
+                        chats = if (query.isEmpty()) sorted else current.chats,
+                        contactMatches = if (query.isEmpty()) current.contactMatches else sorted,
                         loadingChats = false,
                         unreachable = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
+                is TelegramApiResult.Error -> current.copy(loadingChats = false, errorBanner = result.message)
+                is TelegramApiResult.Unreachable -> current.copy(loadingChats = false, unreachable = true, errorBanner = result.message)
+                TelegramApiResult.NotOffered -> current.copy(loadingChats = false, notOffered = true)
             }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(loadingChats = false, errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(loadingChats = false, unreachable = true, errorBanner = res.message) }
-            TelegramApiResult.NotOffered -> _uiState.update { it.copy(loadingChats = false, notOffered = true) }
         }
     }
 
     suspend fun openChat(chatId: String, prefillDraft: String? = null) {
         val existing = _uiState.value.chats.firstOrNull { it.chat == chatId }
+            ?: _uiState.value.contactMatches.firstOrNull { it.chat == chatId }
             ?: _uiState.value.searchResults?.chats?.firstOrNull { it.chat == chatId }
         val visit = ++chatVisit
         _uiState.update { state ->

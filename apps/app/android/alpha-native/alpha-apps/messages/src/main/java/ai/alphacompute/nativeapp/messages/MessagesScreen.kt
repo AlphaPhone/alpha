@@ -184,6 +184,7 @@ internal fun MessagesScreen(
         NewChatDialog(
             owner = requireNotNull(uiState.draftOwner),
             draft = draft,
+            recipientError = uiState.lastSendError,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
@@ -1192,6 +1193,7 @@ private fun MessageComposerBar(
 private fun NewChatDialog(
     owner: String,
     draft: NewChatDraft,
+    recipientError: String?,
     mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
@@ -1234,6 +1236,7 @@ private fun NewChatDialog(
                     Text(failure, color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = editor::retry) { Text("Retry") }
                 }
+                if (recipientError != null) Text(recipientError, color = MaterialTheme.colorScheme.error)
                 for (field in NewChatField.entries) {
                     val multiline = field == NewChatField.MESSAGE
                     OutlinedTextField(

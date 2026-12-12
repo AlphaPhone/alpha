@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.dialablePhoneNumber
 import android.Manifest
 import android.app.Service
 import android.app.role.RoleManager
@@ -70,9 +71,7 @@ enum class SmsDispatchOutcome {
  * and ONLY fires on an explicit user tap with `SEND_SMS` granted and valid recipient/body.
  */
 object SmsSendGate {
-    private val phone = Regex("[+]?[0-9]{3,15}")
-    fun destination(raw: String): String? =
-        raw.filterNot { it.isWhitespace() || it in "().-" }.takeIf(phone::matches)
+    fun destination(raw: String): String? = dialablePhoneNumber(raw)
 
     fun sameRecipient(first: String, second: String): Boolean {
         val a = CarrierSend.recipients(first) ?: return false

@@ -1288,6 +1288,7 @@ class CalendarStore(
                     targetGrantId = calendar.grantId,
                     targetOrigin = calendar.origin,
                     targetSource = calendar.source,
+                    errorMessage = null,
                 ),
             )
         }
@@ -1334,7 +1335,7 @@ class CalendarStore(
         val editing = current.editingEvent
         val state = _uiState.value
         val selectedAccount = state.writableCalendars.singleOrNull(current::matchesCalendar)
-        val editingLocal = editing?.id?.startsWith("local-ev-") == true
+        val editingLocal = editing?.source == CalendarSource.DEVICE && !editing.fromProvider
         if ((editing != null && editing !in state.events) ||
             (!editingLocal && current.targetCalendarId != null && selectedAccount == null)
         ) {
@@ -1348,6 +1349,18 @@ class CalendarStore(
 
         val isRemoteBacked = editing?.backedByLifeOps
             ?: (current.targetSource == CalendarSource.AGENT || current.targetSource == CalendarSource.GOOGLE_CLOUD)
+        if (isRemoteBacked) {
+            val wireId = CalendarSyncJsonParser.wireCalendarId(calId, current.targetOrigin) ?: "primary"
+            val destinations = state.calendars.count {
+                it.source != CalendarSource.DEVICE &&
+                    (CalendarSyncJsonParser.wireCalendarId(it.id, it.origin) ?: "primary") == wireId &&
+                    (current.targetGrantId.isNullOrBlank() || current.targetGrantId == it.grantId)
+            }
+            if (destinations != 1) {
+                updateScreen { it.copy(draft = current.copy(errorMessage = "Choose a calendar with a unique account.")) }
+                return null
+            }
+        }
         val localUid = current.writeNonce
         val candidate = CalendarEvent(
             id = editing?.id ?: "local-ev-$localUid",
@@ -1403,8 +1416,8 @@ class CalendarStore(
             }
             if (client !== remoteSyncClient) return null
             if (remoteSaved == null) {
-                if (_uiState.value.draft !== current) return null
                 updateScreen {
+                    if (it.draft !== current) return@updateScreen it
                     it.copy(
                         draft = current.copy(
                             errorMessage = if (editing != null) {

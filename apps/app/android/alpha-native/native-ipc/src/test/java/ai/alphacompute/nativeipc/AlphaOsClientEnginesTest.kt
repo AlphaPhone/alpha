@@ -7,7 +7,9 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.playbridge.AlphaPlayBridge
 import ai.alphacompute.playbridge.SandboxedPlayPolicy
+import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1243,5 +1245,31 @@ class AlphaOsClientEnginesTest {
         )
         assertFalse(bigTextOtp.allowed)
         assertEquals(NotificationPrivacyFilter.Sensitivity.OTP_CODE, bigTextOtp.sensitivity)
+    }
+
+    @Test
+    fun agentBrokerBindFlagsIncludeCapabilitiesOnApi29AndAbove() = runTest {
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            assertEquals(
+                Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES,
+                client.agentBrokerBindFlags(Build.VERSION_CODES.Q),
+            )
+            assertEquals(
+                Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES,
+                client.agentBrokerBindFlags(36),
+            )
+            assertEquals(
+                Context.BIND_AUTO_CREATE,
+                client.agentBrokerBindFlags(Build.VERSION_CODES.P),
+            )
+        } finally {
+            client.close()
+        }
     }
 }

@@ -752,7 +752,7 @@ object CalendarSyncJsonParser {
             isAllDay = isAllDay,
             editable = editable,
             providerVersion = providerVersion,
-            grantId = grantId,
+            grantId = grantId ?: obj.string("connectionId"),
             cancellationMode = cancellationMode,
             backedByLifeOps = true,
             conferenceUrl = extractConferenceUrl(obj),
@@ -798,9 +798,11 @@ object CalendarSyncJsonParser {
         return CalendarEvent.DEFAULT_CANCELLATION_MODE
     }
 
-    private fun explicitCalendarId(event: CalendarEvent): String? {
-        if (event.origin != null) return event.calendarId
-        val clean = event.calendarId.trim().takeIf { it.isNotEmpty() } ?: return null
+    private fun explicitCalendarId(event: CalendarEvent): String? = wireCalendarId(event.calendarId, event.origin)
+
+    internal fun wireCalendarId(calendarId: String, origin: CalendarOrigin?): String? {
+        if (origin != null) return calendarId
+        val clean = calendarId.trim().takeIf { it.isNotEmpty() } ?: return null
         return if (clean == "agent-primary" || clean == "local-primary" || clean == "google-primary") null else clean
     }
 

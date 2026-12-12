@@ -413,10 +413,10 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
 
     private fun resolveWritableCalendarId(preferredId: String): Long? {
         val calendars = readCalendars() ?: return null
-        preferredId.toLongOrNull()?.let { parsed ->
-            return parsed.takeIf { calendars.any { it.id == preferredId && it.writable } }
+        if (preferredId != "local-primary") {
+            return calendars.singleOrNull { it.id == preferredId }?.takeIf { it.writable }?.id?.toLongOrNull()
         }
-        if (preferredId != "local-primary" || calendars.any { it.writable }) return null
+        if (calendars.any { it.writable }) return null
         return ensureLocalCalendarId()
     }
 

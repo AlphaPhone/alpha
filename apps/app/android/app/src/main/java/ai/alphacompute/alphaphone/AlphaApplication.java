@@ -221,7 +221,7 @@ public final class AlphaApplication extends Application {
   return new BroadcastReceiver() {
    @Override public void onReceive(Context context, Intent intent) {
     if (Intent.ACTION_USER_BACKGROUND.equals(intent.getAction())) {
-     AlphaAgentService.stopAgent(context);
+     AlphaAgentService.stopRuntime(context);
      retire.run();
      context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
     } else if (Intent.ACTION_TIME_CHANGED.equals(intent.getAction()) || Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {

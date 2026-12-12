@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.canonicalPhoneKey
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -76,13 +77,7 @@ object MessagesNotificationContract {
         if (trimmed.any(Char::isLetter)) {
             return trimmed.lowercase(Locale.ROOT)
         }
-        val digits = trimmed.filter(Char::isDigit)
-        return when {
-            digits.length == 11 && digits.startsWith('1') -> digits.drop(1)
-            trimmed.startsWith('+') && digits.isNotEmpty() -> "+$digits"
-            digits.isNotEmpty() -> digits
-            else -> trimmed.lowercase(Locale.ROOT)
-        }
+        return canonicalPhoneKey(trimmed) ?: trimmed.lowercase(Locale.ROOT)
     }
 
     fun notificationIdForAddress(address: String): Int {

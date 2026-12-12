@@ -1,7 +1,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, openAsBlob } from "node:fs";
+import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -82,6 +82,7 @@ type BuildReceipt = {
   readonly sourceLockSha256: string;
   readonly targetFiles: StoredArtifact;
   readonly inputDefaultsTargetFilesSha256?: string;
+  readonly recoveryEvidence?: { readonly symbols: StoredArtifact; readonly postinstallSource: StoredArtifact };
   readonly product: StoredArtifact;
   readonly mapping: PixelReleaseMapping;
   readonly mappingSha256: string;
@@ -562,21 +563,28 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
 
 /** Reads the compiled updater resources in the exact target-files archive. */
 async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run, signedCopy?: string) {
-  if (guest.purpose === "qualification") {
-    const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
-    const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));
-    if (incrementals.length !== 1 || incrementals[0] !== `ro.build.version.incremental=${buildNumber(run)}`) {
-      throw new Error("Pixel qualification build number is missing or differs from this attempt");
-    }
-  }
-  return verifyImageUpdater({ archive, work, profile: guest.enrollment, ...(signedCopy && { output: signedCopy }) });
+  return verifyImageUpdater({ archive, work, profile: guest.enrollment,
+    ...(guest.purpose === "qualification" ? { expectedIncremental: buildNumber(run) } : {}),
+    ...(signedCopy === undefined ? {} : { output: signedCopy }) });
 }
 
 /** Checks the privileged updater in the exact target files before an image is built or signed. */
-export async function verifyImageUpdater({ archive, work, profile, output, aapt = "aapt" }: {
+export async function verifyImageUpdater({ archive, work, profile, expectedIncremental, output, aapt = "aapt" }: {
   readonly archive: string; readonly work: string; readonly profile: ImageUpdaterProfile;
-  readonly output?: string; readonly aapt?: string;
+  readonly expectedIncremental?: string; readonly output?: string; readonly aapt?: string;
 }) {
+  const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
+  const dates = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.date.utc="));
+  const date = dates.length === 1 ? /^ro\.build\.date\.utc=([1-9][0-9]*)$/.exec(dates[0] ?? "")?.[1] : undefined;
+  const { systemUpdaterVersionCode } = await import("@elizaos/os");
+  const expectedVersionCode = date === undefined ? undefined : systemUpdaterVersionCode(Number(date));
+  if (expectedVersionCode === undefined) throw new Error("The Pixel build date cannot identify a strictly ordered Android updater version");
+  if (expectedIncremental !== undefined) {
+    const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));
+    if (incrementals.length !== 1 || incrementals[0] !== `ro.build.version.incremental=${expectedIncremental}`) {
+      throw new Error("Pixel qualification build number is missing or differs from this attempt");
+    }
+  }
   const entries = capture("unzip", ["-Z1", archive, "*/ElizaSystemUpdater.apk"], work).split("\n");
   const [entry] = entries;
   if (entries.length !== 1 || entry === undefined || !/^(?:SYSTEM|PRODUCT|SYSTEM_EXT)\/priv-app\/ElizaSystemUpdater\/ElizaSystemUpdater\.apk$/.test(entry)) {
@@ -586,7 +594,7 @@ export async function verifyImageUpdater({ archive, work, profile, output, aapt 
   const bytes = execFileSync("unzip", ["-p", "-UU", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
-    verifyCompiledUpdater(apk, work, profile, aapt);
+    verifyCompiledUpdater(apk, work, { ...profile, versionCode: expectedVersionCode }, aapt);
     if (output !== undefined) await link(apk, output);
     return entry;
   } finally {
@@ -608,7 +616,13 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
 }
 
 /** Reads the updater's actual APK resources on the build and signing hosts. */
-export function verifyCompiledUpdater(apk: string, work: string, approval: ImageUpdaterProfile, aapt = "aapt") {
+export function verifyCompiledUpdater(apk: string, work: string, approval: ImageUpdaterProfile & { readonly versionCode: number }, aapt = "aapt") {
+  const tree = capture(aapt, ["dump", "xmltree", apk, "AndroidManifest.xml"], work);
+  const root = /(?:^|\n)  E: manifest [^\n]*\n((?:    A: [^\n]*(?:\n|$))+)/.exec(tree)?.[1] ?? "";
+  const code = /^    A: android:versionCode\(0x0101021b\)=\(type 0x1[01]\)(0x[0-9a-f]+)$/m.exec(root)?.[1];
+  if (!/^    A: package="ai\.eliza\.systemupdater"(?: |$)/m.test(root) || Number(code) !== approval.versionCode || /^    A: android:versionCodeMajor\(/m.test(root)) {
+    throw new Error("The compiled Pixel updater package version differs from the OS build date");
+  }
   const table = capture(aapt, ["dump", "--values", "resources", apk], work);
   const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
   if (values.length !== 1 || !values[0]?.[1]?.startsWith("t=0x12 d=0xffffffff ")) {
@@ -683,9 +697,10 @@ async function build(
   const descriptor = path.join(work, "launcher-descriptor.json");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "descriptor", "--apk-sha256", delivery.sha256,
     "--certificate-sha256", guest.signerSha256, "--output", descriptor], guest.root);
+  const buildDateUtc = String(Math.floor(Date.now() / 1000));
   const staged = path.join(aospRoot, "vendor/alphaphone");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
-    "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged,
+    "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged, "--updater-build-date-utc", buildDateUtc,
     ...(guest.purpose === "qualification" ? ["--purpose", guest.purpose] : [])], guest.root);
   const productFile = path.join(staged, "physical-product.json");
   await assertProductionStage(productFile, guest, delivery.sha256);
@@ -709,7 +724,7 @@ async function build(
   await mkdir(dist);
   const number = buildNumber(run);
   runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
-    aospRoot, { env: { BUILD_NUMBER: number, DIST_DIR: dist } });
+    aospRoot, { env: { BUILD_NUMBER: number, BUILD_DATETIME: buildDateUtc, DIST_DIR: dist } });
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
@@ -722,7 +737,17 @@ async function build(
   await verifyPixelInputPackages(targetFiles, productOut);
   if (nativeStage) verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
   const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+  const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
+  const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
+    path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
+  );
+  const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
   const body: BuildReceipt = {
+    ...(symbols === undefined ? {} : { recoveryEvidence: {
+      symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+      postinstallSource: await upload(path.join(aospRoot, "system/update_engine/payload_consumer/postinstall_runner_action.cc"),
+        run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+    } }),
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
     ...qualificationBinding(guest),

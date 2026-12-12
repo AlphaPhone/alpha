@@ -288,7 +288,7 @@ public final class AlphaAgentBrokerService extends Service {
         @Override public String getStatusJson() {
             String callingPkg = requireAuthorizedPackage();
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
-            return AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
+            return statusAndEnsureStarted();
         }
 
         @Override public String lifecycleCommand(String command) {
@@ -575,11 +575,32 @@ public final class AlphaAgentBrokerService extends Service {
 
     private void triggerAgentStartQuietly() {
         Runnable starter = ensureAgentStarted;
-        if (starter == null) return;
+        if (destroyed || starter == null) return;
         try {
             starter.run();
         } catch (RuntimeException ignored) {
         }
+    }
+
+    private void triggerAgentStartAsyncIfStopped() {
+        if (destroyed) return;
+        AgentChannel channel = agentChannel();
+        if (channel != null && channel.policy().servingEpoch() != 0L) {
+            return;
+        }
+        try {
+            ioWorkers.execute(this::triggerAgentStartQuietly);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    String statusAndEnsureStarted() {
+        triggerAgentStartAsyncIfStopped();
+        return AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
+    }
+
+    void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {
+        subscribeStatus(owner, subId, cb);
     }
 
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
@@ -830,6 +851,7 @@ public final class AlphaAgentBrokerService extends Service {
             notifyEventEnd(cb, subId, "failed", failCodeName(refused));
             return;
         }
+        triggerAgentStartAsyncIfStopped();
         AtomicLong seq = new AtomicLong(0);
         Runnable push = () -> {
             if (destroyed || handle.ended) return;

@@ -83,6 +83,9 @@ class MessagesNotificationsTest {
         val idDashed = MessagesNotificationContract.notificationIdForAddress("415-555-0142")
         val idOther = MessagesNotificationContract.notificationIdForAddress("+16505550199")
 
+        assertNotEquals(idE164, MessagesNotificationContract.notificationIdForAddress("+44 415 555 0142"))
+        assertNotEquals(MessagesNotificationContract.notificationIdForAddress("125550142"),
+            MessagesNotificationContract.notificationIdForAddress("225550142"))
         assertEquals(idE164, idFormatted)
         assertEquals(idE164, idDashed)
         assertNotEquals(idE164, idOther)
@@ -292,6 +295,53 @@ class MessagesNotificationsTest {
         assertEquals(listOf(notice), sink.cancelled)
         assertEquals(0, store.uiState.value.activeThread?.unreadCount)
         assertEquals(1, store.uiState.value.threads.first { it.id == direct.id }.unreadCount)
+    }
+
+    @Test
+    fun senderSelectionUsesWholeNumbersAndAcknowledgesOnlyTheRowsActuallyShown() = runTest {
+        val maya = MessageNotice(false, 10, 20_000)
+        val sam = MessageNotice(false, 11, 21_000)
+        val mayaThread = unreadThread("sys-thread-10", "+14155550142", maya, MessageNotice(false, 44, 24_000))
+        val samThread = unreadThread("sys-thread-11", "(415) 555-0188", sam).copy(senderName = "Sam")
+        val provider = NotificationTestSmsProvider(threads = listOf(mayaThread, samThread))
+        val sink = RecordingNotificationSink()
+        val store = MessagesStore(provider, notificationController = MessagesNotificationHelper(sink, { true }, { null }, { 2 }))
+        store.refreshFromSystemTelephony()
+        store.openThread(mayaThread.id)
+        assertTrue(provider.markedRead.isEmpty())
+        store.acknowledgeShown(store.uiState.value, setOf(maya.messageId), Dispatchers.Unconfined)
+        val parsed = requireNotNull(SmsIntentParser.parse(
+            action = "android.intent.action.SENDTO",
+            dataUri = "smsto:%2B14155550188",
+            smsBodyExtra = null,
+            extraText = null,
+        ))
+        store.startOrOpenChat("", requireNotNull(parsed.primaryRecipient), parsed.body)
+        assertEquals(samThread.id, store.uiState.value.activeThreadId)
+        assertEquals(listOf(maya), sink.cancelled)
+        store.acknowledgeShown(store.uiState.value, setOf(sam.messageId), Dispatchers.Unconfined)
+        assertEquals(listOf(mayaThread.id, samThread.id), provider.markedRead)
+        assertEquals(listOf(maya, sam), sink.cancelled)
+
+        val otherArea = unreadThread("sys-thread-12", "+16505550142", MessageNotice(false, 12, 22_000))
+        val sameName = unreadThread("sys-thread-13", "+14155550143", MessageNotice(false, 13, 23_000))
+        for (other in listOf(otherArea, sameName)) {
+            provider.threads = listOf(mayaThread, other)
+            store.refreshFromSystemTelephony()
+            store.startOrOpenChat(other.senderName, other.phoneNumber, "Draft only")
+            assertEquals(other.id, store.uiState.value.activeThreadId)
+            assertEquals("Draft only", store.uiState.value.composerText)
+            val shown = requireNotNull(other.messages.single().notice)
+            store.acknowledgeShown(store.uiState.value, setOf(shown.messageId), Dispatchers.Unconfined)
+            assertEquals(other.id, provider.markedRead.last())
+            assertEquals(2, store.uiState.value.threads.first { it.id == mayaThread.id }.unreadCount)
+            assertEquals(shown, sink.cancelled.last())
+            assertTrue(provider.sent.isEmpty())
+        }
+        provider.threads = listOf(mayaThread, otherArea)
+        store.refreshFromSystemTelephony()
+        store.startOrOpenChat("", otherArea.phoneNumber, "Test", userInitiatedSend = true)
+        assertEquals(listOf(otherArea.phoneNumber to "Test"), provider.sent)
     }
 
     @Test

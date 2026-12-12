@@ -120,6 +120,11 @@ public final class AlphaOverlayRichTextTest {
         assertEquals(1, places.cards().size());
         assertEquals("\"ramen\" near Mission", places.cards().get(0).title());
         assertEquals(1, places.cards().get(0).lines().size());
+        assertEquals("geo:0,0?q=ramen", AlphaOverlayRichText.buildMapsUri(places.cards().get(0)).toString());
+
+        String anchoredPlacesRaw = "[MAPSCARD]\n{\"kind\":\"places\",\"query\":\"coffee\",\"near\":{\"name\":\"Ferry Building\",\"latitude\":37.7955,\"longitude\":-122.3937},\"places\":[{\"name\":\"Cafe\",\"latitude\":37.8,\"longitude\":-122.4}]}\n[/MAPSCARD]";
+        AlphaOverlayRichText.ParsedReply anchoredPlaces = AlphaOverlayRichText.parse(anchoredPlacesRaw, false);
+        assertEquals("geo:37.795500,-122.393700?q=coffee", AlphaOverlayRichText.buildMapsUri(anchoredPlaces.cards().get(0)).toString());
 
         String handoffRaw = "[MAPSCARD]{\"kind\":\"handoff\",\"handoffKind\":\"share\",\"place\":{\"name\":\"Golden Gate\"},\"webUri\":\"https://maps.example/gg\"}[/MAPSCARD]";
         AlphaOverlayRichText.ParsedReply handoff = AlphaOverlayRichText.parse(handoffRaw, false);

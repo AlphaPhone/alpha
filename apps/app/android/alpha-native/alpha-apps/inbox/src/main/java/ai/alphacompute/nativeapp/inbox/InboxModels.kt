@@ -181,6 +181,8 @@ data class InboxUiState(
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
+    /** Proposed replacement stays with the same sender until explicitly accepted or dismissed. */
+    val composeSender: GoogleMailAccount? = null,
 ) {
     fun canLoadMessageImages(message: MailFullMessage): Boolean =
         message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
@@ -193,6 +195,15 @@ data class InboxUiState(
 
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId && it.canRead }
+
+    val composeAccountId: String?
+        get() = composeSender?.connectionId
+
+    val composeAccount: GoogleMailAccount?
+        get() = activeAccount?.takeIf { account ->
+            account.connectionId == composeAccountId && account.email == composeSender?.email &&
+                account.linkedAt == composeSender?.linkedAt
+        }
 
     val unreadCount: Int
         get() = messages.count { it.isUnread }

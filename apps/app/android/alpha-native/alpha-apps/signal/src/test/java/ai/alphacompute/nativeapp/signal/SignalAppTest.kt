@@ -58,6 +58,7 @@ class SignalAppTest {
         var provisioningUri: String? = null
         var useLegacyLinkStartRoute = false
         var legacyRouteHit = false
+        var beforeResponse: suspend (String) -> Unit = {}
         var replyDraft: String? = "Confirmed, see you shortly!"
         val sentMessages = mutableListOf<String>()
         val sentMediaPayloads = mutableListOf<Pair<String, Int>>()
@@ -117,6 +118,7 @@ class SignalAppTest {
             val path = frame.path.substringBefore('?')
             intercept(frame)?.let { return it }
             recordedTimeouts.add(path to timeoutMs)
+            beforeResponse(path)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
                 "/api/signal/account/status" -> BrokerResponseFrame(frame.callId, 200, statusJson())
@@ -946,6 +948,87 @@ class SignalAppTest {
     }
 
     @Test
+    fun delayedSendCannotMoveContentOrClearAnotherChatsDraft() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya", prefillDraft = "Original")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        probe.beforeResponse = { path ->
+            if (path == "/api/signal/account/send") {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val sent = async { store.sendMessage(userInitiatedTap = true) }
+        entered.await()
+        store.openChat("grp:alpha", prefillDraft = "Keep this")
+        val opened = store.uiState.value
+        release.complete(Unit)
+        assertTrue(sent.await())
+        val current = store.uiState.value
+        assertEquals("grp:alpha", current.activeChatId)
+        assertEquals("Keep this", current.composerText)
+        assertEquals(opened.messages, current.messages)
+        assertEquals(opened.activeChatSnapshot, current.activeChatSnapshot)
+        assertFalse(current.sendingMessage)
+        assertEquals(listOf("aci:maya:Original"), probe.sentMessages)
+    }
+
+    @Test
+    fun delayedDraftCannotOverwriteTypingOrAFreshVisitToTheSameChat() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        for (reopen in listOf(false, true)) {
+            store.openChat("aci:maya")
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            probe.beforeResponse = { path ->
+                if (path == "/api/messages/reply-draft") {
+                    entered.complete(Unit)
+                    release.await()
+                }
+            }
+            val draft = async { store.generateAiDraftReply() }
+            entered.await()
+            if (reopen) {
+                store.closeChat()
+                store.openChat("aci:maya")
+            } else {
+                store.updateComposer("New words")
+            }
+            release.complete(Unit)
+            draft.await()
+            assertEquals(if (reopen) "" else "New words", store.uiState.value.composerText)
+            assertFalse(store.uiState.value.draftingReply)
+        }
+        assertTrue(probe.sentMessages.isEmpty())
+    }
+
+    @Test
+    fun delayedSendPreservesTheNextTypedMessage() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya", prefillDraft = "First")
+        probe.beforeResponse = { path ->
+            if (path == "/api/signal/account/send") store.updateComposer("Second")
+        }
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertEquals("Second", store.uiState.value.composerText)
+        assertEquals("First", store.uiState.value.messages.last().text)
+        assertEquals(listOf("aci:maya:First"), probe.sentMessages)
+    }
+
+    @Test
     fun legacyLinkStartFallbackWorksWhenSignInQrReturns404() = runTest {
         val probe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
         val client = BinderResidentAgentClient(probe, "signal-test")
@@ -1175,6 +1258,12 @@ class SignalAppTest {
 
         assertTrue(SignalIntentParser.isPairingLink("android.intent.action.VIEW", "SGNL://LinkDevice?uuid=abc&pub_key=xyz"))
         assertFalse(SignalIntentParser.isPairingLink("android.intent.action.VIEW", "sgnl://chat?text=linkdevice"))
+        val differentArea = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?phone=%2B16505550142&text=Wrong"))
+        store.handleDeepLink(differentArea)
+        assertNull(store.uiState.value.activeChatId)
+        assertEquals("", store.uiState.value.composerText)
+        assertTrue(probe.sentMessages.isEmpty())
+
         assertNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://linkdevice?uuid=abc&pub_key=xyz"))
         val deepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?phone=%2B14155550142&text=Hi+Maya"))
         store.handleDeepLink(deepLink)

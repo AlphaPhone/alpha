@@ -143,21 +143,20 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     public static void ensureResidentAgentStarted(Context context) {
         if (context == null) return;
         try {
-            String state = AlphaAgentService.status(context).optString("state", "");
-            if (shouldRestartOnEnsure(
-                state,
-                AlphaAgentService.shouldUseLocalRunner(context),
-                AlphaAgentService.hasCloudCredentials(context)
-            )) {
-                AlphaAgentService.ensureAgentStarted(context);
-            }
-        } catch (RuntimeException ignored) {
+            AlphaAgentService.ensureStartedIfEligible(context, "voice_or_broker");
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("AlphaVoice", "Could not check resident availability");
         }
     }
 
     static boolean shouldRestartOnEnsure(String state, boolean useLocalRunner, boolean hasCloudCredentials) {
-        String normalized = state == null ? "" : state.trim().toLowerCase(java.util.Locale.ROOT);
-        return ("stopped".equals(normalized) || "failed".equals(normalized) || normalized.isEmpty())
-            && (useLocalRunner || hasCloudCredentials);
+        return AlphaAgentService.shouldAutoStartOnEnsure(
+            state,
+            true,
+            false,
+            false,
+            useLocalRunner,
+            hasCloudCredentials
+        );
     }
 }
