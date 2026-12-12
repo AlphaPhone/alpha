@@ -396,6 +396,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
+| `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Reads positions without names, opens Row 61 and returns to the parent |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
