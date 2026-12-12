@@ -2202,6 +2202,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const city = { view: "clock", reading: { layer: "clock-add-city", text: "Add city" }, displayed: [
           { role: "field", label: "Search cities", value: "London" }, { role: "button", label: "Close add city" },
         ] } as const;
+        const typeCity = "Type Tokyo into the search field";
+        expect(await ask(typeCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "Tokyo" }));
+        expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, signed: false })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, sensitive: true })).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
         const before = emitted.length;
         selection = () => ({ text: "1,2" });
@@ -2209,6 +2215,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] Add city is open in Clock. Field “Search cities”.", toolCalls: [], finishReason: "stop",
         });
         expect(selections[0]).toMatchObject({ op: "generate", maxTokens: 12 });
+        expect(selections[0].timeoutMs).toBeGreaterThan(0);
+        expect(selections[0].timeoutMs).toBeLessThanOrEqual(180_000);
         expect(selections[0]).not.toHaveProperty("tools");
         const prompt = JSON.stringify(selections[0].messages);
         expect(prompt).toContain(fields);

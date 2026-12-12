@@ -4,9 +4,9 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
-import { deviceTurnFor, type DeviceTurn } from "@elizaos/agent-host";
-import { getTrajectoryContext, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
+import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent";
+import { deviceTurnFor, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
+import { getTrajectoryContext, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
@@ -224,6 +224,7 @@ interface LocalWireTool {
 }
 
 interface RegisterableRuntime {
+  registerPipelineHook?: IAgentRuntime["registerPipelineHook"];
   registerModel?: (
     modelType: string,
     handler: (runtime: IAgentRuntime, params: unknown) => Promise<unknown>,
@@ -700,36 +701,37 @@ function ownerPrefix(latest: Record<string, unknown> | undefined): string {
   return start > 0 && start === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, start) : "";
 }
 
-function screenCommand(request: string, controls: readonly ScreenControl[]): NamedScreenOperation | undefined {
+function screenCommand(request: string, { controls, truncated }: ScreenDescription): NamedScreenOperation | undefined {
   const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
-  const fill = /^fill (.+)$/iu.exec(request)?.[1];
-  if (press === undefined && fill === undefined) return undefined;
-  const fields = fill === undefined ? [] : controls.filter(({ role, label }) => role === "field"
-    && fill.startsWith(label) && fill.slice(label.length, label.length + 6).toLowerCase() === " with ");
-  if (fill !== undefined && fields.length !== 1) return undefined;
-  const label = press ?? fields[0]?.label;
+  const fill = literalScreenFill(controls, request);
+  const typed = /^(?:type|enter) (.+?) (?:in|into) (?:the )?(.+?) field$/iu.exec(request);
+  if (typed && (truncated || /(?:\b(?:then|instead|unless|without)\b|["“”]| (?:in|into) )/iu.test(typed[1]))) return undefined;
+  const label = press ?? fill?.label ?? typed?.[2];
   if (label === undefined) return undefined;
-  const choice = chooseScreenControl(controls, label, fill !== undefined);
-  if (choice.kind !== "one" || choice.control.label !== label || screenControlRun(choice.control, false) === "ControlNotRun") return undefined;
-  if (fill === undefined) return { type: "screen_press", label };
-  const value = fill.slice(label.length + 6);
-  return value.trim() === "" ? undefined : { type: "screen_fill", label, value };
+  const choice = chooseScreenControl(controls, label, press === undefined);
+  if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return undefined;
+  const target = choice.control.label;
+  if (target !== label && (!typed || !/^search$/iu.test(label) || !/^search(?: |$)/iu.test(target)
+    || controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length !== 1)) return undefined;
+  if (press !== undefined) return { type: "screen_press", label: target };
+  const value = fill?.value ?? typed?.[1];
+  return !value?.trim() ? undefined : { type: "screen_fill", label: target, value };
 }
 
 function exactScreenRequest(request: string): boolean {
-  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill) .+/iu.test(request);
+  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill|type|enter) .+/iu.test(request);
 }
 
 function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {
   return placeholder.startsWith("__ELIZA_CONTACT_") && (kind === "phone" || kind === "email");
 }
 
-function authenticatedScreenCommand(request: string, turn: DeviceTurn, controls: readonly ScreenControl[]): NamedScreenOperation | undefined {
+function authenticatedScreenCommand(request: string, turn: DeviceTurn, screen: ScreenDescription): NamedScreenOperation | undefined {
   const original = turn.message.content.text;
   if (typeof original !== "string" || turn.ownerText !== original.trim() || !exactScreenRequest(original)) return undefined;
-  const command = screenCommand(original, controls);
+  const command = screenCommand(original, screen);
   if (original === request) return command;
-  if (command?.type !== "screen_fill" || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
+  if (command?.type !== "screen_fill" || !/^fill /iu.test(original) || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
   const prefix = original.slice(0, -command.value.length);
   if (!request.startsWith(prefix)) return undefined;
   const value = request.slice(prefix.length);
@@ -755,6 +757,52 @@ async function liveTurnMessage(runtime: IAgentRuntime, signal: AbortSignal | und
 async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | undefined): Promise<DeviceTurn | undefined> {
   const message = await liveTurnMessage(runtime, signal);
   return message === undefined ? undefined : deviceTurnFor(runtime, message);
+}
+
+/** Constrain the first planner call to the owner's one offered target. Eliza still grounds and executes the proposal. */
+async function requireScreenTool(runtime: IAgentRuntime, params: Record<string, unknown>) {
+  if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
+    || !Array.isArray(params.messages)) return;
+  const request = ownerPrefix(asRecord(params.messages.at(-1)));
+  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1];
+  if (!opening && !exactScreenRequest(request)) return;
+  const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
+  const [tool, ...duplicates] = params.tools.map(asRecord).filter((item) => item.name === name);
+  if (!tool || duplicates.length) return;
+  const turn = await liveDeviceTurn(runtime, params.signal instanceof AbortSignal ? params.signal : undefined);
+  if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length) return;
+  const { observation, screen, voiceUi } = readTurnContext(turn.message);
+  if (!screen || observation?.sensitive !== false) return;
+  const schema = asRecord(tool.parameters);
+  const properties = asRecord(schema.properties);
+  if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return;
+  const narrowed = { ...properties };
+  if (opening) {
+    if (!turn.completedActionNavigation || turn.ownerText !== request || screen.view !== "home" || screen.layer !== undefined
+      || asRecord(properties.view).type !== "string") return;
+    const id = opening.toLowerCase();
+    const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
+    if (!names?.includes(id) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(id))) return;
+    narrowed.view = { ...asRecord(properties.view), enum: [id] };
+  } else {
+    const command = authenticatedScreenCommand(request, turn, screen);
+    if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } }, command.type)) return;
+    const admitted = turn.admit(command)?.operation;
+    if (admitted?.type !== command.type || admitted.label !== command.label) return;
+    const operation = asRecord(properties.operation);
+    if (!Array.isArray(operation.anyOf)) return;
+    const branch = operation.anyOf.map(asRecord).find((entry) => {
+      const types = asRecord(asRecord(entry.properties).type).enum;
+      return Array.isArray(types) && types.length === 1 && types[0] === command.type;
+    });
+    if (!branch) return;
+    const fields = asRecord(branch.properties);
+    narrowed.operation = { ...operation, anyOf: [{ ...branch, properties: {
+      ...fields, label: { ...asRecord(fields.label), enum: [command.label] },
+    } }] };
+  }
+  params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
+  params.toolChoice = "required";
 }
 
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
@@ -933,6 +981,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
 }
 
 const SCREEN_SELECTION_TOKENS = 32;
+/** ThinNotesObservation.ACTION_TURN_LIMIT_MS bounds a native Ask Alpha turn, including time already spent planning. */
+const SCREEN_TURN_MS = 180_000;
 const screenNoun = /^(?:app|screen|view|panel|dialog|sheet|menu|tab|window|button|control|field|input|option|label|form|page|heading|title)s?$/u;
 const readWords = new Set((
   "what which where is are am do does can could i you see visible open available shown displayed looking at on the it its " +
@@ -1086,7 +1136,7 @@ async function exactScreenTool(
   if (turn === undefined) return undefined;
   const { screen } = readTurnContext(turn.message);
   if (screen === undefined) return undefined;
-  const command = authenticatedScreenCommand(request, turn, screen.controls);
+  const command = authenticatedScreenCommand(request, turn, screen);
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
@@ -1377,6 +1427,16 @@ export class AlphaLocalLlmController {
   /** Binds the resident runtime so LLM mode switches hot-update {@code ELIZA_BRAIN_PROVIDER} without restarting Node. */
   bindRuntime(runtime: unknown): void {
     this.boundRuntime = runtime as RegisterableRuntime | undefined;
+    this.boundRuntime?.registerPipelineHook?.({
+      id: "alpha-screen-controls",
+      phase: "pre_model",
+      mutatesPrimary: true,
+      handler: async (agent, context) => {
+        if (context.phase !== "pre_model" || context.requestedModelType !== "TEXT_LARGE"
+          || (context.provider === localTextProvider && this.socketPath !== undefined)) return;
+        await requireScreenTool(agent, asRecord(context.params));
+      },
+    });
     this.syncBrainProvider();
   }
 
@@ -1516,11 +1576,11 @@ export class AlphaLocalLlmController {
       ? exactScreenOwnerFacts(params, this.exactScreenTurns)
         ?? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
         ?? await localScreenRead(params, runtime, this.exactScreenTurns, (prompt) =>
-          this.generateOverUds([{ role: "user", content: prompt }], [], new Set(), {
+          this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
         ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls, this.exactScreenTurns)
-        ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
+        ?? await this.generateOverUds(runtime, messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)
         : undefined;
@@ -1535,6 +1595,7 @@ export class AlphaLocalLlmController {
   }
 
   private async generateOverUds(
+    runtime: IAgentRuntime | undefined,
     messages: readonly Record<string, unknown>[],
     tools: readonly LocalWireTool[],
     allowedToolNames: ReadonlySet<string>,
@@ -1547,9 +1608,14 @@ export class AlphaLocalLlmController {
     const reqId = randomUUID();
     const compactMessages = localUdsMessagesFor(messages, tools);
     const maxTokens = params.maxTokens === undefined ? DEFAULT_LOCAL_MAX_TOKENS : params.maxTokens;
+    const turn = runtime && await liveDeviceTurn(runtime, params.signal);
+    const timeoutMs = turn && readTurnContext(turn.message).screen
+      ? SCREEN_TURN_MS - Math.max(0, Date.now() - turn.startedAt) : undefined;
+    if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error("The screen request expired");
     const request = {
       id: reqId,
       op: streamed ? "generate_stream" : "generate",
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       modelId: this.currentModelId,
       messages: compactMessages,
       ...(tools.length > 0 ? { tools } : {}),
@@ -1688,6 +1754,7 @@ export class AlphaLocalLlmController {
       messages,
       stream: streamed,
       ...(tools.length > 0 ? { tools } : {}),
+      ...(tools.length > 0 && params.toolChoice === "required" ? { tool_choice: "required" } : {}),
       ...(params.maxTokens === undefined ? {} : { max_tokens: params.maxTokens }),
       ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
     });

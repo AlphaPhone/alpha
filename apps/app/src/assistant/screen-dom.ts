@@ -217,7 +217,8 @@ function visibleSurface(root: Element) {
   }
 
   function omitted(element: Element): boolean {
-    return withheldLabels.has(element) || secret(element) || element.matches(unseen);
+    return withheldLabels.has(element) || secret(element) || element.matches(unseen)
+      || (element.hasAttribute("data-screen-fully-visible") && !screenFullyVisible(element));
   }
 
   function collect(node: Node, selected?: Element): string {
