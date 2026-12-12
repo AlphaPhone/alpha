@@ -975,7 +975,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   if (!target) return;
   if ("type" in target) {
     const content = target.type === "home-edit"
-      ? `Give only these instructions. No action was taken. ${homeTileInstructions}` : unavailableControlPrompt(target);
+      ? `Give only these instructions. No action was taken. ${homeTileInstructions(question)}` : unavailableControlPrompt(target);
     params.messages = [{ role: "user", content }];
     params.tools = [];
     params.toolChoice = "none";
@@ -1527,7 +1527,7 @@ async function exactScreenTool(
   const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), params.signal);
   if (!target) return undefined;
   if ("type" in target) return target.type === "home-edit"
-    ? { text: "[answer] " + homeTileInstructions, finishReason: "stop", toolCalls: [] }
+    ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }
     : explain(unavailableControlPrompt(target));
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   if (target.name === "INBOX_COMPOSE_EMAIL") {

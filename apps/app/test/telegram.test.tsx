@@ -12,7 +12,7 @@ import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.t
 import { mountsFor } from "../src/surface.ts";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
-import { tapNotice } from "./fakes/messaging.ts";
+import { signInTelegram, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -33,11 +33,7 @@ const message = (id: number, key: string, text: string, patch: Partial<TelegramM
 });
 const signedInWorld = (now: number) => {
   const world = { ...scene(), phone: true, now };
-  world.telegram.status = {
-    ...world.telegram.status,
-    auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
-    user: world.telegram.me,
-  };
+  signInTelegram(world.telegram);
   return world;
 };
 
@@ -85,6 +81,9 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await fill("Password", "hunter2");
     await press("Unlock");
     await vi.waitFor(() => expect(shownText()).toContain("Dinner at 7?"));
+    const offered = screenShown("telegram", 2, false, true, false)?.description;
+    expect(offered?.controls.map((control) => control.label)).toEqual(expect.arrayContaining(["New chat", "Search Telegram"]));
+    expect(JSON.stringify(offered)).not.toMatch(/Dinner at 7|Alex|alex_dev/);
     // spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 0, rows: [{ title: "Alex", detail: "Dinner at 7?" }], current: true }));
@@ -232,6 +231,9 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
     await fill("Username or phone number", "@abandoned");
     expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("@abandoned");
+    const sheet = screenShown("telegram", 3, false, true, false)?.description;
+    expect(sheet?.controls.map((control) => control.label)).toEqual(expect.arrayContaining(["Close new chat", "Username or phone number"]));
+    expect(JSON.stringify(sheet)).not.toMatch(/@abandoned|"Open"/);
 
     await pressOnTop("Close new chat");
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull());

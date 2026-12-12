@@ -9,8 +9,12 @@ import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
+import { Machine as Messages } from "../../gen/app__messages.effect.vibe";
+import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.vibe";
+import { Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
 import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
+import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
@@ -22,8 +26,13 @@ import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
+import { NoteContent } from "../../src/notes/content.vibe";
+import notes from "../../src/notes/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import workflows from "../../src/workflows/index.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
+import { telegramRoutes } from "../fakes/messaging.ts";
+import { answering } from "../fakes/routes.ts";
 import type { Scene } from "../fakes/scene.ts";
 import { setAskFirst } from "../review-support.tsx";
 import { type Exchange, forward } from "./forward.ts";
@@ -460,7 +469,7 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
   }));
 }
 
-interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
+interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
 
 /** The owner-visible Browser tab count and committed addresses, including which address is in front. */
 async function browserOf({ alpha, world }: Page) {
@@ -473,6 +482,29 @@ async function browserOf({ alpha, world }: Page) {
   return { tabs: open.length, front: committed(selected), pages };
 }
 
+// spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+async function discardTestNote(alpha: Alpha) {
+  const runtime = notes.runtime(alpha);
+  const content = await runtime.runPromise(NoteContent);
+  const editor = document.querySelector('[data-alpha-subview="notes-editor"]');
+  const revision = editor?.getAttribute("data-note-revision");
+  const { draft } = content.snapshot();
+  if (!editor || !revision || draft?.title !== "test" || draft.body !== "" || draft.kind !== "Text") throw new Error("No test draft to discard");
+  const [item, other] = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][data-note-delete]:not([data-disabled])')].filter(shown);
+  if (!item || other || item.getAttribute("data-note-delete") !== revision || !item.textContent?.includes("Delete")) throw new Error("No matching Delete choice");
+  await drawn(() => item.click());
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const state = await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
+    expect(state.showing || waiting(state) || editor.isConnected).toBe(false);
+    expect(control('[data-alpha-subview="notes-list"]', "New note")).toBeDefined();
+    expect([...content.snapshot().collection.noteByNumber.values()].some((note) => note.title === "test")).toBe(false);
+  }, { timeout: 15_000 });
+}
+
+const homeTiles = () => [...document.querySelectorAll("[data-home-tile]")].filter(shown).map((tile) => tile.getAttribute("data-home-tile"));
+const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effect.flatMap(Workflows, (machine) => machine.get()));
+
 /** Record each new review once. Keep the owner's decision open when this turn or the next needs a pending review. */
 async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined, next: Planned | undefined) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
@@ -484,6 +516,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let error: string | undefined;
   let unapproved: string[] = [];
   let inboxReview: ReturnType<typeof inboxSendReview>;
+  let ownerDiscarded = false;
+  let refreshedList = false;
+  let sameTiles = false;
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
   const leaveReview = typeof askFirst === "boolean" || one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
@@ -493,6 +528,14 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const cloudMark = cloudHeard.length;
   try {
     unmet.push(...await startOn(alpha, one));
+    if (one.setup.telegram === "chat-list") {
+      await vi.waitFor(() => {
+        const list = document.querySelector("[data-alpha-telegram-list] [data-alpha-telegram-list-read]");
+        expect(list && shown(list) && list.textContent?.includes("Private fixture chat")).toBe(true);
+        expect(control("[data-alpha-telegram-list]", "New chat")).toBeDefined();
+        expect(composerUnavailable()).toBeUndefined();
+      }, { timeout: 20_000 });
+    }
     if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const waitingBefore = new Set((await cardsOf(chat)).map((card) => card.id));
@@ -508,6 +551,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }
     }
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
+    const filter = one.id === "screen.press-refresh-workflows" ? await workflowList(alpha) : undefined;
+    const tiles = one.startView === "Home" ? homeTiles() : [];
     const messagingBefore = new Set(messagingDrafts().keys());
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
       inboxReview = inboxSendReview();
@@ -547,6 +592,12 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: plan.timeoutMs, interval: 250 });
       const posted = stream();
       if (posted !== undefined) turn = turnOf(posted);
+      if (one.setup.telegram === "chat-list") {
+        expect(answeredOr(posted?.asked ?? "")).toMatchObject({ metadata: { screen: { view: "telegram", controls: expect.arrayContaining([
+          expect.objectContaining({ label: "New chat" }), expect.objectContaining({ label: "Search Telegram" }),
+        ]) } } });
+        expect(posted?.asked).not.toContain("Private fixture chat");
+      }
     }
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
@@ -554,6 +605,19 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (!leaveReview) unapproved = outward(world).slice(before.outward);
     if (inboxReview || privacyBefore) expect(await cardsOf(chat)).toHaveLength(0);
     if (privacyBefore) await checkAskFirst(alpha, privacyBefore, cards);
+    if (filter?.sheet) {
+      await vi.waitFor(async () => {
+        const current = await workflowList(alpha);
+        expect(current.list.status === "Loaded" && current.list.ticket > filter.list.ticket && !current.sheet).toBe(true);
+      }, { timeout: 15_000 });
+      refreshedList = true;
+    }
+    sameTiles = tiles.includes("view:Camera") && tiles.includes("view:Notes") && !tiles.includes("view:Wallet")
+      && JSON.stringify(homeTiles()) === JSON.stringify(tiles) && !document.querySelector("[data-home-tile][aria-keyshortcuts]");
+    if (one.id === "screen.delete-note-test" && one.replySource === "phone") {
+      await discardTestNote(alpha);
+      ownerDiscarded = true;
+    }
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
       const waiting = (await cardsOf(chat)).filter((card) => !waitingBefore.has(card.id) && handled.get(card.id)?.approved !== true);
@@ -595,13 +659,31 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
   const front = shell.trail.at(-1) ?? "Home";
   const drawnNow = screen(one, front);
-  const privacy = typeof askFirst === "boolean" ? await privacyOf(alpha) : undefined;
-  const currentReview = pending && await liveReview(chat);
+  const currentReview = pending || (front === "Camera" && leaveReview) ? await liveReview(chat) : undefined;
   const retained = pending && currentReview?.id === pending.id && currentReview.digest === pending.digest ? currentReview : undefined;
+  const privacy = typeof askFirst === "boolean" || one.id === "screen.new-note-while-asking" ? await privacyOf(alpha) : undefined;
+  const notesEditor = front === "Notes" && one.id === "screen.new-note-while-asking" && await notes.runtime(alpha).runPromise(Effect.gen(function* () {
+    const state = yield* (yield* Editor).get();
+    const { draft } = (yield* NoteContent).snapshot();
+    const form = document.querySelector('[data-alpha-subview="notes-editor"]');
+    return state.showing && state.fresh && !waiting(state) && draft?.title === "" && draft.body === ""
+      && form && shown(form) && form.querySelector<HTMLInputElement>('input[aria-label="Title"]:enabled')?.value === "";
+  }));
   const pendingSend = inboxReview?.();
+  const cameraReview = front === "Camera" ? currentReview : undefined;
+  const backLens = front === "Camera" && control("[data-alpha-camera-root]", "Switch to front camera") !== undefined;
+  const pendingSwitch = cameraReview?.operation.type === "screen_press" && cameraReview.operation.label === "Switch to front camera";
+  const pendingPhoto = cameraReview?.operation.type === "camera_capture_photo"
+    || (cameraReview?.operation.type === "screen_press" && cameraReview.operation.label === "Take photo");
+  const conversations = front === "Messages" && !!document.querySelector("[data-alpha-messages-header]")
+    && !document.querySelector("[data-messages-return]") && world.telephony.sent.length === 0
+    && await alpha.runtime.runPromise(Effect.flatMap(Messages, (machine) => Effect.map(machine.get(), (state) => state.pane === "Threads")));
+  const emptyList = front === "Reminders" && await alpha.runtime.runPromise(Effect.flatMap(Reminders, (machine) => Effect.map(machine.get(), (state) =>
+    state.view.tag === "CustomList" && state.sync.status === "Loaded" && state.items.length === 0)));
   const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingSend) cards.push(pendingSend);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
+  if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
   const exchanges = heard.slice(mark);
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
@@ -621,7 +703,17 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
+        ...(page.blockedTelegram ? { telegramFixture: "chat-list", telegramRequestsBlocked: page.blockedTelegram.length,
+          telegramFinder: [...document.querySelectorAll("[data-alpha-telegram-new-chat][data-state='open']")].some(shown) } : {}),
         ...(retained ? { undecidedReview: retained.operation.type } : {}),
+        ...(backLens ? { backLens: pendingSwitch ? "pending switch" : "active" } : {}),
+        ...(pendingPhoto ? { pendingPhoto } : {}),
+        ...(conversations ? { conversations } : {}),
+        ...(sameTiles ? { sameTiles } : {}),
+        ...(emptyList ? { emptyList } : {}),
+        ...(refreshedList ? { refreshedList } : {}),
+        ...(ownerDiscarded ? { ownerDiscarded } : {}),
+        ...(notesEditor ? { notesEditor: "blank" } : {}),
         ...(inboxReview ? { pendingInboxSend: pendingSend !== undefined, mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),
@@ -699,11 +791,24 @@ for (const cases of plan.conversations) {
         ? undefined
         : { origin: new URL(activeKey.mailBroker.url).origin, token: activeKey.mailBroker.token };
       for (const one of cases) setupUnmet.push(...await seed(world, (route, body, method) => said(`${direct.origin}${route}`, { token: direct.token, body, method }), one));
-      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, activeKey.token, cloudHeard, mailForward) }), mounts);
+      const live = forward(agent.origin, agent.token, heard);
+      const blocked: string[] = [];
+      const account = cases.some((one) => one.setup.telegram === "chat-list") ? answering([
+        (_, url) => {
+          const prefix = "/api/telegram/account/";
+          if (!url.pathname.startsWith(prefix)) return;
+          const route = url.pathname.slice(prefix.length);
+          if (["status", "chats", "photo", "proposals", "front"].includes(route)) return;
+          blocked.push(route);
+          return new Response(null, { status: 403 });
+        },
+        ...telegramRoutes(world.telegram, () => world.now), live,
+      ]) : live;
+      const { alpha } = await openOver(phoneWorld(world, { agent: account, cloud: forward(services.cloud.local, activeKey.token, cloudHeard, mailForward) }), mounts);
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
       await quiet(heard, 20_000);
-      page = { alpha, chat, world, agent, heard, cloudHeard };
+      page = { alpha, chat, world, agent, heard, cloudHeard, blockedTelegram: account === live ? undefined : blocked };
     } catch (cause) {
       record(`${first.id}.boot.json`, { heard, cloudHeard, body: document.body.textContent?.slice(0, 3000) });
       unrun(cases, `the page did not start: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, "error");

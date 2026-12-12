@@ -699,6 +699,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     : pinAsked ? undefined : organised.pin ?? (pinWhenSaved ? run(writer.pinWhenSaved(!organised.pinned)) : undefined);
   const deleteChoice = isFresh ? discarding ? run(writer.discard()) : undefined
     : deletable ? () => send(deletion) : deleteWhenSaved ? run(writer.deleteWhenSaved(ready)) : undefined;
+  const deleteRevision = deleteChoice && kind === "Text" && current.link.tie === "NoLink"
+    ? JSON.stringify([current.owner, creation, current.note, current.ticket, current.draft.base, current.draft.edits]) : undefined;
   const menu = (isFresh || current.note > 0) &&
     <Menu open={(menuBound && actionsState.open) || (!menuBound && unboundMenu)} onOpenChange={(open) => {
       if (open && actions.can(sharing, "Owner")) {
@@ -725,7 +727,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
           className={noteMenuItem} disabled={!canShare} onSelect={shareChoice}><Share2 /> Share</MenuItem>}
         <MenuItem className={noteMenuItem} disabled={pinChoice === undefined} onSelect={pinChoice}><Pin /> {pinned ? "Unpin" : "Pin"}</MenuItem>
         <div role="separator" className="my-1 border-t border-border" />
-        <MenuItem className={noteMenuItem} disabled={deleteChoice === undefined} onSelect={deleteChoice}><Trash2 /> Delete</MenuItem>
+        <MenuItem className={noteMenuItem} data-note-delete={deleteRevision} disabled={deleteChoice === undefined} onSelect={deleteChoice}><Trash2 /> Delete</MenuItem>
         {(organised.moves.length > 0 || linkedExport) && <div role="separator" className="my-1 border-t border-border" />}
         {organised.moves.map(({ folder, move }) => <MenuItem className={noteMenuItem} key={folder.id} onSelect={move}><FolderInput /> {folder.id === 0 ? "Move out of folder" : `Move to ${folder.name}`}</MenuItem>)}
         {linkedExport && <MenuItem className={noteMenuItem} onSelect={() => void transfer.send(exporting, From.owner)}><FileDown /> Save as text</MenuItem>}
@@ -735,6 +737,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
+      data-note-revision={deleteRevision}
       data-alpha-thin-layer={thinDraft ? "notes-editor" : visibleChecklist ? checklistDraftLayer : undefined}
       data-alpha-thin-describe={visibleChecklist ? "" : undefined}
       backLayer={(thinDraft && close) || offerChecklistBack ? "notes-list" : undefined}

@@ -479,6 +479,11 @@ In a New message the first Back closes its recipient picker. The next
 returns to the list, keeping the owner's unsent New draft. In a
 conversation that lists its people, the first Back closes the list.
 
+“Go back to my conversations” in the launcher's New message uses that
+same Back button. If the picker was open, the second press requires the
+same editor and draft with the picker now closed. Ask Alpha reports the
+list only after it appears. Nothing is sent.
+
 In the standalone Messages app, the owner's draft field stays visible in a
 conversation and in New message while the native Ask Alpha bar is visible.
 When Android recreates the editor, the current revision wins over its initial

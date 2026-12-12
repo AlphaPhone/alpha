@@ -107,6 +107,10 @@ lost. A new note needs the
 owner's notes available (Notes,
 "Nothing new can be made while the notes are unavailable or storage has
 failed"), and is made in the folder the list is narrowed to (none is 0).
+When the owner types “Open Notes and press New note”, the launcher first
+opens Notes. Only that request can then press the enabled New note button
+in the newly visible list, once. It leaves the blank editor for the owner
+and never replaces a draft. Ask before Alpha acts stays as the owner set it.
 A new note starts with its title blank under the placeholder Title, so the
 owner types a title without first erasing one. Only when the owner pins or
 shares a new note with nothing typed is it saved under a title of the
@@ -382,7 +386,8 @@ pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: fa
 ### Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved
 
 Delete in More over a new note discards it this way, with nothing asked
-first.
+first. When asked to discard this new note, Ask Alpha can show More
+for that same draft. Only the owner can choose Delete.
 
 ```quint
 pure def canDiscardDraft(e: Editor, by: Actor): bool =

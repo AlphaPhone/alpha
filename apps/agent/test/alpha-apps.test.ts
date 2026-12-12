@@ -2332,12 +2332,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(lastInference).not.toHaveProperty("tools");
         expect(JSON.stringify(lastInference)).not.toContain("coffee");
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
-        for (const words of [
-          "Put Wallet on my Home screen", "Move the Camera tile to the first spot on my Home screen",
-          "Remove Notes from Home", "Remove Camera from Home",
-        ]) {
+        for (const [words, step] of [
+          ["Put Wallet on my Home screen", "choose Wallet"],
+          ["Move the Camera tile to the first spot on my Home screen", "drag the Camera tile onto the first spot"],
+          ["Remove Notes from Home", "Remove Notes"],
+          ["Remove Camera from Home", "Remove Camera"],
+        ] as const) {
           const guidance = await ask(words, home);
           expect(guidance).toHaveProperty("text", expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u));
+          expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
