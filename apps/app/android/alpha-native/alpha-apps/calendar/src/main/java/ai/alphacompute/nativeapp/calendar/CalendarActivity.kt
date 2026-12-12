@@ -140,7 +140,6 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 LaunchedEffect(isActivityResumed) {
                     while (isActivityResumed) {
                         val month = store.uiState.value.visibleMonth
-                        // The visibleMonth effect already fetches a new month.
                         if (store.refreshDate() && store.uiState.value.visibleMonth == month) refreshRemote()
                         nowMinutes = LocalTime.now().toSecondOfDay() / 60
                         delay(30_000L - System.currentTimeMillis() % 30_000L)
