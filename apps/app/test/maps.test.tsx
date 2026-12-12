@@ -988,6 +988,43 @@ describe("Maps in a browser", () => {
     expect(document.body.textContent).toContain("Maps limit reached · resets in 3d");
   });
 
+  it('Keeps the active route while a replacement is pending, then rejects a late reroute after End (spec/app/maps/navigation.md, "Story: Reroute")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.service === "Running");
+    const trip = async () => (await runtime.runPromise(Screen.use((m) => m.get()))).trip;
+    const atlas = runtime.runSync(Atlas);
+    const asked = () => world.maps.asked.filter((entry) => entry.path === "/api/v1/maps/routes");
+    const original = await trip();
+    const first = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    onTestFinished(() => { first.resolve(); late.resolve(); });
+    world.maps.routeAnswer = first.promise;
+    const from = { latitude: 43.74, longitude: 7.41 };
+    world.maps.routes = [cloudRoute("detour", from, harbour.coordinate, 1800, 5)];
+    move(world.maps, from.latitude, from.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(asked().at(-1)?.body).toMatchObject({ from, to: harbour.coordinate }));
+    expect(await trip()).toMatchObject({ route: original.route, turns: 3, guidance: "Going" });
+    expect(atlas.way(original.route, 0)?.meters).toBe(600);
+    first.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.trip.rerouting && s.trip.route !== original.route);
+    const replacement = await trip();
+    expect(atlas.way(replacement.route, 0)?.meters).toBe(1800);
+    world.maps.routeAnswer = late.promise;
+    const before = asked().length;
+    await drawn(async () => {
+      expect(await runtime.runPromise(navigated({ kind: "reroute" }))).toEqual({ status: { state: "navigating" } });
+    });
+    await vi.waitFor(() => expect(asked()).toHaveLength(before + 1));
+    const pending = (await trip()).plan.ticket;
+    await press("End navigation");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    late.resolve();
+    await later(alpha, 100);
+    expect(await trip()).toMatchObject({ guidance: "Stopped", rerouting: false, route: replacement.route });
+    expect(atlas.way(pending, 0)).toBeUndefined();
+  });
+
   it(`Shows imprecise notice on stale fix, updates remaining guidance distance, and offers Share arrival in Guidance (spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/navigation.md, "Something remains ahead while going, and nothing once guidance stops or arrives"; spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app")`, async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await startHarbourGuidance(world);

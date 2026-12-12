@@ -40,6 +40,8 @@ export interface MapsScene {
   places: CloudPlace[];
   /** The routes a plan answers, in order. */
   routes: CloudRoute[];
+  /** A directions reply may arrive after guidance ended. */
+  routeAnswer?: Promise<void>;
   /** Searches answer 429 with this wait in seconds, once each, while it is set. */
   limited: number | undefined;
   /** What each Maps request asked, by its route, and the request key it carried. */
@@ -244,7 +246,8 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/routes") return;
-      return asked(scene, request, url).then((body) => {
+      return asked(scene, request, url).then(async (body) => {
+        if (scene.routeAnswer) await scene.routeAnswer;
         const mode = typeof body === "object" && body !== null && "mode" in body && isTravel(body.mode) ? body.mode : undefined;
         if (mode === "transit" && !onGoogle(scene)) return refusal(422, "unsupported_mode", "Unsupported mode.");
         return scene.routes.length === 0
