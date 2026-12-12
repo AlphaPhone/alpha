@@ -228,6 +228,18 @@ data class RemindersUiState(
     val smartCounts: RemindersSmartCounts = RemindersSmartCounts(),
 )
 
+internal fun RemindersUiState.displayGroups(nowMs: Long, zone: ZoneId): List<ReminderItemsGroup> {
+    if (searchQuery.isNotBlank()) {
+        val matches = RemindersOrganizer.searchItems(items, searchQuery, sortKey, sortAscending, zone)
+        return listOf(ReminderItemsGroup("search", null, matches))
+    }
+    if (navView == ReminderNavView.Overview) return emptyList()
+    val selected = RemindersOrganizer.selectViewItems(
+        items, navView, showCompleted, priorityFilter, sortKey, nowMs, sortAscending, zone,
+    )
+    return RemindersOrganizer.groupItemsForView(selected, navView, lists, nowMs, zone)
+}
+
 const val DEFAULT_REMINDER_LIST_ID = "default"
 internal const val DEFAULT_REMINDER_LIST_NAME = "Reminders"
 

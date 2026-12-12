@@ -78,20 +78,32 @@ internal val reminderPriorityOptions = mapOf(
     ReminderPriority.LOW to "Low priority",
 )
 
+internal data class ReminderRow(val position: Int, val item: ReminderItem) {
+    val label get() = "Open reminder in position $position"
+}
+
 class RemindersScreenFrame internal constructor(
     internal val state: RemindersUiState,
     internal val visibleControls: Set<String>,
     internal val today: String,
+    internal val rows: List<ReminderRow> = emptyList(),
 )
 
 internal class RemindersScreenFrames {
     private var current: RemindersScreenFrame? = null
 
-    fun capture(state: RemindersUiState?, visibleControls: Set<String>, today: String): RemindersScreenFrame? {
+    fun capture(
+        state: RemindersUiState?,
+        visibleControls: Set<String>,
+        today: String,
+        rows: List<ReminderRow> = emptyList(),
+    ): RemindersScreenFrame? {
         if (state == null) {
             current = null
-        } else if (current?.state !== state || current?.visibleControls != visibleControls || current?.today != today) {
-            current = RemindersScreenFrame(state, visibleControls, today)
+        } else if (current?.state !== state || current?.visibleControls != visibleControls || current?.today != today ||
+            current?.rows != rows
+        ) {
+            current = RemindersScreenFrame(state, visibleControls, today, rows)
         }
         return current
     }
@@ -172,8 +184,16 @@ internal fun RemindersStore.remindersScreenSurface(
                 }
             }
             button(REMINDERS_BACK_LABEL) {
+                if (!sourceCurrent() || uiState.value !== state) return@button false
+                val searching = state.searchQuery.isNotBlank()
+                val results = if (searching) displayedItems(state) else emptyList()
+                val closed = state.copy(editorDraft = null)
                 closeEditor()
-                confirm { sameList(it.state) && it.state.searchQuery == state.searchQuery && REMINDERS_NEW_LABEL in it.visibleControls }
+                confirm { returned ->
+                    returned.state == closed && REMINDERS_NEW_LABEL in returned.visibleControls &&
+                        (!searching || (REMINDERS_SEARCH_LABEL in returned.visibleControls && displayedItems(returned.state) == results &&
+                            (results.isEmpty() || returned.rows.any { results.getOrNull(it.position - 1) == it.item })))
+                }
             }
             val pages = if (draft.dueDate == null) {
                 listOf(ReminderEditorPage.LIST, ReminderEditorPage.PRIORITY)
@@ -242,7 +262,28 @@ internal fun RemindersStore.remindersScreenSurface(
             val visit = uiState.value.editorDraft?.visit
             confirm { visit != null && it.state.editorDraft?.visit == visit && REMINDERS_BACK_LABEL in it.visibleControls }
         }
-        if (state.searchQuery.isNotBlank() || state.navView == ReminderNavView.Overview) {
+        val searching = state.searchQuery.isNotBlank()
+        val anchor = if (searching) REMINDERS_SEARCH_LABEL else REMINDERS_BACK_LABEL
+        if (!state.isSyncing && anchor in frame.visibleControls && frame.rows.isNotEmpty()) {
+            val items = displayedItems(state)
+            for (row in frame.rows) {
+                val index = row.position - 1
+                if (items.getOrNull(index) !== row.item) continue
+                controls += ScreenControl.Button(row.label) {
+                    if (!sourceCurrent() || uiState.value !== state || displayedItems(state).getOrNull(index) !== row.item ||
+                        state.items.singleOrNull { it.id == row.item.id } !== row.item
+                    ) return@Button false
+                    if (!openEditEditor(row.item.id)) return@Button false
+                    val opened = uiState.value.editorDraft ?: return@Button false
+                    confirm {
+                        it.state.editorDraft === opened && opened.editingItemId == row.item.id &&
+                            opened.originalRevision == row.item.revision && it.state.editorPage == ReminderEditorPage.FORM &&
+                            REMINDERS_BACK_LABEL in it.visibleControls && REMINDERS_TITLE_LABEL in it.visibleControls
+                    }
+                }
+            }
+        }
+        if (searching || state.navView == ReminderNavView.Overview) {
             field(REMINDERS_SEARCH_LABEL) { value ->
                 updateSearch(value)
                 confirm { sameList(it.state) && it.state.searchQuery == value && REMINDERS_SEARCH_LABEL in it.visibleControls }
@@ -256,7 +297,7 @@ internal fun RemindersStore.remindersScreenSurface(
                     }
                 }
             }
-            if (state.searchQuery.isNotBlank()) {
+            if (searching) {
                 "reminders-search"
             } else {
                 button(REMINDERS_NEW_LIST_LABEL) {
