@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
@@ -879,7 +880,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             JSONObject request = phoneUseRequest(System.currentTimeMillis(), "ui_set_text");
             peer.liveRequest(request);
             peer.namedProbe = new JSONObject().put("status", "approval-required").put("request", request);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
                 published.add(current.live().getAsBoolean());
                 return CompletableFuture.completedFuture(12);
             }, null);
@@ -903,7 +904,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 observation.set(namedPhoneUseObservation(captured.packageName, 42));
             };
             peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
                 published.add(current.live().getAsBoolean());
                 return CompletableFuture.completedFuture(12);
             }, null);
@@ -938,41 +939,52 @@ public final class AlphaOverlayChatClientVoiceTest {
                 observationsPublished.incrementAndGet();
                 return CompletableFuture.completedFuture(assigned.get());
             };
-            client.runNamedPhoneUse(peer.channel, named, captured, false, false, () -> true, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, false, false, () -> true, () -> true, observation::get, publish, null);
             assertTrue(peer.namedPosts.isEmpty());
             assertEquals(0, observationsPublished.get());
 
             assigned.set(11);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals(1, peer.namedPosts.size());
             assertEquals(11, peer.namedPosts.get(0).getInt("snapshotId"));
             assigned.set(12);
 
             peer.afterNamedProbe = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals(2, peer.namedPosts.size());
             assertEquals("probe", peer.namedPosts.get(1).getString("phase"));
 
             observation.set(namedPhoneUseObservation(captured.packageName, 42));
             peer.afterNamedProbe = () -> {};
             peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 12).put("pressAccepted", true);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.assistantReplies.get(3));
             assertEquals(4, peer.namedPosts.size());
             assertFalse(peer.namedPosts.get(3).has("text"));
 
             peer.namedReceipt.put("postSnapshotId", 13);
             peer.afterNamedAct = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals("Android accepted the button press.", listener.assistantReplies.get(4));
 
             observation.set(namedPhoneUseObservation(captured.packageName, 42));
             var active = new AtomicBoolean(true);
             peer.afterNamedAct = () -> active.set(false);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, active::get, () -> true, observation::get, publish, null);
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, active::get, () -> true, observation::get, publish, null);
             assertEquals(5, listener.assistantReplies.size());
             assertEquals(8, peer.namedPosts.size());
             assertEquals(5, observationsPublished.get());
+
+            assertTrue(peer.channel.retire(1));
+            assertTrue(peer.channel.open(2, "next", Path.of("/tmp/phone-use-next.sock")));
+            try {
+                client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+                assertEquals(1, listener.assistantErrors.size());
+                assertEquals(8, peer.namedPosts.size());
+                assertEquals(5, observationsPublished.get());
+            } finally {
+                peer.channel.retire(2);
+            }
         }
     }
 
@@ -990,7 +1002,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
 
             listener.nextProposalDecision.set(Boolean.FALSE);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get,
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get,
                 current -> CompletableFuture.completedFuture(12), null);
             assertEquals(List.of("Fill \"Search\"?"), listener.reviewTitles);
             assertEquals(List.of("Declined."), listener.assistantReplies);
@@ -998,7 +1010,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals("probe", peer.namedPosts.get(0).getString("phase"));
 
             listener.nextProposalDecision.set(Boolean.TRUE);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get,
+            client.runNamedPhoneUse(peer.origin, named, captured, true, false, () -> true, () -> true, observation::get,
                 current -> CompletableFuture.completedFuture(12), null);
             assertEquals(2, listener.reviewTitles.size());
             assertEquals(List.of("Declined.", "Filled the field."), listener.assistantReplies);
@@ -1137,6 +1149,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         private final CountDownLatch stopRequests = new CountDownLatch(2);
         private final CountDownLatch releaseStop = new CountDownLatch(1);
         private final AgentChannel channel;
+        private final AlphaHeadlessViewOpenHandler.ViewOrigin origin;
         private final String foregroundPackage;
         private volatile String state;
         private volatile String events;
@@ -1184,6 +1197,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             }, System::nanoTime);
             channel = new AgentChannel(policy, socket);
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/phone-use-fixture.sock")));
+            origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
         }
 
         void liveRequest(Object request) throws JSONException {
