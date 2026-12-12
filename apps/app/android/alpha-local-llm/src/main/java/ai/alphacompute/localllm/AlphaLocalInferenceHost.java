@@ -1,5 +1,7 @@
 package ai.alphacompute.localllm;
 
+import ai.alphacompute.localllm.AlphaLocalModelManager.Activation;
+import ai.alphacompute.localllm.AlphaLocalModelManager.ModelRefusedException;
 import android.content.Context;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -27,6 +29,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
@@ -256,9 +259,13 @@ public final class AlphaLocalInferenceHost {
     private ScheduledThreadPoolExecutor idleScheduler;
     private ScheduledFuture<?> pendingIdleUnload;
     private volatile SocketServer serverSocket;
-    private volatile long textContextHandle;
-    private volatile String loadedBundleDir;
-    private volatile String loadedModelId;
+    private record TextContext(long handle, String modelId, AlphaLocalLlmCatalog.ModelEntry entry, String stamp) {
+        JSONObject receipt() throws JSONException {
+            return new JSONObject().put("ok", true).put("modelId", modelId).put("loaded", true);
+        }
+    }
+
+    private volatile TextContext textContext;
     private long activeStreamHandle;
     private String activeStreamBundleDir;
     private String activeStreamDrafterPath;
@@ -317,7 +324,7 @@ public final class AlphaLocalInferenceHost {
         this.engine = engine;
         this.socketFactory = socketFactory;
         this.idleUnloadMs = Math.max(0L, idleUnloadMs);
-        this.modelManager.setMemoryReleaseHook(this::unload);
+        this.modelManager.setMemoryReleaseHook(this::releaseContexts);
     }
 
     /** Returns the configured inactivity timeout in milliseconds before resident weights are released (0 disables). */
@@ -345,13 +352,34 @@ public final class AlphaLocalInferenceHost {
     }
 
     boolean isLoaded(String modelId) {
-        long handle = textContextHandle;
-        return handle != 0L && modelId != null && modelId.equals(loadedModelId) && handle == textContextHandle;
+        return loadedContext(modelId) != null;
+    }
+
+    private TextContext loadedContext(String modelId) {
+        var current = textContext;
+        if (current == null || !current.modelId().equals(modelId)) return null;
+        if (!Objects.equals(current.stamp(), modelManager.fileStamp(current.entry()))) return null;
+        return current == textContext ? current : null;
+    }
+
+    private TextContext openTextContext(String modelId, AlphaLocalLlmCatalog.ModelEntry entry, String bundlePath) {
+        String stamp = modelManager.fileStamp(entry);
+        long handle = engine.openContext(bundlePath);
+        if (handle == 0L) return null;
+        if (!Objects.equals(stamp, modelManager.fileStamp(entry))) {
+            engine.closeContext(handle);
+            return null;
+        }
+        return new TextContext(handle, modelId, entry, stamp);
     }
 
     JSONObject statusJson() throws JSONException {
+        return statusJson(textContext);
+    }
+
+    private JSONObject statusJson(TextContext current) throws JSONException {
         JSONObject status = modelManager.statusJson(isEngineAvailable(), socketPath.toString());
-        return status.put("loaded", isLoaded(status.optString("activeModelId")));
+        return status.put("loaded", current != null && current == loadedContext(status.optString("activeModelId")));
     }
 
     /** Starts listening on the owner-only Unix domain socket ({@code 0600}). Idempotent. */
@@ -428,6 +456,11 @@ public final class AlphaLocalInferenceHost {
      * answering whether either was resident.
      */
     public boolean unload() {
+        modelManager.advanceSelection();
+        return releaseContexts();
+    }
+
+    private boolean releaseContexts() {
         cancelIdleUnload();
         cancel();
         boolean textResident;
@@ -520,7 +553,7 @@ public final class AlphaLocalInferenceHost {
             if (shouldReleaseVisionProjectorAfterTurn()) {
                 closeStreamLocked();
             }
-            if (textContextHandle == 0L || (entry != null && !entry.id().equals(loadedModelId))) {
+            if (!isLoaded(modelId)) {
                 File bundleDir = modelManager.modelBundleDir(modelId);
                 String bundlePath = bundleDir.getAbsolutePath();
                 closeContextLocked();
@@ -528,18 +561,15 @@ public final class AlphaLocalInferenceHost {
                 if (memoryRefusal != null) {
                     throw new InsufficientMemoryException(memoryRefusal);
                 }
-                long opened = engine.openContext(bundlePath);
-                if (opened == 0L) {
+                textContext = openTextContext(modelId, entry, bundlePath);
+                if (textContext == null) {
                     throw new IOException("Could not open local model context for " + modelId);
                 }
-                loadedBundleDir = bundlePath;
-                loadedModelId = modelId;
-                textContextHandle = opened;
             }
             engine.configureVisionContextTokens(resolveVisionContextTokens());
             visionAttempted = true;
             String result = engine.describeImage(
-                textContextHandle,
+                textContext.handle(),
                 imageBytes,
                 mmprojPath,
                 prompt == null || prompt.isBlank() ? "Describe this image." : prompt
@@ -612,42 +642,72 @@ public final class AlphaLocalInferenceHost {
         if (entry == null) {
             return errorJson("UNKNOWN_MODEL", "Unknown model: " + modelId);
         }
-        if (!engine.isAvailable()) return errorJson("ENGINE_UNAVAILABLE", "Native libelizainference text stream is unavailable");
-        File bundleDir = modelManager.modelBundleDir(entry.id());
-        if (!modelManager.isInstalled(entry)) {
-            modelManager.fetchSelectedWhenLocal();
-            return errorJson("MODEL_NOT_INSTALLED", "Model not on the device yet: " + entry.id());
+        try {
+            return loadModel(entry, null);
+        } catch (ModelRefusedException refused) {
+            return errorJson(refused.code, refused.getMessage());
         }
-        String bundlePath = bundleDir.getAbsolutePath();
-        long currentHandle = textContextHandle;
-        if (currentHandle != 0L && bundlePath.equals(loadedBundleDir) && textContextHandle == currentHandle) {
-            scheduleIdleUnloadIfIdle();
-            return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
+    }
+
+    JSONObject activateModel(Activation attempt) throws ModelRefusedException, JSONException {
+        try {
+            return loadModel(attempt.entry(), attempt);
+        } catch (RuntimeException | LinkageError unavailable) {
+            throw new ModelRefusedException("LOAD_FAILED", "Could not load the selected model");
+        }
+    }
+
+    private JSONObject loadModel(AlphaLocalLlmCatalog.ModelEntry entry, Activation attempt) throws ModelRefusedException, JSONException {
+        if (!engine.isAvailable()) {
+            throw new ModelRefusedException("ENGINE_UNAVAILABLE", "Native libelizainference text stream is unavailable");
+        }
+        if (attempt == null) {
+            if (!modelManager.isInstalled(entry)) {
+                modelManager.fetchSelectedWhenLocal();
+                return errorJson("MODEL_NOT_INSTALLED", "Model not on the device yet: " + entry.id());
+            }
+            var current = loadedContext(entry.id());
+            if (current != null) {
+                scheduleIdleUnloadIfIdle();
+                return current.receipt();
+            }
         }
         cancelIdleUnload();
         TextTurn loadTurn = new TextTurn(false);
         acquireTextTurn(loadTurn);
         try {
             cancelIdleUnload();
-            if (textContextHandle != 0L && bundlePath.equals(loadedBundleDir)) {
-                return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
+            var candidate = loadedContext(entry.id());
+            if (candidate == null) {
+                String memoryRefusal = memoryRefusalMessage(entry, entry.id(), "embedding".equals(entry.role()));
+                if (attempt != null) modelManager.requireCurrent(attempt);
+                if (memoryRefusal != null) {
+                    throw new ModelRefusedException(ERROR_INSUFFICIENT_MEMORY, memoryRefusal);
+                }
+                closeContextLocked();
+                candidate = openTextContext(entry.id(), entry, modelManager.modelBundleDir(entry.id()).getAbsolutePath());
+                if (candidate == null) {
+                    if (attempt != null) modelManager.requireCurrent(attempt);
+                    throw new ModelRefusedException("LOAD_FAILED", "Native context creation failed for " + entry.id());
+                }
             }
-            String memoryRefusal = memoryRefusalMessage(entry, entry.id(), "embedding".equals(entry.role()));
-            if (memoryRefusal != null) {
-                return errorJson(ERROR_INSUFFICIENT_MEMORY, memoryRefusal);
-            }
-            closeContextLocked();
-            long ctx = engine.openContext(bundlePath);
-            if (ctx == 0L) {
-                return errorJson("LOAD_FAILED", "Native context creation failed for " + entry.id());
-            }
-            loadedBundleDir = bundlePath;
-            loadedModelId = entry.id();
-            textContextHandle = ctx;
-            return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
+            return publishContext(candidate, attempt);
         } finally {
             releaseTextTurn(loadTurn);
             scheduleIdleUnloadIfIdle();
+        }
+    }
+
+    private JSONObject publishContext(TextContext candidate, Activation attempt) throws ModelRefusedException, JSONException {
+        try {
+            var receipt = candidate.receipt();
+            if (attempt != null) {
+                return modelManager.commitActivation(attempt, receipt, () -> textContext = candidate);
+            }
+            textContext = candidate;
+            return receipt;
+        } finally {
+            if (textContext != candidate) engine.closeContext(candidate.handle());
         }
     }
 
@@ -687,6 +747,7 @@ public final class AlphaLocalInferenceHost {
             return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
         }
         activeGenerations.incrementAndGet();
+        boolean needsDownload = false;
         try {
             cancelIdleUnload();
             if (turn.stopped()) {
@@ -700,26 +761,23 @@ public final class AlphaLocalInferenceHost {
             boolean coldLoad = false;
             File bundleDir = modelManager.modelBundleDir(modelId);
             String bundlePath = bundleDir.getAbsolutePath();
-            if (textContextHandle == 0L || !bundlePath.equals(loadedBundleDir)) {
+            if (!isLoaded(modelId)) {
                 closeContextLocked();
                 String memoryRefusal = memoryRefusalMessage(entry, modelId, false);
                 if (memoryRefusal != null) {
                     throw new InsufficientMemoryException(memoryRefusal);
                 }
-                long opened = engine.openContext(bundlePath);
-                if (opened == 0L) {
-                    modelManager.fetchSelectedWhenLocal();
+                textContext = openTextContext(modelId, entry, bundlePath);
+                if (textContext == null) {
+                    needsDownload = true;
                     throw new IOException("Could not open local model context for " + modelId);
                 }
-                loadedBundleDir = bundlePath;
-                loadedModelId = modelId;
-                textContextHandle = opened;
-                modelManager.noteLoaded(entry);
+                modelManager.noteLoaded(entry, () -> isLoaded(modelId));
                 coldLoad = true;
             }
             if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             byte[] promptUtf8 = prompt.getBytes(StandardCharsets.UTF_8);
-            int[] promptTokens = engine.tokenize(textContextHandle, promptUtf8);
+            int[] promptTokens = engine.tokenize(textContext.handle(), promptUtf8);
             if (promptTokens == null || promptTokens.length == 0) {
                 throw new IOException("Prompt tokenization returned no tokens");
             }
@@ -814,6 +872,7 @@ public final class AlphaLocalInferenceHost {
             activeGenerations.decrementAndGet();
             releaseTextTurn(turn);
             scheduleIdleUnloadIfIdle();
+            if (needsDownload) modelManager.fetchSelectedWhenLocal();
         }
     }
 
@@ -867,14 +926,14 @@ public final class AlphaLocalInferenceHost {
 
     private void scheduleIdleUnloadIfIdle() {
         if (idleUnloadMs <= 0L) return;
-        if (textContextHandle == 0L && embeddingContextHandle == 0L) return;
+        if (textContext == null && embeddingContextHandle == 0L) return;
         if (!isTextQueueIdle()) return;
         synchronized (idleTimerLock) {
             if (pendingIdleUnload != null) {
                 pendingIdleUnload.cancel(false);
                 pendingIdleUnload = null;
             }
-            if (textContextHandle == 0L && embeddingContextHandle == 0L) return;
+            if (textContext == null && embeddingContextHandle == 0L) return;
             if (!isTextQueueIdle()) return;
             long expectedEpoch = activityEpoch.incrementAndGet();
             if (idleScheduler == null || idleScheduler.isShutdown()) {
@@ -1096,7 +1155,7 @@ public final class AlphaLocalInferenceHost {
         }
         engine.configureContextTokens(targetContextTokens);
         int streamCapacity = Math.max(DEFAULT_STREAM_MAX_TOKENS, tokenCap);
-        long opened = engine.openStream(textContextHandle, streamCapacity, normalizedTemp, DEFAULT_TOP_P, DEFAULT_TOP_K, 0, drafterPath);
+        long opened = engine.openStream(textContext.handle(), streamCapacity, normalizedTemp, DEFAULT_TOP_P, DEFAULT_TOP_K, 0, drafterPath);
         if (opened == 0L) {
             throw new IOException("Native LLM stream open failed");
         }
@@ -1147,9 +1206,9 @@ public final class AlphaLocalInferenceHost {
             String op = req.optString("op", "");
             switch (op) {
                 case "status" -> {
-                    String currentLoadedModelId = loadedModelId;
+                    var current = textContext;
                     String currentLoadedEmbeddingModelId = loadedEmbeddingModelId;
-                    writeLine(writer, statusJson()
+                    writeLine(writer, statusJson(current)
                         .put("id", id)
                         .put("ok", true)
                         .put("llmMode", modelManager.mode())
@@ -1158,7 +1217,7 @@ public final class AlphaLocalInferenceHost {
                         .put("activeContextTokens", activeStreamContextTokens)
                         .put("mtpActive", activeStreamMtp)
                         .put("generating", isGenerating())
-                        .put("loadedModelId", currentLoadedModelId == null ? JSONObject.NULL : currentLoadedModelId)
+                        .put("loadedModelId", current == null ? JSONObject.NULL : current.modelId())
                         .put("loadedEmbeddingModelId", currentLoadedEmbeddingModelId == null ? JSONObject.NULL : currentLoadedEmbeddingModelId));
                 }
                 case "catalog" -> writeLine(writer, AlphaLocalLlmCatalog.catalogJson(
@@ -1335,12 +1394,10 @@ public final class AlphaLocalInferenceHost {
 
     private boolean closeContextLocked() {
         closeStreamLocked();
-        long handle = textContextHandle;
-        textContextHandle = 0L;
-        loadedBundleDir = null;
-        loadedModelId = null;
-        if (handle == 0L) return false;
-        engine.closeContext(handle);
+        var current = textContext;
+        textContext = null;
+        if (current == null) return false;
+        engine.closeContext(current.handle());
         return true;
     }
 

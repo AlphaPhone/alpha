@@ -167,12 +167,9 @@ public final class AlphaLocalLlmPlugin extends Plugin {
             }
             case "activate" -> {
                 String modelId = input.optString("modelId", manager.activeModelId());
-                yield manager.activate(modelId, host::loadModel);
+                yield host.activateModel(manager.prepareActivation(modelId));
             }
-            case "unload" -> {
-                host.unload();
-                yield manager.unload();
-            }
+            case "unload" -> manager.unload();
             case "delete" -> {
                 String modelId = input.optString("modelId", "");
                 yield manager.delete(modelId);
@@ -233,7 +230,7 @@ public final class AlphaLocalLlmPlugin extends Plugin {
                 String modelId = input.has("modelId") && !input.isNull("modelId") ? input.optString("modelId", null) : null;
                 JSONObject updated = manager.setMode(mode, modelId);
                 syncSharedLlmPreferences(context, manager.mode(), manager.activeModelId());
-                if (host.isLoaded(modelId)) manager.noteLoaded(AlphaLocalLlmCatalog.byId(modelId));
+                manager.noteLoaded(AlphaLocalLlmCatalog.byId(modelId), () -> host.isLoaded(modelId));
                 yield updated;
             }
             default -> throw new AlphaLocalModelManager.ModelRefusedException("UNSUPPORTED_METHOD", "Unsupported AlphaLocalLlm method: " + method);

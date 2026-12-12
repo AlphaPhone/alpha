@@ -557,27 +557,34 @@ public final class AlphaLocalLlmTest {
         var manager = offlineManager(root);
         var first = stageModel(manager, "first");
         var next = stageModel(manager, "second");
-        var receipt = manager.activate(first, AlphaLocalLlmTest::opened);
+        var resident = new AtomicReference<String>();
+        var receipt = manager.commitActivation(manager.prepareActivation(first), opened(first.id()), () -> resident.set(first.id()));
         assertTrue(receipt.getBoolean("loaded"));
         assertEquals(first.id(), receipt.getString("activeModelId"));
+        assertEquals(first.id(), resident.get());
+        Runnable publishNext = () -> resident.set(next.id());
         String saved = new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8);
-        for (AlphaLocalModelManager.ModelLoader loader : List.<AlphaLocalModelManager.ModelLoader>of(
-            id -> null, id -> opened(id).put("loaded", false), id -> opened(id).put("loaded", "true"),
-            id -> opened(id).put("ok", false), id -> opened(first.id()),
-            id -> { throw new IllegalStateException("native unavailable"); }
+        for (JSONObject invalid : Arrays.asList(
+            null, opened(next.id()).put("loaded", false), opened(next.id()).put("loaded", "true"),
+            opened(next.id()).put("ok", false), opened(first.id())
         )) {
-            var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, loader));
+            var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+                () -> manager.commitActivation(manager.prepareActivation(next), invalid, publishNext));
             assertEquals("LOAD_FAILED", refused.code);
+            assertEquals(first.id(), resident.get());
             assertEquals(first.id(), manager.activeModelId());
             assertEquals("ready", manager.activeStatus());
             assertEquals(saved, new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8));
         }
-        var lowRam = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, id ->
-            new JSONObject().put("ok", false).put("code", "INSUFFICIENT_MEMORY").put("error", "Low RAM")));
+        var failure = new JSONObject().put("ok", false).put("code", "INSUFFICIENT_MEMORY").put("error", "Low RAM");
+        var lowRam = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+            () -> manager.commitActivation(manager.prepareActivation(next), failure, publishNext));
         assertEquals("INSUFFICIENT_MEMORY", lowRam.code);
+        assertEquals(first.id(), resident.get());
         assertEquals(first.id(), manager.activeModelId());
-        assertTrue(manager.activate(next, AlphaLocalLlmTest::opened).getBoolean("loaded"));
+        assertTrue(manager.commitActivation(manager.prepareActivation(next), opened(next.id()), publishNext).getBoolean("loaded"));
         assertEquals(next.id(), manager.activeModelId());
+        assertEquals(next.id(), resident.get());
     }
 
     @Test public void stagedFileRequiresMatchingDigestOnFirstOpenAndOnReplacement() throws Exception {
@@ -593,23 +600,113 @@ public final class AlphaLocalLlmTest {
         Files.move(replacement, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         assertTrue(restart.isInstalled(entry));
         assertFalse(restart.verifiedForOpen(entry));
-        var bad = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> restart.activate(entry, id -> {
-            throw new AssertionError("Unverified file reached the engine");
-        }));
+        var bad = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> restart.prepareActivation(entry));
         assertEquals("MODEL_NOT_INSTALLED", bad.code);
         assertEquals("idle", restart.activeStatus());
     }
 
     @Test public void unloadingDuringActivationRetiresThePendingSelection() throws Exception {
-        var manager = offlineManager(Files.createTempDirectory("alpha-model-retire-"));
+        Path root = Files.createTempDirectory("alpha-model-retire-");
+        var manager = offlineManager(root);
         var entry = stageModel(manager, "candidate");
-        var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(entry, id -> {
-            manager.unload();
-            return opened(id);
-        }));
-        assertEquals("MODEL_CHANGED", refused.code);
+        var other = stageModel(manager, "other");
+        var closed = new ArrayList<Long>();
+        var opening = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            long opens;
+            Runnable beforeOpen = () -> {};
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String path) {
+                beforeOpen.run();
+                return ++opens;
+            }
+            @Override public void closeContext(long handle) { closed.add(handle); }
+            @Override public int[] tokenize(long handle, byte[] prompt) { throw new AssertionError(); }
+            @Override public long openStream(long handle, int max, float temp, float p, int k, int layers, String drafter) { throw new AssertionError(); }
+            @Override public void prefill(long stream, int[] tokens) { throw new AssertionError(); }
+            @Override public String nextStep(long stream, int max) { throw new AssertionError(); }
+            @Override public void resetStream(long stream) { throw new AssertionError(); }
+            @Override public void closeStream(long stream) { throw new AssertionError(); }
+        };
+        var host = new AlphaLocalInferenceHost(root.resolve("local.sock"), manager, engine, hostUnixSocketServerFactory(), 0L);
+        engine.beforeOpen = () -> {
+            opening.countDown();
+            try {
+                assertTrue(resume.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                throw new AssertionError(interrupted);
+            }
+        };
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var pending = workers.submit(() -> {
+                return assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+                    () -> host.activateModel(manager.prepareActivation(entry)));
+            });
+            assertTrue(opening.await(5, TimeUnit.SECONDS));
+            var unloader = new AtomicReference<Thread>();
+            var unloading = workers.submit(() -> {
+                unloader.set(Thread.currentThread());
+                return manager.unload();
+            });
+            awaitThreadWaiting(unloader);
+            resume.countDown();
+            assertEquals("MODEL_CHANGED", pending.get(5, TimeUnit.SECONDS).code);
+            assertTrue(unloading.get(5, TimeUnit.SECONDS).getBoolean("ok"));
+        } finally {
+            resume.countDown();
+            workers.shutdownNow();
+        }
         assertEquals(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, manager.activeModelId());
         assertEquals("idle", manager.activeStatus());
+        assertFalse(host.isLoaded(entry.id()));
+        assertEquals(List.of(1L), closed);
+
+        engine.beforeOpen = () -> {};
+        var warm = manager.prepareActivation(other);
+        var retired = manager.prepareActivation(entry);
+        host.activateModel(manager.prepareActivation(other));
+        for (var stale : List.of(retired, warm)) {
+            var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> host.activateModel(stale));
+            assertEquals("MODEL_CHANGED", refused.code);
+        }
+        assertEquals(other.id(), manager.activeModelId());
+        assertTrue(host.isLoaded(other.id()));
+        assertEquals(2L, engine.opens);
+        assertEquals(List.of(1L), closed);
+
+        Path file = manager.modelFile(other).toPath();
+        Path replacement = Files.copy(file, root.resolve("replacement"));
+        Files.move(replacement, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertFalse(host.isLoaded(other.id()));
+        host.activateModel(manager.prepareActivation(other));
+        assertTrue(host.isLoaded(other.id()));
+        assertEquals(3L, engine.opens);
+        assertEquals(List.of(1L, 2L), closed);
+
+        String saved = Files.readString(root.resolve("state.json"));
+        engine.beforeOpen = () -> { throw new IllegalStateException("native unavailable"); };
+        var failed = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+            () -> host.activateModel(manager.prepareActivation(entry)));
+        assertEquals("LOAD_FAILED", failed.code);
+        assertEquals(other.id(), manager.activeModelId());
+        assertEquals("ready", manager.activeStatus());
+        assertEquals(saved, Files.readString(root.resolve("state.json")));
+        assertFalse(host.isLoaded(entry.id()));
+        assertEquals(List.of(1L, 2L, 3L), closed);
+
+        engine.beforeOpen = () -> Thread.currentThread().interrupt();
+        try {
+            var interrupted = assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+                () -> host.activateModel(manager.prepareActivation(entry)));
+            assertEquals("MODEL_CHANGED", interrupted.code);
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+        assertFalse(host.isLoaded(entry.id()));
+        assertEquals(List.of(1L, 2L, 3L, 4L), closed);
+        assertEquals(saved, Files.readString(root.resolve("state.json")));
     }
 
     @Test public void inferenceHostReusesPersistentStreamAcrossTurnsAndClosesOnUnloadOrSwitch() throws Exception {
