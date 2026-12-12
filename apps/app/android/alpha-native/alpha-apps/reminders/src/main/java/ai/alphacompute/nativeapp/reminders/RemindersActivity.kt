@@ -22,6 +22,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,7 +122,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
-    private var listWindow: android.view.View? = null
+    private var listWindow: View? = null
+    private var focusedKeyboardInset = 0
     private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -256,6 +258,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onSaveList = { draft -> sessionScope.launch { store.saveListDraft(draft) } },
                 onListRendered = { draft, root ->
                     displayedListDraft = draft
+                    if (root !== listWindow) focusedKeyboardInset = 0
                     listWindow = root
                     currentScreen()
                 },
@@ -326,8 +329,19 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed) focusedKeyboardInset = 0
         foreground.value = if (topResumed) foreground.value ?: Any() else null
         currentScreen()
+    }
+
+    private fun View.keyboardInset() = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (listWindow == null && foreground.value != null) {
+            focusedKeyboardInset = window.decorView.keyboardInset()
+            currentScreen()
+        }
     }
 
     override fun currentScreen(): RemindersScreenFrame? {
@@ -343,8 +357,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
         val root = listWindow ?: window.decorView
-        val ime = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val availableBottom = root.height - ime
+        if (root.hasWindowFocus() && foreground.value != null) focusedKeyboardInset = root.keyboardInset()
+        val availableBottom = root.height - focusedKeyboardInset
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false
