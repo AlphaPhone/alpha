@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import kotlinx.coroutines.test.runTest
@@ -19,7 +18,7 @@ class SignalLinkErrorRecoveryTest {
         var statusPayload = """{"state":"disconnected","connected":false,"linking":false,"configured":true}"""
         var qrCounter = 0
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -80,7 +79,7 @@ class SignalLinkErrorRecoveryTest {
         val expiresAt = nowMs + 60_000L
         var authPayload = """{"configured":true,"now":$nowMs,"auth":{"stage":"LinkSecondaryQr","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":$expiresAt,"trouble":"Fine"},"qrUri":"sgnl://linkdevice?uuid=u1&pub_key=k1"}"""
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -114,6 +113,7 @@ class SignalLinkErrorRecoveryTest {
         store.refreshStatusAndData(isBackgroundPoll = true)
 
         assertEquals(SignalConnectionState.ERROR, store.uiState.value.status?.state)
+        assertNull(store.uiState.value.status?.provisioningUri)
         assertFalse(store.uiState.value.isLinkingFlow)
         assertTrue(store.uiState.value.hasLinkError)
         assertNull(store.uiState.value.activeLink)
