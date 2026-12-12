@@ -8,8 +8,10 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -295,7 +297,11 @@ class InboxLogicTest {
         assertEquals("Re: Revised term sheet", store.uiState.value.composeDraft?.subject)
         assertEquals("counsel@northpoint.example", store.uiState.value.composeDraft?.ccText)
         store.updateComposeDraft { it.copy(bodyText = "Looks good to send.") }
+        val nextEditable = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            store.uiState.drop(1).first { !it.isSending }
+        }
         assertTrue(store.sendCurrentDraft())
+        assertNull(nextEditable.await().composeDraft)
         assertNull(store.uiState.value.composeDraft)
 
         assertTrue(store.archiveMessage("g1"))
@@ -862,10 +868,12 @@ class InboxLogicTest {
     fun losingTheSenderDuringRefreshCannotMoveADraftToAnotherAccount() = runTest {
         val cache = InMemoryInboxCachePersistence()
         cache.saveAccounts(listOf(GoogleMailAccount("a", "a@example.test", true, listOf("google.gmail.triage", "google.gmail.send"))))
+        val a = """{"connected":true,"connectionId":"a","identity":{"email":"a@example.test"},"grantedCapabilities":["google.gmail.send","google.gmail.triage"]}"""
+        val b = """{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage"]}"""
+        var accounts = "[$a]"
         val probe = FakeCloudProbe { frame ->
             val response = when (frame.path) {
-                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    """[{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage"]}]"""
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> accounts
                 AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[]}"""
                 else -> error("Unexpected operation")
             }
@@ -877,6 +885,11 @@ class InboxLogicTest {
         assertTrue(store.openCompose(original))
         assertFalse(store.openCompose(next))
         assertTrue(store.refreshAll())
+        assertEquals(original, store.uiState.value.composeDraft)
+        assertEquals(next, store.uiState.value.pendingComposeDraft)
+        assertTrue(store.uiState.value.composeAccount?.canSend == true)
+        accounts = "[$b]"
+        assertTrue(store.refreshAll())
         assertEquals("b", store.uiState.value.activeAccountId)
         assertEquals("a", store.uiState.value.composeAccountId)
         assertNull(store.uiState.value.composeAccount)
@@ -885,10 +898,36 @@ class InboxLogicTest {
         store.dismissPendingComposeDraft()
         assertFalse(store.sendCurrentDraft())
         assertEquals(original, store.uiState.value.composeDraft)
+        accounts = "[$b,$a]"
+        assertTrue(store.refreshAll())
+        assertEquals("a", store.uiState.value.composeAccount?.connectionId)
+        assertEquals(original, store.uiState.value.composeDraft)
+        accounts = """[{"connected":true,"connectionId":"a","identity":{"email":"a@example.test"},"grantedCapabilities":["google.gmail.triage"]}]"""
+        assertTrue(store.refreshAll())
+        assertEquals(original, store.uiState.value.composeDraft)
+        assertEquals(false, store.uiState.value.composeAccount?.canSend)
+        assertFalse(store.sendCurrentDraft())
+        accounts = "[$b]"
+        assertTrue(store.refreshAll())
         assertTrue(probe.requests.none { it.method == "POST" })
         store.closeCompose()
         assertTrue(store.openCompose(next))
         assertEquals("b", store.uiState.value.composeAccount?.connectionId)
+        accounts = """[{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"linkedAt":"2026-12-01T00:00:00Z","grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]"""
+        assertTrue(store.refreshAll())
+        assertNull(store.uiState.value.composeDraft)
+        assertFalse(store.sendCurrentDraft())
+        assertTrue(store.openCompose(next))
+        accounts = """[{"connected":true,"connectionId":"b","identity":{"email":"other@example.test"},"linkedAt":"2026-12-01T00:00:00Z","grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]"""
+        assertTrue(store.refreshAll())
+        assertNull(store.uiState.value.composeDraft)
+        assertTrue(store.openCompose(next))
+        accounts = "[$a,$a]"
+        assertTrue(store.refreshAll())
+        assertNull(store.uiState.value.activeAccount)
+        assertNull(store.uiState.value.composeDraft)
+        assertFalse(store.sendCurrentDraft())
+        assertTrue(probe.requests.none { it.method == "POST" })
     }
 
     @Test
@@ -1029,14 +1068,12 @@ class InboxLogicTest {
         assertEquals("solo", offlineStore.uiState.value.composeAccount?.connectionId)
 
         val multiCache = InMemoryInboxCachePersistence()
+        val a = """{"connected":true,"connectionId":"a","identity":{"email":"a@example.test"},"grantedCapabilities":["google.gmail.triage","google.gmail.send"]}"""
+        val b = """{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage","google.gmail.send"]}"""
+        var accounts = "[$a,$b]"
         val throwingProbe = FakeCloudProbe { frame ->
             when (frame.path) {
-                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    CloudResponseFrame(
-                        frame.callId,
-                        200,
-                        """[{"connected":true,"connectionId":"a","identity":{"email":"a@example.test"},"grantedCapabilities":["google.gmail.triage","google.gmail.send"]},{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]""",
-                    )
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, 200, accounts)
                 AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> CloudResponseFrame(frame.callId, 200, """{"messages":[]}""")
                 AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> throw IllegalStateException("transport boom")
                 else -> error("Unexpected operation")
@@ -1047,7 +1084,14 @@ class InboxLogicTest {
         assertTrue(multiStore.refreshAll())
         assertNull(multiStore.uiState.value.composeAccountId)
         assertNull(multiStore.uiState.value.composeAccount)
+        assertEquals(listOf("a", "b"), multiStore.uiState.value.senderChoices.map { it.connectionId })
+        accounts = "[$a]"
+        assertTrue(multiStore.refreshAll())
+        assertNull(multiStore.uiState.value.composeAccount)
+        assertFalse(multiStore.sendCurrentDraft())
+        assertEquals("a", multiStore.uiState.value.senderChoices.single().connectionId)
         multiStore.selectAccount("a")
+        assertTrue(multiStore.uiState.value.senderChoices.isEmpty())
         assertEquals("a", multiStore.uiState.value.composeAccountId)
         assertEquals("a", multiStore.uiState.value.composeAccount?.connectionId)
         val failure = runCatching { multiStore.sendCurrentDraft() }.exceptionOrNull()

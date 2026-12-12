@@ -186,7 +186,7 @@ object InboxJsonCodec {
 
     fun parseAccounts(json: String?): List<GoogleMailAccount> {
         val parsed = MailJsonParser.parse(json) ?: return emptyList()
-        return when (parsed) {
+        val accounts = when (parsed) {
             is MailJson.Arr -> parsed.items.mapNotNull { parseAccountObj(it as? MailJson.Obj) }
             is MailJson.Obj -> {
                 val arr = parsed.arr("accounts")
@@ -198,6 +198,7 @@ object InboxJsonCodec {
             }
             else -> emptyList()
         }
+        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }.orEmpty()
     }
 
     fun parseConnectAuthUrl(json: String?): String? {
