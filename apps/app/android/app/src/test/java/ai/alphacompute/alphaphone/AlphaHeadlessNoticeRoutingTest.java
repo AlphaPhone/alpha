@@ -7,6 +7,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
 
+import ai.alphacompute.alphaphone.AlphaHeadlessNoticeActivity.Decision;
+import ai.alphacompute.alphaphone.AlphaHeadlessNoticeActivity.Opening;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +16,56 @@ import java.util.List;
 import org.junit.Test;
 
 public final class AlphaHeadlessNoticeRoutingTest {
+    @Test
+    public void coldTapWaitsForTheSameOwnerAndDispatchesOnlyOnceWhenReady() {
+        var owner = new AlphaAgentCredentials.Owner("owner", 12, "owner");
+        var opening = new Opening(owner, 100);
+        var session = new AlphaAgentService.Session(20, "owner");
+        assertEquals(Decision.WAIT, opening.check(owner, null, true, 100));
+        assertEquals(Decision.WAIT, opening.check(owner, null, true, 500));
+        assertEquals(Decision.OPEN, opening.check(owner, session, true, 3_000));
+        assertEquals(Decision.DISCARD, opening.check(owner, session, true, 3_001));
+        assertEquals(Decision.DISCARD, opening.check(owner, new AlphaAgentService.Session(21, "owner"), true, 3_002));
+        assertEquals(Decision.OPEN, new Opening(owner, 100).check(owner, session, true, 100));
+    }
+
+    @Test
+    public void cancelLockSignOutAndChangedGenerationRevokeWaitingNotificationEvenAfterReturning() {
+        var owner = new AlphaAgentCredentials.Owner("owner", 12, "owner");
+        var session = new AlphaAgentService.Session(20, "owner");
+        var cancelled = new Opening(owner, 100);
+        cancelled.cancel();
+        assertEquals(Decision.DISCARD, cancelled.check(owner, session, true, 101));
+        var locked = new Opening(owner, 100);
+        assertEquals(Decision.DISCARD, locked.check(owner, null, false, 101));
+        assertEquals(Decision.DISCARD, locked.check(owner, session, true, 102));
+        var signedOut = new AlphaAgentCredentials.Owner("device", 0, "device");
+        var other = new AlphaAgentCredentials.Owner("other", 12, "other");
+        var relinked = new AlphaAgentCredentials.Owner("owner", 13, "owner");
+        for (var changed : new AlphaAgentCredentials.Owner[] { null, signedOut, other, relinked }) {
+            var opening = new Opening(owner, 100);
+            assertEquals(Decision.WAIT, opening.check(owner, null, true, 100));
+            assertEquals(Decision.DISCARD, opening.check(changed, session, true, 101));
+            assertEquals(Decision.DISCARD, opening.check(owner, session, true, 102));
+        }
+        assertEquals(Decision.DISCARD, new Opening(signedOut, 100).check(signedOut, null, true, 102));
+    }
+
+    @Test
+    public void notificationRejectsUnrelatedSessionsStaleReadinessAndTimeRollback() {
+        var owner = new AlphaAgentCredentials.Owner("owner", 12, "owner");
+        var session = new AlphaAgentService.Session(20, "owner");
+        for (var invalid : List.of(new AlphaAgentService.Session(0, "owner"), new AlphaAgentService.Session(20, "other"))) {
+            assertEquals(Decision.DISCARD, new Opening(owner, 100).check(owner, invalid, true, 101));
+        }
+        assertEquals(Decision.DISCARD, new Opening(owner, 100).check(owner, session, true, 99));
+        long expires = 100 + AlphaHeadlessNoticeActivity.MAX_WAIT_MS;
+        var opening = new Opening(owner, 100);
+        assertEquals(Decision.WAIT, opening.check(owner, null, true, expires - 1));
+        assertEquals(Decision.EXPIRED, opening.check(owner, session, true, expires));
+        assertEquals(Decision.DISCARD, opening.check(owner, session, true, expires + 1));
+    }
+
     @Test
     public void googleDisconnectRetiresOnlyTheAcknowledgedGrantAndSameLiveCredential() throws Exception {
         var owner = new ai.eliza.plugins.signin.CredentialPolicy.Custody.Active(1, "first",
@@ -223,7 +275,13 @@ public final class AlphaHeadlessNoticeRoutingTest {
             manifestPath = Path.of("apps/app/android/app/manifests/core/AndroidManifest.xml");
         }
         String xml = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
-        assertTrue(xml.contains("android:name=\".AlphaHeadlessNoticeActivity\""));
+        int notice = xml.indexOf("android:name=\".AlphaHeadlessNoticeActivity\"");
+        assertTrue(notice > 0);
+        String entry = xml.substring(notice, xml.indexOf("/>", notice));
+        assertTrue(entry.contains("android:exported=\"false\""));
+        assertTrue(entry.contains("android:noHistory=\"true\""));
+        assertTrue(entry.contains("android:excludeFromRecents=\"true\""));
+        assertFalse(entry.contains("Theme.NoDisplay"));
         assertTrue(xml.contains("android:name=\".AlphaSlackReturn\""));
         assertTrue(xml.contains("android:name=\".AlphaSlackReturnActivity\""));
         assertTrue(xml.contains("tools:node=\"remove\""));
