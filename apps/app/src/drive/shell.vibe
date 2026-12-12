@@ -154,7 +154,7 @@ export effect function syncDriveAccounts(preferredAccountNum?: number): void!!(C
     try store.update((now) => ({ ...now, writeGeneration: now.writeGeneration + 1, activeUploadName: null }))
   }
   if (fetched !== undefined && previous.owner?.authority === owner.authority && previous.owner.signIn === owner.signIn) {
-    const readable = new Set(connected.map((account) => driveCacheKey(owner.cacheId, account)))
+    const readable = new Set(connected.filter((account) => driveAccountIsReadable(account)).map((account) => driveCacheKey(owner.cacheId, account)))
     for (const account of previous.accounts) {
       const key = driveCacheKey(owner.cacheId, account)
       if (key === null || readable.has(key)) continue

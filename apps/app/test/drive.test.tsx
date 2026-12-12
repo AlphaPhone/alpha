@@ -914,6 +914,16 @@ describe("Alpha Phone Google Drive app", () => {
     for (const key of [personalKey, workKey, otherOwnerKey]) {
       expect(await rt.runPromise(saveOfflinePin(key, entry))).toBe(true);
     }
+    world.drive.accounts = [
+      readOnlyDriveAccount(),
+      { ...readOnlyDriveAccount("work@alpha.test", "grant-work"), grantedCapabilities: ["google.basic_identity"] },
+    ];
+    await rt.runPromise(syncDriveAccounts());
+    expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
+    expect(await rt.runPromise(readOfflinePin(workKey, file.id))).toBeUndefined();
+    expect(await rt.runPromise(readOfflinePin(personalKey, file.id))).toEqual(entry);
+    expect(await rt.runPromise(readOfflinePin(otherOwnerKey, file.id))).toEqual(entry);
+    expect(await rt.runPromise(saveOfflinePin(workKey, entry))).toBe(true);
     world.drive.accounts = [readOnlyDriveAccount()];
     await rt.runPromise(syncDriveAccounts());
     expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
