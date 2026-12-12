@@ -73,6 +73,7 @@ data class TelegramUiState(
     val chatsMenuOpen: Boolean = false,
     val newChatDialogOpen: Boolean = false,
     val newChatUsername: String = "",
+    internal val newChatEdit: Any = Any(),
     val signOutConfirmOpen: Boolean = false,
     val statusMessage: String? = null,
     val errorBanner: String? = null,
@@ -1441,26 +1442,48 @@ class TelegramStore(
                 newChatDialogOpen = open,
                 chatsMenuOpen = false,
                 newChatUsername = if (open) it.newChatUsername else "",
+                newChatEdit = Any(),
             )
         }
     }
 
     fun updateNewChatUsername(raw: String) {
-        _uiState.update { it.copy(newChatUsername = raw) }
+        _uiState.update {
+            if (!it.newChatDialogOpen || it.newChatUsername == raw) it
+            else it.copy(newChatUsername = raw, newChatEdit = Any())
+        }
+    }
+
+    internal suspend fun resolveNewChat(displayed: TelegramUiState, current: () -> Boolean): Boolean {
+        return resolveUsername(displayed.newChatUsername, null, null, displayed, current)
     }
 
     suspend fun resolveAndOpenUsername(
         rawName: String,
         prefillDraft: String? = null,
         agentVisit: (() -> Boolean)? = null,
+    ): Boolean = resolveUsername(rawName, prefillDraft, agentVisit,
+        uiState.value.takeIf { agentVisit == null && it.newChatDialogOpen }) { true }
+
+    private suspend fun resolveUsername(
+        rawName: String,
+        prefillDraft: String?,
+        agentVisit: (() -> Boolean)?,
+        displayed: TelegramUiState?,
+        current: () -> Boolean,
     ): Boolean {
         val cleaned = rawName.trim().removePrefix("@")
-        if (cleaned.isEmpty() || (agentVisit != null && (!agentVisit() || !canNavigateForAgent()))) return false
         val target = composerVisit()
+        fun eligible(): Boolean {
+            if (target != composerVisit() || !current()) return false
+            if (agentVisit != null) return agentVisit() && canNavigateForAgent()
+            val live = uiState.value
+            return displayed == null || (foreground && live.isSignedIn && !live.checkingIdentity &&
+                live.newChatDialogOpen && live.newChatEdit === displayed.newChatEdit && live.newChatUsername == rawName)
+        }
+        if (cleaned.isEmpty() || !eligible()) return false
         val res = api.resolveUsername(cleaned)
-        if (target.chat != chatVisit || target.account != accountRevision ||
-            (agentVisit != null && (!agentVisit() || target != composerVisit() || !canNavigateForAgent()))
-        ) return false
+        if (!eligible()) return false
         return when (res) {
             is TelegramApiResult.Ok -> {
                 val user = res.value
@@ -1475,6 +1498,7 @@ class TelegramStore(
                     it.copy(
                         newChatDialogOpen = false,
                         newChatUsername = "",
+                        newChatEdit = Any(),
                         openedFromChat = resolvedChat,
                     )
                 }

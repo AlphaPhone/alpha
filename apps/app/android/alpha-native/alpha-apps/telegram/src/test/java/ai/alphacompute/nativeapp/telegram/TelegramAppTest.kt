@@ -1209,6 +1209,42 @@ class TelegramAppTest {
         assertTrue(probe.sentPayloads.isEmpty())
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun newChatOpensOnlyForTheSameDialogAndUsernameEdit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-new-chat")))
+        store.refreshStatusAndData()
+        store.setNewChatDialogOpen(true)
+        store.updateNewChatUsername("@sam_alpha")
+        for (cancel in listOf(true, false)) {
+            val displayed = store.uiState.value
+            val lookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.resolveGate = lookup
+            val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.resolveNewChat(displayed) { true }
+            }
+            assertFalse(opening.isCompleted)
+            if (cancel) {
+                store.setNewChatDialogOpen(false)
+                store.setNewChatDialogOpen(true)
+            } else {
+                store.updateNewChatUsername("@another")
+            }
+            store.updateNewChatUsername("@sam_alpha")
+            lookup.complete(Unit)
+            assertFalse(opening.await())
+            assertFalse(store.resolveNewChat(displayed) { true })
+            assertNull(store.uiState.value.activeChatId)
+            assertTrue(store.uiState.value.newChatDialogOpen)
+            assertEquals("@sam_alpha", store.uiState.value.newChatUsername)
+        }
+        assertTrue(store.resolveNewChat(store.uiState.value) { true })
+        assertEquals("user:55", store.uiState.value.activeChatId)
+        assertFalse(store.uiState.value.newChatDialogOpen)
+        assertEquals("", store.uiState.value.newChatUsername)
+    }
+
     @Test
     fun searchResolveUsernameAndDeclineProposalWorkCorrectly() = runTest {
         val probe = FakeTelegramProbe().apply {
