@@ -138,6 +138,7 @@ internal fun BrokerRequestFrame.decodeResponse(
     status: Int,
     inlineBody: ByteArray?,
     bodyFd: ParcelFileDescriptor?,
+    maxBytes: Int = AlphaBinderContract.MAX_PFD_BODY_BYTES,
 ): BrokerResponseFrame? {
     if (responseId != callId || status !in 100..599 || PfdStreams.shouldUsePfd(inlineBody) ||
         (bodyFd != null && inlineBody != null)
@@ -146,7 +147,7 @@ internal fun BrokerRequestFrame.decodeResponse(
         return null
     }
     val bytes = try {
-        PfdStreams.unpack(inlineBody, bodyFd, AlphaBinderContract.MAX_PFD_BODY_BYTES) ?: ByteArray(0)
+        PfdStreams.unpack(inlineBody, bodyFd, maxBytes) ?: ByteArray(0)
     } catch (_: IOException) {
         return null
     } catch (_: RuntimeException) {

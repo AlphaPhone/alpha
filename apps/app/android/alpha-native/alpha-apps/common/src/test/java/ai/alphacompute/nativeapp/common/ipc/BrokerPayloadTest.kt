@@ -1,11 +1,19 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.IAlphaCloudCallback
 import android.os.ParcelFileDescriptor
 import java.io.RandomAccessFile
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -76,5 +84,81 @@ class BrokerPayloadTest {
             assertNull(binary.decodeResponse(id, 200, body, input))
             assertFalse(fd.valid())
         }
+    }
+
+    private val request = BrokerRequestFrame("cloud", "POST", "/test", bodyJson = "{}")
+
+    @Test
+    fun platformCloudMatchesIdsAndDoesNotConfuseErrorsWithSuccess() = runBlocking {
+        val reply = request.exchangeCloudFrame(5_000, 128, { true }) { payload, callback ->
+            assertArrayEquals("{}".toByteArray(), payload.inlineBody())
+            assertNull(payload.bodyFd())
+            callback.onResponse("cloud", 200, "{}", "ok".toByteArray(), null)
+        }
+        assertEquals("ok", reply?.bodyJson)
+        val failed = request.exchangeCloudFrame(5_000, 128, { true }) { _, callback ->
+            callback.onError("cloud", "network", "Unavailable")
+        }
+        assertEquals(0, failed?.status)
+        assertEquals("network", failed?.errorCode)
+        assertNull(request.exchangeCloudFrame(5_000, 128, { true }) { _, callback ->
+            callback.onError("other", "network", "Unavailable")
+        })
+        assertNull(request.exchangeCloudFrame(5_000, 128, { true }) { _, callback ->
+            callback.onResponse("other", 200, "{}", "wrong".toByteArray(), null)
+        })
+    }
+
+    @Test
+    fun platformCloudRejectsOversizedRequestsAndConsumesDescriptorsWithinEachLimit() = runBlocking {
+        assertNull(request.exchangeCloudFrame(5_000, 1, { true }) { _, _ -> throw AssertionError("oversized send") })
+        val exact = descriptor(32)
+        val accepted = exact.fileDescriptor
+        val reply = request.exchangeCloudFrame(5_000, 32, { true }) { _, callback ->
+            callback.onResponse("cloud", 200, "{}", null, exact)
+        }
+        assertEquals(32, reply?.bodyJson?.length)
+        assertFalse(accepted.valid())
+        val large = descriptor(33)
+        val rejected = large.fileDescriptor
+        assertNull(request.exchangeCloudFrame(5_000, 32, { true }) { _, callback ->
+            callback.onResponse("cloud", 200, "{}", null, large)
+        })
+        assertFalse(rejected.valid())
+    }
+
+    @Test
+    fun platformCloudDoesNotDispatchOrReturnAcrossBindingChanges() = runBlocking {
+        assertNull(request.exchangeCloudFrame(5_000, 128, { false }) { _, _ -> throw AssertionError("retired send") })
+        var active = true
+        assertNull(request.exchangeCloudFrame(5_000, 128, { active }) { _, callback ->
+            callback.onResponse("cloud", 200, "{}", "old".toByteArray(), null)
+            active = false
+        })
+        val stale = descriptor(32)
+        val fd = stale.fileDescriptor
+        active = true
+        assertNull(request.exchangeCloudFrame(5_000, 128, { active }) { _, callback ->
+            active = false
+            callback.onResponse("cloud", 200, "{}", null, stale)
+        })
+        assertFalse(fd.valid())
+    }
+
+    @Test
+    fun platformCloudCancellationAndTimeoutRejectLateDescriptors() = runBlocking {
+        val callback = CompletableDeferred<IAlphaCloudCallback>()
+        val pending = async {
+            request.exchangeCloudFrame(5_000, 128, { true }) { _, cb -> callback.complete(cb) }
+        }
+        val saved = withTimeout(5_000) { callback.await() }
+        pending.cancelAndJoin()
+        assertTrue(pending.isCancelled)
+        val late = descriptor(32)
+        val fd = late.fileDescriptor
+        saved.onResponse("cloud", 200, "{}", null, late)
+        assertFalse(fd.valid())
+        assertNull(request.exchangeCloudFrame(0, 128, { true }) { _, _ -> throw AssertionError("expired send") })
+        assertNull(request.exchangeCloudFrame(50, 128, { true }) { _, _ -> })
     }
 }

@@ -5,18 +5,13 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.ParcelFileDescriptor
-import android.os.RemoteException
 import android.util.Log
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -26,8 +21,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
@@ -45,11 +38,7 @@ object CalendarRemoteRoutes {
     const val CLOUD_GOOGLE_CALENDAR_FEED = "/api/v1/eliza/google/calendar/feed"
 
     const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
-    const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
-    const val CLOUD_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaCloudCallback"
-    const val TRANSACTION_CLOUD_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CLOUD_CALLBACK_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CLOUD_CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val MAX_BYTES = 2 * 1024 * 1024
 }
 
 data class CalendarRemoteSnapshot(
@@ -114,6 +103,7 @@ class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boo
     private var bound: Boolean = false
     @Volatile
     private var readySignal: CompletableDeferred<Boolean> = CompletableDeferred()
+    @Volatile
     private var connection: ServiceConnection? = null
     @Volatile
     private var connectedListener: (() -> Unit)? = null
@@ -207,111 +197,15 @@ class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boo
 
     override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? {
         if (!isConnected && !awaitReady()) return null
+        val binding = connection ?: return null
         val binder = remote ?: return null
-        if (!binder.isBinderAlive) return null
-
-        val deferred = CompletableDeferred<CloudResponseFrame?>()
-        val callback = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    CalendarRemoteRoutes.CLOUD_CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(CalendarRemoteRoutes.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        data.readString()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bytes = when {
-                            pfd != null -> readPfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = status,
-                                bodyJson = String(bytes, StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    CalendarRemoteRoutes.CLOUD_CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(CalendarRemoteRoutes.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val codeStr = data.readString().orEmpty()
-                        val msg = data.readString().orEmpty()
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = 0,
-                                bodyJson = "",
-                                errorCode = codeStr,
-                                errorMessage = msg,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
-        }
-
-        val sent = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            try {
-                val payload = frame.bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
-                data.writeInterfaceToken(CalendarRemoteRoutes.PLATFORM_BROKER_DESCRIPTOR)
-                data.writeString(frame.callId)
-                data.writeString(frame.method)
-                data.writeString(frame.path)
-                data.writeString(frame.queryJson)
-                data.writeString(frame.headersJson)
-                data.writeByteArray(if (frame.bodyJson == null) null else payload)
-                data.writeInt(0)
-                data.writeString(null)
-                data.writeString(null)
-                data.writeStrongBinder(callback)
-                if (remote !== binder || !isCurrent()) return@withContext false
-                val ok = binder.transact(CalendarRemoteRoutes.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } finally {
-                data.recycle()
-                reply.recycle()
-            }
-        }
-        if (!sent) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-            ?.takeIf { it.callId == frame.callId && remote === binder && isCurrent() }
-    }
-
-    private fun readPfd(pfd: ParcelFileDescriptor): ByteArray {
-        return pfd.use { descriptor ->
-            FileInputStream(descriptor.fileDescriptor).use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8_192)
-                var total = 0
-                val limit = 2 * 1024 * 1024
-                while (total < limit) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    out.write(buf, 0, read)
-                    total += read
-                }
-                out.toByteArray()
-            }
-        }
+        val request = BrokerRequestFrame(frame.callId, frame.method, frame.path, frame.bodyJson, frame.headersJson)
+        val response = request.requestPlatformCloud(
+            binder, frame.queryJson, timeoutMs, CalendarRemoteRoutes.MAX_BYTES,
+        ) { connection === binding && remote === binder && isConnected } ?: return null
+        return CloudResponseFrame(
+            response.callId, response.status, response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 

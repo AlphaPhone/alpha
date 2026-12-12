@@ -3,16 +3,15 @@ package ai.alphacompute.nativeapp.maps
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import ai.alphacompute.ipc.AlphaIpcContract
-import ai.alphacompute.ipc.IAlphaCloudCallback
-import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.ipc.PfdStreams
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -152,66 +151,13 @@ class AndroidMapsPlatformBrokerProbe(
             connection === binding && binding.binder === binder && binder.isBinderAlive
         }
 
-        val result = CompletableDeferred<CloudProxyResponse?>()
-        val callback = object : IAlphaCloudCallback.Stub() {
-            override fun onResponse(
-                callId: String?, status: Int, headersJson: String?, inlineBody: ByteArray?, bodyFd: ParcelFileDescriptor?,
-            ) {
-                if (!result.isActive || !current()) {
-                    PfdStreams.closeQuietly(bodyFd)
-                    result.complete(null)
-                    return
-                }
-                if (bodyFd != null) result.invokeOnCompletion { PfdStreams.closeQuietly(bodyFd) }
-                result.complete(request.decodeResponse(callId, status, inlineBody, bodyFd))
-            }
-
-            override fun onError(callId: String?, failureCode: String?, message: String?) {
-                val error = if (current() && callId == request.callId) {
-                    CloudProxyResponse(callId, 502, "", failureCode.orEmpty(), message)
-                } else null
-                result.complete(error)
-            }
-        }
-        return try {
-            withTimeoutOrNull(timeoutMs) {
-                withContext(Dispatchers.IO) {
-                    val bytes = request.bodyJson?.toByteArray(StandardCharsets.UTF_8)
-                    PfdStreams.pack(bytes, MapsCloudContract.MAX_BYTES).use { payload ->
-                        ensureActive()
-                        if (!current()) return@withContext null
-                        IAlphaPlatformBroker.Stub.asInterface(binder).cloudRequest(
-                            request.callId, request.method, request.path, request.queryJson, request.headersJson,
-                            payload.inlineBody(), payload.bodyFd(), null, null, callback,
-                        )
-                    }
-                    result.await()?.takeIf { current() }
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } finally {
-            result.cancel()
-        }
-    }
-}
-
-internal fun CloudProxyRequest.decodeResponse(
-    id: String?, status: Int, inlineBody: ByteArray?, bodyFd: ParcelFileDescriptor?,
-): CloudProxyResponse? {
-    if (id != callId || status !in 100..599 || PfdStreams.shouldUsePfd(inlineBody) ||
-        (bodyFd != null && inlineBody != null)
-    ) {
-        PfdStreams.closeQuietly(bodyFd)
-        return null
-    }
-    return try {
-        val bytes = PfdStreams.unpack(inlineBody, bodyFd, MapsCloudContract.MAX_BYTES)
-        CloudProxyResponse(callId, status, bytes?.toString(StandardCharsets.UTF_8).orEmpty())
-    } catch (_: Exception) {
-        null
+        val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
+        val response = frame.requestPlatformCloud(binder, request.queryJson, timeoutMs, MapsCloudContract.MAX_BYTES, ::current)
+            ?: return null
+        return CloudProxyResponse(
+            response.callId, if (response.errorCode == null) response.status else 502,
+            response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 

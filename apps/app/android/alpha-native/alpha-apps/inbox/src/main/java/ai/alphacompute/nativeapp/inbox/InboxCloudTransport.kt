@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import org.json.JSONObject
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
@@ -9,34 +11,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.ParcelFileDescriptor
-import android.os.RemoteException
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 object AlphaCloudBrokerContract {
     const val CORE_PACKAGE = AlphaBinderContract.CORE_PACKAGE
     const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
-    const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
-    const val CLOUD_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaCloudCallback"
-
-    const val TRANSACTION_CLOUD_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val MAX_BYTES = 8 * 1024 * 1024
 
     const val DEFAULT_TIMEOUT_MS = 12_000L
     const val ATTACHMENT_TIMEOUT_MS = 25_000L
-    const val INLINE_LIMIT_BYTES = AlphaBinderContract.INLINE_BODY_LIMIT_BYTES
 
     const val PATH_GOOGLE_STATUS = "/api/v1/eliza/google/status"
     const val PATH_GOOGLE_ACCOUNTS = "/api/v1/eliza/google/accounts"
@@ -95,6 +83,7 @@ class AndroidPlatformCloudProbe(
     private val isCurrent: () -> Boolean,
 ) : InboxCloudProbe {
     private val appContext = context.applicationContext
+    @Volatile
     private var connection: ServiceConnection? = null
     @Volatile
     private var remoteBinder: IBinder? = null
@@ -183,132 +172,15 @@ class AndroidPlatformCloudProbe(
     }
 
     override suspend fun cloudRequest(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? {
+        val binding = connection ?: return null
         val binder = remoteBinder ?: return null
-        if (!binder.isBinderAlive) return null
-
-        val deferred = CompletableDeferred<CloudResponseFrame?>()
-        val callback = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    AlphaCloudBrokerContract.CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(AlphaCloudBrokerContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        data.readString()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bytes = when {
-                            pfd != null -> readPfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = status,
-                                bodyJson = String(bytes, StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    AlphaCloudBrokerContract.CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(AlphaCloudBrokerContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val codeStr = data.readString().orEmpty()
-                        val msg = data.readString().orEmpty()
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = 0,
-                                bodyJson = "",
-                                errorCode = codeStr,
-                                errorMessage = msg,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
-        }
-
-        val dispatched = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            var readPipe: ParcelFileDescriptor? = null
-            try {
-                val payload = frame.bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
-                val usePfd = payload.size > AlphaCloudBrokerContract.INLINE_LIMIT_BYTES
-                data.writeInterfaceToken(AlphaCloudBrokerContract.PLATFORM_BROKER_DESCRIPTOR)
-                data.writeString(frame.callId)
-                data.writeString(frame.method)
-                data.writeString(frame.path)
-                data.writeString(InboxJsonCodec.encodeQueryMap(frame.queryParams))
-                data.writeString(frame.headersJson)
-                if (usePfd) {
-                    val pipe = ParcelFileDescriptor.createPipe()
-                    readPipe = pipe[0]
-                    val writeEnd = pipe[1]
-                    Thread(
-                        {
-                            runCatching {
-                                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
-                                    out.write(payload)
-                                    out.flush()
-                                }
-                            }
-                        },
-                        "AlphaInboxCloudPfdWriter",
-                    ).apply { isDaemon = true }.start()
-                    data.writeByteArray(null)
-                    data.writeInt(1)
-                    readPipe.writeToParcel(data, 0)
-                } else {
-                    data.writeByteArray(if (frame.bodyJson == null) null else payload)
-                    data.writeInt(0)
-                }
-                data.writeString(null)
-                data.writeString(null)
-                data.writeStrongBinder(callback)
-                if (remoteBinder !== binder || !isCurrent()) return@withContext false
-                val ok = binder.transact(AlphaCloudBrokerContract.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } finally {
-                runCatching { readPipe?.close() }
-                data.recycle()
-                reply.recycle()
-            }
-        }
-        if (!dispatched) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-            ?.takeIf { it.callId == frame.callId && remoteBinder === binder && isCurrent() }
-    }
-
-    private fun readPfd(pfd: ParcelFileDescriptor): ByteArray = pfd.use { descriptor ->
-        FileInputStream(descriptor.fileDescriptor).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8_192)
-            var total = 0
-            val maxBytes = 8 * 1024 * 1024
-            while (total < maxBytes) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                total += n
-            }
-            out.toByteArray()
-        }
+        val request = BrokerRequestFrame(frame.callId, frame.method, frame.path, frame.bodyJson, frame.headersJson)
+        val response = request.requestPlatformCloud(
+            binder, InboxJsonCodec.encodeQueryMap(frame.queryParams), timeoutMs, AlphaCloudBrokerContract.MAX_BYTES,
+        ) { connection === binding && remoteBinder === binder && isConnected } ?: return null
+        return CloudResponseFrame(
+            response.callId, response.status, response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 

@@ -1,6 +1,5 @@
 package ai.alphacompute.nativeapp.maps
 
-import ai.alphacompute.ipc.AlphaIpcContract
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -19,16 +18,14 @@ class MapsTransportTest {
     private val target = GeoPoint(37.0, -121.0)
 
     @Test
-    fun cloudResponseMustMatchCallStatusAndInlineLimit() {
-        val request = CloudProxyRequest("this", "POST", MapsCloudContract.PATH_ROUTES)
-        val frame = "route".toByteArray()
-        assertEquals("route", request.decodeResponse("this", 200, frame, null)?.bodyText)
-        assertNull(request.decodeResponse("other", 200, frame, null))
-        assertNull(request.decodeResponse(null, 200, frame, null))
-        assertNull(request.decodeResponse("this", 99, frame, null))
-        assertNull(request.decodeResponse("this", 600, frame, null))
-        val tooLarge = ByteArray(AlphaIpcContract.INLINE_BODY_LIMIT_BYTES + 1)
-        assertNull(request.decodeResponse("this", 200, tooLarge, null))
+    fun mismatchedCloudCallCannotSupplySearchResults() = runTest {
+        val fallback = Fallback()
+        val response = """{"providerId":"alpha-cloud","places":[
+            {"id":"p","name":"Other","coordinate":{"latitude":36.0,"longitude":-122.0}}
+        ]}"""
+        val service = HybridMapsRemoteService(Probe { CloudProxyResponse("other", 200, response) }, fallback)
+        assertTrue(service.searchPlaces("pier", origin).places.isEmpty())
+        assertEquals(1, fallback.calls)
     }
 
     @Test
