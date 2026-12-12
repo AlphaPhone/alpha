@@ -167,8 +167,8 @@ pure def refresh(s: Notes): Moved =
 
 A reading is well formed when every folder and every note has its own
 number above 0, no two folders share a name, no folder bears a number the
-list saw removed, every revision is above 0, and every note's source is
-sound. Anything else, like a reading that fails, leaves the owner's notes
+list saw removed, and each note has a revision above 0 and a sound
+source. Anything else, like a reading that fails, leaves the owner's notes
 unavailable: no notes, no folders, and Try again. A reading of an older
 revision of the store than the one shown is not shown: the list keeps what
 it shows and reads again. A folder that is gone no longer narrows the list,

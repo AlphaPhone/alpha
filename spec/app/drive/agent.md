@@ -117,12 +117,14 @@ pure def lawEveryDataOrWriteActionRequiresOwnerApproval(act: DriveAction, pref: 
 
 ## Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds
 
-> As the owner, I want the phone (never the agent) to verify card completeness
-> and Shared Drive constraints before showing an approval card, access changes
-> or restarts to immediately abort in-flight work, Drive content returned to
-> the agent to always be framed as untrusted data within 50 items and 64 KiB
-> without `acknowledgeAbuse`, and every Change to handle revision conflicts
-> and read-back verification honestly.
+> As the owner, I want the phone to check each card and its Shared Drive
+> constraints before showing it. I can approve only a complete card.
+> Changing accounts or losing the access an action needs stops it at once.
+> A restart withdraws pending cards, retires reads and reports an interrupted
+> write as uncertain. After a confirmed write the phone restarts verification
+> without repeating the write. I want revision conflicts reported and all
+> Drive content returned to the agent framed as untrusted data, within
+> 50 items and 64 KiB and without `acknowledgeAbuse`.
 
 The resident gates the bundled Drive actions at the phone boundary. Background
 providers return no Drive data. A running Drive step in the overlay can prepare

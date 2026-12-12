@@ -359,10 +359,11 @@ new text. **Search reminders** needs no draft review.
 In a new or edited reminder, the owner reviews a request to switch
 **Date** or **Time** on or off. Ask Alpha can press a visible preset that
 changes the draft. These presses apply only to the same visit and day.
-Turning Date off also clears the
-draft's time, repeat and alert. Android pickers and the choices on the
-List, Priority, Repeat and Alert pages stay with the owner. **Back** from
-one of those pages returns to the same draft. **Back** from the form or
+Turning Date off also clears the draft's time, repeat and alert. The
+owner uses the Android pickers and chooses the list. Ask Alpha can
+choose a visible Priority, Repeat or Alert option on its page and confirm
+it on the same draft. **Back** from any of the four pages returns to
+the same draft. **Back** from the form or
 a list waits for the owner's review because it can discard edits. The
 owner uses Reminders to add, save, complete or delete an item.
 
