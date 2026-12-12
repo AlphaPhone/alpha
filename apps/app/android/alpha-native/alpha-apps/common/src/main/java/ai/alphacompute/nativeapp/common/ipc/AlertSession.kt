@@ -1,9 +1,10 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.CompletableDeferred
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -47,31 +48,44 @@ fun alertDatabaseName(deviceName: String, ownerScope: String?): String {
     return "${ownerScope}_$deviceName"
 }
 
+internal fun rescheduleAlerts(action: String): Boolean =
+    action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_TIME_CHANGED ||
+        action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
+
+private val alertIo = Dispatchers.IO.limitedParallelism(1)
+
 /** Device alerts are independent of Core. Account alerts must match a fresh signed broker response. */
 fun BroadcastReceiver.dispatchAlert(
     context: Context,
     wireId: String?,
-    rescheduleAll: Boolean,
+    action: String,
     deliver: (ownerScope: String?, itemId: String?) -> Unit,
 ) {
+    val rescheduleAll = rescheduleAlerts(action)
     val address = if (rescheduleAll) null else AlertAddress.parse(wireId) ?: return
-    if (address?.ownerScope == null) {
-        deliver(null, address?.itemId)
-        if (!rescheduleAll) return
-    }
+    val app = context.applicationContext
     val pending = goAsync()
-    val probe = AndroidBinderBrokerProbe(context.applicationContext)
-    CoroutineScope(Dispatchers.IO).launch {
+    CoroutineScope(alertIo).launch {
         try {
-            val status = CompletableDeferred<String?>()
-            if (!probe.tryBind({ status.complete(it) }, { status.complete(null) })) return@launch
-            val raw = withTimeoutOrNull(3_000L) { status.await() }
-            val active = AlertSession.read(raw, ResidentSession.read(raw)) ?: return@launch
-            if ((rescheduleAll || address?.ownerScope == active.ownerScope) && probe.isConnected) {
-                deliver(active.ownerScope, address?.itemId)
+            if (address?.ownerScope == null) {
+                deliver(null, address?.itemId)
+                if (!rescheduleAll) return@launch
+            }
+            val probe = AndroidBinderBrokerProbe(app)
+            try {
+                if (!probe.tryBind({}, {})) return@launch
+                val active = withTimeoutOrNull(3_000L) { probe.alertSession.first { it != null } } ?: return@launch
+                if ((rescheduleAll || address?.ownerScope == active.ownerScope) &&
+                    probe.isConnected && probe.alertSession.value === active
+                ) {
+                    deliver(active.ownerScope, address?.itemId)
+                }
+            } finally {
+                probe.unbind()
             }
         } finally {
-            probe.unbind()
             pending.finish()
         }
     }

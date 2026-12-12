@@ -248,9 +248,7 @@ private class AndroidClockRingerBackend(context: Context) : ClockRingerBackend {
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ringtone.isLooping = true
-            }
+            ringtone.isLooping = true
             ringtone.play()
             activeRingtone = ringtone
         }
@@ -404,10 +402,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
-        val reschedule = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
-        dispatchAlert(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), reschedule) { owner, id ->
+        dispatchAlert(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id ->
             handle(context.applicationContext, intent, action, owner, id)
         }
     }
@@ -417,20 +412,18 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         val persistence = SqliteClockPersistence(db)
         val scheduler = AndroidClockAlertScheduler(context, owner)
         try {
-            when (action) {
-                Intent.ACTION_BOOT_COMPLETED,
-                Intent.ACTION_TIME_CHANGED,
-                Intent.ACTION_TIMEZONE_CHANGED,
-                Intent.ACTION_MY_PACKAGE_REPLACED,
-                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
-                -> rescheduleAll(
+            if (itemId == null) {
+                rescheduleAll(
                     persistence,
                     scheduler,
                     clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED,
+                    reboot = action == Intent.ACTION_BOOT_COMPLETED,
                 )
-
+                return
+            }
+            val id = itemId
+            when (action) {
                 ClockAlertContract.ACTION_ALARM_FIRE -> {
-                    val id = itemId ?: return
                     val alarm = persistence.loadAlarms().firstOrNull { it.id == id } ?: return
                     if (!shouldFireAlarm(alarm, System.currentTimeMillis())) return
                     persistence.upsertAlarm(alarm.copy(isRinging = true))
@@ -449,7 +442,6 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 }
 
                 ClockAlertContract.ACTION_TIMER_FIRE -> {
-                    val id = itemId ?: return
                     val timer = persistence.loadTimers().firstOrNull { it.id == id } ?: return
                     if (!shouldFireTimer(timer, System.currentTimeMillis())) return
                     persistence.upsertTimer(
@@ -475,7 +467,6 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 ClockAlertContract.ACTION_NOTIFICATION_DISMISS,
                 ClockAlertContract.ACTION_NOTIFICATION_SNOOZE,
                 -> {
-                    val id = itemId ?: return
                     val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND) ?: return
                     val occurrence = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
                     val store = ClockStore(persistence = persistence, scheduler = scheduler)
@@ -496,15 +487,16 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         persistence: ClockPersistence,
         scheduler: ClockAlertScheduler,
         clockChanged: Boolean,
+        reboot: Boolean,
     ) {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         for (alarm in persistence.loadAlarms()) {
-            if (!alarm.enabled || alarm.isRinging) continue
+            if (!alarm.enabled || (alarm.isRinging && !reboot)) continue
             val snooze = if (clockChanged) persistence.loadMeta(snoozeKey(alarm.id))?.toLongOrNull() else null
-            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze)
+            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, reboot)
             if (updated != alarm) persistence.upsertAlarm(updated)
-            scheduler.scheduleAlarm(updated)
+            if (updated.enabled) scheduler.scheduleAlarm(updated) else scheduler.cancelAlarm(updated.id)
         }
         for (timer in persistence.loadTimers()) {
             if (timer.status == TimerStatus.RUNNING && timer.endEpochMs >= now - ClockStore.STALE_EXPIRED_TIMER_GRACE_MS) {
@@ -549,8 +541,16 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             zone: ZoneId,
             clockChanged: Boolean,
             snooze: Long?,
+            reboot: Boolean = false,
         ): AlarmRecord {
-            if (alarm.nextTriggerEpochMs > now && (!clockChanged || alarm.nextTriggerEpochMs == snooze)) return alarm
+            if (alarm.isRinging && !reboot) return alarm
+            if (reboot && alarm.nextTriggerEpochMs in 1L..now &&
+                now - alarm.nextTriggerEpochMs <= ClockStore.MAX_RINGING_AGE_MS
+            ) return alarm.copy(isRinging = false)
+            if (alarm.isRinging && alarm.daysMask == 0) {
+                return alarm.copy(isRinging = false, enabled = false, nextTriggerEpochMs = 0L)
+            }
+            if (!alarm.isRinging && alarm.nextTriggerEpochMs > now && (!clockChanged || alarm.nextTriggerEpochMs == snooze)) return alarm
             val next = AlarmScheduleCalculator.computeNextTriggerEpochMs(
                 hour = alarm.hour,
                 minute = alarm.minute,
@@ -558,7 +558,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 afterEpochMs = now,
                 zone = zone,
             )
-            return alarm.copy(nextTriggerEpochMs = next)
+            return alarm.copy(isRinging = false, nextTriggerEpochMs = next)
         }
     }
 }

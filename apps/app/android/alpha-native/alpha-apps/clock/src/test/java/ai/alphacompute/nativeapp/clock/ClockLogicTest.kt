@@ -16,6 +16,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockLogicTest {
+    @Test
+    fun rebootRearmsRecentInterruptionsWithoutReplayingStaleOneShots() {
+        val now = 1_800_000_000_000L
+        val alarm = AlarmRecord("wake", 8, 15, isRinging = true, nextTriggerEpochMs = now - 30_000L)
+        fun reboot(value: AlarmRecord) = ClockAlarmReceiver.restoreAlarm(value, now, ZoneOffset.UTC, false, null, true)
+        assertTrue(ClockAlarmReceiver.shouldFireAlarm(reboot(alarm), now))
+        assertEquals(alarm, ClockAlarmReceiver.restoreAlarm(alarm, now, ZoneOffset.UTC, true, null))
+        val stale = alarm.copy(nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS - 1)
+        assertEquals(stale.copy(enabled = false, isRinging = false, nextTriggerEpochMs = 0L), reboot(stale))
+        val repeating = reboot(stale.copy(daysMask = 127))
+        assertTrue(repeating.enabled && !repeating.isRinging && repeating.nextTriggerEpochMs > now)
+        assertEquals(alarm.nextTriggerEpochMs, reboot(alarm.copy(isRinging = false)).nextTriggerEpochMs)
+    }
+
 
     private class RecordingScheduler : ClockAlertScheduler {
         val scheduledAlarms = mutableListOf<AlarmRecord>()

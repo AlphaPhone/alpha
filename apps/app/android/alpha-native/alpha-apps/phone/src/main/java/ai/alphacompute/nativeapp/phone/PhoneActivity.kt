@@ -1,8 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.ipc.ForegroundAppBar
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -11,10 +9,12 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -23,7 +23,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -31,19 +33,39 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+internal class PhoneTask(application: Application) : AndroidViewModel(application) {
+    val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    val store = PhoneStore(
+        systemProvider = AndroidPhoneSystemProvider(application),
+        blockedNumbersStore = AndroidBlockedNumbersStore(application),
+    )
+    private var savingContact = false
+
+    fun saveContact(draft: NewContactDraft) {
+        if (savingContact || store.uiState.value.newContactDraft !== draft) return
+        savingContact = true
+        viewModelScope.launch {
+            try {
+                withContext(providerDispatcher) { store.saveNewContactDraft(draft) }
+            } finally {
+                savingContact = false
+            }
+        }
+    }
+}
+
 class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
+    private val task by viewModels<PhoneTask>()
+    private val store get() = task.store
+    private val providerDispatcher get() = task.providerDispatcher
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
-    private lateinit var transport: AlphaAgentTransport
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var voicemailPlayer: VoicemailAudioPlayer
-    private lateinit var store: PhoneStore
     private var renderedState: PhoneUiState? = null
     private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
     private var isActivityResumed by mutableStateOf(false)
-    private val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
-    private var savingContact = false
 
     private fun requestRefresh() {
         store.discardRevokedRows()
@@ -61,21 +83,16 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "phone")
         voicemailPlayer = VoicemailAudioPlayer(applicationContext)
-        store = PhoneStore(
-            transport = transport,
-            systemProvider = AndroidPhoneSystemProvider(applicationContext),
-            blockedNumbersStore = AndroidBlockedNumbersStore(applicationContext),
-        )
+        store.discardRevokedRows()
         lifecycleScope.launch {
             for (request in refreshes) {
                 if (isActivityResumed) withContext(providerDispatcher) { store.refreshFromSystemProviders() }
             }
         }
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
 
         lifecycleScope.launch {
             TelecomCallBridge.liveCall.collect { call ->
@@ -159,20 +176,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                         onCloseContactDraft = { store.closeNewContactDraft(it) },
                         onSaveContactDraft = { visit ->
-                            if (!savingContact) {
-                                savingContact = true
-                                val draft = uiState.newContactDraft
-                                lifecycleScope.launch {
-                                    try {
-                                        withContext(providerDispatcher) {
-                                            if (store.uiState.value.newContactDraft === draft) store.saveNewContactDraft(visit)
-                                        }
-                                        contactPhotoLoader.clearAll()
-                                    } finally {
-                                        savingContact = false
-                                    }
-                                }
-                            }
+                            uiState.newContactDraft?.takeIf { it.visit == visit }?.let(task::saveContact)
                         },
                         onContactDraftDrawn = { drawn ->
                             if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
@@ -186,9 +190,11 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onDialBackspace = store::backspaceDial,
                         onDialClear = store::clearDial,
                         onStartCall = { phoneNumber, displayName ->
-                            voicemailPlayer.stop()
-                            store.updateVoicemailPlayback(voicemailPlayer.pollState())
-                            store.startCall(phoneNumber, displayName)
+                            if (isActivityResumed && store.uiState.value === uiState) {
+                                voicemailPlayer.stop()
+                                store.updateVoicemailPlayback(voicemailPlayer.pollState())
+                                store.startCall(phoneNumber, displayName)
+                            }
                         },
                         onToggleMute = { if (matchesLiveCall()) store.toggleMute() },
                         onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
@@ -266,7 +272,6 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
         contextPublisher.connect()
     }
 
@@ -289,7 +294,6 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        transport.disconnect()
         super.onStop()
     }
 
@@ -327,16 +331,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
         if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
             val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
-            val dialable = PhoneDialUriParser.extractDialableFromIntent(
-                action = intent.action,
-                scheme = intent.data?.scheme,
-                rawSchemeSpecificPart = rawNumber,
-            )
-            if (dialable.isNotEmpty()) {
-                store.prefillDialFromIntent(dialable)
-            } else if (intent.action == Intent.ACTION_DIAL) {
-                store.selectTab(PhoneTab.KEYPAD)
-            }
+            store.openDialIntent(intent.action, intent.data?.scheme, rawNumber)
         }
     }
 

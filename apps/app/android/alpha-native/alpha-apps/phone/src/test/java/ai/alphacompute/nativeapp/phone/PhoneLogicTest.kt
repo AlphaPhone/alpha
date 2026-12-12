@@ -1209,6 +1209,83 @@ class PhoneLogicTest {
     }
 
     @Test
+    fun dialIntentDecodesOnceAndKeepsEditedNumberThroughProviderAndCallUpdates() {
+        val system = FakePhoneSystemProvider()
+        val store = createStore(system)
+        store.openDialIntent("android.intent.action.DIAL", "tel", "12%23;isub=9")
+        assertEquals("12#", store.uiState.value.dialInput)
+        store.appendDialChar("7")
+        store.refreshFromSystemProviders()
+        store.onTelecomChanged(null)
+        store.discardRevokedRows()
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertEquals("12#7", store.uiState.value.dialInput)
+        assertTrue(system.placedNumbers.isEmpty())
+        assertFalse(store.prefillDialFromIntent("not a number"))
+        assertEquals("12#7", store.uiState.value.dialInput)
+    }
+
+    @Test
+    fun onlyAcceptedPlacementClearsTheSubmittedNumber() {
+        val denied = createStore(FakePhoneSystemProvider())
+        denied.prefillDialFromIntent("5550101")
+        denied.startCall("5550101")
+        assertEquals("5550101", denied.uiState.value.dialInput)
+        val accepted = createStore(FakePhoneSystemProvider(placeOutcome = CallPlaceOutcome.TELECOM_PLACED))
+        accepted.prefillDialFromIntent("5550101")
+        accepted.startCall("5550102")
+        assertEquals("5550101", accepted.uiState.value.dialInput)
+        accepted.startCall("5550101")
+        assertEquals("", accepted.uiState.value.dialInput)
+    }
+
+    @Test
+    fun staleSaveCannotWriteAnotherRevisionOrClearAnEditMadeDuringInsertion() {
+        val backing = FakePhoneSystemProvider(PhonePermissionsSnapshot(readContacts = true, writeContacts = true))
+        lateinit var store: PhoneStore
+        val provider = object : PhoneSystemProvider by backing {
+            override fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean {
+                val draft = requireNotNull(store.uiState.value.newContactDraft)
+                store.updateNewContactDraft(draft.visit, NewContactField.NAME, "After submit")
+                return backing.insertSystemContact(name, phoneNumber, role, isFavorite)
+            }
+        }
+        store = createStore(provider)
+        store.selectTab(PhoneTab.CONTACTS)
+        assertTrue(store.openNewContactDraft())
+        val visit = requireNotNull(store.uiState.value.newContactDraft).visit
+        store.updateNewContactDraft(visit, NewContactField.PHONE, "5550101")
+        val old = requireNotNull(store.updateNewContactDraft(visit, NewContactField.NAME, "Before submit"))
+        val latest = requireNotNull(store.updateNewContactDraft(visit, NewContactField.NAME, "Reviewed"))
+        store.saveNewContactDraft(old)
+        assertTrue(backing.readSystemContacts().orEmpty().isEmpty())
+        store.refreshFromSystemProviders()
+        assertTrue(store.uiState.value.newContactDraft === latest)
+        store.saveNewContactDraft(latest)
+        assertEquals("Reviewed", store.uiState.value.contacts.single().name)
+        assertEquals("After submit", store.uiState.value.newContactDraft?.name)
+    }
+
+    @Test
+    fun loseBlockingRoleImmediatelyRetiresProtectedRowsFromARetainedStore() {
+        val entries = InMemoryBlockedNumbersStore(systemCapable = true)
+        entries.blockNumber("5550101")
+        var allowed = true
+        val blocking = object : BlockedNumbersStore by entries {
+            override fun canUseSystemBlocking(): Boolean = allowed
+        }
+        val store = createStore(blockedNumbersStore = blocking)
+        store.refreshFromSystemProviders()
+        assertEquals(1, store.uiState.value.blockedNumbers.size)
+        allowed = false
+        store.discardRevokedRows()
+        assertTrue(store.uiState.value.blockedNumbers.isEmpty())
+        assertFalse(store.uiState.value.canUseSystemBlocking)
+        store.refreshFromSystemProviders()
+        assertTrue(store.uiState.value.blockedNumbers.isEmpty())
+    }
+
+    @Test
     fun dialUriParserDecodesPercentEncodedTelUrisAndStripsParams() {
         assertEquals("+14155550142", PhoneDialUriParser.parseDialableNumber("tel:%2B1-415-555-0142;isub=9"))
         assertEquals("+14155550142", PhoneDialUriParser.parseDialableNumber("%2B1%20415%20555%200142?foo=bar"))

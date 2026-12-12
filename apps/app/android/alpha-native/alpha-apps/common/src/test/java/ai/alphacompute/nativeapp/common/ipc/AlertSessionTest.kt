@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -7,6 +8,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlertSessionTest {
+    @Test
+    fun onlySystemRescheduleActionsApplyAcrossTheAlertStore() {
+        assertTrue(rescheduleAlerts(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(rescheduleAlerts(Intent.ACTION_TIME_CHANGED))
+        assertTrue(rescheduleAlerts(Intent.ACTION_TIMEZONE_CHANGED))
+        assertTrue(rescheduleAlerts(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue(!rescheduleAlerts(Intent.ACTION_VIEW))
+        assertTrue(!rescheduleAlerts("alarm:fire"))
+    }
+
     private val a = "a".repeat(64)
     private val b = "b".repeat(64)
 

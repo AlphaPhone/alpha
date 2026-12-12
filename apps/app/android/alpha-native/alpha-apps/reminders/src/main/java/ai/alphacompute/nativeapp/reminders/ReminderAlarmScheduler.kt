@@ -157,10 +157,7 @@ class AndroidReminderAlarmScheduler(
 class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        val reschedule = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
-        dispatchAlert(context, intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID), reschedule) { owner, id ->
+        dispatchAlert(context, intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID), action) { owner, id ->
             handle(context.applicationContext, intent, action, owner, id)
         }
     }
@@ -172,41 +169,35 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         try {
             val now = System.currentTimeMillis()
             val zone = ZoneId.systemDefault()
-            when (action) {
-                Intent.ACTION_BOOT_COMPLETED,
-                Intent.ACTION_TIME_CHANGED,
-                Intent.ACTION_TIMEZONE_CHANGED,
-                Intent.ACTION_MY_PACKAGE_REPLACED,
-                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
-                -> scheduler.syncAll(persistence.loadItems(), now, zone)
-                else -> {
-                    val id = itemId ?: return
-                    val saved = persistence.loadItems().firstOrNull { it.id == id } ?: return
-                    if (action == ReminderAlarmContract.ACTION_ALARM_FIRE) {
-                        if (!ReminderAlarmContract.canFire(saved, now, zone)) return
-                        val ringing = saved.copy(notifiedAtMs = now)
-                        val notification = if (owner == null) ringing else ringing.copy(
-                            id = AlertAddress(owner, ringing.id).wireId,
-                            title = "Alpha reminder",
-                            notes = "Open Reminders to view",
-                        )
-                        if (postDueNotification(appContext, notification)) persistence.upsertItem(ringing)
-                        return
-                    }
-                    val revision = intent.getIntExtra(ReminderAlarmContract.EXTRA_REVISION, -1)
-                    val occurrence = intent.getLongExtra(ReminderAlarmContract.EXTRA_OCCURRENCE, -1L)
-                    if (!ReminderAlarmContract.matchesBanner(saved, revision, occurrence)) return
-                    val updated = when (action) {
-                        ReminderAlarmContract.ACTION_NOTIFICATION_COMPLETE -> ReminderAlarmContract.complete(saved, now)
-                        ReminderAlarmContract.ACTION_NOTIFICATION_SNOOZE -> ReminderAlarmContract.snooze(
-                            saved, maxOf(now, occurrence), ReminderAlarmContract.DEFAULT_SNOOZE_MINUTES,
-                        )
-                        else -> return
-                    }
-                    persistence.upsertItem(updated)
-                    scheduler.sync(updated, now, zone)
-                }
+            if (itemId == null) {
+                scheduler.syncAll(persistence.loadItems(), now, zone)
+                return
             }
+            val id = itemId
+            val saved = persistence.loadItems().firstOrNull { it.id == id } ?: return
+            if (action == ReminderAlarmContract.ACTION_ALARM_FIRE) {
+                if (!ReminderAlarmContract.canFire(saved, now, zone)) return
+                val ringing = saved.copy(notifiedAtMs = now)
+                val notification = if (owner == null) ringing else ringing.copy(
+                    id = AlertAddress(owner, ringing.id).wireId,
+                    title = "Alpha reminder",
+                    notes = "Open Reminders to view",
+                )
+                if (postDueNotification(appContext, notification)) persistence.upsertItem(ringing)
+                return
+            }
+            val revision = intent.getIntExtra(ReminderAlarmContract.EXTRA_REVISION, -1)
+            val occurrence = intent.getLongExtra(ReminderAlarmContract.EXTRA_OCCURRENCE, -1L)
+            if (!ReminderAlarmContract.matchesBanner(saved, revision, occurrence)) return
+            val updated = when (action) {
+                ReminderAlarmContract.ACTION_NOTIFICATION_COMPLETE -> ReminderAlarmContract.complete(saved, now)
+                ReminderAlarmContract.ACTION_NOTIFICATION_SNOOZE -> ReminderAlarmContract.snooze(
+                    saved, maxOf(now, occurrence), ReminderAlarmContract.DEFAULT_SNOOZE_MINUTES,
+                )
+                else -> return
+            }
+            persistence.upsertItem(updated)
+            scheduler.sync(updated, now, zone)
         } finally {
             database.close()
         }

@@ -358,7 +358,7 @@ internal fun positionedContacts(contacts: List<ContactEntry>, query: String): Po
 
 class PhoneStore(
     @Suppress("unused")
-    private val transport: AlphaAgentTransport,
+    private val transport: AlphaAgentTransport? = null,
     private val systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
     initialContacts: List<ContactEntry> = emptyList(),
     initialRecents: List<CallLogEntry> = emptyList(),
@@ -382,13 +382,17 @@ class PhoneStore(
     fun discardRevokedRows() {
         val perms = systemProvider.permissionsSnapshot()
         val canReadVoicemail = systemProvider.canReadVoicemail()
+        val canBlock = blockedNumbersStore.canUseSystemBlocking()
         _uiState.update { state ->
             val lostContacts = state.permissions.readContacts && !perms.readContacts
             val lostCalls = state.permissions.readCallLog && !perms.readCallLog
             val lostVoicemail = state.voicemailSource == PhoneDataSource.SYSTEM_PROVIDER && !canReadVoicemail
-            if (!lostCalls && !lostContacts && !lostVoicemail) return@update state
+            val lostBlocking = state.canUseSystemBlocking && !canBlock
+            if (!lostCalls && !lostContacts && !lostVoicemail && !lostBlocking) return@update state
             state.copy(
                 permissions = perms,
+                canUseSystemBlocking = state.canUseSystemBlocking && canBlock,
+                blockedNumbers = if (lostBlocking) emptyList() else state.blockedNumbers,
                 contacts = if (lostContacts) emptyList() else state.contacts,
                 contactDetail = state.contactDetail.takeUnless { lostContacts },
                 contactsSource = if (lostContacts) PhoneDataSource.PERMISSION_REQUIRED else state.contactsSource,
@@ -440,7 +444,7 @@ class PhoneStore(
                     play.voicemailId == null || sysVoicemails?.any { it.id == play.voicemailId } == true
                 } ?: VoicemailPlaybackState(),
                 voicemailSource = if (sysVoicemails != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
-                blockedNumbers = blocked,
+                blockedNumbers = if (canSystemBlock) blocked else blocked.filter { it.source == BlockedNumberSource.LOCAL },
                 canUseSystemBlocking = canSystemBlock,
             )
         }
@@ -491,11 +495,22 @@ class PhoneStore(
         _uiState.update { it.copy(dialInput = "") }
     }
 
-    fun prefillDialFromIntent(number: String) {
-        val cleaned = PhoneDialUriParser.parseDialableNumber(number)
+    internal fun openDialIntent(action: String?, scheme: String?, rawNumber: String?) {
+        val cleaned = PhoneDialUriParser.extractDialableFromIntent(action, scheme, rawNumber)
         if (cleaned.isNotEmpty()) {
-            _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned, contactDetail = null) }
+            showDialInput(cleaned)
+        } else if (action == "android.intent.action.DIAL") {
+            selectTab(PhoneTab.KEYPAD)
         }
+    }
+
+    fun prefillDialFromIntent(number: String): Boolean =
+        showDialInput(PhoneDialUriParser.parseDialableNumber(number))
+
+    private fun showDialInput(cleaned: String): Boolean {
+        if (cleaned.isEmpty()) return false
+        _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned, contactDetail = null) }
+        return true
     }
 
     fun toggleExpandedRecent(entryId: String) {
@@ -636,7 +651,12 @@ class PhoneStore(
 
     fun saveNewContactDraft(visit: Long) {
         val draft = _uiState.value.newContactDraft?.takeIf { it.visit == visit } ?: return
-        addContact(name = draft.name, phoneNumber = draft.phone, role = draft.label)
+        saveNewContactDraft(draft)
+    }
+
+    internal fun saveNewContactDraft(draft: NewContactDraft) {
+        if (_uiState.value.newContactDraft !== draft) return
+        insertContact(draft.name, draft.phone, draft.label, false, draft)
     }
 
     fun toggleFavorite(contactId: String) {
@@ -658,11 +678,20 @@ class PhoneStore(
     }
 
     fun addContact(name: String, phoneNumber: String, role: String = "", isFavorite: Boolean = false) {
+        insertContact(name, phoneNumber, role, isFavorite, null)
+    }
+
+    private fun insertContact(
+        name: String,
+        phoneNumber: String,
+        role: String,
+        isFavorite: Boolean,
+        originalDraft: NewContactDraft?,
+    ) {
         val cleanName = name.trim()
         val cleanNumber = T9DialMatcher.formatDialNumber(phoneNumber.trim())
         if (cleanName.isEmpty() || cleanNumber.isEmpty()) return
 
-        val originalDraft = _uiState.value.newContactDraft
         val insertedInSystem = systemProvider.insertSystemContact(
             name = cleanName,
             phoneNumber = cleanNumber,
@@ -670,12 +699,23 @@ class PhoneStore(
             isFavorite = isFavorite,
         )
         if (insertedInSystem) {
-            _uiState.update { if (it.newContactDraft === originalDraft) it.copy(newContactDraft = null) else it }
+            _uiState.update { state ->
+                when {
+                    originalDraft == null -> state
+                    state.newContactDraft === originalDraft -> state.copy(newContactDraft = null, phoneStatusMessage = null)
+                    state.newContactDraft?.visit == originalDraft.visit ->
+                        state.copy(phoneStatusMessage = "Contact saved. Newer edits remain in the form.")
+                    else -> state
+                }
+            }
             refreshFromSystemProviders()
             return
         }
 
-        _uiState.update { it.copy(phoneStatusMessage = "Could not save this contact. Check Contacts permission and try again.") }
+        _uiState.update { state ->
+            if (originalDraft != null && state.newContactDraft !== originalDraft) state
+            else state.copy(phoneStatusMessage = "Contact save not confirmed. Check Contacts and permissions before retrying.")
+        }
     }
 
     fun startCall(phoneNumber: String, displayName: String? = null) {
@@ -691,6 +731,9 @@ class PhoneStore(
                     else -> "Could not start the call."
                 },
                 contactDetail = if (accepted) null else state.contactDetail,
+                dialInput = if (accepted && state.selectedTab == PhoneTab.KEYPAD && state.dialInput == trimmed) {
+                    ""
+                } else state.dialInput,
             )
         }
     }
@@ -1010,9 +1053,10 @@ object PhoneAgentOpenHandler {
             else -> target.queryOrPayload("number", "phone", "phoneNumber")
         }
         if (!dialNumber.isNullOrBlank()) {
-            store.prefillDialFromIntent(dialNumber)
-            verified.reply(true, """{"view":"phone","action":"dial_prefill"}""", null)
-            return true
+            val accepted = store.prefillDialFromIntent(dialNumber)
+            if (accepted) verified.reply(true, """{"view":"phone","action":"dial_prefill"}""", null)
+            else verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return accepted
         }
         val contactId = when {
             firstLower == "contact" || firstLower == "contacts" -> target.secondSegment()

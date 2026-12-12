@@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -254,7 +255,7 @@ internal fun AssistantScreen(
 
     var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
     var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
-    var searchMatchIndex by remember(uiState.activeThreadId) { mutableStateOf(0) }
+    var searchMatchIndex by remember(uiState.activeThreadId) { mutableIntStateOf(0) }
     val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
         val needle = searchQuery.trim()
         if (needle.isEmpty()) {

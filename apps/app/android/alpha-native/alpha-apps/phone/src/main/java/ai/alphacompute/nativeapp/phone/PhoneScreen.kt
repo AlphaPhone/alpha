@@ -22,7 +22,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -114,6 +119,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -316,7 +322,7 @@ internal fun PhoneScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = onDismissStatusMessage, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = onDismissStatusMessage, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
                                     contentDescription = "Dismiss status",
@@ -1081,13 +1087,7 @@ private fun KeypadTab(
     val haptic = LocalHapticFeedback.current
     val matches = remember(dialInput, contacts) { T9DialMatcher.matchContacts(dialInput, contacts) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.Bottom,
-    ) {
-        // Live T9 predictive matches occupy top flexible area cleanly without shifting dialpad.
+    val details: @Composable ColumnScope.() -> Unit = {
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -1177,8 +1177,7 @@ private fun KeypadTab(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true),
             )
             if (dialInput.isNotEmpty()) {
                 Box(
@@ -1188,6 +1187,7 @@ private fun KeypadTab(
                         .semantics { contentDescription = DIAL_BACKSPACE_LABEL }
                         .combinedClickable(
                             role = Role.Button,
+                            onLongClickLabel = "Clear number",
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onBackspace()
@@ -1210,14 +1210,13 @@ private fun KeypadTab(
             }
         }
 
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            modifier = Modifier.padding(bottom = 14.dp),
-        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    }
 
+    val keys: @Composable (Dp, Dp) -> Unit = { diameter, gap ->
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             keypadRows.forEach { row ->
                 Row(
@@ -1229,10 +1228,11 @@ private fun KeypadTab(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(diameter)
                                 .clip(CircleShape)
                                 .combinedClickable(
                                     enabled = dialInput.hasRoomForDialDigit,
+                                    onLongClickLabel = if (key.digit == "0") "Enter plus" else null,
                                     role = Role.Button,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1255,10 +1255,10 @@ private fun KeypadTab(
                             ) {
                                 Text(
                                     text = key.digit,
-                                    fontSize = 27.sp,
+                                    fontSize = if (diameter < 60.dp) 22.sp else 27.sp,
                                     fontWeight = FontWeight.Normal,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    lineHeight = 28.sp,
+                                    lineHeight = if (diameter < 60.dp) 23.sp else 28.sp,
                                 )
                                 if (key.letters.isNotEmpty()) {
                                     Text(
@@ -1275,13 +1275,11 @@ private fun KeypadTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+    }
 
+    val placeCall: @Composable () -> Unit = {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 148.dp),
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -1291,9 +1289,8 @@ private fun KeypadTab(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .clickable(enabled = dialInput.isNotEmpty()) {
+                    .clickable(enabled = dialInput.isNotEmpty(), role = Role.Button) {
                         onCall(dialInput, null)
-                        onClear()
                     },
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1303,6 +1300,35 @@ private fun KeypadTab(
                         modifier = Modifier.size(28.dp),
                     )
                 }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 20.dp).navigationBarsPadding()) {
+        val wide = maxWidth >= 480.dp && maxHeight < 540.dp
+        val height = maxOf(maxHeight, if (wide) 228.dp else 436.dp)
+        val panel = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(height)
+        if (wide) {
+            Row(panel, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(bottom = 12.dp)) {
+                    details()
+                    Spacer(Modifier.height(8.dp))
+                    placeCall()
+                }
+                Column(Modifier.weight(1f)) {
+                    keys(((height - 32.dp) / 4).coerceAtMost(72.dp), 8.dp)
+                }
+            }
+        } else {
+            val gap = if (height < 580.dp) 6.dp else 12.dp
+            val diameter = minOf((height - 232.dp) / 4, maxWidth / 3, 72.dp).coerceAtLeast(48.dp)
+            Column(panel, verticalArrangement = Arrangement.Bottom) {
+                details()
+                Spacer(Modifier.height(gap))
+                keys(diameter, gap)
+                Spacer(Modifier.height(gap))
+                placeCall()
+                Spacer(Modifier.height((height - 534.dp).coerceIn(8.dp, 148.dp)))
             }
         }
     }

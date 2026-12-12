@@ -48,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -82,7 +83,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private lateinit var devicePrivacyController: DevicePrivacyController
     private var requestedRoute by mutableStateOf<String?>(null)
-    private var routeRequestNonce by mutableStateOf(0)
+    private var routeRequestNonce by mutableIntStateOf(0)
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {

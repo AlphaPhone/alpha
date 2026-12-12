@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -188,16 +187,11 @@ class ClockAlarmForegroundService : Service() {
             ringtoneUri = intent?.getStringExtra(EXTRA_RINGTONE_URI),
             vibrate = intent?.getBooleanExtra(ClockAlertContract.EXTRA_ALERT_VIBRATE, true) ?: true,
         )
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
-        }
         ServiceCompat.startForeground(
             this,
             AndroidClockAlertScheduler.notificationIdFor(request.id),
             ClockAlarmNotificationFactory.build(this, request, ClockAlertContract.CHANNEL_ALARM_RINGING),
-            serviceType,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         if (id.isBlank()) {
             stopForeground(STOP_FOREGROUND_REMOVE)

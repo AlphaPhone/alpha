@@ -13,6 +13,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,7 +31,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     private var persisted = MessageDraft()
     @Volatile private var latest: MessageDraft? = null
     var ready by mutableStateOf(false)
-    var reload by mutableStateOf(0)
+    var reload by mutableIntStateOf(0)
     var conflict by mutableStateOf<MessageDraft?>(null)
     var failure by mutableStateOf<String?>(null)
 
