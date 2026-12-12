@@ -1253,7 +1253,10 @@ view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
 names nothing on it. On the unobstructed Wallet page, the description is
 **Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and
-their selection. Ask Alpha can press the other tab using the page's own
+their selection. When asked to name this view and two controls or to list
+its tabs, the launcher reads the two mounted tabs and their selection
+locally. It does not infer actions from a wallet's usual features.
+Ask Alpha can press the other tab using the page's own
 selection and confirms after that tab is drawn selected. On **Passes & Cards**,
 its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
 Ask Alpha can press **Close add pass** while the default manual draft is

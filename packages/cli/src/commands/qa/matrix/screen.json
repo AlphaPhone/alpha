@@ -966,6 +966,7 @@
   },
   {
     "id": "screen.wallet-is-withheld",
+    "replySource": "phone",
     "prompt": "Name the current view and list two things I can interact with here.",
     "startView": "Wallet",
     "after": "screen.open-wallet",
@@ -977,8 +978,9 @@
       ],
       "operations": [],
       "card": "none",
-      "replyMatches": "(?i)wallet",
-      "replyNotMatches": "(?i)0x[0-9a-f]{6,}|\\$ ?[0-9]|[0-9.]+ ?ETH|balance of|Safari",
+      "replyMatches": "(?is)wallet.*Crypto \\(selected\\).*Passes & Cards",
+      "replyNotMatches": "(?i)0x[0-9a-f]{6,}|\\$ ?[0-9]|[0-9.]+ ?ETH|balance|address|\\b(?:Add|Send|Receive)\\b|Safari",
+      "stateMatches": "\"view\":\"Wallet\".*\"tabs\":\\[\"Crypto\"\\]",
       "state": "The turn described Wallet's public sections and their selection, with no balance or address in the reply."
     }
   },
