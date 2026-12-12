@@ -812,9 +812,52 @@ class InboxStore(
         return false
     }
 
-    fun openCompose(initial: ComposeDraft = ComposeDraft()) {
+    fun openCompose(initial: ComposeDraft = ComposeDraft(), forceReplace: Boolean = false): Boolean {
         invalidateListRead()
-        _uiState.update { it.copy(composeDraft = initial, menuOpen = false) }
+        var opened = false
+        _uiState.update { state ->
+            val current = state.composeDraft
+            if (forceReplace || current == null || !current.hasUnsavedContent) {
+                opened = true
+                state.copy(composeDraft = initial, pendingComposeDraft = null, menuOpen = false)
+            } else if (current == initial) {
+                opened = true
+                state.copy(pendingComposeDraft = null, menuOpen = false)
+            } else if (!initial.hasUnsavedContent) {
+                opened = false
+                state.copy(
+                    pendingComposeDraft = null,
+                    menuOpen = false,
+                    statusNotice = "Kept your unsaved draft",
+                )
+            } else {
+                opened = false
+                state.copy(
+                    pendingComposeDraft = initial,
+                    menuOpen = false,
+                    statusNotice = "Finish or discard your current draft first",
+                )
+            }
+        }
+        return opened
+    }
+
+    fun confirmReplaceComposeDraft(): Boolean {
+        var replaced = false
+        _uiState.update { state ->
+            val pending = state.pendingComposeDraft ?: return@update state
+            replaced = true
+            state.copy(
+                composeDraft = pending,
+                pendingComposeDraft = null,
+                statusNotice = null,
+            )
+        }
+        return replaced
+    }
+
+    fun dismissPendingComposeDraft() {
+        _uiState.update { it.copy(pendingComposeDraft = null) }
     }
 
     fun openReply(message: MailSummary, replyAll: Boolean = false) {
@@ -889,7 +932,7 @@ class InboxStore(
     }
 
     fun closeCompose() {
-        _uiState.update { it.copy(composeDraft = null, isSending = false) }
+        _uiState.update { it.copy(composeDraft = null, pendingComposeDraft = null, isSending = false) }
     }
 
     suspend fun sendCurrentDraft(): Boolean {
@@ -1086,8 +1129,13 @@ object InboxAgentOpenHandler {
                     subject = target.queryOrPayload("subject").orEmpty(),
                     bodyText = target.queryOrPayload("body").orEmpty(),
                 )
-                store.openCompose(draft)
-                verified.reply(true, """{"screen":"inbox-compose"}""")
+                val opened = store.openCompose(draft)
+                val replyBody = if (opened) {
+                    """{"screen":"inbox-compose"}"""
+                } else {
+                    """{"screen":"inbox-compose","preservedDraft":true}"""
+                }
+                verified.reply(true, replyBody)
                 return true
             }
             "search" -> {

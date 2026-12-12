@@ -90,10 +90,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.composeDraft != null || uiState.selectedMessageId != null) {
-                    if (uiState.composeDraft != null) {
-                        store.closeCompose()
-                    } else {
-                        store.closeMessage()
+                    when {
+                        uiState.pendingComposeDraft != null -> store.dismissPendingComposeDraft()
+                        uiState.composeDraft != null -> store.closeCompose()
+                        else -> store.closeMessage()
                     }
                 }
 
@@ -137,6 +137,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         onUpdateDraft = store::updateComposeDraft,
                         onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
                         onCloseCompose = store::closeCompose,
+                        onConfirmReplaceDraft = { store.confirmReplaceComposeDraft() },
+                        onDismissPendingDraft = store::dismissPendingComposeDraft,
                         onConnectGoogle = {
                             lifecycleScope.launch {
                                 val url = store.startGoogleConnect()

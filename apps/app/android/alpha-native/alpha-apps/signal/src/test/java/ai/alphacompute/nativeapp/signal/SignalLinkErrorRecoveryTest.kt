@@ -119,4 +119,71 @@ class SignalLinkErrorRecoveryTest {
         assertNull(store.uiState.value.activeLink)
         assertEquals("Signal device link rejected with HTTP 422", store.uiState.value.errorBanner)
     }
+
+    @Test
+    fun startDeviceLinkingClearsStaleQrExpiredTroubleAndResumesPolling() = runTest {
+        var nowMs = 1_765_100_000_000L
+        var qrExpiresAt = nowMs + 60_000L
+        var trouble = "Fine"
+        var stage = "LinkSecondaryQr"
+        var qrUri: String? = "sgnl://linkdevice?uuid=u-old&pub_key=k-old"
+
+        val probe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val path = frame.path.substringBefore('?')
+                return when (path) {
+                    "/api/signal/account/status" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"configured":true,"now":$nowMs,"auth":{"stage":"$stage","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":$qrExpiresAt,"trouble":"$trouble"}""" +
+                            (if (qrUri != null) ""","qrUri":"$qrUri"}""" else "}"),
+                    )
+                    "/api/signal/account/sign-in/qr" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"configured":true,"now":$nowMs,"auth":{"stage":"LinkSecondaryQr","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":$qrExpiresAt,"trouble":"Fine"},"qrUri":"$qrUri"}""",
+                    )
+                    else -> BrokerResponseFrame(frame.callId, 404, """{}""")
+                }
+            }
+        }
+
+        val client = BinderResidentAgentClient(probe, "signal-qr-retry-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        assertTrue(store.startDeviceLinking())
+        assertTrue(store.uiState.value.isLinkingFlow)
+        assertFalse(store.uiState.value.isQrExpired)
+
+        nowMs = qrExpiresAt + 10_000L
+        stage = "SignedOut"
+        trouble = "QrExpired"
+        qrUri = null
+        store.refreshStatusAndData(isBackgroundPoll = true)
+
+        assertTrue(store.uiState.value.isQrExpired)
+        assertFalse(store.uiState.value.isLinkingFlow)
+        assertEquals("QrExpired", store.uiState.value.status?.troubleCode)
+
+        val nextExpiresAt = nowMs + 120_000L
+        qrExpiresAt = nextExpiresAt
+        qrUri = "sgnl://linkdevice?uuid=u-new&pub_key=k-new"
+        stage = "LinkSecondaryQr"
+        trouble = "Fine"
+
+        assertTrue(store.startDeviceLinking())
+        assertFalse(store.uiState.value.isQrExpired)
+        assertTrue(store.uiState.value.isLinkingFlow)
+        assertNull(store.uiState.value.status?.troubleCode)
+        assertEquals("LinkSecondaryQr", store.uiState.value.status?.authStage)
+        assertEquals(nextExpiresAt, store.uiState.value.status?.qrExpiresAt)
+        assertEquals("sgnl://linkdevice?uuid=u-new&pub_key=k-new", store.uiState.value.activeProvisioningUri)
+    }
 }

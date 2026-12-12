@@ -138,7 +138,7 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     expect(declared.CLOCK_TIMER).toEqual(expect.arrayContaining(["action", "durationSeconds", "label", "id"]));
     expect(declared.CLOCK_ALARM).toEqual(expect.arrayContaining(["action", "hour", "minute", "days", "label", "enabled", "id"]));
     expect(declared.CLOCK_WORLD).toEqual(expect.arrayContaining(["action", "city", "timeZone"]));
-    expect(declared.REMINDERS_MANAGE).toEqual(expect.arrayContaining(["op", "title", "dueDate", "dueMinute", "id"]));
+    expect(declared.REMINDERS_MANAGE).toEqual(expect.arrayContaining(["op", "title", "dueDate", "dueTime", "dueMinute", "id"]));
     const said: string[] = [];
     const callback = (content: { text?: string }) => { said.push(content.text ?? ""); return Promise.resolve([]); };
     const timer = plugin.actions!.find((action) => action.name === "CLOCK_TIMER")!;
@@ -172,6 +172,47 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
       { title: "Call at 5 PM", dueDate: "2026-11-26", dueMinute: 1080, alertMinutes: 0 },
     ]);
     expect(said).toEqual([]);
+  });
+
+  it("prefers dueTime over dueMinute, preserves explicit null clearing, and grounds update times", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 15, 0) });
+    const { runtime } = makeFakeRuntime();
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
+    const reminders = plugin.actions!.find((action) => action.name === "REMINDERS_MANAGE")!;
+    const run = (parameters: Record<string, string | number | null>, text = "") =>
+      reminders.handler(runtime, emptyMessage(text), emptyState, { parameters });
+
+    const created = await run({ op: "create", title: "Call Shaw", dueDate: "2026-11-24", dueTime: "17:00", dueMinute: 1140 });
+    expect(created?.success).toBe(true);
+    const createdItem = store.getReminders().items.find((item) => item.title === "Call Shaw")!;
+    expect(createdItem.dueMinute).toBe(1020);
+
+    const invalidTime = await run({ op: "create", title: "Invalid clock", dueDate: "2026-11-24", dueTime: "13pm", dueMinute: 1020 });
+    expect(invalidTime?.success).toBe(false);
+
+    const groundedUpdate = await run({ op: "update", id: createdItem.id, dueMinute: 1140 }, "Update Call Shaw to be at 5pm");
+    expect(groundedUpdate?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBe(1020);
+
+    const dueTimeUpdate = await run({ op: "update", id: createdItem.id, dueTime: "18:30", dueMinute: 1200 }, "Move Call Shaw to 6:30pm");
+    expect(dueTimeUpdate?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBe(1110);
+
+    const renamedClock = await run({ op: "update", id: createdItem.id, newTitle: "Call at 5 PM", dueMinute: 1080 }, "Rename Call Shaw to Call at 5 PM for dinner");
+    expect(renamedClock?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBe(1080);
+
+    const clearedByDueTime = await run({ op: "update", id: createdItem.id, dueTime: null });
+    expect(clearedByDueTime?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBeNull();
+
+    const restored = await run({ op: "update", id: createdItem.id, dueTime: "5pm" });
+    expect(restored?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBe(1020);
+
+    const clearedByDueMinute = await run({ op: "update", id: createdItem.id, dueMinute: null });
+    expect(clearedByDueMinute?.success).toBe(true);
+    expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBeNull();
   });
 });
 
