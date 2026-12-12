@@ -890,6 +890,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
+  const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
   let recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
@@ -902,7 +903,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
     const visible = await confirmWindow(phone, app, before, typeof instruction === "function" ? "before selecting a control"
-      : "before " + instruction.prompt, instruction === steps[0]);
+      : "before " + stage(instruction), instruction === steps[0]);
     const step = typeof instruction === "function" ? instruction(visible) : instruction;
     const { prompt, privateDraft } = step;
     await adb.shell("input keyevent KEYCODE_ASSIST");
@@ -911,7 +912,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       return ui?.field?.attrs.includes('focused="true"') && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
     }, phone.replyMs);
     if (!empty(open) || open?.has(prompt)) {
-      return fail("Need a focused, empty Core composer and a fresh chat before " + prompt);
+      return fail("Need a focused, empty Core composer and a fresh chat before " + stage(step));
     }
     if (!await waitFor(keyboardFrame, phone.replyMs)) {
       return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
@@ -928,7 +929,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       const part = prefix ? " " + word : word;
       const typed = inputTextArgument(part);
       if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)) {
-        return fail("Could not safely type " + prompt);
+        return fail("Could not safely type " + stage(step));
       }
       await adb.shell("input text " + shellWord(typed));
       prefix += part;
@@ -969,7 +970,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (answer.waiting) return fail("Still waiting for the owner’s decision. The review was left untouched.");
     if (!minimize || !await inFront(adb, app)) return fail("No stable matching Core response for " + id);
     await tap(adb, minimize);
-    await confirmWindow(phone, app, step.after, "after " + prompt);
+    await confirmWindow(phone, app, step.after, "after " + stage(step));
     if (app === "Assistant") {
       const dump = await windows(phone);
       if (!dump.includes(nativePackage(app)) || windowFrame(dump, DOCK_WINDOW) || windowFrame(dump, SHEET_WINDOW)) {
@@ -1204,7 +1205,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Address with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
         after: addressDraft("orchid.invalid"), reply: /^Done\.$/u },
       { prompt: "What controls are available", after: addressDraft("orchid.invalid"),
-        reply: /^Edit address\s+Visible controls include (?=.*Address)(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
+        reply: /^Edit address\s+Visible controls include (?=(?:[^,]+, )*Address[,.])(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
       { prompt: "Press Clear address", reply: /^Done\.$/u, after: addressDraft("") },
       { prompt: "Press Cancel editing", reply: /^Done\.$/u,
         after: (ui) => blankBrowser(ui) && ui.has("Tabs, 1 open") && ui.has("Search or address") && !ui.exposes("orchid.invalid") },

@@ -7536,8 +7536,9 @@ public final class AlphaFloatingOverlayController implements
         if (typed) chatClient.retireVoiceCapture();
         if (handleLocalSheetFill(request, typed)) return;
         if (handleLocalSheetRequest(request, source)) return;
+        if (handleLocalBrowserRequest(text, source)) return;
         if (pendingAttachments.isEmpty() && source != Submission.SUGGESTED) {
-            if (handleLocalBrowserRequest(text, speakReply) || handleLocalAssistantRequest(request, speakReply)) return;
+            if (handleLocalAssistantRequest(request, speakReply)) return;
         } else if (AlphaNativeScreen.AssistantCommand.parse(request) instanceof AlphaNativeScreen.AssistantFill) {
             return;
         }
@@ -7628,17 +7629,24 @@ public final class AlphaFloatingOverlayController implements
         );
     }
 
-    private boolean handleLocalBrowserRequest(String text, boolean speakReply) {
+    private boolean handleLocalBrowserRequest(String text, Submission submission) {
         var assist = coreAssistVisit;
-        if (assist == null || !assist.localBrowser()) return false;
-        var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(text));
         var source = capturedScreen;
-        boolean read = AlphaNativeScreen.BrowserCommand.readsControls(text,
+        boolean local = assist != null && assist.localBrowser();
+        if (!local && (source == null || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(source.packageName))) return false;
+        var named = AlphaOverlayChatClient.namedPhoneUse(text);
+        boolean fill = named != null && "fill".equals(named.kind());
+        boolean speakReply = submission == Submission.SPOKEN;
+        boolean alone = pendingAttachments.isEmpty() && submission != Submission.SUGGESTED;
+        var command = AlphaNativeScreen.BrowserCommand.parse(named);
+        boolean read = alone && AlphaNativeScreen.BrowserCommand.readsControls(text,
             source != null && source.browserPage != null && source.canShare());
-        if (!read && command == null) return false;
+        boolean allowed = local && alone && (read || command != null);
+        if (!allowed && !fill) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!currentComposer(visit, speakReply)) return true;
-        if (!quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
+        if (!allowed || !quotedMessageText.isEmpty()
+            || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
             showLocalAssistantReply("Ask for the Browser control on its own from an available page.", speakReply);
             return true;
         }
@@ -7650,7 +7658,8 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         long revision = composerRevision;
-        BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && seeScreenEnabled
+        BooleanSupplier consent = currentAssistConsent(assist);
+        BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
             && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
         if (read) {
             assist.describe(shown -> {

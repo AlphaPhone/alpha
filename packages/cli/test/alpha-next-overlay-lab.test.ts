@@ -705,5 +705,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
   expect(address.after(browser("orchid.invalid"))).toBe(true);
   expect(address.after(browser("other.invalid"))).toBe(false);
-  expect(liveStep("browser-address", 3).reply.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
+  const readAddress = liveStep("browser-address", 3).reply;
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
+  expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
 });

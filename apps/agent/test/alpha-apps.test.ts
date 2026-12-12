@@ -2481,9 +2481,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { role: "option", label: "Due date" }, { role: "option", label: "Title", value: "selected" },
           { role: "option", label: "All priorities" }, { role: "option", label: "High priority", value: "selected" },
         ] } as const;
-        expect(await ask("What controls are visible?", nativeSorting)).toMatchObject({
-          text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
-        });
+        for (const layer of ["reminders-filters", "reminders-sort-filter"]) {
+          expect(await ask("What controls are visible?", { ...nativeSorting, reading: { ...nativeSorting.reading, layer } })).toMatchObject({
+            text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
+          });
+        }
         expect(await ask(whichOptions, { ...nativeSorting, reading: { ...nativeSorting.reading, truncated: true } })).toMatchObject({
           text: "[answer] Option “Title” (selected). Option “High priority” (selected). The screen description is partial.", toolCalls: [],
         });
