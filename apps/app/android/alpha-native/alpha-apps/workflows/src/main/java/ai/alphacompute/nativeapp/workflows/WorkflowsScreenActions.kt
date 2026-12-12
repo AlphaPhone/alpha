@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 internal const val WORKFLOWS_SEARCH_LABEL = "Search routines"
+internal const val WORKFLOWS_REFRESH_LABEL = "Refresh workflows"
 
 internal enum class WorkflowLayer(val id: String) {
     LIST("workflows-list"),
@@ -61,11 +62,12 @@ internal class WorkflowsScreenFrames {
         frame: WorkflowsScreenFrame,
         store: WorkflowsStore,
         destination: String?,
-        change: () -> WorkflowsUiState?,
+        change: suspend () -> WorkflowsUiState?,
     ): Boolean? {
         if (drawn.value !== frame || store.uiState.value !== frame.state) return false
         val origin = visit.value
-        val expected = change() ?: return false
+        val expected = change() ?: return false.takeIf { store.uiState.value === frame.state }
+        if (visit.value !== origin || store.uiState.value !== expected) return null
         if (expected === frame.state) return false
         fun confirmed(next: WorkflowsScreenFrame?) =
             next != null && next.state === expected && (destination == null || destination in next.visible)
@@ -109,6 +111,15 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
         WorkflowLayer.DETAIL -> button("Back", ::closeRoutineDetail)
         WorkflowLayer.FILTERS -> {
             val picks = state.pickedFilters
+            if (WORKFLOWS_REFRESH_LABEL in frame.visible && state.agentLive && !state.isLoading) {
+                controls.add(ScreenControl.Button(WORKFLOWS_REFRESH_LABEL) {
+                    frames.confirm(frame, this, WORKFLOWS_REFRESH_LABEL) {
+                        if (!refreshAll(state)) null else uiState.value.takeIf {
+                            it.layer() == WorkflowLayer.FILTERS && it.agentLive && !it.isLoading && !it.incomplete
+                        }
+                    }
+                })
+            }
             if (picks == state.filters) button("Close filters") { showPanel(WorkflowsPanel.LIST) }
             for (choice in picks.types + picks.statuses) {
                 val label = choice.label

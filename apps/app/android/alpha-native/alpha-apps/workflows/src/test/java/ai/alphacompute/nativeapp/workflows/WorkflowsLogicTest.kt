@@ -702,6 +702,56 @@ class WorkflowsLogicTest {
         assertTrue(runCatching { WorkflowsJsonCodec.encodeTriggerCreateBody(draft.copy(onceDate = "")) }.isFailure)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun refreshInFiltersRequiresTheSameVisitAndTheCompleteReadDrawnAgain() = runTest {
+        var complete = true
+        val probe = FakeWorkflowsProbe { frame ->
+            val json = when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[]}"""
+                WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                WorkflowsApiRoutes.SCHEDULED_TASKS -> if (complete) """{"tasks":[]}""" else "{}"
+                WorkflowsApiRoutes.APPROVALS_PENDING -> """{"ownerEntityId":"owner","approvals":[]}"""
+                else -> error("Unexpected workflow request")
+            }
+            BrokerResponseFrame(frame.callId, 200, json)
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        val assistant = Any()
+        val frames = WorkflowsScreenFrames()
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        store.showPanel(WorkflowsPanel.FILTERS)
+        store.updateSearch("Morning")
+        val visible = setOf("Done", "Refresh workflows")
+        fun draw(labels: Set<String> = visible) = frames.capture(store.uiState.value, labels)
+        fun id() = actions.offer(assistant, draw())?.targets?.singleOrNull { it.label == "Refresh workflows" }?.id
+        fun refresh() = async(start = CoroutineStart.UNDISPATCHED) {
+            val target = requireNotNull(id())
+            actions.perform(assistant, draw(), target, ScreenInput.Press)
+        }
+        val stale = requireNotNull(id())
+        assertEquals(false, actions.perform(assistant, draw(setOf("Done")), stale, ScreenInput.Press))
+        assertTrue(probe.requests.isEmpty())
+        val reading = refresh()
+        assertTrue(store.uiState.value.isLoading)
+        assertNull(id())
+        testScheduler.runCurrent()
+        assertFalse(reading.isCompleted)
+        draw()
+        assertEquals(true, reading.await())
+        assertEquals("Morning", store.uiState.value.searchQuery)
+        assertTrue(store.uiState.value.showsFilters)
+        assertEquals(1, probe.requests.count { it.path == WorkflowsApiRoutes.WORKFLOWS })
+        val left = refresh()
+        store.showPanel(WorkflowsPanel.LIST)
+        store.showPanel(WorkflowsPanel.FILTERS)
+        assertNull(left.await())
+        complete = false
+        assertNull(refresh().await())
+        assertTrue(store.uiState.value.incomplete)
+        assertTrue(probe.requests.all { it.method == "GET" })
+    }
+
     @Test
     fun partialAndMalformedReadsRetainOnlyUnavailableKindsAndBlockStaleChanges() = runTest {
         val cached = RoutineItem("cached", AutomationKind.TRIGGER, "Daily", "Prompt", enabled = true)

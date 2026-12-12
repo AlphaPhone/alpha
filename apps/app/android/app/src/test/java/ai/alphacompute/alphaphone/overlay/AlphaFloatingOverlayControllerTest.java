@@ -1717,7 +1717,11 @@ public final class AlphaFloatingOverlayControllerTest {
         var active = nativeAction("workflows", "workflows-filters", "button", "Active");
         var approvals = nativeAction("workflows", "workflows-filters", "selected", "Approvals");
         var done = nativeAction("workflows", "workflows-filters", "button", "Done");
-        var choices = AlphaNativeScreen.Offer.parse(workflows, List.of(search, schedules, paused, active, done), 1);
+        var refresh = nativeAction("workflows", "workflows-filters", "button", "Refresh workflows");
+        var choices = AlphaNativeScreen.Offer.parse(workflows, List.of(search, schedules, paused, active, refresh, done), 1);
+        assertTrue(choices.summary().contains("Refresh workflows"));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-list", "button", "Refresh workflows")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-filters", "field", "Refresh workflows")), 1));
         assertTrue(choices.summary().contains("Schedules (selected)"));
         assertTrue(choices.summary().contains("Paused (selected)"));
         JSONObject filterMetadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, choices));
