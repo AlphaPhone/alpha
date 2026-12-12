@@ -4248,7 +4248,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private JSONObject readHistory(long epoch, String path) throws Exception {
+    JSONObject readResidentObject(long epoch, String path) throws Exception {
         AgentChannel channel = channelSupplier.get();
         if (closed.get() || channel == null || epoch <= 0L) return null;
         CompletableFuture<AgentChannel.Response> pending;
@@ -4267,7 +4267,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (closed.get()) return;
         worker.execute(() -> {
             try {
-                JSONObject listing = readHistory(epoch, "/api/conversations");
+                JSONObject listing = readResidentObject(epoch, "/api/conversations");
                 if (listing != null) {
                     onLoaded.accept(parseConversationList(listing));
                     return;
@@ -4286,7 +4286,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         worker.execute(() -> {
             try {
                 String id = java.net.URLEncoder.encode(target.id(), StandardCharsets.UTF_8.name()).replace("+", "%20");
-                JSONObject messages = readHistory(epoch, "/api/conversations/" + id + "/messages");
+                JSONObject messages = readResidentObject(epoch, "/api/conversations/" + id + "/messages");
                 if (messages != null) {
                     onLoaded.accept(parseConversationMessages(messages));
                     return;
