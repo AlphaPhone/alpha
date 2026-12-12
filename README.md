@@ -312,6 +312,8 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
+| `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Empty day | New event with Title set to Planning |

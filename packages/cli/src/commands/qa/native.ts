@@ -573,13 +573,14 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 ];
 
 type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
-type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Wallet" | "Workflows";
+type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
-const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
+const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
 
 async function inFront(adb: Adb, app: LiveApp) {
   const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
-  const component = nativePackage(app) + "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity";
+  const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+    : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
   return top.includes(" u0 " + component + " ");
 }
 
@@ -732,8 +733,12 @@ function draftJourney(app: DraftApp, initial: Matches, open: string, form: reado
 }
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
-  && !has("Close threads") && (field?.text === "" || field?.text === "Message Alpha");
+  && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
+const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
+const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
+  && has("Local AI") && !has("Refresh local AI status");
+const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
@@ -768,6 +773,15 @@ const liveJourneys: readonly LiveJourney[] = [
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
+  {
+    id: "live-settings-local-ai", app: "Settings", criterion: "Ask Alpha opens Local AI, identifies the status controls and returns to the Settings hub",
+    initial: settingsHub,
+    steps: [
+      { prompt: "Press Local AI", reply: /^Done\.$/, after: localAi },
+      { prompt: "What controls are visible", reply: /^Local AI\s+Visible controls include (?=.*Back)(?=.*Refresh local AI status)/u, after: localAi },
+      { prompt: "Press Back", reply: /^Done\.$/, after: settingsHub },
+    ],
+  },
   {
     id: "live-inbox-signed-out", app: "Inbox", criterion: "Ask Alpha reports only the signed-out Inbox heading without starting sign-in",
     initial: signedOutInbox,
@@ -832,6 +846,17 @@ const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-assistant-draft", app: "Assistant", criterion: "Ask Alpha identifies and closes Runtime status, then fills the standalone composer without sending",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
+      { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Fill Message Alpha in the Assistant app with Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
+        after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
+    ],
+  },
+  {
     id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha opens the keypad from empty Recents without dialing",
     initial: ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call"),
     steps: [{ prompt: "Press Keypad", reply: /^Done\.$/, after: ({ has, fields }) =>
@@ -891,7 +916,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
       || !await installed({ adb }, nativePackage(live.app))) {
       return { ok: false, message: "This journey needs a disposable API 36 emulator with native " + live.app + " installed." };
     }
-    if (!await installed({ adb }, "ai.alphacompute.os.settings")) {
+    if (live.app !== "Settings" && !await installed({ adb }, nativePackage("Settings"))) {
       return { ok: false, message: "Install Alpha OS Settings signed with the same key as Core. Core needs it to verify See screen." };
     }
   } else if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
