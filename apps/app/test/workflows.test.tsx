@@ -359,6 +359,21 @@ describe("Workflows", () => {
     return { alpha, area };
   };
 
+  // spec/app/workflows/runs.md, "Story: Stop a run"
+  it("offers Stop again after a refused cancellation, then retires it for the confirmed run", async () => {
+    const world = scene();
+    world.workflows.stage = "Running";
+    const { alpha, area } = await runStatement(world);
+    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    await press("Stop run", "stopRun");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
+    expect(world.workflows.cancellationAttempts).toBe(1);
+    await press("Stop run", "stopRun");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Confirmed");
+    expect(world.workflows.cancellationAttempts).toBe(2);
+    expect(button("Stop run")).toBeUndefined();
+  });
+
   it('Runs the reviewed version, follows its approval and opens its output (spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/sheet.md, "Story: Read a run\'s sheet"; spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"; spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"; spec/app/workflows/approvals.md, "Story: Open the run a notice names"; spec/app/workflows/sheet.md, "Story: Open a finished workflow from its notification")', async () => {
     // spec/app/assistant/index.md, "Stored attachments are posted with their message, and a message whose attachments could not be stored never left": the WebView's IndexedDB keeps the run attached to Ask Alpha.
     vi.stubGlobal("indexedDB", memoryIndexedDB());

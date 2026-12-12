@@ -12,13 +12,14 @@ import { single } from "../src/runtime/single.ts";
 import { home } from "../src/shell/shell.vibe";
 import { button, closeAll, coverLifted, later, only, open, seen, until } from "./alpha.tsx";
 import { withBrowserDownload } from "./browser-download.ts";
+import { scheduled as missedMorning } from "./fakes/digests.ts";
 import { scene } from "./fakes/scene.ts";
-import sample from "./sample/index.tsx";
+import sample from "../src/sample/index.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
 
-const withSample = [...mounts, at("view:Notes", () => import("./sample/index.tsx"))];
+const withSample = [...mounts, at("view:Notes", () => import("../src/sample/index.tsx"))];
 const trail = (): unknown => (JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null") as { trail: unknown } | null)?.trail;
 
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
@@ -206,6 +207,31 @@ it("Full Ask Alpha keeps focus off the Home it covers (spec/app/shell/index.md, 
   }
 });
 
+
+// spec/app/digests/schedules.md, "Story: Run a missed digest"
+it("reviews only the newest missed morning digest and retires the offer once accepted", async () => {
+  await page.viewport(390, 844);
+  const world = scene();
+  world.now = Date.now();
+  missedMorning(world);
+  const { alpha } = await open(world, only("home", "view:Workflows"));
+  await until(alpha, alpha.runtime, Workflows, (state) => state.owner > 0 && state.list.status === "Loaded");
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  await action("Workflows").click();
+  await action("Add to Workflows").click();
+  await action("Scheduled digest").click();
+  await page.getByRole("switch", { name: "Live checks" }).click();
+  await expect.element(page.getByRole("list", { name: "Digest results" })).toBeVisible();
+  await page.getByRole("list", { name: "Digest schedules" }).getByRole("button").click();
+  const offer = action("Run missed digest");
+  await expect.element(offer).toHaveAttribute("data-quint", "reviewRunNow");
+  await offer.click();
+  expect(world.workflows.admissions).toEqual([]);
+  await action("Run now").click();
+  await expect.poll(() => world.workflows.admissions.map((attempt) => attempt.version)).toEqual(["monthly-statement-v3"]);
+  await expect.element(action("Run now")).not.toBeInTheDocument();
+  await expect.element(offer).not.toBeInTheDocument();
+});
 
 // spec/app/digests/index.md, "Story: Receive results without losing or repeating one"; spec/app/digests/index.md, "Story: Keep digests to their owner and through a restart"
 it("Checks for browser briefs only after the owner opts in", async () => {

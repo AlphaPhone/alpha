@@ -1453,6 +1453,7 @@ describe("Notes", () => {
     await until(alpha, runtime, List, (state) => state.owner === expected && state.read.status === "Loaded");
   }
 
+  // spec/app/notes/index.md, "Story: Leave Notes and come back"
   it('Keeps unsaved edits across Back and Home, then isolates drafts and listed notes for another owner (spec/app/notes/editor.md, "Story: Leave the editor"; spec/app/notes/editor.md, "Story: Another owner never sees my draft"; spec/app/notes/index.md, "Story: Another owner never sees my notes")', async () => {
     const world = scene();
     world.notes.interactGate = new Promise(() => {});

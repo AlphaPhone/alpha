@@ -1051,6 +1051,7 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
   const eligible = [...homes].filter(([, { pkg }]) => pkg !== handler?.pkg);
   const candidates = eligible.map(([, { candidate }]) => candidate);
   const observed = eligible.map(([component, { candidate }]) => `${component} priority ${candidate.priority}`).join(", ") || "no Home activity";
+  // spec/app/image/index.md, "Story: Start a fresh phone with nothing to allow"
   if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
   if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
   return problems;

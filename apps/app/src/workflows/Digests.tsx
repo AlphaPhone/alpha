@@ -230,7 +230,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
         ? <Button key={action} variant="secondary" onClick={() => tell(review(action))}>{titles[action]}</Button>
         : null)}
       {model.can({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed }) && (
-        <Button onClick={() => tell({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}>Run missed digest</Button>
+        <Button data-story='spec/app/digests/schedules.md, "Story: Run a missed digest"' data-quint="reviewRunNow" onClick={() => tell({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}>Run missed digest</Button>
       )}
     </div>}
     {!home.partial && sources.length > 0 && model.can({ type: "openEditor", zone: 0 }) && (

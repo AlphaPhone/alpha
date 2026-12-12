@@ -3,9 +3,9 @@ import * as Sample from "../../gen/app__sample.effect.vibe"
 import type { Effect as Out, Event, Reminders } from "../../gen/app__sample.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
-import { Agent } from "../../src/platform/agent.vibe"
-import { ask, attempted, listen } from "../../src/platform/remote.vibe"
-import { type Job, answer, due, following, reacting, stop, stream, together, untimed } from "../../src/runtime/reactor.vibe"
+import { Agent } from "../platform/agent.vibe"
+import { ask, attempted, listen } from "../platform/remote.vibe"
+import { type Job, answer, due, following, reacting, stop, stream, together, untimed } from "../runtime/reactor.vibe"
 
 /** The agent's answer to GET /api/reminders, and each event of GET /api/reminders/feed. */
 schema ReminderList { readonly titles: ReadonlyArray<string> }

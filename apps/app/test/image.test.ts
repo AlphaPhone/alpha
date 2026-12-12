@@ -1114,6 +1114,7 @@ with patch("subprocess.run", side_effect=github):
     expect(long.ok ? "" : long.said).toContain("notes of at most 500");
   });
 
+  // spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
   it("reports the channel healthy only for a launcher of Alpha's one key that meets the version floors, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
     const apk = json("alpha 122");
     const offer = { schema: "alpha-update/v1", variant: "launcher", versionCode: 122, signerSha256: enrolledSigner.signerSha256, apkUrl: apkUrl(122), sha256: digestOf(apk), sizeBytes: apk.length };
