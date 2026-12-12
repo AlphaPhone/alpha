@@ -974,6 +974,9 @@ public final class AlphaFloatingOverlayController implements
                 + " residentServing=" + (ai.eliza.os.agent.AgentService.channel().policy().servingEpoch() > 0L));
             out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased()
                 + " handoffConfirmed=" + chatClient.handoffConfirmed());
+            var visit = coreAssistVisit;
+            out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
+                + " refreshing=" + (pendingScreenRefresh != null));
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
@@ -2029,7 +2032,9 @@ public final class AlphaFloatingOverlayController implements
 
     private void changeUnderlyingScreen(String pkg, boolean eligible) {
         var previous = capturedScreen;
-        boolean follow = eligible && seeScreenEnabled && !composerBusy() && coreAssistVisit == null
+        var visit = coreAssistVisit;
+        boolean canRefresh = visit == null || visit.retireUnderlyingScreen();
+        boolean follow = eligible && seeScreenEnabled && !composerBusy() && canRefresh
             && !controlActive && (pendingScreenRefresh != null || (previous != null && previous.canShare()));
         pendingScreenRefresh = null;
         capturedScreen = null;
@@ -2051,9 +2056,14 @@ public final class AlphaFloatingOverlayController implements
                 if (pendingScreenRefresh != refresh) return;
                 if (current.getAsBoolean() && next != null && pkg.equals(next.packageName)
                     && pkg.equals(foregroundPackage) && !composerBusy() && !isSensitiveHidden()
-                    && isRootVisible() && !controlActive && coreAssistVisit == null) {
+                    && isRootVisible() && !controlActive && coreAssistVisit == visit) {
                     capturedScreen = next;
                     updatePrivacyBadge();
+                    if (visit != null && next.ownedDirectActionApp && next.canShare() && next.primaryWindowId > 0) {
+                        visit.refreshOwnedScreen(pkg, () -> capturedScreen == next && coreAssistVisit == visit
+                            && sheetPresentation == presentation && seeScreenEnabled && pkg.equals(foregroundPackage)
+                            && !composerBusy() && !isDeviceLocked() && !isSensitiveHidden() && !controlActive);
+                    }
                 }
                 pendingScreenRefresh = null;
             });

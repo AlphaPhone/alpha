@@ -1195,6 +1195,10 @@ final class AlphaNativeScreen {
         }
     }
 
+    boolean cameraHandoffPending() {
+        return cameraTransition != null;
+    }
+
     void cancelCameraTransition() {
         if (cameraTransition != null) cameraTransition.finish(CaptureResult.UNCERTAIN);
     }

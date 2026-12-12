@@ -274,6 +274,24 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void screenRefreshNeedsAFreshShowForTheExactStillEligibleOwner() {
+        var target = new android.content.ComponentName("ai.alphacompute.native.notes",
+            "ai.alphacompute.nativeapp.notes.NotesActivity");
+        var current = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var ticket = new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, true);
+        assertTrue(ticket.accepts(510, 550, 600, target));
+        assertFalse(ticket.accepts(499, 550, 600, target));
+        assertFalse(ticket.accepts(510, 509, 600, target));
+        assertFalse(ticket.accepts(510, 601, 600, target));
+        assertFalse(ticket.accepts(510, 550, 2500, target));
+        assertFalse(ticket.accepts(510, 550, 600, null));
+        assertFalse(ticket.accepts(510, 550, 600, new android.content.ComponentName("other.app", "Other")));
+        assertFalse(new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, false)
+            .accepts(510, 550, 600, target));
+        current.set(false);
+        assertFalse(ticket.accepts(510, 550, 600, target));
+    }
+
     @Test public void foregroundChangesRetireOldScreenAndNeverRetargetAnExistingDraft() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var host = activity.get();
@@ -287,6 +305,11 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.setSeeScreenEnabledForTest(true);
             var first = new AlphaOverlayChatClient.ScreenSnapshot("first.app", "First", null, false, false, "draft", 1, 42);
             overlay.setCapturedScreenForTest(first);
+            var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+            var visit = session.new CoreAssistVisit();
+            setField(session, "coreAssistVisit", visit);
+            setField(overlay, "coreAssistVisit", visit);
+            setField(visit, "admittedOwnedApp", true);
             field.setText("keep this question");
             overlay.onForegroundWindowChanged("first.app", "First", false, false);
             handler.idle();
@@ -296,6 +319,8 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(getField(overlay, "capturedScreen"));
             assertNull(getField(overlay, "pendingScreenRefresh"));
             assertEquals("keep this question", field.getText().toString());
+            assertFalse(visit.hasAdmittedOwnedApp());
+            assertTrue(visit.open());
             field.setText("");
             overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                 "second.app", "Second", null, false, false, "", 1, 44));
