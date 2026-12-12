@@ -1,5 +1,5 @@
 // spec/app/photos/index.md, "Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items"
-import type { MediaCursor, MediaItem, OwnedAlbum, Reviewed } from "@elizaos/os-bridges"
+import type { MediaCursor, MediaItem, MediaPage, OwnedAlbum, Reviewed } from "@elizaos/os-bridges"
 import type { BrowserAlbum, BrowserCapture, GrantedCameraCapture } from "../platform/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
 
@@ -50,6 +50,10 @@ export service Catalog {
 
 const period = 2048
 const maxKnownHandles = 10_000
+
+export function hasUniqueMediaIds(page: MediaPage): boolean {
+  return new Set(page.items.map((item) => item.id)).size === page.items.length
+}
 
 /** The time taken, in milliseconds, as shown by the platform. */
 export function taken(row: Row): number {

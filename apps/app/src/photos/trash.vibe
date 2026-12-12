@@ -10,7 +10,7 @@ import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { say } from "../notices/index.vibe"
 import { answer, applying, following, reacting, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
-import { Catalog, type Row } from "./catalog.vibe"
+import { Catalog, hasUniqueMediaIds, type Row } from "./catalog.vibe"
 import { browserTargets, changedItems, targets } from "./photos.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -57,7 +57,7 @@ effect function fetched(ticket: number, more: boolean): Trash.Event!!(PhotosPort
   if (Option.isNone(phone)) return fail(ticket)
   const cursor = more ? try cache.cursor(true) : null
   const page = tryPromise(() => phone.value.list({ before: cursor ?? undefined, trashed: true, limit: 120, thumbnails: false })) catch () => undefined
-  if (page === undefined || !Trash.canListed(try bin.get(), ticket, "Phone")) return fail(ticket)
+  if (page === undefined || !hasUniqueMediaIds(page) || !Trash.canListed(try bin.get(), ticket, "Phone")) return fail(ticket)
   const rows = page.items.map((item): Row => ({ kind: "phone", item }))
   const ids = try cache.index(rows)
   try cache.publish(rows, ids)
