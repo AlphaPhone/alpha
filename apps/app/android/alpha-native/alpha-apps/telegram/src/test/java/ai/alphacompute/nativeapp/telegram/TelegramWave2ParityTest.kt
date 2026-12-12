@@ -168,6 +168,29 @@ class TelegramWave2ParityTest {
     }
 
     @Test
+    fun anotherChatCannotSupplyAReplyEditDeletionOrReactionTarget() = runTest {
+        val probe = RecordingTelegramProbe()
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "stale")))
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val original = store.uiState.value.messages.first { it.out }
+        val other = original.copy(chat = "user:43")
+        val before = probe.requests.size
+        store.startReply(other)
+        store.startEdit(other)
+        store.requestDeleteMessage(other)
+        assertFalse(store.reactToMessage(9999L, "👍"))
+        assertNull(store.uiState.value.replyingToMessage)
+        assertNull(store.uiState.value.editingMessage)
+        assertNull(store.uiState.value.pendingDeleteMessage)
+        store.updateComposer("Do not overwrite")
+        store.startEdit(original)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("Do not overwrite", store.uiState.value.composerText)
+        assertEquals(before, probe.requests.size)
+    }
+
+    @Test
     fun editDeleteAndReactSendExactWirePayloadsAndUpdateFeed() = runTest {
         val probe = RecordingTelegramProbe()
         val client = BinderResidentAgentClient(probe, clientTag = "telegram-wave2-test")

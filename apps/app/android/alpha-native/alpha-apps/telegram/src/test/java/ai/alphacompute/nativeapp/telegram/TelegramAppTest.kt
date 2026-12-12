@@ -262,9 +262,18 @@ class TelegramAppTest {
         assertTrue(probe.readCalls.isEmpty())
         assertEquals(listOf("user:2", ""), probe.frontCalls)
         store.setResumed(true)
-        assertEquals("user:2", probe.frontCalls.last())
-        probe.userId = 8
+        assertTrue(store.uiState.value.checkingIdentity)
+        assertEquals("", probe.frontCalls.last())
         store.refreshStatusAndData()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertEquals("user:2", probe.frontCalls.last())
+        store.setResumed(false)
+        val beforeSwitch = probe.frontCalls.size
+        probe.userId = 8
+        store.setResumed(true)
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertTrue(probe.frontCalls.drop(beforeSwitch).none { it == "user:2" })
         assertEquals("", probe.frontCalls.last())
         assertNull(store.uiState.value.activeChatId)
     }

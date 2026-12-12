@@ -44,6 +44,7 @@ data class SlackUiState(
     val activeAccountId: String? = null,
     val unreachable: Boolean = false,
     val loadingAccounts: Boolean = false,
+    val checkingIdentity: Boolean = false,
     val startingOAuth: Boolean = false,
     val completingOAuth: Boolean = false,
     val oauthPendingState: String? = null,
@@ -135,7 +136,18 @@ class SlackStore(
     internal var chatVisit = 0L
         private set
 
-    suspend fun setResumed(resumed: Boolean) = presence.setResumed(resumed)
+    private var foreground = initiallyResumed
+
+    suspend fun setResumed(resumed: Boolean) {
+        foreground = resumed
+        if (!resumed) {
+            statusRequest++
+            replyRequest++
+            historyRequest++
+            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isConnected) }
+            presence.setResumed(false)
+        }
+    }
 
     private fun initialStateFromPersistedOAuth(): SlackUiState {
         val persisted = oauthStateStore.load() ?: return SlackUiState()
@@ -218,6 +230,7 @@ class SlackStore(
                     }
                     current.copy(
                         accounts = accounts,
+                        checkingIdentity = !foreground && nextAccountId != null,
                         signInState = res.value.signInState,
                         unreachable = false,
                         loadingAccounts = false,
@@ -226,6 +239,8 @@ class SlackStore(
                 }
                 val account = accountRevision
                 if (account != previousAccount) presence.clear()
+                if (account != accountRevision || request != statusRequest) return
+                if (foreground) presence.setResumed(true)
                 if (account != accountRevision || request != statusRequest) return
                 if (nextAccountId != null) {
                     refreshDirectory(nextAccountId)
@@ -640,9 +655,23 @@ class SlackStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    private fun currentMessage(ts: String): SlackMessage? {
+        val state = _uiState.value
+        if (state.checkingIdentity || state.activeChannelId == null) return null
+        if (state.activeThreadTs != null && ts != state.activeThreadTs) {
+            return state.threadReplies.singleOrNull { it.ts == ts }
+        }
+        return state.messages.singleOrNull { it.ts == ts }
+    }
+
     fun beginEditMessage(message: SlackMessage) {
+        if (!message.own || currentMessage(message.ts) != message) return
+        val state = _uiState.value
+        if (state.pendingUpload != null || state.composerText.isNotBlank()) {
+            reportError("Finish or clear your draft before editing another message.")
+            return
+        }
         composerRevision++
-        if (!message.own) return
         _uiState.update {
             it.copy(
                 editingMessage = message,
@@ -666,7 +695,7 @@ class SlackStore(
     }
 
     fun requestDeleteMessage(message: SlackMessage) {
-        if (!message.own) return
+        if (!message.own || currentMessage(message.ts) != message) return
         _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
     }
 
@@ -751,6 +780,10 @@ class SlackStore(
     suspend fun saveEditedMessage(): Boolean {
         val state = _uiState.value
         val target = state.editingMessage ?: return false
+        if (currentMessage(target.ts)?.takeIf { it.own && it.user == target.user }?.text != target.text) {
+            reportError("Message changed. Cancel this edit and review it again.")
+            return false
+        }
         val accountId = state.activeAccount?.accountId ?: return false
         val channelId = state.activeChannelId ?: return false
         val newText = state.composerText.trim()
@@ -811,6 +844,10 @@ class SlackStore(
     suspend fun confirmDeleteMessage(): Boolean {
         val state = _uiState.value
         val target = state.pendingDeleteMessage ?: return false
+        if (currentMessage(target.ts)?.takeIf { it.own && it.user == target.user }?.text != target.text) {
+            _uiState.update { it.copy(pendingDeleteMessage = null, errorBanner = "Message changed. Review it again.") }
+            return false
+        }
         val accountId = state.activeAccount?.accountId ?: return false
         val channelId = state.activeChannelId ?: return false
         if (state.mutatingMessageTs != null) return false
@@ -969,6 +1006,7 @@ class SlackStore(
     }
 
     suspend fun toggleReaction(ts: String, reactionName: String, currentlyMine: Boolean) {
+        if (currentMessage(ts) == null) return
         val accountId = _uiState.value.activeAccount?.accountId ?: return
         val channelId = _uiState.value.activeChannelId ?: return
         val visit = chatVisit

@@ -109,6 +109,27 @@ class SlackWave2ParityTest {
     }
 
     @Test
+    fun staleSlackMessageActionsDoNotSendRequestsOrReplaceTheDraft() = runTest {
+        val probe = RecordingSlackProbe()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "stale")))
+        store.refreshAll()
+        store.openConversation("C1")
+        val original = store.uiState.value.messages.first { it.own }
+        val stale = original.copy(ts = "9999.000009")
+        val before = probe.requests.size
+        store.beginEditMessage(stale)
+        store.requestDeleteMessage(stale)
+        store.toggleReaction(stale.ts, "fire", false)
+        assertNull(store.uiState.value.editingMessage)
+        assertNull(store.uiState.value.pendingDeleteMessage)
+        store.updateComposer("Keep this text")
+        store.beginEditMessage(original)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("Keep this text", store.uiState.value.composerText)
+        assertEquals(before, probe.requests.size)
+    }
+
+    @Test
     fun editMessageSendsExactWirePathAndRefusesPeerMessage() = runTest {
         val probe = RecordingSlackProbe()
         val client = BinderResidentAgentClient(probe, clientTag = "slack-wave2-test")

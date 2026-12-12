@@ -20,6 +20,7 @@ data class TelegramUiState(
     val notOffered: Boolean = false,
     val unreachable: Boolean = false,
     val loadingStatus: Boolean = false,
+    val checkingIdentity: Boolean = false,
     val authBusy: Boolean = false,
     val selectedCountry: TelegramCountry = TelegramPhoneNormalizer.defaultCountry,
     val phoneInput: String = "",
@@ -123,7 +124,17 @@ class TelegramStore(
     internal var chatVisit = 0L
         private set
 
-    suspend fun setResumed(resumed: Boolean) = presence.setResumed(resumed)
+    private var foreground = initiallyResumed
+
+    suspend fun setResumed(resumed: Boolean) {
+        foreground = resumed
+        if (!resumed) {
+            if (!_uiState.value.authBusy) statusRequest++
+            historyRequest++
+            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isSignedIn) }
+            presence.setResumed(false)
+        }
+    }
 
     private fun clearAccount() {
         accountRevision++
@@ -433,7 +444,14 @@ class TelegramStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    private fun currentMessage(message: TelegramMessage): TelegramMessage? {
+        val state = _uiState.value
+        if (state.checkingIdentity || message.chat != state.activeChatId) return null
+        return state.messages.singleOrNull { it.chat == message.chat && it.id == message.id && it.out == message.out }
+    }
+
     fun startReply(message: TelegramMessage) {
+        if (currentMessage(message)?.text != message.text) return
         composerRevision++
         _uiState.update {
             it.copy(
@@ -450,8 +468,13 @@ class TelegramStore(
     }
 
     fun startEdit(message: TelegramMessage) {
+        if (!message.out || currentMessage(message)?.text != message.text) return
+        val state = _uiState.value
+        if (state.pendingMedia != null || state.composerText.isNotBlank() || state.replyingToMessage != null) {
+            reportError("Finish or clear your draft before editing another message.")
+            return
+        }
         composerRevision++
-        if (!message.out) return
         _uiState.update {
             it.copy(
                 editingMessage = message,
@@ -476,7 +499,8 @@ class TelegramStore(
     }
 
     fun requestDeleteMessage(message: TelegramMessage) {
-        _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
+        val current = currentMessage(message) ?: return
+        _uiState.update { it.copy(pendingDeleteMessage = current, errorBanner = null) }
     }
 
     fun dismissDeleteMessage() {
@@ -590,6 +614,10 @@ class TelegramStore(
         val state = _uiState.value
         val chat = state.activeChat ?: return false
         val target = state.editingMessage ?: return false
+        if (currentMessage(target)?.text != target.text) {
+            reportError("Message changed. Cancel this edit and review it again.")
+            return false
+        }
         if (!chat.canPost) {
             _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
             return false
@@ -647,6 +675,10 @@ class TelegramStore(
         val state = _uiState.value
         val chat = state.activeChat ?: return false
         val target = state.pendingDeleteMessage ?: return false
+        if (currentMessage(target)?.text != target.text) {
+            _uiState.update { it.copy(pendingDeleteMessage = null, errorBanner = "Message changed. Review it again.") }
+            return false
+        }
         if (state.mutatingMessageId != null) return false
         _uiState.update { it.copy(pendingDeleteMessage = null, mutatingMessageId = target.id, errorBanner = null) }
         val visit = chatVisit
@@ -692,6 +724,7 @@ class TelegramStore(
     suspend fun reactToMessage(messageId: Long, emoji: String): Boolean {
         val state = _uiState.value
         val chat = state.activeChat ?: return false
+        if (state.checkingIdentity || state.messages.none { it.chat == chat.chat && it.id == messageId }) return false
         val cleanEmoji = emoji.trim()
         if (cleanEmoji.isEmpty()) return false
         val visit = chatVisit
@@ -1368,7 +1401,7 @@ class TelegramStore(
     }
 
     private suspend fun loadHistory(chatId: String, markAsRead: Boolean, isBackgroundPoll: Boolean = false) {
-        if (chatId != _uiState.value.activeChatId) return
+        if (!presence.isResumed || chatId != _uiState.value.activeChatId) return
         val visit = chatVisit
         val request = ++historyRequest
         if (!isBackgroundPoll) {
@@ -1454,6 +1487,7 @@ class TelegramStore(
             }
             current.copy(
                 status = status,
+                checkingIdentity = !foreground && status.isSignedIn,
                 codeInput = if (status.stage == TelegramAuthStage.CODE_PENDING) current.codeInput else "",
                 passwordInput = if (status.stage == TelegramAuthStage.TWO_FACTOR_REQUIRED) current.passwordInput else "",
                 phoneInput = if (status.isSignedIn) "" else current.phoneInput,
@@ -1464,6 +1498,7 @@ class TelegramStore(
             )
         }
         if (account != accountRevision) presence.clear()
+        if (foreground) presence.setResumed(true)
     }
 
     companion object {

@@ -122,7 +122,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private fun AccountScreen(store: TelegramStore) {
         AlphaCommsTheme {
             val accountScope = rememberCoroutineScope()
-            val uiState by store.uiState.collectAsState()
+            val uiState = store.uiState.collectAsState().value
             val connectionState by agentClient.connectionState.collectAsState()
             val contextSnapshot = remember(uiState) { TelegramContextBuilder.fromState(uiState) }
 
@@ -133,17 +133,13 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     store.setResumed(true)
                     store.refreshStatusAndData()
                     binderReadyForQueuedIntents = true
-                    pendingIntent?.let { queued ->
-                        pendingIntent = null
-                        handleIntent(store, queued)
-                    }
                 } else {
                     binderReadyForQueuedIntents = false
                 }
             }
 
-            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed) {
-                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore) {
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed, uiState.checkingIdentity) {
+                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore && !uiState.checkingIdentity) {
                     pendingIntent?.let { queued ->
                         pendingIntent = null
                         handleIntent(store, queued)
@@ -172,6 +168,16 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
             }
 
+            if (uiState.checkingIdentity) {
+                androidx.compose.material3.TextButton(
+                    enabled = !uiState.loadingStatus,
+                    onClick = { accountScope.launch { store.refreshStatusAndData() } },
+                ) {
+                    androidx.compose.material3.Text(if (uiState.loadingStatus) "Checking Telegram account…" else "Reconnect Telegram")
+                }
+                return@AlphaCommsTheme
+            }
+
             LaunchedEffect(isActivityResumed, contextSnapshot) {
                 if (isActivityResumed && store === residentStore &&
                     activeSession != null && activeSession === agentClient.ownerSession.value
@@ -191,6 +197,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             }
 
             val accountRevision = store.accountRevision
+            val visit = store.chatVisit
+            fun currentVisit() = isActivityResumed && store === residentStore &&
+                activeSession != null && activeSession === agentClient.ownerSession.value &&
+                accountRevision == store.accountRevision && visit == store.chatVisit && !store.uiState.value.checkingIdentity
             val mediaLoader = remember(store, accountRevision, uiState.isSignedIn) {
                 TelegramMediaLoader.createBitmapLoader(store.api)
             }
@@ -217,21 +227,31 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onRunSearch = { accountScope.launch { store.runSearch() } },
                 onOpenChat = { chatId -> accountScope.launch { store.openChat(chatId) } },
                 onCloseChat = { accountScope.launch { store.closeChat() } },
-                onComposerChange = store::updateComposer,
-                onSendMessage = { accountScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                onComposerChange = { if (currentVisit()) store.updateComposer(it) },
+                onSendMessage = {
+                    accountScope.launch {
+                        if (currentVisit() && store.uiState.value === uiState) store.sendMessage(userInitiatedTap = true)
+                    }
+                },
                 onRequestAiDraft = { accountScope.launch { store.generateAiDraftReply() } },
                 onPickPhoto = ::launchPhotoPicker,
                 onPickFile = ::launchFilePicker,
                 onClearPendingMedia = store::clearPendingMedia,
-                onStartReply = store::startReply,
+                onStartReply = { if (currentVisit()) store.startReply(it) },
                 onCancelReply = store::cancelReply,
-                onStartEdit = store::startEdit,
+                onStartEdit = { if (currentVisit()) store.startEdit(it) },
                 onCancelEdit = store::cancelEdit,
-                onRequestDeleteMessage = store::requestDeleteMessage,
+                onRequestDeleteMessage = { if (currentVisit()) store.requestDeleteMessage(it) },
                 onDismissDeleteMessage = store::dismissDeleteMessage,
-                onConfirmDeleteMessage = { accountScope.launch { store.confirmDeleteMessage() } },
+                onConfirmDeleteMessage = {
+                    accountScope.launch {
+                        if (currentVisit() && store.uiState.value.pendingDeleteMessage === uiState.pendingDeleteMessage) {
+                            store.confirmDeleteMessage()
+                        }
+                    }
+                },
                 onReactToMessage = { messageId, emoji ->
-                    accountScope.launch { store.reactToMessage(messageId, emoji) }
+                    accountScope.launch { if (currentVisit()) store.reactToMessage(messageId, emoji) }
                 },
                 onOpenForward = store::openForwardSheet,
                 onCloseForward = store::closeForwardSheet,
@@ -314,7 +334,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
     override fun currentScreen(): TelegramScreenFrame? {
         val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
-            store.uiState.value.takeIf { it === renderedState }
+            store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
         } else null
         return frameCache.frame(state).also(::screenRendered)
     }

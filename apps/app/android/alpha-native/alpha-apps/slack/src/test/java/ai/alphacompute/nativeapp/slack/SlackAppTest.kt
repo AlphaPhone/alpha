@@ -285,9 +285,18 @@ class SlackAppTest {
         assertTrue(probe.markedChannels.isEmpty())
         assertEquals(listOf("C1", null, null), probe.frontCalls)
         store.setResumed(true)
-        assertEquals("C1", probe.frontCalls.last())
-        probe.userId = "U2"
+        assertTrue(store.uiState.value.checkingIdentity)
+        assertEquals(null, probe.frontCalls.last())
         store.refreshAll()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertEquals("C1", probe.frontCalls.last())
+        store.setResumed(false)
+        val beforeSwitch = probe.frontCalls.size
+        probe.userId = "U2"
+        store.setResumed(true)
+        store.refreshAll()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertTrue(probe.frontCalls.drop(beforeSwitch).none { it == "C1" })
         assertNull(probe.frontCalls.last())
         assertNull(store.uiState.value.activeChannelId)
     }

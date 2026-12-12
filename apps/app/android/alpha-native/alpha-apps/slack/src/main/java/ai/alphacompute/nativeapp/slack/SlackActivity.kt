@@ -111,7 +111,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private fun AccountScreen(store: SlackStore) {
         AlphaCommsTheme {
             val accountScope = rememberCoroutineScope()
-            val uiState by store.uiState.collectAsState()
+            val uiState = store.uiState.collectAsState().value
             val connectionState by agentClient.connectionState.collectAsState()
             val contextSnapshot = remember(uiState) { SlackContextBuilder.fromState(uiState) }
 
@@ -125,25 +125,21 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     if (queuedIsOAuth) {
                         pendingIntent = null
                         handleIntent(store, queued)
-                        if (!store.uiState.value.isConnected) {
+                        if (!store.uiState.value.isConnected || store.uiState.value.checkingIdentity) {
                             store.refreshAll(isBackgroundPoll = true)
                         }
                         binderReadyForQueuedIntents = true
                     } else {
                         store.refreshAll()
                         binderReadyForQueuedIntents = true
-                        pendingIntent?.let { next ->
-                            pendingIntent = null
-                            handleIntent(store, next)
-                        }
                     }
                 } else {
                     binderReadyForQueuedIntents = false
                 }
             }
 
-            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed) {
-                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore) {
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed, uiState.checkingIdentity) {
+                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore && !uiState.checkingIdentity) {
                     pendingIntent?.let { queued ->
                         pendingIntent = null
                         handleIntent(store, queued)
@@ -168,6 +164,16 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
             }
 
+            if (uiState.checkingIdentity) {
+                androidx.compose.material3.TextButton(
+                    enabled = !uiState.loadingAccounts,
+                    onClick = { accountScope.launch { store.refreshAll() } },
+                ) {
+                    androidx.compose.material3.Text(if (uiState.loadingAccounts) "Checking Slack account…" else "Reconnect Slack")
+                }
+                return@AlphaCommsTheme
+            }
+
             LaunchedEffect(isActivityResumed, contextSnapshot) {
                 if (isActivityResumed && store === residentStore &&
                     activeSession != null && activeSession === agentClient.ownerSession.value
@@ -185,6 +191,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             }
 
             val accountRevision = store.accountRevision
+            val visit = store.chatVisit
+            fun currentVisit() = isActivityResumed && store === residentStore &&
+                activeSession != null && activeSession === agentClient.ownerSession.value &&
+                accountRevision == store.accountRevision && visit == store.chatVisit && !store.uiState.value.checkingIdentity
             val avatarLoader = remember(store, accountRevision) {
                 SlackAvatarLoader.createBitmapLoader()
             }
@@ -208,19 +218,29 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onCloseConversation = { accountScope.launch { store.closeConversation() } },
                 onOpenThread = { ts -> accountScope.launch { store.openThread(ts) } },
                 onCloseThread = store::closeThread,
-                onComposerChange = store::updateComposer,
-                onSendMessage = { accountScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                onComposerChange = { if (currentVisit()) store.updateComposer(it) },
+                onSendMessage = {
+                    accountScope.launch {
+                        if (currentVisit() && store.uiState.value === uiState) store.sendMessage(userInitiatedTap = true)
+                    }
+                },
                 onRequestAiDraft = { accountScope.launch { store.generateAiDraftReply() } },
                 onPickFile = ::launchFilePicker,
                 onClearPendingUpload = store::clearPendingUpload,
-                onBeginEditMessage = store::beginEditMessage,
+                onBeginEditMessage = { if (currentVisit()) store.beginEditMessage(it) },
                 onCancelEditMessage = store::cancelEditMessage,
-                onRequestDeleteMessage = store::requestDeleteMessage,
+                onRequestDeleteMessage = { if (currentVisit()) store.requestDeleteMessage(it) },
                 onDismissDeleteMessage = store::dismissDeleteMessage,
-                onConfirmDeleteMessage = { accountScope.launch { store.confirmDeleteMessage() } },
+                onConfirmDeleteMessage = {
+                    accountScope.launch {
+                        if (currentVisit() && store.uiState.value.pendingDeleteMessage === uiState.pendingDeleteMessage) {
+                            store.confirmDeleteMessage()
+                        }
+                    }
+                },
                 onToggleMute = { accountScope.launch { store.toggleMuteActiveConversation() } },
                 onToggleReaction = { ts, name, mine ->
-                    accountScope.launch { store.toggleReaction(ts, name, mine) }
+                    accountScope.launch { if (currentVisit()) store.toggleReaction(ts, name, mine) }
                 },
                 onNewDmDialogChange = store::setNewDmDialogOpen,
                 onNewDmQueryChange = { q -> accountScope.launch { store.searchPeopleForDm(q) } },
@@ -279,7 +299,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun currentScreen(): SlackScreenFrame? {
         val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
-            store.uiState.value.takeIf { it === renderedState }
+            store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
         } else null
         return frameCache.frame(state).also(::screenRendered)
     }
