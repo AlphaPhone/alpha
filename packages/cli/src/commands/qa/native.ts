@@ -648,8 +648,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     const match = matches[0];
     if (matches.length !== 1 || !match) return false;
-    // Compose can expose an enabled TextView inside the disabled, clickable button container.
-    if (match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"')) {
+    const buttonCaption = match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"');
+    if (buttonCaption) {
       const parent = match.parent;
       return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
         && parent.includes('enabled="false"');
