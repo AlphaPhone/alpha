@@ -375,6 +375,16 @@ describe("Workflows", () => {
     const { alpha, area } = await runStatement(world);
     expect(world.workflows.admissions).toHaveLength(1);
     expect(world.workflows.admissions[0]?.version).toBe("monthly-statement-v3");
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    const stop = Promise.withResolvers<Response>();
+    world.workflows.stopReply = stop.promise;
+    await vi.waitFor(() => expect(button("Stop run")).toBeDefined());
+    await press("Stop run");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Sent");
+    expect(button("Stop run")).toBeUndefined();
+    stop.resolve(Response.json({}, { status: 409 }));
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
+    expect(button("Stop run")).toBeDefined();
     await openRun();
     // spec/app/workflows/runs.md, "Story: See how a workflow ran"
     await until(alpha, area, Sheet, (state) => state.output.status === "Loaded" && state.status === "Running");

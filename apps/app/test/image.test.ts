@@ -3502,6 +3502,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(refused).toMatchObject({ ok: false });
     expect(existsSync(refusedOutput)).toBe(false);
 
+    // spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
     const refusedReleaseOutput = join(directory, "staged-native-non-release");
     const refusedRelease = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", refusedReleaseOutput, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,

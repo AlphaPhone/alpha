@@ -154,8 +154,9 @@ describe("startup", () => {
     await until(assistant.alpha, assistant.alpha.runtime, Shell, (s) => s.assistant === "Full");
     await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => !s.call.called && s.connection !== "Pending");
     await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message Alpha"]')).not.toBeNull());
+    // spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/index.md, "Close asks for the assistant surface to end, which Recovery ends once"
     await press("Close", "leave");
-    await until(assistant.alpha, assistant.alpha.runtime, Recovery, (s) => s.assistant.closed);
+    await until(assistant.alpha, startupArea.runtime(assistant.alpha), Recovery, (s) => s.assistant.closed);
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).toBeNull());
     expect([world.launcher.finishedTasks, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
   });

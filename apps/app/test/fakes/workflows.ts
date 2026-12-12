@@ -254,6 +254,7 @@ export interface WorkflowsScene {
   executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
   deviceReceipt?: Promise<void>;
+  stopReply?: Promise<Response>;
   receiptReads: number;
   approvalTitle: string;
   failingPrompts: boolean;
@@ -503,6 +504,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       }
       if (url.pathname === `${executionPath}/cancel`) {
         world.stops.push(receipt.id);
+        if (world.stopReply !== undefined) return world.stopReply;
         if (world.refuseStop || !world.run) return Response.json({}, { status: 409 });
         if (world.stage !== "Done") world.stage = "Stopped";
         return Response.json({ execution: execution(world) }, { status: 202 });
