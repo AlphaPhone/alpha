@@ -20,6 +20,7 @@ const STEPS = ["preflight", "rapid-back-restore", "screen-denied", "screen-hando
 type Stage = typeof STEPS[number];
 type Evidence = { stage: Stage; status: "passed" | "blocked" | "failed"; detail: string };
 type Readout = Readonly<Record<string, string>>;
+type OverlayKey = "attach" | "capture" | "remove" | "stop";
 type Adb = (...args: string[]) => string;
 interface Flags { dryRun: boolean; avd?: string; serial?: string; target?: string }
 interface HostEvidence { packageName: string; openMs: number[]; restored: number; failure?: string }
@@ -183,6 +184,43 @@ function labDevice(adb: Adb, avd: string) {
     const covered = !!ime && x >= ime[0] && x < ime[2] && y >= ime[1] && y < ime[3];
     return { x, y, window: window[0], covered };
   }
+  async function settleOverlay(key: OverlayKey, host: string, read: () => Readout, expectedWindow?: string) {
+    let previous = "";
+    let since = 0;
+    let windowId = expectedWindow;
+    let revision: string | undefined;
+    let covered = false;
+    const settled = await waitFor(read, state => {
+      const bounds = state[key];
+      if (key !== "stop") {
+        revision ??= state.composerRevision;
+        requireEvidence(state.mode === "SHEET" && state.composerRevision === revision && state.turnInFlight === "false"
+          && (key !== "attach" || (state.composerBusy === "false" && state.attachments === "0")),
+          "Sheet or draft changed before " + key);
+      }
+      if (!bounds?.startsWith("[") || bounds.endsWith("[0,0]")) {
+        covered = false;
+        previous = "";
+        return false;
+      }
+      if (key !== "stop") {
+        const target = tapTarget(host, bounds, windowId);
+        windowId ??= target.window;
+        covered = target.covered;
+        if (covered) {
+          previous = "";
+          return false;
+        }
+      }
+      if (previous !== bounds) {
+        since = Date.now();
+        previous = bounds;
+      }
+      return Date.now() - since >= 650;
+    }, () => covered ? "The keyboard covers the " + key + " control. No tap was sent"
+      : "Overlay control did not settle (" + key + ")");
+    return { settled, windowId };
+  }
   function tap(host: string, bounds: string, expectedWindow?: string, beforeInput?: () => void) {
     const { x, y, window, covered } = tapTarget(host, bounds, expectedWindow);
     if (covered) throw new LabFailure("The keyboard covers the control. No tap was sent");
@@ -239,7 +277,7 @@ function labDevice(adb: Adb, avd: string) {
     }
     return window;
   }
-  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tapTarget, tap, control, open, closeIdleSheet, dismiss, capture };
+  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture };
 }
 
 function verifyScreenshotChoice(state: Readout, original: Readout, bounds: string): void {
@@ -265,45 +303,12 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const {
-    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tapTarget, tap, control, open, closeIdleSheet, dismiss, capture,
+    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture,
   } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
-  async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET, read = live) {
+  async function tapOverlay(key: OverlayKey, host = SHEET, read = live) {
     if (key === "capture" || key === "remove") verifyDevice();
-    let previous = "";
-    let since = 0;
-    let windowId = key === "remove" ? staged?.window : undefined;
-    let revision: string | undefined;
-    let covered = false;
-    const settled = await waitFor(read, state => {
-      const bounds = state[key];
-      if (key !== "stop") {
-        revision ??= state.composerRevision;
-        requireEvidence(state.mode === "SHEET" && state.composerRevision === revision && state.turnInFlight === "false"
-          && (key !== "attach" || (state.composerBusy === "false" && state.attachments === "0")),
-          "Sheet or draft changed before " + key);
-      }
-      if (!bounds?.startsWith("[") || bounds.endsWith("[0,0]")) {
-        covered = false;
-        previous = "";
-        return false;
-      }
-      if (key !== "stop") {
-        const target = tapTarget(host, bounds, windowId);
-        windowId ??= target.window;
-        covered = target.covered;
-        if (covered) {
-          previous = "";
-          return false;
-        }
-      }
-      if (previous !== bounds) {
-        since = Date.now();
-        previous = bounds;
-      }
-      return Date.now() - since >= 650;
-    }, () => covered ? "The keyboard covers the " + key + " control. No tap was sent"
-      : "Overlay control did not settle (" + key + ")");
+    const { settled, windowId } = await settleOverlay(key, host, read, key === "remove" ? staged?.window : undefined);
     if (key === "stop") requireEvidence(settled.voiceListening === "true", "Microphone ended before Stop");
     if (key === "capture" || key === "remove") {
       const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
