@@ -97,7 +97,7 @@ effect function saved(save: number, choices: Chosen, consent: AgentGoogle): Even
     const before = store.get(keys.choices) catch () => undefined
     const ok = effect { try store.set(keys.choices, JSON.stringify(choices)); return true } catch () => false
     if (!ok || consent.tag !== "Consents") return { type: "documentSaved", save, ok } satisfies Event
-    const taken = try (try Device).agentConsent({ gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits })
+    const taken = try (try Device).agentConsent({ gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits, driveChanges: consent.driveChanges })
     if (!taken) try ignore(before === undefined ? store.remove(keys.choices) : store.set(keys.choices, before))
     return { type: "documentSaved", save, ok: taken } satisfies Event
   }))
@@ -229,7 +229,7 @@ const consented = applying(Prefs.Machine, (state) => ({ read: state.document.rea
   const { lock } = try PrefsTurn
   try lock.withPermits(1)(effect {
     const said = (try (try Prefs.Machine).get()).agentGoogle
-    if (said.tag === "Consents") try ignore((try Device).agentConsent({ gmailChanges: said.gmailChanges, calendarEdits: said.calendarEdits }))
+    if (said.tag === "Consents") try ignore((try Device).agentConsent({ gmailChanges: said.gmailChanges, calendarEdits: said.calendarEdits, driveChanges: said.driveChanges }))
   })
 })
 

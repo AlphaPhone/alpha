@@ -1516,8 +1516,8 @@ it(`Offers "Add another Google account" from Inbox (1 account menu, multi-accoun
     { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
   ];
   const checkBefore = (await runtime.runPromise(List.use((m) => m.get()))).accounts.ticket;
-  const personalShelf = { id: 901, grantId: "grant-personal", email: "personal@alpha.test", linkedAt: "", read: true, modify: true, send: true };
-  const workShelf = { id: 902, grantId: "grant-work", email: "work@alpha.test", linkedAt: "", read: true, modify: true, send: true };
+  const personalShelf = { id: 901, grantId: "grant-personal", email: "personal@alpha.test", linkedAt: "", read: true, modify: true, send: true, driveRead: false, driveWrite: false };
+  const workShelf = { id: 902, grantId: "grant-work", email: "work@alpha.test", linkedAt: "", read: true, modify: true, send: true, driveRead: false, driveWrite: false };
   const setShelf = (googleAccounts: typeof personalShelf[], forgotten: number[]) =>
     accRuntime.runPromise(Effect.flatMap(AccountShelf, (shelf) => shelf.update((current) => ({
       ...current,

@@ -4,6 +4,12 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -280,6 +286,7 @@ class MapsLogicTest {
         assertEquals("Alpha HQ", relaunched.uiState.value.workPlace?.name)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun screenActionsAndAgentOpenControlMapsCleanly() = runTest {
         val remote = object : MapsRemoteService {
@@ -298,12 +305,91 @@ class MapsLogicTest {
         val store = MapsStore(remoteService = remote)
         val assistant = Any()
         val frames = MapsScreenFrames()
-        val actions = ScreenActions<Any, MapsScreenFrame>(store::mapsScreenSurface)
+        val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
+        var drawnQuery = ""
+        searchPills.foregroundChanged(true)
+        searchPills.placed(MountedSearchPill {
+            SearchPillDrawing(drawnQuery, clearVisible = drawnQuery.isNotEmpty(), emptyHintVisible = drawnQuery.isEmpty())
+        }, true)
+        var closeDetailMounted = true
+        fun draw(): MapsScreenFrame? {
+            val state = store.uiState.value
+            val targets: Set<MapsPlacement.Target> = when (state.activeSheet) {
+                MapsSheet.NONE -> setOf(MapsPlacement.Button.ZOOM_IN, MapsPlacement.Button.ZOOM_OUT, MapsPlacement.Button.STYLE)
+                MapsSheet.SEARCH_RESULTS -> setOf(MapsPlacement.Button.CLOSE_RESULTS, MapsPlacement.Result(1, "p-1"))
+                MapsSheet.PLACE_DETAIL -> if (closeDetailMounted) setOf(MapsPlacement.Button.CLOSE_PLACE) else emptySet()
+                MapsSheet.DIRECTIONS -> setOf(MapsPlacement.Button.CLOSE_DIRECTIONS)
+                MapsSheet.SAVED_PLACES -> setOf(MapsPlacement.Button.CLOSE_SAVED)
+            }
+            return frames.capture(state, state.mapStyle ?: MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it })
+        }
+        var frame = draw()
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before) { expected, matches ->
+                val after = draw()
+                frame = after
+                true.takeIf { after != null && after.state === expected && matches(after) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, frame))
+        suspend fun press(label: String): Boolean? =
+            actions.perform(assistant, frame, offer().targets.single { it.label == label }.id, ScreenInput.Press)
 
-        val offer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
-        val searchFieldId = offer.targets.single { it.label == MAPS_SEARCH_LABEL }.id
-        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), searchFieldId, ScreenInput.Fill("Golden Gate")))
+        val searchFieldId = offer().targets.single { it.label == MAPS_SEARCH_LABEL }.id
+        val fill = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame, searchFieldId, ScreenInput.Fill("Golden Gate"))
+        }
+        assertFalse(fill.isCompleted)
+        drawnQuery = "Golden Gate"
+        frame = draw()
+        assertEquals(true, fill.await())
         assertEquals("Golden Gate", store.uiState.value.searchQuery)
+
+        val initialZoom = store.uiState.value.zoom
+        assertEquals(true, press("Zoom in"))
+        assertEquals(initialZoom + 1, store.uiState.value.zoom, 0.001)
+        assertEquals(true, press("Zoom out"))
+        assertEquals(initialZoom, store.uiState.value.zoom, 0.001)
+        assertEquals(true, press("Dark map"))
+        assertEquals(MapTileStyle.DARK, frame?.style)
+        assertEquals(true, press("Light map"))
+
+        store.submitSearch()
+        frame = draw()
+        assertEquals("maps-results", offer().layer)
+        assertFalse(offer().targets.any { "Golden Gate" in it.label || "37.8199" in it.label })
+        val oldResult = offer().targets.single { it.label == "Open result in position 1" }
+        store.updateSearchQuery("Different")
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, oldResult.id, ScreenInput.Press))
+        assertTrue(store.uiState.value.searchResults.isEmpty())
+        store.submitSearch("Golden Gate")
+        frame = draw()
+        closeDetailMounted = false
+        assertNull(press("Open result in position 1"))
+        assertEquals("p-1", store.uiState.value.selectedPlace?.id)
+        closeDetailMounted = true
+        frame = draw()
+        assertEquals("maps-place-detail", offer().layer)
+        store.setActiveSheet(MapsSheet.DIRECTIONS)
+        frame = draw()
+        assertEquals(true, press("Close directions"))
+        assertEquals(true, press("Close place detail"))
+        store.setActiveSheet(MapsSheet.SAVED_PLACES)
+        frame = draw()
+        assertEquals(true, press("Close saved places"))
+        store.submitSearch()
+        frame = draw()
+        assertEquals(true, press("Close results"))
+        store.submitSearch()
+        frame = draw()
+        val clear = async(start = CoroutineStart.UNDISPATCHED) { press(CLEAR_SEARCH_LABEL) }
+        assertFalse(clear.isCompleted)
+        drawnQuery = ""
+        frame = draw()
+        assertEquals(true, clear.await())
+        assertEquals(MapsSheet.NONE, store.uiState.value.activeSheet)
+        assertTrue(store.uiState.value.searchResults.isEmpty())
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val deepLink = VerifiedAgentOpen(
@@ -321,6 +407,8 @@ class MapsLogicTest {
         val snapshot = MapsContextBuilder.fromState(store.uiState.value)
         assertEquals("maps", snapshot.view)
         assertEquals("place-detail", snapshot.screen)
+        assertFalse(snapshot.toString().contains("Golden Gate"))
+        assertNull(snapshot.focusedEntityId)
         assertTrue(MapsDbSchema.CREATE_SAVED_PLACES_SQL.contains("CREATE TABLE IF NOT EXISTS saved_places"))
     }
 
@@ -919,5 +1007,63 @@ class MapsLogicTest {
         assertTrue(MapsAgentOpenHandler.apply(store, nameOnlyNavigate) { seattle })
         assertTrue(store.uiState.value.isNavigating)
         assertEquals("Victrola Coffee", store.uiState.value.selectedPlace?.name)
+    }
+
+    @Test
+    fun initialLocationPolicyEnablesBoundedNetworkFallbackOnlyWhenPermittedAndEnabled() = runTest {
+        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = false, isLocationEnabled = true))
+        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = false))
+        assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = false, isLocationEnabled = true))
+        assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = false))
+
+        val searchPolicy = requireNotNull(
+            MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = true),
+        )
+        assertTrue(searchPolicy.allowNetworkFallback)
+        assertEquals(AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS, searchPolicy.networkGraceMs)
+
+        val startupPolicy = requireNotNull(
+            MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = true),
+        )
+        assertTrue(startupPolicy.allowNetworkFallback)
+        assertEquals(AndroidMapsLocationTracker.NETWORK_GRACE_MS, startupPolicy.networkGraceMs)
+
+        val austinIndoorFix = GeoPoint(30.2672, -97.7431)
+        val observedNear = mutableListOf<GeoPoint?>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                observedNear += near
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "austin-coffee",
+                            name = "Houndstooth Coffee",
+                            address = "401 Congress Ave, Austin",
+                            category = "Cafe",
+                            point = austinIndoorFix,
+                            source = MapsDataSource.ALPHA_CLOUD,
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        val indoorSearchUri = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=coffee",
+            claimId = "m-indoor-1",
+            ticket = 1,
+            nonce = "nm-indoor-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, indoorSearchUri) { austinIndoorFix })
+        assertEquals(austinIndoorFix, observedNear.single())
+        assertEquals(austinIndoorFix, store.uiState.value.userLocation)
+        assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
     }
 }

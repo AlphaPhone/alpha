@@ -197,7 +197,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
                 }
             })
             val reply = anchors.reply
-            if (reply != null && foreground != null && reply.mount.eligible(state, anchors) && reply.shows(state.composerText)) {
+            if (reply != null && foreground != null && eligibleReply(reply.mount, state, anchors) && reply.shows(state.composerText)) {
                 add(ScreenControl.Field(thread.transport.composerLabel, multiline = true) { value ->
                     fillDrawnMessageReply(state, reply.mount, foreground, value, mounts)
                 })
@@ -248,9 +248,11 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
     })
 }
 
-private fun MountedMessageReply.eligible(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean {
+private fun MessagesStore.eligibleReply(field: MountedMessageReply, state: MessagesUiState, anchors: MessageScreenAnchors): Boolean {
     val thread = state.activeThread ?: return false
-    return thread.id == threadId && thread.transport == transport && state.readConversationVisit === readVisit &&
+    val readVisit = field.readVisit
+    if (readVisit != null && (!canReadConversationRows(state) || thread != readVisit.thread)) return false
+    return thread.id == field.threadId && thread.transport == field.transport && state.readConversationVisit === readVisit &&
         state.newChatDraft == null && state.attachmentVisit == null && anchors.newChat == null &&
         anchors.attachment == null && !MessagesOrganizer.looksLikeSensitiveOtp(thread) &&
         (readVisit == null || anchors.readThread?.let { it.mount.visit === readVisit && it.stillDrawn() } == true)
@@ -267,7 +269,7 @@ private suspend fun MessagesStore.fillDrawnMessageReply(
     mounts: MessagesScreenMounts,
 ): Boolean? {
     fun reply(state: MessagesUiState, anchors: MessageScreenAnchors): DrawnMessageReply? =
-        anchors.reply?.takeIf { it.mount === field && anchors.foreground === foreground && field.eligible(state, anchors) }
+        anchors.reply?.takeIf { it.mount === field && anchors.foreground === foreground && eligibleReply(field, state, anchors) }
 
     val written = replaceComposer(value, before) {
         reply(before, mounts.drawn.value)?.shows(before.composerText) == true

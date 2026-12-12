@@ -1,0 +1,416 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none"; spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+import { describe, expect, it } from "@effect/vitest"
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is used by schema Created
+import { ConversationRecord, TurnController, createRuntimeJsonClient } from "@elizaos/agent"
+import { type CloudLinkReply, type CloudLinkRequest, type CloudLinkService } from "@elizaos/agent-host"
+import { AgentRuntime, Service, stringToUuid, type Action, type ActionResult, type IAgentRuntime, type Memory, type State, type UUID } from "@elizaos/core"
+import { canonicalDriveApprovalDigest, driveAccessProvider, drivePlugin, drivePluginName, driveRecentContextProvider, type DriveApprovalBinding } from "@elizaos/plugin-drive"
+import { type Cloud, type Reply, qaGmail, said, scratch, startCloud } from "@repo/eliza-harness"
+import { allowedActions, bundledPlugins, corePlugins, driveChanges, googleAdmitted, launchViews, loadList, packedPlugins } from "../gen/agent.effect.vibe"
+import { ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, searchAlphaAppGuide } from "../src/plugins/index.ts"
+import { type Running, launchFor, pinnedWorker, ready, socketBridge, startPhoneAgent, taskStorageKey } from "./phone.ts"
+
+module node {
+  import { createHash, randomBytes } from "node:crypto"
+  import fs from "node:fs"
+  import path from "node:path"
+  import type { CloudLinkReply, CloudLinkRequest } from "@elizaos/agent-host"
+
+  /** @throws {never} */
+  export function readJson(here: string, relative: string): unknown {
+    return JSON.parse(fs.readFileSync(path.resolve(here, relative), "utf8")) as unknown
+  }
+
+  /** @throws {never} */
+  export function makePlace(base: string, name: string): string {
+    const dir = path.join(base, name)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    return dir
+  }
+
+  /** @throws {never} */
+  export function removeTree(dir: string): void {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+
+  export async function signInSession(local: string, email: string): Promise<string> {
+    const verifier = randomBytes(32).toString("base64url")
+    const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url")
+    const clientId = "ai.alphacompute.alphaphone"
+    const send = await fetch(`${local}/api/v1/auth/email/code/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, clientId, codeChallenge: challenge, codeChallengeMethod: "S256" }),
+    })
+    if (!send.ok) throw new Error(`email code send failed with ${send.status}`)
+    const inboxRes = await fetch(`${local}/api/test/inbox/${encodeURIComponent(email)}`)
+    const inbox = (await inboxRes.json()) as { text?: string }
+    const code = /\b(\d{6})\b/.exec(String(inbox.text ?? ""))?.[1]
+    if (code === undefined) throw new Error(`no 6-digit code in inbox: ${JSON.stringify(inbox)}`)
+    const verify = await fetch(`${local}/api/v1/auth/email/code/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, code, clientId, codeVerifier: verifier }),
+    })
+    const signed = (await verify.json()) as { accessToken?: string }
+    if (!verify.ok || typeof signed.accessToken !== "string") throw new Error(`email code verify failed: ${JSON.stringify(signed)}`)
+    return signed.accessToken
+  }
+
+  export async function connectDriveCapabilities(local: string, sessionToken: string, email: string): Promise<void> {
+    const initiated = await fetch(`${local}/api/v1/eliza/google/connect/initiate`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ side: "owner", capabilities: ["google.drive.read", "google.drive.write"] }),
+    })
+    const initBody = (await initiated.json()) as { authUrl?: string }
+    if (!initiated.ok || typeof initBody.authUrl !== "string") throw new Error(`drive connect initiate failed: ${JSON.stringify(initBody)}`)
+    const consent = await fetch(initBody.authUrl, { redirect: "manual", headers: { "x-qa-google-email": email } })
+    const location = consent.headers.get("location")
+    if (consent.status !== 302 || location === null) throw new Error(`drive fake consent failed with ${consent.status}`)
+    const callback = new URL(location)
+    const finished = await fetch(`${local}${callback.pathname}${callback.search}`, { redirect: "manual" })
+    if (finished.status < 200 || finished.status >= 400) throw new Error(`drive oauth callback failed with ${finished.status}`)
+  }
+
+  export async function cloudForward(origin: string, token: string, req: CloudLinkRequest): Promise<CloudLinkReply> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      accept: "application/json",
+      ...(req.body === undefined ? {} : { "content-type": "application/json" }),
+      ...(req.idempotencyKey === undefined ? {} : { "idempotency-key": req.idempotencyKey }),
+      ...(req.ifMatch === undefined ? {} : { "if-match": req.ifMatch }),
+      ...(req.range === undefined ? {} : { range: req.range }),
+    }
+    const response = await fetch(`${origin}${req.path}`, {
+      method: req.method,
+      headers,
+      ...(req.body === undefined ? {} : { body: JSON.stringify(req.body) }),
+      signal: req.signal,
+    })
+    const text = await response.text()
+    let body: unknown
+    try {
+      body = text === "" ? {} : JSON.parse(text)
+    } catch {
+      body = text
+    }
+    return response.status >= 200 && response.status < 300
+      ? { kind: "answered", status: response.status, body }
+      : { kind: "refused", status: response.status, body }
+  }
+}
+import { cloudForward, connectDriveCapabilities, makePlace, readJson, removeTree, signInSession } from node
+
+const ownerEmail = "owner@alpha.test"
+const here = import.meta.dirname
+schema Created { conversation: ConversationRecord }
+error MissingDriveAction { name: string }
+
+const client = (running: Running) => createRuntimeJsonClient({ bridge: () => socketBridge(running), startupTimeoutMs: 120_000, pollMs: 100, requestTimeoutMs: 60_000 })
+
+const refusedParentDriveActions = ["DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE"] as const
+
+const expectedDriveActions = [
+  "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
+  "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
+  "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
+  "DRIVE_CREATE_FOLDER", "DRIVE_UPLOAD_FILE", "DRIVE_COPY_FILE", "DRIVE_RENAME_FILE", "DRIVE_MOVE_FILE", "DRIVE_STAR_FILE", "DRIVE_TRASH_FILE", "DRIVE_RESTORE_FILE", "DRIVE_DELETE_PERMANENTLY", "DRIVE_EMPTY_TRASH",
+  "DRIVE_SHARE_FILE", "DRIVE_UPDATE_PERMISSION", "DRIVE_REVOKE_PERMISSION", "DRIVE_RESOLVE_ACCESS_PROPOSAL",
+] as const
+
+class LiveCloudLinkService extends Service implements CloudLinkService {
+  static override serviceType = "cloud"
+  override capabilityDescription = "Loopback cloud link to real local Eliza Cloud"
+  readonly #origin: string
+  readonly #token: string
+  #driveChangesEnabled: boolean
+
+  constructor(origin: string, token: string, driveChangesEnabled: boolean) {
+    super()
+    this.#origin = origin
+    this.#token = token
+    this.#driveChangesEnabled = driveChangesEnabled
+  }
+
+  setDriveChanges(enabled: boolean): void {
+    this.#driveChangesEnabled = enabled
+  }
+
+  admitGoogle(operation: Parameters<CloudLinkService["admitGoogle"]>[0]) {
+    if (operation === "drive_change" && !this.#driveChangesEnabled) {
+      return { kind: "refused" as const, reason: "changes-off" as const }
+    }
+    return { kind: "admitted" as const }
+  }
+
+  request(request: CloudLinkRequest): Promise<CloudLinkReply> {
+    if (request.method !== "GET" && request.path.startsWith("/api/v1/eliza/google/drive/") && !request.path.endsWith("/download") && !this.#driveChangesEnabled) {
+      return Promise.resolve({ kind: "changes-off", operation: "drive_change" })
+    }
+    return cloudForward(this.#origin, this.#token, request)
+  }
+
+  override stop(): Promise<void> {
+    return Promise.resolve()
+  }
+}
+
+effect function buildDriveRuntime(agentName: string, cloudLink: LiveCloudLinkService): IAgentRuntime!! {
+  const id = try orDie(Effect.try(() => stringToUuid(agentName)))
+  const runtime = try orDie(Effect.try(() => new AgentRuntime({ agentId: id, character: { name: "Alpha", bio: [] } })))
+  runtime.getWorld = async () => ({
+    id: stringToUuid("alpha-drive-world"),
+    agentId: id,
+    metadata: { roles: { [id]: "OWNER", [agentName]: "OWNER" } },
+  })
+  runtime.getRoom = async () => ({
+    id: "7b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e" as UUID,
+    source: "device",
+    type: "DM" as const,
+    worldId: stringToUuid("alpha-drive-world"),
+  })
+  const services = (runtime as unknown as { services: Map<string, Service[]> }).services
+  services.set("cloud", [cloudLink])
+  try promise(() => Promise.resolve(drivePlugin.init?.({}, runtime)))
+  return runtime
+}
+
+function makeMessage(
+  agentName: string,
+  options: { readonly entity?: string; readonly approval?: DriveApprovalBinding } = {},
+): Memory {
+  const resolvedAgent = stringToUuid(agentName)
+  const resolvedEntity = options.entity === undefined ? resolvedAgent : stringToUuid(options.entity)
+  const ownerApproval = options.approval === undefined
+    ? undefined
+    : { verified: true, approved: true, approvalDigest: canonicalDriveApprovalDigest(options.approval) }
+  return {
+    id: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    entityId: resolvedEntity,
+    agentId: resolvedAgent,
+    roomId: "7b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+    content: { text: "Check my Google Drive", source: "device" },
+    metadata: {
+      type: "custom",
+      role: options.entity === undefined ? "OWNER" : "GUEST",
+      ...(ownerApproval === undefined ? {} : { ownerApproval }),
+    },
+  }
+}
+
+effect function actionNamed(name: string): Action!MissingDriveAction {
+  const found = drivePlugin.actions?.find((entry) => entry.name === name)
+  if (found === undefined) throw new MissingDriveAction({ name })
+  return found
+}
+
+const deferredDriveTool = (action: string, args: Record<string, unknown>): readonly Reply[] => [
+  { kind: "tool", name: "tool_search", input: { query: action, kind: "actions", limit: 3 } },
+  { kind: "tool", name: "run_action", input: { action, args } },
+]
+
+effect function startDriveCloud(): { readonly cloud: Cloud; readonly state: string; readonly sessionToken: string }!! {
+  const state = try orDie(Effect.try(() => scratch()))
+  const cloud = try orDie(tryPromise(() => startCloud(state, [ownerEmail], 1_000_000, undefined, undefined, undefined, qaGmail(Date.now(), ownerEmail))))
+  const sessionToken = try orDie(tryPromise(() => signInSession(cloud.local, ownerEmail)))
+  try orDie(tryPromise(() => connectDriveCapabilities(cloud.local, sessionToken, ownerEmail)))
+  return { cloud, state, sessionToken }
+}
+
+describe("Alpha Drive plugin registration, consent policy, and app guide", () => {
+  it.effect("registers @elizaos/plugin-drive with all 30 promoted DRIVE_* actions, both Drive providers, driveChanges=false default, and Drive launch view", effect () => {
+    const policy = readJson(here, "../host/policy.json") as { actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[] } }
+    const macPolicy = readJson(here, "../host/policy.macos.json") as { actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[] } }
+    const character = readJson(here, "../host/character.json") as { name: string; system: string }
+    const pluginActionNames = (drivePlugin.actions ?? []).map((action) => action.name)
+    const providerNames = (drivePlugin.providers ?? []).map((provider) => provider.name)
+    const specDriveActions = allowedActions.filter((name) => name.startsWith("DRIVE_"))
+    const driveView = launchViews.find((view) => view.id === "drive")
+
+    try Effect.try(() => {
+      expect(drivePluginName).toBe("@elizaos/plugin-drive")
+      expect(drivePlugin.name).toBe("@elizaos/plugin-drive")
+      expect(corePlugins).toContain("@elizaos/plugin-drive")
+      expect(packedPlugins).toContain("@elizaos/plugin-drive")
+      expect(bundledPlugins).toContain("@elizaos/plugin-drive")
+      expect(loadList).toContain("@elizaos/plugin-drive")
+      expect(policy.plugins.load).toContain("@elizaos/plugin-drive")
+      expect(macPolicy.plugins.load).toContain("@elizaos/plugin-drive")
+
+      const promotedNames = pluginActionNames.filter((name) => !refusedParentDriveActions.includes(name as (typeof refusedParentDriveActions)[number]))
+      expect(promotedNames).toHaveLength(30)
+      expect([...promotedNames].sort()).toEqual([...expectedDriveActions].sort())
+      expect([...specDriveActions].sort()).toEqual([...expectedDriveActions].sort())
+      for (const actionName of expectedDriveActions) {
+        expect(policy.actions.allowed).toContain(actionName)
+        expect(macPolicy.actions.allowed).toContain(actionName)
+      }
+      for (const parentName of refusedParentDriveActions) {
+        expect(pluginActionNames).toContain(parentName)
+        expect(Object.keys(policy.actions.refused)).toContain(parentName)
+        expect(Object.keys(macPolicy.actions.refused)).toContain(parentName)
+      }
+
+      expect(providerNames.sort()).toEqual(["DRIVE_ACCESS", "DRIVE_RECENT_CONTEXT"])
+      expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_ACCESS")
+      expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_RECENT_CONTEXT")
+
+      expect(driveChanges).toBe(false)
+      expect(googleAdmitted(false, false, false)).toBe(true)
+      expect(googleAdmitted(false, false, true)).toBe(false)
+
+      expect(driveView).toEqual({ id: "drive", label: "Drive", path: "/drive", aliases: ["google drive"] })
+      expect(character.system).toContain("Drive")
+      expect(character.system.length).toBeLessThan(9000)
+      expect(ALPHA_APP_GUIDE_SECTIONS.some((section) => section.id === "guide.drive")).toBe(true)
+      expect(searchAlphaAppGuide("google drive docs sheets slides", 2)[0]?.id).toBe("guide.drive")
+      expect(searchAlphaAppGuide("connect google drive", 2).map((section) => section.id)).toContain("guide.drive")
+    })
+  })
+})
+
+effect function acquireDriveCloud() {
+  return try acquireRelease(
+    startDriveCloud(),
+    (started) => promise(async () => {
+      await started.cloud.stop()
+      removeTree(started.state)
+    }),
+  )
+}
+
+describe("Google Drive agent providers, consent gating, and emulator execution", () => {
+  it.live("executes DRIVE_ACCESS, DRIVE_RECENT_CONTEXT, reads, consent gating, and approved writes against the Google Drive emulator", () => scoped(effect {
+    const env = try acquireDriveCloud()
+    const link = new LiveCloudLinkService(env.cloud.local, env.sessionToken, false)
+    const runtime = try buildDriveRuntime("alpha-drive-emulator", link)
+    const ownerMsg = makeMessage("alpha-drive-emulator")
+    const guestMsg = makeMessage("alpha-drive-emulator", { entity: "guest-user" })
+
+    const accessOff = try promise(() => driveAccessProvider.get(runtime, ownerMsg, {} as State))
+    const guestAccess = try promise(() => driveAccessProvider.get(runtime, guestMsg, {} as State))
+    const recent = try promise(() => driveRecentContextProvider.get(runtime, ownerMsg, {} as State))
+
+    try Effect.try(() => {
+      expect(accessOff.text).toContain("google.drive.write")
+      expect(accessOff.text).toContain("driveChanges consent is OFF")
+      expect(accessOff.text).toContain(ownerEmail)
+      expect(guestAccess.text).toBe("")
+      expect(recent.text).toContain("<<<UNTRUSTED_DRIVE_DATA")
+      expect(recent.text).toContain("Release Notes.txt")
+      expect(Number(recent.values?.driveRecentCount ?? 0)).toBeGreaterThan(0)
+      expect(Number(recent.values?.driveRecentCount ?? 0)).toBeLessThanOrEqual(10)
+    })
+
+    const listAct = try actionNamed("DRIVE_LIST_FILES")
+    const readAct = try actionNamed("DRIVE_READ_FILE")
+    const quotaAct = try actionNamed("DRIVE_STORAGE_QUOTA")
+    const folderAct = try actionNamed("DRIVE_CREATE_FOLDER")
+    const searchAct = try actionNamed("DRIVE_SEARCH_FILES")
+
+    const listed = try promise(() => Promise.resolve(listAct.handler(runtime, ownerMsg, {} as State, { parameters: { limit: 20 } }))) as ActionResult | undefined
+    const docRead = try promise(() => Promise.resolve(readAct.handler(runtime, ownerMsg, {} as State, { parameters: { fileId: "qa-doc-plan" } }))) as ActionResult | undefined
+    const sheetRead = try promise(() => Promise.resolve(readAct.handler(runtime, ownerMsg, {} as State, { parameters: { fileId: "qa-sheet-budget" } }))) as ActionResult | undefined
+    const slideRead = try promise(() => Promise.resolve(readAct.handler(runtime, ownerMsg, {} as State, { parameters: { fileId: "qa-slide-deck" } }))) as ActionResult | undefined
+    const quota = try promise(() => Promise.resolve(quotaAct.handler(runtime, ownerMsg, {} as State, { parameters: {} }))) as ActionResult | undefined
+    const blockedWrite = try promise(() => Promise.resolve(folderAct.handler(runtime, ownerMsg, {} as State, { parameters: { name: "Blocked When Off" } }))) as ActionResult | undefined
+
+    try Effect.try(() => {
+      expect(listed?.success).toBe(true)
+      expect(listed?.text).toContain("<<<UNTRUSTED_DRIVE_DATA")
+      expect(listed?.text).toContain("Launch Plan")
+      expect(docRead?.success).toBe(true)
+      expect(docRead?.text).toContain("Ship Google Drive on Alpha Phone")
+      expect(sheetRead?.success).toBe(true)
+      expect(sheetRead?.text).toContain("<<<UNTRUSTED_DRIVE_DATA")
+      expect(slideRead?.success).toBe(true)
+      expect(slideRead?.text).toContain("<<<UNTRUSTED_DRIVE_DATA")
+      expect(quota?.success).toBe(true)
+      expect(quota?.text).toContain("Google Drive storage:")
+      expect(blockedWrite?.success).toBe(false)
+      expect(blockedWrite?.data?.refusal).toBe("changes-off")
+    })
+
+    link.setDriveChanges(true)
+    const accessOn = try promise(() => driveAccessProvider.get(runtime, ownerMsg, {} as State))
+    const unapprovedCreate = try promise(() => Promise.resolve(folderAct.handler(runtime, ownerMsg, {} as State, { parameters: { name: "Alpha Agent Folder" } }))) as ActionResult | undefined
+    const approvedMsg = makeMessage("alpha-drive-emulator", {
+      approval: { operation: "create_folder", targetLabel: "Alpha Agent Folder" },
+    })
+    const approvedCreate = try promise(() => Promise.resolve(folderAct.handler(runtime, approvedMsg, {} as State, { parameters: { name: "Alpha Agent Folder" } }))) as ActionResult | undefined
+    const afterCreate = try promise(() => Promise.resolve(searchAct.handler(runtime, ownerMsg, {} as State, { parameters: { query: "Alpha Agent Folder" } }))) as ActionResult | undefined
+
+    try Effect.try(() => {
+      expect(accessOn.text).toContain("driveChanges consent is ON")
+      expect(unapprovedCreate?.data?.approvalRequired).toBe(true)
+      expect(typeof unapprovedCreate?.data?.approvalDigest).toBe("string")
+      expect(approvedCreate?.success).toBe(true)
+      expect(afterCreate?.success).toBe(true)
+      expect(afterCreate?.text).toContain("Alpha Agent Folder")
+    })
+  }), 300_000)
+
+  it.live("runs built Alpha phone agent pack end-to-end against local Eliza Cloud and Google Drive emulator with driveChanges gating", () => scoped(effect {
+    const env = try acquireDriveCloud()
+    const ownerKey = env.cloud.owners.get(ownerEmail)!
+    const sessionKey = { ...ownerKey, token: env.sessionToken }
+    const system = "Alpha resident Drive end-to-end journey."
+
+    const runWithConsent = effect (dirName: string, driveConsent: boolean) => {
+      const place = makePlace(env.state, dirName)
+      const launchOptions = {
+        workflowWorker: try promise(() => pinnedWorker()),
+        character: { name: "Alpha", system, bio: [] },
+        google: { gmailChanges: false, calendarEdits: false, driveChanges: driveConsent },
+      }
+      const agent = try acquireRelease(
+        promise(async () => {
+          const launch = await launchFor(env.cloud, sessionKey, place, launchOptions)
+          const started = startPhoneAgent(launch, place, env.cloud, sessionKey, taskStorageKey())
+          await ready(started)
+          return started
+        }),
+        (started) => promise(() => started.stop()),
+      )
+      const api = client(agent)
+      const turns = new TurnController(api)
+      const created = try promise(() => api.request("/api/conversations", { title: `Drive ${dirName}` }))
+      const { conversation } = try Schema.decodeUnknownEffect(Created)(created)
+      try promise(() => turns.bind(conversation))
+      const ask = effect (prompt: string, tools: readonly Reply[], answer: string) => {
+        for (const reply of [...tools, { kind: "text" as const, parts: [`[answer] ${answer}`] }]) {
+          try tryPromise(() => said<unknown>(`${env.cloud.provider}/operator/model`, { body: { prompt, system, reply } }))
+        }
+        return try promise(() => turns.send({ text: prompt }, { stream: { onPreview: () => {} } }))
+      }
+      if (!driveConsent) {
+        const listed = try ask("List my Google Drive files", deferredDriveTool("DRIVE_LIST_FILES", { limit: 20 }), "Here are your Drive files.")
+        const read = try ask("Read my Launch Plan doc", deferredDriveTool("DRIVE_READ_FILE", { fileId: "qa-doc-plan" }), "Your Launch Plan covers shipping Google Drive on Alpha Phone.")
+        const blocked = try ask("Create a folder named Blocked", deferredDriveTool("DRIVE_CREATE_FOLDER", { name: "Blocked" }), "Drive changes are turned off in settings.")
+        const transcript = JSON.stringify(try tryPromise(() => said<unknown>(`${env.cloud.provider}/operator/asked?system=${encodeURIComponent(system)}`)))
+        const listResult = listed.kind === "Replied" ? listed.reply.actionResults.find(({ action }) => action === "DRIVE_LIST_FILES") : undefined
+        const readResult = read.kind === "Replied" ? read.reply.actionResults.find(({ action }) => action === "DRIVE_READ_FILE") : undefined
+        const blockedResult = blocked.kind === "Replied" ? blocked.reply.actionResults.find(({ action }) => action === "DRIVE_CREATE_FOLDER") : undefined
+        try Effect.try(() => {
+          expect((listResult?.data as { count?: number } | undefined)?.count ?? 0).toBeGreaterThan(0)
+          expect(transcript).toContain("Launch Plan")
+          expect(transcript).toContain("<<<UNTRUSTED_DRIVE_DATA")
+          expect((readResult?.data as { fileId?: string } | undefined)?.fileId).toBe("qa-doc-plan")
+          expect(transcript).toContain("Ship Google Drive on Alpha Phone")
+          expect((blockedResult?.data as { refusal?: string } | undefined)?.refusal).toBe("changes-off")
+        })
+      } else {
+        const asked = try ask("Create a folder named Needs Approval", deferredDriveTool("DRIVE_CREATE_FOLDER", { name: "Needs Approval" }), "Please approve creating the folder.")
+        const createResult = asked.kind === "Replied" ? asked.reply.actionResults.find(({ action }) => action === "DRIVE_CREATE_FOLDER") : undefined
+        try Effect.try(() => {
+          expect((createResult?.data as { approvalRequired?: boolean } | undefined)?.approvalRequired).toBe(true)
+          expect(typeof (createResult?.data as { approvalDigest?: string } | undefined)?.approvalDigest).toBe("string")
+        })
+      }
+    }
+
+    try scoped(runWithConsent("drive-off", false))
+    try scoped(runWithConsent("drive-on", true))
+  }), 300_000)
+})

@@ -1,10 +1,11 @@
 # Google & email
 
 The Google accounts the owner connected through Alpha Cloud, and what each
-lets Alpha do with mail: read it, modify it (label, archive, mark read),
-send it. Cloud holds the grants; this page holds what Cloud last read back
+lets Alpha do with mail and Drive: read mail, modify it (label, archive,
+mark read), send it, read Google Drive files, and edit or manage Drive.
+Cloud holds the grants; this page holds what Cloud last read back
 for the current sign-in, which [Session](./session.md) gives as `signIn`
-and resets when it changes. Inbox and Calendar ask it what they may do;
+and resets when it changes. Inbox, Calendar and Drive ask it what they may do;
 what the agent itself may change is further limited by the owner's
 switches in [Agent access to Google](./access.md).
 
@@ -21,7 +22,7 @@ import read as R from "../../kit/read"
 import review as V from "../../kit/review"
 import outside as O from "./outside"
 
-type Link = { id: int, read: bool, modify: bool, send: bool }
+type Link = { id: int, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool }
 type Work = Resting | Disconnecting | Confirming
 type Note = Quiet | Denied | Failed | Narrowed | Disconnected | StillConnected | Unconfirmed | CutByRestart
 type Google = {
@@ -41,11 +42,11 @@ pure val accountValues = Set(1, 2)
 pure val nowValues = Set(0, 1000000)
 pure val linksValues = Set(
   List(),
-  List({ id: 1, read: true, modify: true, send: true }),
-  List({ id: 1, read: true, modify: false, send: false }),
-  List({ id: 1, read: false, modify: false, send: true }),
-  List({ id: 1, read: true, modify: true, send: true }, { id: 2, read: true, modify: false, send: true }),
-  List({ id: 2, read: false, modify: true, send: false }),
+  List({ id: 1, read: true, modify: true, send: true, driveRead: true, driveWrite: true }),
+  List({ id: 1, read: true, modify: false, send: false, driveRead: true, driveWrite: false }),
+  List({ id: 1, read: false, modify: false, send: true, driveRead: false, driveWrite: false }),
+  List({ id: 1, read: true, modify: true, send: true, driveRead: true, driveWrite: true }, { id: 2, read: true, modify: false, send: true, driveRead: true, driveWrite: false }),
+  List({ id: 2, read: false, modify: true, send: false, driveRead: false, driveWrite: true }),
 )
 pure val weight_listed = 20
 ```
@@ -54,25 +55,27 @@ pure val weight_listed = 20
 
 ```quint
 type Effect =
-  ReadAccounts({ check: int }) | OpenConsent({ tab: int, read: bool, modify: bool, send: bool })
+  ReadAccounts({ check: int }) | OpenConsent({ tab: int, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool })
   | Disconnect({ ticket: int, account: int }) | PauseSync({ account: int }) | ResumeSync({ account: int }) | Forget({ account: int })
 type Moved = { state: Google, out: List[Effect] }
 ```
 
-### Modifying mail includes reading it
+### Modifying mail includes reading it, and writing Drive includes reading Drive
 
 Cloud's readback is taken with that rule applied.
 
 ```quint
-pure def shaped(l: Link): Link = { ...l, read: l.read or l.modify }
+pure def shaped(l: Link): Link = { ...l, read: l.read or l.modify, driveRead: l.driveRead or l.driveWrite }
 
-pure def lawModifyIncludesRead(id: int, read: bool, send: bool): bool =
-  shaped({ id: id, read: read, modify: true, send: send }).read
+pure def lawModifyIncludesRead(id: int, read: bool, send: bool, driveRead: bool): bool =
+  val s = shaped({ id: id, read: read, modify: true, send: send, driveRead: driveRead, driveWrite: true })
+  s.read and s.driveRead
 
-pure def alwaysModifyIncludesRead(g: Google): bool = g.links.every(l => (l.modify implies l.read) and l.id > 0)
+pure def alwaysModifyIncludesRead(g: Google): bool =
+  g.links.every(l => (l.modify implies l.read) and (l.driveWrite implies l.driveRead) and l.id > 0)
 ```
 
-### Inbox and Calendar may read, modify or send with an account only as far as its grant allows
+### Inbox, Calendar and Drive may read, modify, send or write with an account only as far as its grant allows
 
 ```quint
 pure def holds(links: List[Link], id: int): bool = links.some(l => l.id == id)
@@ -84,6 +87,10 @@ pure def mayRead(g: Google, id: int): bool = readable(g.links, id)
 pure def mayModify(g: Google, id: int): bool = g.links.some(l => l.id == id and l.modify)
 
 pure def maySend(g: Google, id: int): bool = g.links.some(l => l.id == id and l.send)
+
+pure def mayDriveRead(g: Google, id: int): bool = g.links.some(l => l.id == id and l.driveRead)
+
+pure def mayDriveWrite(g: Google, id: int): bool = g.links.some(l => l.id == id and l.driveWrite)
 ```
 
 ### The accounts are read again on the owner's request, one read at a time, and only the newest read is taken
@@ -109,7 +116,9 @@ so a connection said to be denied, failed or cut by a restart is no longer
 said. Inbox takes `shrank` as the fact that a grant was narrowed.
 
 ```quint
-pure def covers(a: Link, b: Link): bool = (b.read implies a.read) and (b.modify implies a.modify) and (b.send implies a.send)
+pure def covers(a: Link, b: Link): bool =
+  (b.read implies a.read) and (b.modify implies a.modify) and (b.send implies a.send)
+    and (b.driveRead implies a.driveRead) and (b.driveWrite implies a.driveWrite)
 
 pure def shrank(before: List[Link], after: List[Link], except: int): bool =
   before.some(b => b.id != except and not(after.some(a => a.id == b.id and covers(a, b))))
@@ -196,21 +205,23 @@ pure def sometimesListedButUnreadable(g: Google): bool = holds(g.links, 1) and n
 ### Connecting is the owner's, opens a new visit, only once the accounts are known, and never asks for less than an account already allows
 
 ```quint
-pure def canConnect(g: Google, read: bool, modify: bool, send: bool, signIn: int, origin: O::Origin, now: int): bool =
+pure def canConnect(g: Google, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool, signIn: int, origin: O::Origin, now: int): bool =
   signIn > 0 and O::acts(origin) and not(g.tab.open) and g.work == Resting and not(g.review.showing) and g.list.status == R::Loaded
-    and (read or modify or send)
+    and (read or modify or send or driveRead or driveWrite)
 
-pure def connect(g: Google, read: bool, modify: bool, send: bool, signIn: int, origin: O::Origin, now: int): Moved =
+pure def connect(g: Google, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool, signIn: int, origin: O::Origin, now: int): Moved =
   val m = modify or g.links.some(l => l.modify)
   val sd = send or g.links.some(l => l.send)
   val r = read or m or g.links.some(l => l.read)
+  val dw = driveWrite or g.links.some(l => l.driveWrite)
+  val dr = driveRead or dw or g.links.some(l => l.driveRead)
   { state: { ...g, tab: O::go(g.tab, now), note: Quiet },
-    out: List(OpenConsent({ tab: g.tab.number + 1, read: r, modify: m, send: sd })) }
+    out: List(OpenConsent({ tab: g.tab.number + 1, read: r, modify: m, send: sd, driveRead: dr, driveWrite: dw })) }
 
 pure def stepConsentNeverAsksForLess(before: Google, after: Google, out: List[Effect]): bool =
   out.every(e => match e {
-    | OpenConsent(x) => (x.modify implies x.read) and x.tab == after.tab.number and after.tab.number == before.tab.number + 1
-        and before.links.every(l => covers({ id: l.id, read: x.read, modify: x.modify, send: x.send }, l))
+    | OpenConsent(x) => (x.modify implies x.read) and (x.driveWrite implies x.driveRead) and x.tab == after.tab.number and after.tab.number == before.tab.number + 1
+        and before.links.every(l => covers({ id: l.id, read: x.read, modify: x.modify, send: x.send, driveRead: x.driveRead, driveWrite: x.driveWrite }, l))
     | _ => true
   })
 ```
@@ -416,8 +427,8 @@ pure def reset(g: Google, signIn: int): Moved =
   if (signIn > 0) { state: reading(Resting, c).state, out: forgotten(g.links, List()).concat(reading(Resting, c).out) }
   else { state: c, out: forgotten(g.links, List()) }
 
-pure def lawSigningOutLeavesNoGoogle(read: bool, send: bool): bool =
-  val g = { ...initial, links: List({ id: 1, read: read, modify: false, send: send }), tab: { open: true, number: 1, orphan: false, at: 0 } }
+pure def lawSigningOutLeavesNoGoogle(read: bool, send: bool, driveRead: bool): bool =
+  val g = { ...initial, links: List({ id: 1, read: read, modify: false, send: send, driveRead: driveRead, driveWrite: false }), tab: { open: true, number: 1, orphan: false, at: 0 } }
   val out = reset(g, 0)
   out.state.links.length() == 0 and not(out.state.tab.open) and out.state.list.status != R::Loading
     and out.out.length() == 1 and forgets(out.out, 1)

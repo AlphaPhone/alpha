@@ -164,7 +164,12 @@ class MessagesLogicTest {
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
             systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture),
         )
-        val store = MessagesStore(smsProvider = provider)
+        var clearedNotifications = 0
+        val notifications = object : MessagesNotificationController by NoOpMessagesNotificationController {
+            override fun cancelForAddress(address: String) { clearedNotifications++ }
+            override fun cancelAll() { clearedNotifications++ }
+        }
+        val store = MessagesStore(smsProvider = provider, notificationController = notifications)
         store.refreshFromSystemTelephony()
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
@@ -364,7 +369,8 @@ class MessagesLogicTest {
         assertFalse(perform(removedGrant.id, ScreenInput.Press))
         assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
         provider.perms = grants
-        actions.invalidate()
+        assertTrue(actions.invalidate() === assistant)
+        assertNull(actions.invalidate())
         val oldPosition = requireNotNull(offer()).conversationRows().single().id
         store.updateSearch("Harbor Read Fixture")
         searchDrawing = SearchPillDrawing("Harbor Read Fixture", clearVisible = true)
@@ -404,8 +410,23 @@ class MessagesLogicTest {
         assertEquals("messages-thread", openRead.layer)
         assertEquals(listOf("Back"), openRead.targets.map { it.label })
         assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
+        val field = MountedMessageReply(readFixture.id, readFixture.transport, visit) { "" }
+        mounts.reply(DrawnMessageReply(field))
+        val replyId = requireNotNull(offer()).targets.single { it.role == "field" }.id
+        provider.perms = grants.copy(readSms = false)
+        assertFalse(perform(replyId, ScreenInput.Fill("stale")))
+        provider.perms = grants
+        provider.systemThreads = originalThreads.map { if (it == readFixture) it.copy(unreadCount = 1) else it }
+        store.refreshFromSystemTelephony()
+        assertEquals(listOf("Back"), requireNotNull(offer()).targets.map { it.label })
+        assertTrue(store.uiState.value.composerText.isEmpty())
+        assertEquals(0, clearedNotifications)
+        mounts.retireReply(field)
+        provider.systemThreads = originalThreads
+        store.refreshFromSystemTelephony()
+        val restoredThread = requireNotNull(offer())
         val returning = async(start = CoroutineStart.UNDISPATCHED) {
-            perform(openRead.id("Back"), ScreenInput.Press)
+            perform(restoredThread.id("Back"), ScreenInput.Press)
         }
         assertNull(store.uiState.value.activeThreadId)
         assertFalse(returning.isCompleted)

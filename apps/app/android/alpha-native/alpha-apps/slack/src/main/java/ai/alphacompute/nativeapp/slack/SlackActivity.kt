@@ -39,7 +39,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SlackStore
     private lateinit var avatarLoader: SlackAvatarLoader<ImageBitmap>
-    private val frameCache = SlackScreenFrameCache()
+    private val mounts = SlackMounts { currentScreen() }
     private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
@@ -147,6 +147,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
 
                 SlackScreen(
+                    mounts = mounts,
                     uiState = uiState,
                     avatarLoader = avatarLoader,
                     onRetry = { lifecycleScope.launch { store.refreshAll() } },
@@ -154,6 +155,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     onCancelConnect = store::cancelWorkspaceConnect,
                     onSelectWorkspace = { id -> lifecycleScope.launch { store.selectWorkspace(id) } },
                     onWorkspaceSwitcherChange = store::setWorkspaceSwitcherOpen,
+                    onMenuChange = store::setMenuOpen,
                     onToggleChannelsCollapsed = store::toggleChannelsCollapsed,
                     onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
                     onSectionChange = { section -> lifecycleScope.launch { store.setSection(section) } },
@@ -168,6 +170,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
                     onPickFile = ::launchFilePicker,
                     onClearPendingUpload = store::clearPendingUpload,
+                    onMessageActionTargetChange = store::setMessageActionTarget,
                     onBeginEditMessage = store::beginEditMessage,
                     onCancelEditMessage = store::cancelEditMessage,
                     onRequestDeleteMessage = store::requestDeleteMessage,
@@ -222,6 +225,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        mounts.frames.foregroundChanged(false)
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -237,11 +242,16 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SlackScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.frames.foregroundChanged(topResumed)
+        currentScreen()
     }
 
-    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state)
+    override fun currentScreen(): SlackScreenFrame? {
+        return mounts.frame(renderedState?.takeIf { isActivityResumed && it === store.uiState.value }).also(::screenRendered)
+    }
+
+    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state, mounts.frames)
 
     private fun launchFilePicker() {
         try {

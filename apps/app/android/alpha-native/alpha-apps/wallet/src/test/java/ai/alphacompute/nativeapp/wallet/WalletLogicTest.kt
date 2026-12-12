@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -9,6 +10,8 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -230,6 +233,7 @@ class WalletLogicTest {
         assertEquals(1, store.uiState.value.operations.size)
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     fun agentApprovalsEndpointAndScreenActionsProtectReviewFromBypass() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
@@ -259,11 +263,46 @@ class WalletLogicTest {
 
         val assistant = Any()
         val frames = WalletScreenFrames()
-        val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
-        val overview = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
-        val receiveId = overview.targets.single { it.label == "Receive" }.id
-        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), receiveId, ScreenInput.Press))
+        val actions = ScreenActions<Any, WalletScreenFrame> { frames.surface(store, it) }
+        val tabs = setOf("Crypto", "Passes & Cards")
+        val visible = tabs + "Receive"
+        fun current(labels: Set<String> = visible) = frames.capture(store.uiState.value, labels)
+        fun offer(labels: Set<String> = visible) = actions.offer(assistant, current(labels))
+        fun press(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), id, ScreenInput.Press)
+        }
+        assertNull(offer(setOf("Receive")))
+        val overview = requireNotNull(offer())
+        assertEquals(setOf("Passes & Cards", "Receive"), overview.targets.map { it.label }.toSet())
+        val stale = overview.targets.single { it.label == "Receive" }.id
+        assertEquals("Passes & Cards", requireNotNull(offer(tabs)).targets.single().label)
+        assertEquals(false, press(stale).await())
+        val passes = press(requireNotNull(offer()).targets.single { it.label == "Passes & Cards" }.id)
+        assertFalse(passes.isCompleted)
+        assertEquals(WalletSectionTab.PASSES, store.uiState.value.activeTab)
+        val back = requireNotNull(offer()).targets.single()
+        assertEquals("Crypto", back.label)
+        assertEquals(true, passes.await())
+        store.openAddPassSheet()
+        assertNull(offer())
+        assertEquals(false, press(back.id).await())
+        assertEquals(WalletSheet.ADD_PASS, store.uiState.value.activeSheet)
+        store.closeSheet()
+        store.setImportingPass(true)
+        assertNull(offer())
+        store.setImportingPass(false)
+        assertEquals(false, press(back.id).await())
+        val crypto = press(requireNotNull(offer()).targets.single { it.label == "Crypto" }.id)
+        assertFalse(crypto.isCompleted)
+        assertEquals(WalletSectionTab.CRYPTO, store.uiState.value.activeTab)
+        val receiveId = requireNotNull(offer()).targets.single { it.label == "Receive" }.id
+        assertEquals(true, crypto.await())
+        val receive = press(receiveId)
         assertEquals(WalletSheet.RECEIVE, store.uiState.value.activeSheet)
+        assertFalse(receive.isCompleted)
+        frames.receiveRendered(store.uiState.value)
+        assertEquals(true, receive.await())
+        assertNull(offer())
 
         val receiveContext = WalletContextBuilder.fromState(store.uiState.value)
         assertTrue(receiveContext.sensitive)
@@ -281,9 +320,10 @@ class WalletLogicTest {
         assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
         assertEquals("0.25", store.uiState.value.sendDraft.amount)
         assertEquals(true to null, replies.last())
+        assertNull(offer())
 
         assertTrue(store.openTransferReview(42L))
-        assertNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        assertNull(offer())
     }
 
     @Test
@@ -532,5 +572,86 @@ class WalletLogicTest {
         assertEquals(WalletCustody.UNLINKED, store.uiState.value.custody)
         assertNull(store.uiState.value.errorMessage)
         assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+    }
+
+    @Test
+    fun coldLaunchAgentOpenQueuesSendAndReceiveUntilRefreshCompletesAndFailsWhenIneligible() = runTest {
+        val probe = FakeWalletAgentBroker(connected = false, custody = "ready")
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+
+        val sendReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldSend = VerifiedAgentOpen(
+            uri = "alpha://wallet/send?recipient=0x52908400098527886E0F7030069857D2E4169EE7&amount=0.42",
+            claimId = "w-cold-send",
+            ticket = 1,
+            nonce = "n-cold-send",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> sendReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(store, coldSend))
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        assertTrue(sendReplies.isEmpty())
+
+        store.refresh()
+        assertTrue(sendReplies.isEmpty())
+
+        probe.connected = true
+        transport.connect()
+        store.refresh()
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals("0x52908400098527886E0F7030069857D2E4169EE7", store.uiState.value.sendDraft.recipient)
+        assertEquals("0.42", store.uiState.value.sendDraft.amount)
+        assertEquals(listOf(true to null), sendReplies)
+
+        val receiveProbe = FakeWalletAgentBroker(connected = false, custody = "ready")
+        val receiveTransport = ResilientAlphaAgentTransport(probe = receiveProbe)
+        val receiveStore = WalletStore(
+            apiClient = BinderWalletApiClient(probe = receiveProbe, transport = receiveTransport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        val receiveReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldReceive = VerifiedAgentOpen(
+            uri = "alpha://wallet/receive?family=solana",
+            claimId = "w-cold-recv",
+            ticket = 2,
+            nonce = "n-cold-recv",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> receiveReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(receiveStore, coldReceive))
+        assertTrue(receiveReplies.isEmpty())
+
+        receiveProbe.connected = true
+        receiveTransport.connect()
+        receiveStore.refresh()
+        assertEquals(WalletSheet.RECEIVE, receiveStore.uiState.value.activeSheet)
+        assertEquals(WalletFamily.SOLANA, receiveStore.uiState.value.selectedReceiveFamily)
+        assertEquals(listOf(true to null), receiveReplies)
+
+        val noneProbe = FakeWalletAgentBroker(connected = false, custody = "none")
+        val noneTransport = ResilientAlphaAgentTransport(probe = noneProbe)
+        val noneStore = WalletStore(
+            apiClient = BinderWalletApiClient(probe = noneProbe, transport = noneTransport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        val ineligibleReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldIneligible = VerifiedAgentOpen(
+            uri = "alpha://wallet/send?amount=1.0",
+            claimId = "w-cold-none",
+            ticket = 3,
+            nonce = "n-cold-none",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> ineligibleReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(noneStore, coldIneligible))
+        noneProbe.connected = true
+        noneTransport.connect()
+        noneStore.refresh()
+        assertEquals(WalletSheet.NONE, noneStore.uiState.value.activeSheet)
+        assertEquals(listOf(false to AlphaAgentOpenContract.FAIL_NOT_READY), ineligibleReplies)
     }
 }

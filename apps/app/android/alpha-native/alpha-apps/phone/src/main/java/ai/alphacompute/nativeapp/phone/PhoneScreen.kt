@@ -164,8 +164,19 @@ internal fun PhoneScreen(
 ) {
     var callOverlayMinimized by remember(uiState.activeCall?.phoneNumber) { mutableStateOf(false) }
 
-    BackHandler(enabled = uiState.activeCall != null && !callOverlayMinimized) {
-        callOverlayMinimized = true
+    val hasModalSheet = uiState.contactDetail != null ||
+        uiState.newContactDraft != null ||
+        uiState.showBlockedNumbersSheet
+    val canMinimizeCall = uiState.activeCall != null && !callOverlayMinimized
+    val canCollapseRecent = !hasModalSheet && uiState.selectedTab == PhoneTab.RECENTS && uiState.expandedRecentId != null
+    val canClearSearch = !hasModalSheet && uiState.showsPhoneSearch && uiState.searchQuery.isNotEmpty()
+
+    BackHandler(enabled = canMinimizeCall || canCollapseRecent || canClearSearch) {
+        when {
+            canMinimizeCall -> callOverlayMinimized = true
+            canCollapseRecent -> uiState.expandedRecentId?.let(onToggleExpandRecent)
+            canClearSearch -> onSearchChange("")
+        }
     }
 
     Scaffold(

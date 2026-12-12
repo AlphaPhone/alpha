@@ -66,7 +66,7 @@ export interface AccountScene {
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
   disconnectedGrantIds: string[];
-  agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean }>;
+  agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean; readonly driveChanges: boolean }>;
   agentConsentRefused: boolean;
   agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
   agentFailure: "storage" | "credential" | undefined;
@@ -629,7 +629,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     haptic: () => Promise.resolve(),
     recommendedTimeout: () => Promise.resolve({ timeoutMs: 5000 }),
     setSystemBarAppearance: () => Promise.resolve(),
-    setAgentGoogleConsent: (consent: { gmailChanges: boolean; calendarEdits: boolean }) => {
+    setAgentGoogleConsent: (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }) => {
       scene.agentConsentCalls.push(consent);
       return scene.agentConsentRefused ? Promise.reject(new Error("consent refused")) : Promise.resolve();
     },

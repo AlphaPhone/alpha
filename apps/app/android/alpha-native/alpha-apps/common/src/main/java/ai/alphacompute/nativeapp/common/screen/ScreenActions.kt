@@ -1,9 +1,18 @@
 package ai.alphacompute.nativeapp.common.screen
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import java.util.UUID
 
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 sealed class ScreenControl(val label: String, val role: String) {
+    class Heading(label: String) : ScreenControl(label, "heading")
+    class SelectedOption(label: String) : ScreenControl(label, "selected")
     class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
     class Field(label: String, val multiline: Boolean = false, val fill: suspend (String) -> Boolean?) : ScreenControl(label, "field")
 }
@@ -43,6 +52,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         invalidate()
         if (state == null) return null
         val surface = describe(state) ?: return null
+        if (surface.controls.size != 1 && surface.controls.any { it is ScreenControl.Heading }) return null
         val controls = surface.controls.associateBy { UUID.randomUUID().toString() }
         val offer = Offer(surface.view, surface.layer, ++revision, controls.map { (id, control) ->
             Target(id, control.label, control.role)
@@ -65,13 +75,52 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
                 val fill: suspend () -> Boolean? = { control.fill(value) }
                 fill
             }
-            null -> null
+            is ScreenControl.Heading, is ScreenControl.SelectedOption, null -> null
         } ?: return false
         invalidate()
         return run()
     }
 
-    fun invalidate() {
+    fun invalidate(): Caller? {
+        val caller = live?.caller
         live = null
+        return caller
     }
+}
+
+class ScreenPlacements<Group : Any>(private val main: Group, private val changed: () -> Unit) {
+    private class Placement<Group>(val group: Group, val label: String, val coordinates: LayoutCoordinates)
+    private val mounted = mutableMapOf<Any, Placement<Group>>()
+
+    internal fun report(mount: Any, group: Group, label: String, coordinates: LayoutCoordinates?) {
+        if (coordinates == null) mounted.remove(mount)
+        else mounted[mount] = Placement(group, label, coordinates)
+        changed()
+    }
+
+    fun visible(group: Group): Set<String> {
+        val targets = mutableSetOf<String>()
+        for (item in mounted.values) {
+            if (!item.coordinates.isAttached) continue
+            if (item.group != group) {
+                if (item.group != main) return emptySet()
+                continue
+            }
+            val bounds = item.coordinates.boundsInWindow()
+            if (bounds.isEmpty || bounds.width + 1 < item.coordinates.size.width ||
+                bounds.height + 1 < item.coordinates.size.height
+            ) continue
+            if (!targets.add(item.label)) return emptySet()
+        }
+        return targets
+    }
+}
+
+@Composable
+fun <Group : Any> Modifier.screenPlacement(placements: ScreenPlacements<Group>, group: Group, label: String): Modifier {
+    val mount = remember(placements, group, label) { Any() }
+    DisposableEffect(mount) {
+        onDispose { placements.report(mount, group, label, null) }
+    }
+    return onGloballyPositioned { placements.report(mount, group, label, it) }
 }

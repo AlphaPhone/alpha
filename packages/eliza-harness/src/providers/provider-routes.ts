@@ -16,14 +16,14 @@ export type Reply =
 
 /**
  * A real model the local cloud's provider forwards every call to, in place of the scripted one: an OpenAI-compatible
- * endpoint, the model it is asked for, the output cap the cloud holds for a call that names none, and its key, which
- * stays in this process and goes only to that endpoint.
+ * endpoint, the model it is asked for, the output cap the cloud holds for a call that names none, and a key sent only
+ * to that endpoint. A local model that needs no authentication has a null key.
  */
 export interface RealModel {
   readonly baseUrl: string;
   readonly model: string;
   readonly defaultMaxTokens: number;
-  readonly key: string;
+  readonly key: string | null;
 }
 
 /** The scripted model's id, which no provider serves: the one model the local cloud offers where it is given no real one. */
@@ -162,11 +162,13 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
   const startedAt = Date.now();
   const tools = input.tools as readonly Tool[] | undefined;
   const url = new URL(`${real.baseUrl}/chat/completions`);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
-    outgoing.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "invalid_request_error", message: "Refusing non-loopback HTTP upstream for bearer key" } }));
+  const local = url.protocol === "http:" && isLoopbackHost(url.hostname);
+  if (url.username || url.password || (!local && (real.key === null || url.protocol !== "https:"))) {
+    outgoing.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "invalid_request_error", message: "Refusing invalid model upstream" } }));
     return;
   }
-  const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${real.key}` } }, (answer) => {
+  const headers = { "content-type": "application/json", ...(real.key === null ? {} : { authorization: `Bearer ${real.key}` }) };
+  const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers }, (answer) => {
     heard?.(answer);
     const wait = answer.headers["retry-after"];
     if (answer.statusCode === 429 && attempt === 0 && !outgoing.destroyed) {
@@ -188,7 +190,7 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     outgoing.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "upstream_unreachable", message: cause.message } }));
   });
   outgoing.on("close", () => upstream.destroy());
-  upstream.end(JSON.stringify({ ...input, ...(tools === undefined ? {} : { tools: uniformTools(tools) }) }));
+  upstream.end(JSON.stringify({ ...input, model: real.model, ...(tools === undefined ? {} : { tools: uniformTools(tools) }) }));
 }
 
 function stripeProduct(plan: (typeof plans)[keyof typeof plans]) {
@@ -416,6 +418,7 @@ export async function startProvider(
     }
     if (url.pathname === "/operator/model") {
       if (method !== "POST") return json(outgoing, 405, { error: { type: "invalid_request_error", message: "method_not_allowed" } }, { allow: "POST" });
+      if (real !== undefined) return json(outgoing, 403, { error: "disabled_in_real_model_mode" });
       const body = await readJson(incoming);
       const prompt = typeof body.prompt === "string" ? body.prompt : undefined;
       return json(outgoing, 200, { scripted: listed(replies, String(body.system)).push({ prompt, reply: body.reply as Reply }) });

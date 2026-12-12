@@ -151,12 +151,16 @@ data class FilesHomeOverview(
     val recentFiles: List<FileEntry> = emptyList(),
 )
 
+enum class FilesMenu { LIBRARY, PREVIEW }
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
     val currentDirectoryPath: String = "/storage/emulated/0",
     val entries: List<FileEntry> = emptyList(),
     val searchQuery: String = "",
+    val filterOpen: Boolean = false,
+    val menu: FilesMenu? = null,
     val sortField: FileSortField = FileSortField.DATE,
     val sortDirection: SortDirection = SortDirection.DESC,
     val selectedInfoEntry: FileEntry? = null,
@@ -176,6 +180,15 @@ data class FilesUiState(
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
 ) {
+    val atHome: Boolean
+        get() = hasAllFilesAccess && isHomeScreen && !isOpenDocumentMode && searchQuery.isBlank()
+
+    val showsFilter: Boolean
+        get() = filterOpen || searchQuery.isNotEmpty()
+
+    val hasOwnerDialog: Boolean
+        get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen
+
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
             entries = entries,
@@ -424,6 +437,7 @@ class FilesStore(
             it.copy(
                 isOpenDocumentMode = enabled,
                 isHomeScreen = if (enabled) false else it.isHomeScreen,
+                menu = null,
             )
         }
     }
@@ -443,6 +457,8 @@ class FilesStore(
             it.copy(
                 isHomeScreen = true,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -456,6 +472,8 @@ class FilesStore(
                 isHomeScreen = false,
                 currentDirectoryPath = state.rootPath,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 isNewFolderDialogOpen = true,
             )
@@ -467,6 +485,8 @@ class FilesStore(
             state.copy(
                 section = section,
                 isHomeScreen = false,
+                filterOpen = state.searchQuery.isNotEmpty(),
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -481,6 +501,8 @@ class FilesStore(
                 isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -503,13 +525,25 @@ class FilesStore(
         _uiState.update { it.copy(searchQuery = query) }
     }
 
+    fun openFilter() {
+        _uiState.update { it.copy(filterOpen = true, menu = null) }
+    }
+
+    fun closeFilter() {
+        _uiState.update { it.copy(searchQuery = "", filterOpen = false) }
+    }
+
+    fun setMenu(menu: FilesMenu?) {
+        _uiState.update { it.copy(menu = menu) }
+    }
+
     fun selectSort(field: FileSortField) {
         _uiState.update { state ->
             if (state.sortField == field) {
-                state.copy(sortDirection = state.sortDirection.flipped())
+                state.copy(sortDirection = state.sortDirection.flipped(), menu = null)
             } else {
                 val defaultDir = if (field == FileSortField.NAME) SortDirection.ASC else SortDirection.DESC
-                state.copy(sortField = field, sortDirection = defaultDir)
+                state.copy(sortField = field, sortDirection = defaultDir, menu = null)
             }
         }
     }
@@ -521,6 +555,7 @@ class FilesStore(
     fun toggleLayoutMode() {
         _uiState.update { state ->
             state.copy(
+                menu = null,
                 layoutMode = if (state.layoutMode == FilesLayoutMode.LIST) {
                     FilesLayoutMode.GRID
                 } else {
@@ -531,7 +566,7 @@ class FilesStore(
     }
 
     fun openInfo(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null) }
     }
 
     fun closeInfo() {
@@ -539,7 +574,7 @@ class FilesStore(
     }
 
     fun openRenameDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, renameTarget = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, renameTarget = entry) }
     }
 
     fun closeRenameDialog() {
@@ -547,7 +582,7 @@ class FilesStore(
     }
 
     fun openDeleteDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, deleteTarget = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, deleteTarget = entry) }
     }
 
     fun closeDeleteDialog() {
@@ -555,15 +590,15 @@ class FilesStore(
     }
 
     fun setNewFolderDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(isNewFolderDialogOpen = open) }
+        _uiState.update { it.copy(isNewFolderDialogOpen = open, menu = null) }
     }
 
     fun setPreviewState(preview: QuickPreviewState?) {
-        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null) }
+        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null) }
     }
 
     fun closePreview() {
-        _uiState.update { it.copy(previewState = null) }
+        _uiState.update { it.copy(previewState = null, menu = null) }
     }
 
     fun removeEntry(entryId: String) {
@@ -596,69 +631,26 @@ class FilesStore(
 
 object FilesContextBuilder {
     fun fromState(state: FilesUiState): ForegroundContextSnapshot {
-        val preview = state.previewState
-        if (preview != null) {
-            return ForegroundContextSnapshot(
-                view = "files",
-                route = "/files/preview/${preview.entry.name}",
-                screen = "preview",
-                focusedEntityId = preview.entry.displayLocation,
-                summary = "Previewing ${preview.entry.name} (${preview.entry.kind.label})",
-                sensitive = false,
-                metadata = mapOf(
-                    "mimeType" to preview.entry.mimeType,
-                    "kind" to preview.entry.kind.label,
-                    "sizeBytes" to preview.entry.sizeBytes.toString(),
-                ),
-            )
+        val screen = when {
+            !state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog -> "protected"
+            state.selectedInfoEntry != null -> "info"
+            state.menu != null -> "tools"
+            state.previewState != null -> "preview"
+            state.atHome -> "home"
+            else -> state.section.wireId
         }
-        val info = state.selectedInfoEntry
-        if (info != null) {
-            return ForegroundContextSnapshot(
-                view = "files",
-                route = "/files/info/${info.name}",
-                screen = "info",
-                focusedEntityId = info.displayLocation,
-                summary = "${info.name} (${FilesOrganizer.formatSize(info.sizeBytes)})",
-                sensitive = false,
-                metadata = mapOf(
-                    "kind" to info.kind.label,
-                    "mimeType" to info.mimeType,
-                ),
-            )
-        }
-        val route = if (state.section == FilesSection.BROWSE) {
-            "/files/browse/${state.breadcrumbs.lastOrNull()?.label.orEmpty()}"
-        } else {
-            "/files/${state.section.wireId}"
-        }
-        val visibleItems = state.visibleEntries.take(15).map { entry ->
-            if (entry.isDirectory) "${entry.name}/" else entry.name
-        }
-        val overflowCount = (state.visibleEntries.size - visibleItems.size).coerceAtLeast(0)
-        val summaryText = if (visibleItems.isEmpty()) {
-            "${state.visibleEntries.size} items in ${state.section.label}"
-        } else {
-            val suffix = if (overflowCount > 0) " (+$overflowCount more)" else ""
-            "${state.visibleEntries.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
-        }
+        val listing = screen == state.section.wireId && !state.isLoading
         return ForegroundContextSnapshot(
             view = "files",
-            route = route,
-            screen = state.section.wireId,
-            focusedEntityId = if (state.section == FilesSection.BROWSE) state.currentDirectoryPath else null,
-            summary = summaryText,
-            sensitive = false,
-            metadata = buildMap {
-                put("section", state.section.wireId)
-                put("sortField", state.sortField.wireId)
-                put("itemCount", state.visibleEntries.size.toString())
-                put("searchActive", state.searchQuery.isNotBlank().toString())
-                put("openDocumentMode", state.isOpenDocumentMode.toString())
-                if (visibleItems.isNotEmpty()) {
-                    put("visibleItems", visibleItems.joinToString("\n"))
-                }
-            },
+            route = "/files/$screen",
+            screen = screen,
+            sensitive = screen == "protected",
+            summary = if (listing) state.section.label else "Files",
+            metadata = if (listing) mapOf(
+                "section" to state.section.wireId,
+                "sortField" to state.sortField.wireId,
+                "itemCount" to state.visibleEntries.size.toString(),
+            ) else emptyMap(),
         )
     }
 }

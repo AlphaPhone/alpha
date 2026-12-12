@@ -1,6 +1,17 @@
 import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import {
+  type DriveAccountState,
+  GOOGLE_DRIVE_READONLY_SCOPE,
+  GOOGLE_DRIVE_SCOPE,
+  type GoogleDriveSeed,
+  buildDriveAccountState,
+  handleGoogleDriveWorkspaceRequest,
+  isCapabilityUrlDriveRequest,
+  isGoogleWorkspaceDrivePath,
+  ownsCapabilityDriveRequest,
+} from "./google-drive.ts";
+import {
   FaultArmory,
   type FaultRule,
   type ParsedRequest,
@@ -89,7 +100,7 @@ export interface SeededCalendarEvent {
   readonly updated?: string;
 }
 
-/** Per-account mailbox, drafts, calendars, and events for multi-account Google emulation. */
+/** Per-account mailbox, drafts, calendars, events, and Drive corpus for multi-account Google emulation. */
 export interface GoogleAccountSeed {
   readonly email: string;
   readonly subject: string;
@@ -98,6 +109,7 @@ export interface GoogleAccountSeed {
   readonly drafts?: readonly SeededDraft[];
   readonly calendars?: readonly SeededCalendar[];
   readonly events?: readonly SeededCalendarEvent[];
+  readonly drive?: GoogleDriveSeed;
 }
 
 /** What the fake Google OAuth + Gmail + Calendar provider holds for one local QA cloud run. */
@@ -329,6 +341,8 @@ interface AccountState {
   readonly calendars: Map<string, StoredCalendar>;
   readonly events: Map<string, Map<string, StoredEvent>>;
   readonly deletedEvents: Map<string, Map<string, StoredEvent>>;
+  readonly drive: DriveAccountState;
+  readonly grantedScopes: Set<string>;
 }
 
 interface FakeRuntime {
@@ -378,6 +392,26 @@ function defaultGoogleFaultBody(pathname: string, fault: FaultRule): unknown {
   if (status === 401) {
     return { error: { code: 401, message: "Request had invalid authentication credentials.", status: "UNAUTHENTICATED" } };
   }
+  if (status === 403) {
+    return {
+      error: {
+        code: 403,
+        message: "Forbidden",
+        status: "PERMISSION_DENIED",
+        errors: [{ domain: "global", reason: "forbidden", message: "Forbidden" }],
+      },
+    };
+  }
+  if (status === 412) {
+    return {
+      error: {
+        code: 412,
+        message: "Precondition Failed",
+        status: "FAILED_PRECONDITION",
+        errors: [{ domain: "global", reason: "conditionNotMet", message: "Precondition Failed" }],
+      },
+    };
+  }
   if (status === 429) {
     return {
       error: {
@@ -385,6 +419,16 @@ function defaultGoogleFaultBody(pathname: string, fault: FaultRule): unknown {
         message: "Rate Limit Exceeded",
         status: "RESOURCE_EXHAUSTED",
         errors: [{ domain: "usageLimits", reason: "rateLimitExceeded", message: "Rate Limit Exceeded" }],
+      },
+    };
+  }
+  if (status === 500) {
+    return {
+      error: {
+        code: 500,
+        message: "Internal Error",
+        status: "INTERNAL",
+        errors: [{ domain: "global", reason: "backendError", message: "Internal Error" }],
       },
     };
   }
@@ -501,10 +545,11 @@ function buildAccountState(accountSeed: GoogleAccountSeed): AccountState {
       events.get(resolvedCalId)?.set(stored.id, stored);
     }
   }
+  const ownerName = accountSeed.name ?? "Alpha Owner";
   return {
     email: accountSeed.email,
     subject: accountSeed.subject,
-    name: accountSeed.name ?? "Alpha Owner",
+    name: ownerName,
     historyId: 1001,
     msgSeq: 0,
     draftSeq: 0,
@@ -515,6 +560,8 @@ function buildAccountState(accountSeed: GoogleAccountSeed): AccountState {
     calendars,
     events,
     deletedEvents,
+    drive: buildDriveAccountState(accountSeed.email, accountSeed.subject, ownerName, accountSeed.drive),
+    grantedScopes: new Set(),
   };
 }
 
@@ -528,6 +575,7 @@ function createRuntime(seed: GmailSeed): FakeRuntime {
     drafts: seed.drafts,
     calendars: seed.calendars,
     events: seed.events,
+    ...(seed.drive !== undefined ? { drive: seed.drive } : {}),
   });
   accounts.set(primary.email.toLowerCase(), primary);
   if (seed.accounts !== undefined) {
@@ -1390,6 +1438,8 @@ function snapshotAccounts(runtime: FakeRuntime) {
     draftCount: account.drafts.size,
     calendarCount: account.calendars.size,
     eventCount: [...account.events.values()].reduce((sum, map) => sum + map.size, 0),
+    driveFileCount: account.drive.files.size,
+    sharedDriveCount: account.drive.drives.size,
   }));
 }
 
@@ -1407,6 +1457,10 @@ function handleControlRoutes(
   }
   if (pathname === "/__control/fault" && method === "GET") {
     return json(200, { ok: true, armed: runtime.faults.list() });
+  }
+  if (pathname === "/__control/fault" && method === "DELETE") {
+    runtime.faults.clear();
+    return json(200, { ok: true, armed: [] });
   }
   if (pathname === "/__control/reset" && method === "POST") {
     const next = resetRuntime();
@@ -1451,6 +1505,8 @@ function handleTokenEndpoint(runtime: FakeRuntime, clientSecret: string, body: s
       return json(400, { error: "invalid_grant" });
     }
     const grant: Grant = { email: consent.email, subject: consent.subject, scopes: consent.scopes, clientId: consent.clientId };
+    const account = getOrCreateAccount(runtime, consent.email);
+    for (const s of consent.scopes) account.grantedScopes.add(s);
     const accessToken = randomToken("qa_goog_at_", 18);
     const refreshToken = randomToken("qa_goog_rt_", 18);
     runtime.accessTokens.set(accessToken, grant);
@@ -1481,10 +1537,27 @@ function handleTokenEndpoint(runtime: FakeRuntime, clientSecret: string, body: s
   return json(400, { error: "unsupported_grant_type" });
 }
 
+const KNOWN_GOOGLE_SCOPES = new Set([
+  "openid",
+  "email",
+  "profile",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.compose",
+  "https://www.googleapis.com/auth/gmail.send",
+  "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/calendar.readonly",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar",
+  GOOGLE_DRIVE_READONLY_SCOPE,
+  GOOGLE_DRIVE_SCOPE,
+  "https://www.googleapis.com/auth/drive.file",
+]);
+
 /**
- * Multi-account Google OAuth2 + Gmail + Calendar v3 API emulator at the HTTP wire boundary:
- * `/accounts`, `/token`, `/revoke`, `/jwks`, `/oauth2/v2/userinfo`, `/gmail/v1/users/me/*`,
- * `/calendar/v3/*`, and `/__control/{fault,reset,state,revoke}`.
+ * Multi-account Google OAuth2 + Gmail + Calendar v3 + Drive v3 + Docs v1 + Sheets v4 + Slides v1
+ * API emulator at the HTTP wire boundary.
  */
 export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
   let runtime = createRuntime(seed);
@@ -1499,7 +1572,7 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
     return matched === null ? undefined : runtime.accessTokens.get(matched[1] ?? "");
   };
 
-  return (method: string, url: URL, headers: IncomingHttpHeaders, body: string): GmailAnswer | undefined => {
+  return (method: string, url: URL, headers: IncomingHttpHeaders, body: string, rawBytes?: Buffer): GmailAnswer | undefined => {
     if (url.pathname.startsWith("/__control/")) {
       return handleControlRoutes(runtime, resetRuntime, method, url.pathname, body);
     }
@@ -1513,15 +1586,20 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
       const redirectUri = url.searchParams.get("redirect_uri") ?? "";
       const state = url.searchParams.get("state") ?? "";
       const code = randomToken("", 16);
-      const scopes = (url.searchParams.get("scope") ?? "").split(/\s+/).filter(Boolean);
+      const requestedScopes = (url.searchParams.get("scope") ?? "").split(/\s+/).filter(Boolean);
       const emailHeader = typeof headers["x-qa-google-email"] === "string" ? headers["x-qa-google-email"].trim() : "";
       const loginHint = (url.searchParams.get("login_hint") ?? "").trim();
       const email = emailHeader !== "" ? emailHeader : loginHint !== "" ? loginHint : seed.email;
       const account = getOrCreateAccount(runtime, email);
+      const includeGranted = url.searchParams.get("include_granted_scopes") === "true";
+      const mergedScopes = includeGranted
+        ? [...new Set([...account.grantedScopes, ...requestedScopes])]
+        : [...new Set(requestedScopes)];
+      const normalizedScopes = mergedScopes.filter((s) => KNOWN_GOOGLE_SCOPES.has(s) || s.startsWith("https://www.googleapis.com/auth/"));
       runtime.consents.set(code, {
         email: account.email,
         subject: account.subject,
-        scopes,
+        scopes: normalizedScopes,
         clientId: url.searchParams.get("client_id") ?? "",
         redirectUri,
         challenge: url.searchParams.get("code_challenge") ?? "",
@@ -1569,6 +1647,24 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
       return handleCalendarRoutes(account, method, url.pathname.slice(calendarPrefix.length), url, headers, body);
     }
 
+    if (isGoogleWorkspaceDrivePath(url.pathname)) {
+      const bytes = rawBytes ?? Buffer.from(body, "utf8");
+      const grant = bearerGrant(headers);
+      if (grant !== undefined) {
+        const account = getOrCreateAccount(runtime, grant.email);
+        return handleGoogleDriveWorkspaceRequest(account.drive, grant.scopes, method, url, headers, body, bytes, false);
+      }
+      if (isCapabilityUrlDriveRequest(method, url)) {
+        for (const account of runtime.accounts.values()) {
+          if (ownsCapabilityDriveRequest(account.drive, method, url)) {
+            return handleGoogleDriveWorkspaceRequest(account.drive, [], method, url, headers, body, bytes, true);
+          }
+        }
+        return googleError(404, "NOT_FOUND", "Resource not found");
+      }
+      return googleError(401, "UNAUTHENTICATED", "Request had invalid authentication credentials.");
+    }
+
     return undefined;
   };
 }
@@ -1589,12 +1685,16 @@ interface GoogleServerState {
   handler: ReturnType<typeof googleGmailFake>;
 }
 
-/** Start a standalone loopback HTTP server for multi-account Google OAuth2 + Gmail + Calendar v3 with fault injection. */
+/** Start a standalone loopback HTTP server for multi-account Google OAuth2 + Gmail + Calendar + Drive/Docs/Sheets/Slides with fault injection. */
 export async function startGoogleProvider(options?: GoogleProviderOptions): Promise<RunningProvider> {
   const seed = options?.seed ?? qaGmail();
   const clientSecret = options?.clientSecret ?? "qa-google-secret";
+  const serverOptions: ProviderOptions = {
+    ...options,
+    maxBodyBytes: options?.maxBodyBytes ?? 16 * 1024 * 1024,
+  };
   return createProviderServer<GoogleServerState>({
-    options,
+    options: serverOptions,
     createInitial: () => ({ handler: googleGmailFake(seed, clientSecret) }),
     serializeState: (state) => {
       const answer = state.handler("GET", new URL("http://127.0.0.1/__control/state"), {}, "");
@@ -1603,14 +1703,14 @@ export async function startGoogleProvider(options?: GoogleProviderOptions): Prom
     defaultFaultBody: (fault) => defaultGoogleFaultBody(fault.path, fault),
     onControl: (req: ParsedRequest, res: ServerResponse, ctx) => {
       if (req.pathname === "/__control/revoke" && req.method === "POST") {
-        const answer = ctx.getState().handler(req.method, req.url, req.headers, req.rawBody);
+        const answer = ctx.getState().handler(req.method, req.url, req.headers, req.rawBody, req.rawBytes);
         writeAnswer(res, answer);
         return true;
       }
       return false;
     },
     onRequest: (req: ParsedRequest, res: ServerResponse, ctx) => {
-      const answer = ctx.getState().handler(req.method, req.url, req.headers, req.rawBody);
+      const answer = ctx.getState().handler(req.method, req.url, req.headers, req.rawBody, req.rawBytes);
       writeAnswer(res, answer);
     },
   });

@@ -320,10 +320,7 @@ public final class AlphaAgentService extends AgentService {
     injectDirectVoiceMetadata(this, variables);
     AlphaSignalBridge.injectEnvironment(this, variables);
     AlphaContactsBridge.injectEnvironment(this, variables);
-    String speechName = ensureSpeechHost(this);
-    if (speechName != null) {
-      variables.put(SPEECH_SOCKET, speechName);
-    }
+    configureSpeechHost(this, variables, () -> true);
   }
 
   private static void launchLocalRunner(Context context, boolean restart) {
@@ -343,10 +340,6 @@ public final class AlphaAgentService extends AgentService {
     String launchMode = directLlm != null ? "own-key" : "local";
     variables.put(AI_MODE_ENV, launchMode);
     variables.put(LLM_MODE_ENV, launchMode);
-    String speechName = ensureSpeechHost(appContext);
-    if (speechName != null) {
-      variables.put(SPEECH_SOCKET, speechName);
-    }
     long voiceUpdatedAtMs = directVoice != null ? directVoice.updatedAtMs() : 0L;
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
     if (restart) {
@@ -417,29 +410,34 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static String ensureSpeechHost(Context context) {
+  static void configureSpeechHost(Context context, Map<String, String> variables, BooleanSupplier current) {
+    if (!variables.containsKey(VOICE_MODE_ENV) || !current.getAsBoolean()) return;
     synchronized (SHARED_SPEECH_LOCK) {
-      if (sharedSpeech != null) return sharedSpeech.name();
+      if (sharedSpeech != null) {
+        variables.put(SPEECH_SOCKET, sharedSpeech.name());
+        return;
+      }
     }
     SpeechHost started;
     try {
       Context appContext = context.getApplicationContext();
       String name = "alpha-talk-" + UUID.randomUUID();
       File models = new File(appContext.getNoBackupFilesDir(), "resident-speech-models");
-      if (!models.isDirectory() && !models.mkdirs()) return null;
-      started = new SpeechHost(name, LocalInferenceHost.start(appContext, name, VoiceAssets.install(appContext), models));
+      if (!models.isDirectory() && !models.mkdirs()) return;
+      VoiceAssets.Bundle assets = VoiceAssets.install(appContext);
+      if (!current.getAsBoolean()) return;
+      started = new SpeechHost(name, LocalInferenceHost.start(appContext, name, assets, models));
     } catch (IOException | IllegalStateException | LinkageError unavailable) {
-      return null;
+      return;
     }
     synchronized (SHARED_SPEECH_LOCK) {
-      if (sharedSpeech == null) {
-        sharedSpeech = started;
-        return started.name();
+      if (current.getAsBoolean()) {
+        if (sharedSpeech == null) sharedSpeech = started;
+        variables.put(SPEECH_SOCKET, sharedSpeech.name());
+        if (sharedSpeech == started) return;
       }
-      String existing = sharedSpeech.name();
-      started.host().stop();
-      return existing;
     }
+    started.host().stop();
   }
 
   /**
