@@ -215,7 +215,9 @@ final class AlphaNativeScreen {
     private static final Control INBOX_CLOSE = new Control("button", "Close compose");
     private static final ComponentName NATIVE_WORKFLOWS = new ComponentName("ai.alphacompute.native.workflows",
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
+    private static final String WORKFLOWS_LIST = "workflows-list";
     private static final String WORKFLOWS_FILTERS = "workflows-filters";
+    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position [1-9][0-9]{0,8}");
     private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
@@ -332,6 +334,11 @@ final class AlphaNativeScreen {
         new Control("button", "Ask Alpha"), new Control("button", "New tab"));
 
     record BrowserCommand(Control control, String value) {
+        static boolean readsControls(String request, boolean sharedPage) {
+            return AlphaIpcContract.isExplicitScreenRead(request)
+                && (!sharedPage || request.trim().toLowerCase(Locale.ROOT).startsWith("what controls "));
+        }
+
         boolean availableOn(String layer) {
             return BROWSER.layers().getOrDefault(layer, Set.of()).contains(control);
         }
@@ -522,7 +529,7 @@ final class AlphaNativeScreen {
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
-            "workflows-list", withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
+            WORKFLOWS_LIST, withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
@@ -616,6 +623,9 @@ final class AlphaNativeScreen {
         if (NATIVE_CALENDAR.equals(app.activity())) {
             return ("calendar-day".equals(layer) || "calendar-agenda".equals(layer) || "calendar-search".equals(layer))
                 && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
+        }
+        if (NATIVE_WORKFLOWS.equals(app.activity())) {
+            return WORKFLOWS_LIST.equals(layer) && WORKFLOW_ROUTINE_POSITION.matcher(control.label()).matches();
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());

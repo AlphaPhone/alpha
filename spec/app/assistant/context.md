@@ -957,8 +957,11 @@ stay bound to that page. When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
 The signed native Browser offers its mounted address editor, menu, tabs,
-library and Find controls through the elected Assistant. On a blank
-normal tab the mounted **Search Google or type a URL** field takes a local
+library and Find controls through the elected Assistant. A question about
+visible controls is answered locally from this offer, including when the
+address editor has an unsent draft. A request to describe a blank tab
+also uses the controls. Reading page content still requires the current
+approved page. On a blank normal tab the mounted **Search Google or type a URL** field takes a local
 draft. **Clear search** empties it. The draft stays in memory on that tab alone.
 Changing tabs retires its controls. Only the owner submits a search,
 and the query stays off the offer. A normal page
@@ -1032,7 +1035,12 @@ Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
 Native Workflows can search routines and apply the visible
-[filter choices](../workflows/list.md) together. It can open the add
+[filter choices](../workflows/list.md) together. From Routines it can open
+a fully visible row by its position in the filtered list. The offer omits
+names, identifiers, instructions, history and approval details. The press
+uses the owner's handler and succeeds when the same routine's detail is
+drawn in that visit. Back returns to the filtered list. Running, editing,
+stopping and approving a routine stay with the owner. It can open the add
 menu. The owner reviews changes to Name, Instructions, Time and the
 one-time Date on a new draft. An invalid time or date cannot be applied.
 **Review workflow** can open the app’s own confirmation for an eligible

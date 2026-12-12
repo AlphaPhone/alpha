@@ -8,6 +8,10 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +34,7 @@ class WorkflowsStore(
 
     private var listRequest = 0L
     private var detailRequest = 0L
+    internal val detailNavigation: Long get() = detailRequest
     private fun routine(id: String) = uiState.value.run {
         routines.singleOrNull { it.id == id && !it.removed && it.kind !in unavailableKinds && !isLoading }
     }
@@ -148,6 +153,19 @@ class WorkflowsStore(
             )
         }
         return true
+    }
+
+    internal fun launchRoutineDetail(scope: CoroutineScope, id: String) {
+        if (scope.isActive) scope.launch(start = CoroutineStart.UNDISPATCHED) { openRoutineDetail(id) }
+    }
+
+    internal fun openMountedRoutine(scope: CoroutineScope, shown: WorkflowsUiState, routine: RoutineItem): Long? {
+        if (uiState.value !== shown || !shown.offersRoutineRows() || !agentClient.isLive || this.routine(routine.id) !== routine) {
+            return null
+        }
+        val previous = detailRequest
+        launchRoutineDetail(scope, routine.id)
+        return detailRequest.takeIf { it != previous && uiState.value.selectedRoutine === routine }
     }
 
     suspend fun openRoutineDetail(routineId: String): Boolean {
