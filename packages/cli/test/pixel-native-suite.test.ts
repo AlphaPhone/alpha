@@ -609,7 +609,8 @@ describe("pixel-native-suite", () => {
     const historical = ["pixel-release", "historical", "--signer-provenance", "protected.json", "--commit", "c".repeat(40), "--run", "1", "--attempt", "1"];
     for (const freshInput of [["--native-ui"], ["--purpose", "qualification"], ["--build", "build.json"], ["--delivery", "launcher.json"]]) {
       const result = await runPixelReleaseCli([...historical, ...freshInput]);
-      expect(result).toMatchObject({ code: 1, output: expect.stringContaining("requires only protected signer provenance") });
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("requires only protected signer provenance");
     }
   });
 

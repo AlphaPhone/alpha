@@ -2559,7 +2559,7 @@ export function osSignedOf(file: string, plan: OsSigningPlan, postTime: number, 
 }
 
 async function withOsUpdateKey<T>(secrets: Readonly<Record<string, string>>, scratch: string,
-  sign: (key: { directory: string; prefix: string; bits: number; certificateSha256: string }) => Promise<T>): Promise<T> {
+  sign: (key: { directory: string; prefix: string; bits: number; certificateSha256: string }) => T | Promise<T>): Promise<T> {
   if (execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") throw new ReleaseRefused({ message: `${scratch} is not memory that never reaches a disk` });
   const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => secrets[name] ?? "");
   const files = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));
@@ -2604,7 +2604,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   mkdirSync(work, { mode: 0o700 });
   const toolsAt = unpackTools(tools, join(work, "tools"));
   const output = join(work, "ota.zip");
-  const expected = await withOsUpdateKey(secrets, scratch, async ({ prefix, bits, certificateSha256 }) => {
+  const expected = await withOsUpdateKey(secrets, scratch, ({ prefix, bits, certificateSha256 }) => {
     mkdirSync(join(work, "tmp"), { mode: 0o700 });
     const signer = ["pkeyutl", "-sign", "-inkey", `${prefix}.pem`, "-pkeyopt", "digest:sha256"].join(" ");
     const run = spawnSync(join(toolsAt, "bin/ota_from_target_files"), ["-k", prefix, "--payload_signer", "/usr/bin/openssl", "--payload_signer_args", signer,
