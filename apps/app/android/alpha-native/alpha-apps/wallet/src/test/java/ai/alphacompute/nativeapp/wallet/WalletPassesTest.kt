@@ -4,7 +4,10 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -25,6 +28,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -743,5 +747,230 @@ class WalletPassesTest {
         assertTrue(caughtCancellation)
         assertFalse(throwingStore.uiState.value.isImportingPass)
         assertTrue(throwingStore.uiState.value.passes.isEmpty())
+    }
+
+    private fun session(digit: Char, epoch: Long = 5L) = requireNotNull(
+        ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${digit.toString().repeat(64)}"}"""),
+    )
+
+    @Test
+    fun pickerResultIsOneUseAndRequiresSameOwnerBindingAndVisit() {
+        val owner = session('a')
+        val picker = PassPicker()
+        assertTrue(picker.begin(owner, 1L))
+        assertFalse(picker.begin(session('b'), 1L))
+        assertNull(picker.take(session('b'), 1L))
+        assertTrue(picker.begin(owner, 1L))
+        assertNull(picker.take(session('a'), 1L))
+        assertTrue(picker.begin(owner, 1L))
+        assertNull(picker.take(owner, 2L))
+        assertTrue(picker.begin(owner, 2L))
+        assertEquals(2L, picker.take(owner, 2L))
+        assertNull(picker.take(owner, 2L))
+    }
+
+    @Test
+    fun changedOwnerCannotCommitOrSeeOldPassesAndReturningOwnerRecoversThem() = runTest {
+        val dir = Files.createTempDirectory("wallet-owners").toFile()
+        try {
+            val legacy = File(dir, "wallet_passes_v1.json").apply { writeText("unassigned") }
+            val original = session('a')
+            val active = MutableStateFlow<ResidentSession?>(original)
+            val first = FileWalletPassRepository.forOwner(dir, original, active)
+            val saved = WalletPassRecord("pass-a", PassKind.LOYALTY_CARD, "Club A")
+            first.save(listOf(saved))
+            val replacement = session('b')
+            active.value = replacement
+            val second = FileWalletPassRepository.forOwner(dir, replacement, active)
+            assertTrue(second.load().isEmpty())
+            assertTrue(runCatching { first.save(emptyList()) }.isFailure)
+            assertTrue(runCatching { first.load() }.isFailure)
+            second.save(listOf(saved.copy(id = "pass-b", title = "Club B")))
+            active.value = null
+            assertTrue(runCatching { second.load() }.isFailure)
+            val renewed = session('a', epoch = 6L)
+            active.value = renewed
+            assertTrue(runCatching { first.save(emptyList()) }.isFailure)
+            assertEquals(listOf(saved), FileWalletPassRepository.forOwner(dir, renewed, active).load())
+            assertEquals("unassigned", legacy.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun staleWindowAndCorruptionCannotReplaceNewerDiskSnapshot() = runTest {
+        val dir = Files.createTempDirectory("wallet-stale").toFile()
+        try {
+            val file = File(dir, "passes.json")
+            val first = newStore(FileWalletPassRepository(file))
+            val second = newStore(FileWalletPassRepository(file))
+            first.loadPasses()
+            second.loadPasses()
+            assertTrue(first.addManualPass(ManualPassDraft(title = "First")) is PassSaveResult.Saved)
+            val secondDraft = ManualPassDraft(title = "Second")
+            assertTrue(second.addManualPass(secondDraft) is PassSaveResult.Rejected)
+            assertEquals("First", second.uiState.value.passes.single().title)
+            assertTrue(second.addManualPass(secondDraft) is PassSaveResult.Saved)
+            assertEquals(listOf("First", "Second"), FileWalletPassRepository(file).load().map { it.title })
+            file.writeText("[]x")
+            assertTrue(second.addManualPass(ManualPassDraft(title = "Later")) is PassSaveResult.Rejected)
+            assertEquals("[]x", file.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun changedOwnershipDuringWritePreservesPriorBytes() = runTest {
+        val dir = Files.createTempDirectory("wallet-late-owner").toFile()
+        try {
+            val file = File(dir, "passes.json")
+            val record = WalletPassRecord("pass-a", PassKind.LOYALTY_CARD, "Club A")
+            FileWalletPassRepository(file).save(listOf(record))
+            var remaining = 2
+            val repo = FileWalletPassRepository(file, ownerCurrent = { remaining-- > 0 })
+            repo.load()
+            assertTrue(runCatching { repo.save(emptyList()) }.isFailure)
+            assertEquals(listOf(record), FileWalletPassRepository(file).load())
+            assertFalse(File(dir, "passes.json.tmp").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun manualDraftAndPortalSurviveRotationAndCannotBeDiscardedByAgentRoute() = runTest {
+        val store = newStore()
+        store.openAddPassSheet()
+        val editor = PassEditor(ManualPassDraft(title = "Travel", notes = "seat A"), "Local", "bank.example.com")
+        store.updatePassEditor { editor }
+        store.selectAddPassMode(AddPassMode.BANK)
+        val visit = store.passVisit
+        store.detachCrypto()
+        store.refresh()
+        assertEquals(visit, store.passVisit)
+        assertEquals(editor, store.uiState.value.passEditor)
+        assertEquals(AddPassMode.BANK, store.uiState.value.addPassMode)
+        val handoff = VerifiedAgentOpen("alpha://wallet/passes", "claim", 1, null, null) { _, _, _, _ -> }
+        assertFalse(WalletAgentOpenHandler.apply(store, handoff))
+        assertEquals(editor, store.uiState.value.passEditor)
+        store.closeSheet()
+        store.openAddPassSheet()
+        assertEquals(PassEditor(), store.uiState.value.passEditor)
+        assertTrue(newStore().uiState.value.passEditor == PassEditor())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun duplicateAndDelayedSavesCannotCloseNextEditor() = runTest {
+        val repo = GatedWalletPassRepository(emptyList())
+        repo.loadGate.complete(Unit)
+        val store = newStore(repo)
+        store.openAddPassSheet()
+        val visit = store.passVisit
+        val save = launch {
+            store.submitPass(visit, AddPassMode.MANUAL) { store.addManualPass(ManualPassDraft(title = "First")) }
+        }
+        runCurrent()
+        assertTrue(store.uiState.value.isSavingPass)
+        store.submitPass(visit, AddPassMode.MANUAL) { error("duplicate submission") }
+        store.closeSheet()
+        store.openAddPassSheet()
+        store.submitPass(visit, AddPassMode.MANUAL) { error("old click replayed") }
+        repo.saveGate.complete(Unit)
+        save.join()
+        assertEquals("First", repo.stored.single().title)
+        assertFalse(store.uiState.value.isSavingPass)
+        assertEquals(WalletSheet.ADD_PASS, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun importsRejectMalformedJsonAmbiguousStylesDirectoryDataAndOversizeCode() {
+        fun parse(json: String) = WalletPkpassParser.parse(buildZip(listOf("pass.json" to json.toByteArray())), "i", 1L)
+        assertTrue(parse("{}") is PkpassParseResult.Invalid)
+        assertTrue(parse("""{"generic":{},"storeCard":{}}""") is PkpassParseResult.Invalid)
+        assertTrue(parse("""{"generic":{},"generic":{}}""") is PkpassParseResult.Invalid)
+        val code = "X".repeat(WalletPassSecurity.MAX_BARCODE_LENGTH + 1)
+        val raw = """{"generic":{},"barcode":{"format":"PKBarcodeFormatQR","message":"$code"}}"""
+        assertTrue(parse(raw) is PkpassParseResult.Invalid)
+        val directoryData = buildZip(
+            listOf("pass.json" to """{"generic":{}}""".toByteArray(), "assets/" to ByteArray(4096)),
+        )
+        assertTrue(WalletPkpassParser.parse(directoryData, "i", 1L) is PkpassParseResult.Invalid)
+        val corrupt = """{"generic":{},"description":"x"}""".toByteArray().apply {
+            this[indexOf('x'.code.toByte())] = 0xff.toByte()
+        }
+        assertTrue(WalletPkpassParser.parse(buildZip(listOf("pass.json" to corrupt)), "i", 1L) is PkpassParseResult.Invalid)
+    }
+
+    @Test
+    fun importedBarcodePreservesSpaceAndPrefersSupportedFormatAndDismissedVisitDoesNothing() = runTest {
+        val payload = "  A 123   "
+        val raw = """{"generic":{},"barcodes":[{"message":"unknown"},{"format":"PKBarcodeFormatQR","message":"$payload"}]}"""
+        val zip = buildZip(listOf("pass.json" to raw.toByteArray()))
+        val store = newStore()
+        store.openAddPassSheet(AddPassMode.IMPORT)
+        val visit = store.passVisit
+        store.closeSheet()
+        assertTrue(store.importPkpass(zip, visit) is PassSaveResult.Rejected)
+        assertTrue(store.uiState.value.passes.isEmpty())
+        val result = store.importPkpass(zip) as PassSaveResult.Saved
+        val json = WalletPassJsonCodec.encodePasses(listOf(result.pass))
+        val record = requireNotNull(WalletPassJsonCodec.decodePasses(json)).single()
+        assertEquals(PassBarcodeFormat.QR, record.barcodeFormat)
+        assertEquals(payload, record.barcodeValue)
+    }
+
+    @Test
+    fun rejectsCardDataInFieldsAndNonPublicOrObscuredBankUrls() = runTest {
+        val digits = "4111" + "1111" + "1111" + "1111"
+        val store = newStore()
+        for (note in listOf("CVV: 123", "cvc2 = 987", "security code 1234", "４１１１  １１１１-１１１１–１１１１", "$digits 123")) {
+            val result = store.addManualPass(ManualPassDraft(title = "Card", notes = note))
+            assertTrue(result is PassSaveResult.Rejected && result.isPanRejection)
+        }
+        val record = WalletPassRecord("ticket", PassKind.EVENT_TICKET, "Event")
+        assertTrue(WalletPassSecurity.containsPaymentCardData(record.copy(relevantDate = digits)))
+        assertTrue(WalletPassSecurity.containsPaymentCardData(record.copy(backFields = listOf(PassField(digits, "", "ok")))))
+        for (url in listOf(
+            "https://127.0.0.1", "https://bank.local", "https://@bank.example.com",
+            "https://bank.example.com?cvv=%31%32%33", "https://bank.example.com:99999",
+            "https://bank.example.com/%0a", "https://bank.example.com/%34" + digits.drop(1),
+        )) assertNull(WalletBankLinkRouting.resolve(url))
+        assertTrue(store.uiState.value.passes.isEmpty())
+    }
+
+    @Test
+    fun directActionsProtectPassDataAndOnlyModifyBlankManualFields() = runTest {
+        val store = newStore()
+        val frames = WalletScreenFrames()
+        val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
+        val caller = Any()
+        fun offer() = actions.offer(caller, frames.capture(store.uiState.value))
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val target = requireNotNull(offer()).targets.single { it.label == label }
+            return actions.perform(caller, frames.capture(store.uiState.value), target.id, input)
+        }
+        store.openAddPassSheet()
+        assertTrue(requireNotNull(offer()).targets.any { it.label == "Close add pass" })
+        assertEquals(true, act("Event ticket"))
+        assertFalse(requireNotNull(offer()).targets.any { it.label == "Close add pass" })
+        assertEquals(false, act("Pass title", ScreenInput.Fill("CVV 122")))
+        assertEquals(true, act("Pass title", ScreenInput.Fill("Evening show")))
+        val labels = requireNotNull(offer()).targets.map { it.label }
+        assertEquals(listOf("Issuer", "Subtitle"), labels)
+        store.updatePassEditor { it.copy(manual = it.manual.copy(barcodeValue = "private")) }
+        assertNull(offer())
+        val pass = (store.addManualPass(store.uiState.value.passEditor.manual) as PassSaveResult.Saved).pass
+        store.selectPass(pass.id)
+        val close = requireNotNull(offer()).targets.single()
+        assertEquals("Close pass", close.label)
+        store.closeSheet()
+        store.selectPass(pass.id)
+        assertEquals(false, actions.perform(caller, frames.capture(store.uiState.value), close.id, ScreenInput.Press))
+        assertEquals(true, act("Close pass"))
+        assertFalse(store.uiState.value.passBrightnessBoosted)
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
     }
 }

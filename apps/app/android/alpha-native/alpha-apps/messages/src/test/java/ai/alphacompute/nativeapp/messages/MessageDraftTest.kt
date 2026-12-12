@@ -51,6 +51,25 @@ class MessageDraftTest {
     }
 
     @Test
+    fun sameOwnerResumingKeepsEditsToSharedTextWithoutReplayingTheOriginalMessage() {
+        val store = MessagesStore()
+        store.draftOwnerChanged("owner")
+        store.openNewChatWithDraft(message = "Shared")
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Shared and edited")
+        store.updateNewChatDraft(NewChatField.PHONE_NUMBER, phone)
+        val edited = store.uiState.value.newChatDraft
+        store.suspendSystemRows()
+        store.draftOwnerChanged("owner")
+        store.refreshFromSystemTelephony()
+        assertEquals(edited, store.uiState.value.newChatDraft)
+        assertEquals("Shared and edited", store.uiState.value.newChatDraft?.message)
+        store.draftOwnerChanged("other")
+        assertNull(store.uiState.value.newChatDraft)
+        store.draftOwnerChanged("owner")
+        assertNull(store.uiState.value.newChatDraft)
+    }
+
+    @Test
     fun bindingsSeparateOwnersAndUseExactRecipientsIncludingGroups() {
         val first = DraftIdentity("a", phone)
         val second = DraftIdentity("b", phone)

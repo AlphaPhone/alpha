@@ -6,6 +6,7 @@
 
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.native.browser" />
     </queries>
 
     <application

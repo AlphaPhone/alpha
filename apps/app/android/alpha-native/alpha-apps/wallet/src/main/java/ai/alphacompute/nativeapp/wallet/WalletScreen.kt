@@ -161,6 +161,7 @@ internal fun WalletScreen(
     onImportPkpassClick: () -> Unit,
     onOpenAddPass: (AddPassMode) -> Unit,
     onSelectAddPassMode: (AddPassMode) -> Unit,
+    onUpdatePassEditor: ((PassEditor) -> PassEditor) -> Unit,
     onSaveManualPass: (ManualPassDraft) -> Unit,
     onSaveBankLink: (String, String, String) -> Unit,
     onSelectPass: (String) -> Unit,
@@ -199,10 +200,10 @@ internal fun WalletScreen(
             )
             IconButton(
                 onClick = onRefresh,
-                enabled = !uiState.isLoading,
+                enabled = activeTab == WalletSectionTab.PASSES || !uiState.isLoading,
                 modifier = Modifier.size(44.dp),
             ) {
-                if (uiState.isLoading) {
+                if (activeTab == WalletSectionTab.CRYPTO && uiState.isLoading) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
@@ -318,7 +319,9 @@ internal fun WalletScreen(
         }
     }
 
-    if (uiState.activeSheet != WalletSheet.NONE) {
+    if (uiState.activeSheet != WalletSheet.NONE && uiState.activeSheet != WalletSheet.ADD_PASS &&
+        uiState.activeSheet != WalletSheet.PASS_DETAIL
+    ) {
         val coverToken = remember { Any() }
         DisposableEffect(coverToken) {
             onCoverChanged(coverToken, true)
@@ -390,6 +393,10 @@ internal fun WalletScreen(
             ) {
                 AddPassSheetContent(
                     initialMode = uiState.addPassMode,
+                    editor = uiState.passEditor,
+                    onUpdate = onUpdatePassEditor,
+                    isSaving = uiState.isSavingPass,
+                    onClose = onCloseSheet,
                     isImporting = uiState.isImportingPass,
                     errorMessage = uiState.passErrorMessage,
                     palette = palette,
@@ -411,6 +418,9 @@ internal fun WalletScreen(
                 ) {
                     PassDetailSheetContent(
                         pass = selected,
+                        onClose = onCloseSheet,
+                        onCoverChanged = onCoverChanged,
+                        errorMessage = uiState.passErrorMessage,
                         brightnessBoosted = uiState.passBrightnessBoosted,
                         copiedCode = uiState.copiedPassCode,
                         palette = palette,

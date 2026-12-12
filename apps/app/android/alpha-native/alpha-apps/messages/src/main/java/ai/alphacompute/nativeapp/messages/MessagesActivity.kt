@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
+import android.app.Application
 import android.content.Intent
 import android.database.ContentObserver
 import android.os.Build
@@ -22,6 +23,7 @@ import android.provider.Telephony
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -46,14 +49,37 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+internal class MessagesTask(application: Application) : AndroidViewModel(application) {
+    private val broker = AndroidBinderBrokerProbe(application)
+    private val provider = AndroidSmsSystemProvider(application)
+    private val notifications = AndroidMessagesNotifications.create(application, provider)
+    val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(probe = broker)
+    val store = MessagesStore(
+        smsProvider = provider,
+        replyDraftClient = BinderMessagesReplyDraftClient(probe = broker),
+        notificationController = notifications,
+    )
+    var pendingIntent: Intent? = null
+
+    init {
+        notifications.ensureChannel()
+    }
+
+    override fun onCleared() {
+        transport.disconnect()
+        pendingIntent = null
+    }
+}
+
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private val mounts = MessagesScreenMounts()
     private var renderedState: MessagesUiState? = null
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<MessagesTask>()
+    private val transport get() = task.transport
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var store: MessagesStore
+    private val store get() = task.store
     private var isActivityResumed by mutableStateOf(false)
     private var smsObserverRegistered = false
     private var smsChangeJob: Job? = null
@@ -61,7 +87,6 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private var ownershipJob: Job? = null
     private var verifiedOwner by mutableStateOf<String?>(null)
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
-    private var pendingIntent: Intent? = null
     private val smsContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
             requestRefresh()
@@ -79,19 +104,9 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
-        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
-        val smsProvider = AndroidSmsSystemProvider(applicationContext)
-        val notifications = AndroidMessagesNotifications.create(applicationContext, smsProvider)
-        notifications.ensureChannel()
-        store = MessagesStore(
-            smsProvider = smsProvider,
-            replyDraftClient = BinderMessagesReplyDraftClient(probe = brokerProbe),
-            notificationController = notifications,
-        )
-        pendingIntent = intent
+        if (savedInstanceState == null) task.pendingIntent = intent
         requestRefresh()
 
         setContent {
@@ -182,7 +197,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingIntent = intent
+        task.pendingIntent = intent
         requestRefresh()
     }
 
@@ -217,8 +232,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     continue
                 }
                 if (verifiedOwner == null || verifiedOwner != store.uiState.value.draftOwner) continue
-                pendingIntent?.let { queued ->
-                    pendingIntent = null
+                task.pendingIntent?.let { queued ->
+                    task.pendingIntent = null
                     handleIntent(queued)
                 }
             }

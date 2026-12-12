@@ -12,7 +12,9 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -20,6 +22,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -37,7 +40,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -45,12 +50,81 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class WalletTask(application: Application) : AndroidViewModel(application) {
+    private val probe = AndroidBinderBrokerProbe(application)
+    val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(probe = probe)
+    private val current = MutableStateFlow<Account?>(null)
+    val account = current.asStateFlow()
+    val picker = PassPicker()
+
+    inner class Account(val owner: ResidentSession) {
+        val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe.forSession(owner)),
+            biometricAuthenticator = AndroidWalletBiometricAuthenticator(getApplication<Application>()),
+            passRepository = FileWalletPassRepository.forOwner(
+                getApplication<Application>().noBackupFilesDir, owner, transport.ownerSession,
+            ),
+        )
+    }
+
+    init {
+        viewModelScope.launch {
+            transport.ownerSession.collect { owner ->
+                current.value?.scope?.cancel()
+                current.value = owner?.let { Account(it) }
+            }
+        }
+    }
+
+    fun acceptPassResult(uri: Uri?) {
+        val account = current.value
+        val visit = picker.take(transport.ownerSession.value, account?.store?.passVisit) ?: return
+        if (uri == null || account == null || account.owner !== transport.ownerSession.value) return
+        val store = account.store
+        val context = getApplication<Application>()
+        fun canRead(): Boolean = uri.scheme == "content" && !uri.authority.isNullOrBlank() &&
+            context.checkUriPermission(
+                uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            ) == PackageManager.PERMISSION_GRANTED
+        account.scope.launch {
+            store.setImportingPass(true)
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    if (!canRead()) throw SecurityException()
+                    context.contentResolver.openInputStream(uri)?.use { WalletPkpassParser.readBoundedBytes(it) }
+                }
+                if (account.owner !== transport.ownerSession.value || store.passVisit != visit) return@launch
+                if (!canRead()) throw SecurityException()
+                if (bytes == null) {
+                    store.reportPassImportError("Pass file must be readable and under 2 MB.")
+                } else {
+                    store.importPkpass(bytes, visit)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (store.passVisit == visit) store.reportPassImportError("Could not read selected .pkpass file.")
+            } finally {
+                store.setImportingPass(false)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        current.value?.scope?.cancel()
+        transport.disconnect()
+    }
+}
+
 class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
-    private lateinit var binderProbe: AndroidBinderBrokerProbe
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<WalletTask>()
+    private val transport get() = task.transport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: WalletStore
     private var activeSession by mutableStateOf<ResidentSession?>(null)
@@ -60,13 +134,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: WalletUiState? = null
     private val screenFrames = WalletScreenFrames()
-    private var pickerOwner: ResidentSession? = null
     private val pkpassPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val owner = pickerOwner
-        pickerOwner = null
-        if (uri?.scheme == "content" && owner != null && owner === activeSession && owner === transport.ownerSession.value) {
-            importPkpassFromUri(uri, owner, store)
-        }
+        task.acceptPassResult(uri)
     }
 
     private fun isCurrent(session: ResidentSession): Boolean =
@@ -76,24 +145,19 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        binderProbe = AndroidBinderBrokerProbe(applicationContext)
-        transport = ResilientAlphaAgentTransport(probe = binderProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "wallet")
-        pendingIntent = intent
+        if (savedInstanceState == null) pendingIntent = intent
         lifecycleScope.launch {
-            transport.ownerSession.collect { session ->
-                if (activeSession === session) return@collect
+            task.account.collect { account ->
+                if (activeSession === account?.owner) return@collect
                 closeSession()
-                if (session == null) return@collect
+                if (account == null || account.owner !== transport.ownerSession.value) return@collect
+                val session = account.owner
                 sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
-                val wallet = WalletStore(
-                    apiClient = BinderWalletApiClient(binderProbe.forSession(session)),
-                    biometricAuthenticator = AndroidWalletBiometricAuthenticator(this@WalletActivity),
-                    passRepository = FileWalletPassRepository(File(noBackupFilesDir, "wallet_passes_v1_${session.ownerScope}.json")),
-                )
+                val wallet = account.store
                 store = wallet
                 activeSession = session
-                sessionScope.launch { wallet.loadPasses() }
+                account.scope.launch { wallet.loadPasses() }
                 sessionScope.launch {
                     wallet.refresh()
                     if (activeSession === session && session === transport.ownerSession.value) {
@@ -115,12 +179,20 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 }
                 return@setContent
             }
-            key(session) { AccountScreen(session, store, sessionScope) }
+            val account = task.account.collectAsState().value
+            if (account != null && account.owner === session) {
+                key(session) { AccountScreen(session, account.store, sessionScope, account.scope) }
+            }
         }
     }
 
     @Composable
-    private fun AccountScreen(session: ResidentSession, store: WalletStore, sessionScope: CoroutineScope) {
+    private fun AccountScreen(
+        session: ResidentSession,
+        store: WalletStore,
+        sessionScope: CoroutineScope,
+        passScope: CoroutineScope,
+    ) {
         val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
         AlphaAppTheme(themeMode = themeMode) {
             val uiState by store.uiState.collectAsState()
@@ -140,10 +212,17 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 store.closeSheet()
             }
 
+            val visit = store.passVisit
             WalletScreen(
                 uiState = uiState,
                 onSelectTab = store::selectTab,
-                onRefresh = { sessionScope.launch { store.refresh() } },
+                onRefresh = {
+                    if (uiState.activeTab == WalletSectionTab.PASSES) {
+                        passScope.launch { store.loadPasses(refresh = true) }
+                    } else {
+                        sessionScope.launch { store.refresh() }
+                    }
+                },
                 onCreateWallet = { sessionScope.launch { store.createWallet() } },
                 onSwitchWallet = { on -> sessionScope.launch { store.switchWallet(on) } },
                 onOpenReceive = { store.openReceiveSheet() },
@@ -168,9 +247,16 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 onImportPkpassClick = { if (isCurrent(session)) launchPkpassPicker(session) },
                 onOpenAddPass = store::openAddPassSheet,
                 onSelectAddPassMode = store::selectAddPassMode,
-                onSaveManualPass = { draft -> sessionScope.launch { store.addManualPass(draft) } },
+                onUpdatePassEditor = store::updatePassEditor,
+                onSaveManualPass = { draft ->
+                    if (isCurrent(session)) passScope.launch {
+                        store.submitPass(visit, AddPassMode.MANUAL) { store.addManualPass(draft) }
+                    }
+                },
                 onSaveBankLink = { name, url, accent ->
-                    sessionScope.launch { store.addBankLink(name, url, accent) }
+                    if (isCurrent(session)) passScope.launch {
+                        store.submitPass(visit, AddPassMode.BANK) { store.addBankLink(name, url, accent) }
+                    }
                 },
                 onSelectPass = store::selectPass,
                 onTogglePassBrightness = store::togglePassBrightness,
@@ -178,13 +264,22 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     if (isCurrent(session) && store.uiState.value.selectedPass?.barcodeValue == code) copyPassCodeToClipboard(code)
                 },
                 onOpenBankLink = { url ->
-                    if (isCurrent(session) && store.uiState.value.passes.any { it.bankUrl == url && !it.archived }) {
+                    if (isCurrent(session) && store.passVisit == visit && store.uiState.value.passes.any {
+                            it.kind == PassKind.BANK_LINK && it.bankUrl == url && !it.archived
+                        }
+                    ) {
                         openBankPortalUrl(url)
                     }
                 },
-                onTogglePinPass = { id -> sessionScope.launch { store.togglePinPass(id) } },
-                onToggleArchivePass = { id -> sessionScope.launch { store.toggleArchivePass(id) } },
-                onDeletePass = { id -> sessionScope.launch { store.deletePass(id) } },
+                onTogglePinPass = { id ->
+                    if (isCurrent(session) && store.passVisit == visit) passScope.launch { store.togglePinPass(id) }
+                },
+                onToggleArchivePass = { id ->
+                    if (isCurrent(session) && store.passVisit == visit) passScope.launch { store.toggleArchivePass(id) }
+                },
+                onDeletePass = { id ->
+                    if (isCurrent(session) && store.passVisit == visit) passScope.launch { store.deletePass(id) }
+                },
                 onDismissPassNotice = store::dismissPassNotice,
                 onCloseSheet = store::closeSheet,
                 onDismissNotice = store::dismissNotice,
@@ -239,14 +334,13 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     override fun onDestroy() {
         rejectPending()
         closeSession()
-        transport.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): WalletScreenFrame? {
         val state = displayedState?.takeIf {
-            activeSession != null && activeSession === transport.ownerSession.value && it === store.uiState.value
+            isActivityResumed && activeSession != null && activeSession === transport.ownerSession.value && it === store.uiState.value
         }
         return screenFrames.capture(state).also(::screenRendered)
     }
@@ -275,8 +369,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     private fun launchPkpassPicker(session: ResidentSession) {
-        if (pickerOwner != null) return
-        pickerOwner = session
+        if (store.uiState.value.isImportingPass || !task.picker.begin(session, store.passVisit)) return
         try {
             pkpassPickerLauncher.launch(
                 arrayOf(
@@ -287,42 +380,20 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 ),
             )
         } catch (_: ActivityNotFoundException) {
-            pickerOwner = null
+            task.picker.cancel()
             store.reportPassImportError("No file picker is available on this device.")
-        }
-    }
-
-    private fun importPkpassFromUri(uri: Uri, owner: ResidentSession, store: WalletStore) {
-        sessionScope.launch {
-            store.setImportingPass(true)
-            try {
-                val bytes = try {
-                    withContext(Dispatchers.IO) {
-                        contentResolver.openInputStream(uri)?.use { stream ->
-                            WalletPkpassParser.readBoundedBytes(stream, WalletPkpassParser.MAX_ARCHIVE_BYTES)
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    store.reportPassImportError("Could not read selected .pkpass file.")
-                    return@launch
-                }
-                if (bytes == null) {
-                    store.reportPassImportError("Pass file must be readable and under 2 MB.")
-                    return@launch
-                }
-                if (owner === activeSession && owner === transport.ownerSession.value) store.importPkpass(bytes)
-            } finally {
-                store.setImportingPass(false)
-            }
+        } catch (_: SecurityException) {
+            task.picker.cancel()
+            store.reportPassImportError("File selection is not allowed on this device.")
         }
     }
 
     private fun openBankPortalUrl(rawUrl: String) {
         if (!store.beginBankLinkOpen()) return
         val target = WalletBankLinkRouting.resolve(rawUrl)
-        if (target == null) {
+        if (target == null || packageManager.checkSignatures(packageName, target.preferredBrowserPackage) !=
+            PackageManager.SIGNATURE_MATCH
+        ) {
             store.reportBankLinkResult(opened = false)
             return
         }
@@ -334,6 +405,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             startActivity(alphaBrowserIntent)
             store.reportBankLinkResult(opened = true)
         } catch (_: ActivityNotFoundException) {
+            store.reportBankLinkResult(opened = false)
+        } catch (_: SecurityException) {
             store.reportBankLinkResult(opened = false)
         }
     }
@@ -349,6 +422,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     private fun closeSession() {
         if (::sessionScope.isInitialized) sessionScope.cancel()
+        if (activeSession != null) store.detachCrypto()
         applyScreenBrightnessBoost(false)
         activeSession = null
         loaded = false

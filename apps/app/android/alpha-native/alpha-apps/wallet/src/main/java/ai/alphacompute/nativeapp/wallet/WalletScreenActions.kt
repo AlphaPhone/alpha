@@ -31,18 +31,10 @@ internal fun WalletStore.walletScreenSurface(frame: WalletScreenFrame): ScreenSu
     if (state.activeSheet == WalletSheet.REVIEW_TRANSFER || state.activeReview != null) {
         return null
     }
-    if (state.activeSheet != WalletSheet.NONE) {
-        return ScreenSurface(
-            view = "wallet",
-            layer = "wallet-${state.activeSheet.name.lowercase()}",
-            controls = listOf(
-                ScreenControl.Button("Close") {
-                    closeSheet()
-                    uiState.value.activeSheet == WalletSheet.NONE
-                },
-            ),
-        )
+    if (state.activeSheet == WalletSheet.ADD_PASS || state.activeSheet == WalletSheet.PASS_DETAIL) {
+        return passSurface(state)
     }
+    if (state.activeSheet != WalletSheet.NONE || state.isDeciding) return null
 
     val controls = buildList {
         if (state.activeTab == WalletSectionTab.PASSES) {
@@ -94,4 +86,53 @@ internal fun WalletStore.walletScreenSurface(frame: WalletScreenFrame): ScreenSu
         layer = if (state.activeTab == WalletSectionTab.PASSES) "wallet-passes" else "wallet-overview",
         controls = controls,
     )
+}
+
+private fun WalletStore.passSurface(state: WalletUiState): ScreenSurface? {
+    if (state.activeTab != WalletSectionTab.PASSES || state.isSavingPass || state.isImportingPass ||
+        state.isDeciding || state !== uiState.value
+    ) return null
+
+    fun close(label: String) = ScreenControl.Button(label) {
+        if (state !== uiState.value) return@Button false
+        closeSheet()
+        uiState.value.activeSheet == WalletSheet.NONE && uiState.value.activeTab == WalletSectionTab.PASSES
+    }
+    if (state.activeSheet == WalletSheet.PASS_DETAIL) {
+        if (state.selectedPass == null) return null
+        return ScreenSurface("wallet", "wallet-pass-detail", listOf(close("Close pass")))
+    }
+
+    val editor = state.passEditor
+    val draft = editor.manual
+    val blank = ManualPassDraft(kind = draft.kind)
+    if (state.addPassMode != AddPassMode.MANUAL || editor.bankName.isNotEmpty() || editor.bankUrl.isNotEmpty() ||
+        draft.copy(title = "", organization = "", subtitle = "") != blank
+    ) return null
+
+    fun applyDraft(next: ManualPassDraft): Boolean {
+        if (state !== uiState.value) return false
+        updatePassEditor { it.copy(manual = next) }
+        return uiState.value.activeSheet == WalletSheet.ADD_PASS && uiState.value.passEditor.manual == next
+    }
+
+    fun field(label: String, limit: Int, edit: (String) -> ManualPassDraft) = ScreenControl.Field(label) { input ->
+        if (input.isBlank() || input.length > limit ||
+            WalletPassSecurity.containsPaymentCardData(listOf(input))
+        ) return@Field false
+        applyDraft(edit(input))
+    }
+
+    val controls = buildList<ScreenControl> {
+        if (draft == ManualPassDraft()) add(close("Close add pass"))
+        if (draft == blank) {
+            for (kind in PassKind.manualKinds) {
+                if (kind != draft.kind) add(ScreenControl.Button(kind.label) { applyDraft(draft.copy(kind = kind)) })
+            }
+        }
+        if (draft.title.isEmpty()) add(field("Pass title", WalletPassSecurity.MAX_TITLE_LENGTH) { draft.copy(title = it) })
+        if (draft.organization.isEmpty()) add(field("Issuer", WalletPassSecurity.MAX_ORG_LENGTH) { draft.copy(organization = it) })
+        if (draft.subtitle.isEmpty()) add(field("Subtitle", WalletPassSecurity.MAX_SUBTITLE_LENGTH) { draft.copy(subtitle = it) })
+    }
+    return if (controls.isEmpty()) null else ScreenSurface("wallet", "wallet-add-pass", controls)
 }
