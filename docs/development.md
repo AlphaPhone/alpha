@@ -500,11 +500,11 @@ It accepts the authenticated target files and runs preinstalled signer software.
 the packaged launcher, target files and signing policy before receiving any key bytes. Only one bake runs at a time; a bake keeps the three newest family
 images and any made in the last two days, and deletes older ones. Regular builds use a
 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing uses a separate 32-vCPU VM with a
-fresh disk from the independently enrolled signer image. A bake uses a 32-vCPU N2 high-memory VM with a
-1,500 GB disk and a temporary copy of the input disk. Bakes and release VMs do not take turns,
-so the module's quota preferences hold one release VM, one compiler bake and one owner signer
-bake at once: the global CPU quota and the `us-east1` SSD quota are their sums, and change with
-these sizes.
+fresh disk from the independently enrolled signer image. Each image bake uses an 8-vCPU N2 high-memory
+VM with a 1,500 GB disk and a temporary copy of the input disk. Release and bake VMs can run
+concurrently. The module retains a global quota preference of 128 vCPUs, budgeting 64 for a
+release and 32 each for the compiler and owner signer bakes to leave capacity for shared work.
+The `us-east1` SSD quota accounts for the three boot disks and both input copies.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
 the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
