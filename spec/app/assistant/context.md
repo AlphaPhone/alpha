@@ -771,12 +771,16 @@ own handler and confirms when the Albums list has loaded. The offer follows
 the visible album while it is in front and carries no album name, media
 name, count or image.
 The native Alpha OS Settings hub reports its Alpha OS heading and offers
-its visible Local AI, Phone Use & APK Control, Notification summaries,
-Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
+its visible Account, AI engine & API keys, Passwords & autofill, System
+updates, Local AI, Phone Use, Notification summaries, Device & privacy,
+Sandboxed Google Play, Themes & navigation and Linux Terminal (AVF)
 links as navigation buttons. The visible **Resident Agent** card opens the
 same Local AI page through its own named control. A hub press confirms
 when the exact destination it opened has drawn and is in front. Each
-subpage offers Back once it is visible.
+subpage offers Back once it is visible. Account, AI engine & API keys,
+Passwords & autofill, System updates and Device & privacy report only
+their fixed heading and Back. They share no account details, credentials,
+update activity or privacy settings.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible
 **Refresh local AI status** button. It confirms when the same page reflects
@@ -968,8 +972,12 @@ item by position, navigate the viewer, operate playback and inspect or
 close the information panel without disclosing the media or its details.
 Files can move between categories and the library, use the tools and
 filter panels, and navigate a preview. Private paths, filenames and
-drafts stay off the offer. Wallet exposes section changes and the visible
-Receive button only. It withholds account details, balances and transfers.
+drafts stay off the offer. Wallet offers the section, manual pass and
+close controls described below. It withholds account details, balances
+and transfer inputs. On the signed native Calendar, Clock, Contacts,
+Reminders and Wallet screens the owner reviews a proposed draft text
+fill even when the field is empty. Searches stay separate from drafts.
+A new account, a changed screen or a different review cancels the request.
 
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
@@ -984,8 +992,9 @@ message to Trash and sending it stay with the owner.
 Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. It can open the add
 menu. The owner reviews changes to Name and Instructions on a new draft.
-Sending chat messages, saving a
-workflow and scheduling it remain with the owner. An interrupted review is
+**Review workflow** can open the app’s own confirmation for an eligible
+new draft. Sending messages, saving a workflow and scheduling it remain
+with the owner. An interrupted review is
 unavailable. Only a decision on the same visible card counts.
 
 In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
@@ -1003,6 +1012,13 @@ Closing the sheet or turning See screen off ends that permission.
 **What controls are on the Ask Alpha sheet?** names the controls on the
 current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
+On Android 17 the elected Assistant can also need Android’s permission
+to read screen context. With See screen on and a current owner, the
+attachment panel can offer **Allow Ask Alpha to read the screen…**.
+Only a tap with an idle composer opens the Android consent dialog.
+A voice command, an old sheet or changing the owner cannot grant access.
+After granting access the owner opens Ask Alpha again. A denial leaves
+ordinary chat available and does not grant a screen read.
 **Press Minimize chat**, **Hide Ask Alpha** and **Press Hide Ask Alpha**
 use the same visible minimize control on the unlocked, idle sheet.
 The owner can expand or shrink chat, open and close history, start a new
@@ -1252,6 +1268,27 @@ it.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
+
+type DraftTarget = { visit: int, revision: int, field: str, text: str }
+pure val liveValues = Set(
+  { visit: 1, revision: 1, field: "Title", text: "Dinner" },
+  { visit: 2, revision: 1, field: "Title", text: "Dinner" },
+  { visit: 1, revision: 2, field: "Title", text: "Dinner" },
+  { visit: 1, revision: 1, field: "Notes", text: "Dinner" },
+  { visit: 1, revision: 1, field: "Title", text: "" }
+)
+pure val proposedValues = liveValues
+
+pure def nativeDraftFillAllowed(live: DraftTarget, proposed: DraftTarget, writable: bool, approved: bool): bool =
+  writable and approved and live == proposed
+
+pure def lawRetiredDraftApprovalCannotBeReused(live: DraftTarget, proposed: DraftTarget): bool =
+  nativeDraftFillAllowed(live, proposed, true, true) implies
+    (live.visit == proposed.visit and live.revision == proposed.revision
+      and live.field == proposed.field and live.text == proposed.text)
+
+pure def lawAnUnapprovedOrReadOnlyDraftIsUnchanged(live: DraftTarget, proposed: DraftTarget): bool =
+  not(nativeDraftFillAllowed(live, proposed, true, false)) and not(nativeDraftFillAllowed(live, proposed, false, true))
 
 pure def describesAnswer(answersInFront: bool, reviewWaits: bool): bool = answersInFront and not(reviewWaits)
 

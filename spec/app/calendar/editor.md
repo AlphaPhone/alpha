@@ -18,31 +18,36 @@ this writes.
 > which occurrences a change applies to, and have it saved once, by the
 > account I am signed in to.
 
-Ask Alpha can fill the event title in the open draft. Asking it to press
-Save event first shows the owner a review with the draft title and nearby
-fields. The draft stays open and the event stays unchanged if the owner
-declines.
+In the launcher, Ask Alpha can fill the event title in the open draft.
+Asking it to press Save event first shows the owner a review with the draft
+title and nearby fields. The draft stays open and the event stays unchanged
+if the owner declines.
 
-In standalone Calendar, Ask Alpha can open a new event, fill its visible
-title, dates, times, location or notes, toggle All day and return to the
+In the standalone Calendar renderer, Ask Alpha can open a new event,
+fill its visible title, dates, times, location or notes, toggle All day and return to the
 calendar. The app keeps draft values on the phone and the owner saves in
 Calendar.
 
-In the signed native Calendar, Ask Alpha can also move between the day,
-schedule, month picker and event search using their visible controls.
-It can open a new draft and fill **Title**, **Location** or **Notes** while
-the corresponding field is fully visible. On a new or edited timed event
-it can press **Earlier start**, **Later start**, **Shorter duration** or
-**Longer duration** in fifteen-minute steps. Calendar offers only visible
-steps that change the draft within the day and confirms them when the same
-draft displays the change. Descriptions share labels
-without event details or field contents. **Cancel** discards the open
-native draft only after the owner reviews the exact request. The owner
-uses Calendar's own Save and Delete controls.
+In signed native Calendar, Ask Alpha can use the month picker to switch
+between Day and Schedule or open **Search events**. It can open **New
+event** or press **Edit event** on a writable event the owner has opened.
+The owner reviews the proposed text before Ask Alpha fills **Title**,
+**Location** or **Notes**, even in a blank field. The same draft must
+show that exact text in the fully visible field. Searching events needs
+no draft review. Screen descriptions omit event details and field values.
 
-For a new event on this phone's calendar, Ask Alpha can press a visible
-Repeat choice. Calendar confirms the choice only when the same draft shows
-and keeps it. The choice changes the draft, which the owner can leave and
+For a timed event, **Earlier start** and **Later start** move the start
+and end together by fifteen minutes. **Shorter duration** and **Longer
+duration** adjust the end by a quarter hour, with a minimum duration of
+fifteen minutes. A step can cross midnight or keep a multiday event.
+Calendar offers only available, visible steps and confirms the change on
+the same draft. All-day events offer no time steps. **Cancel** discards
+the open native draft only after the owner reviews the exact request.
+The owner uses Calendar's own Save and Delete controls.
+
+In the standalone renderer, for a new event on this phone's calendar,
+Ask Alpha can press a visible Repeat choice. Calendar confirms the choice
+only when the same draft shows and keeps it. The owner can leave and
 resume without scheduling an event or opening Android Calendar.
 
 Ask Alpha can choose This phone's calendar from an ordinary new event

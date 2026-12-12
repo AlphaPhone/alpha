@@ -342,22 +342,27 @@ pure def deleteList(s: Reminders, listId: int, mode: DeleteMode): Moved =
 > morning, complete recurring reminders onto their next due date, and undo a
 > completion or deletion within five seconds.
 
-The signed native Reminders activity offers its visible smart views, search,
-list sort and priority filters, and new and edit draft controls. A fill of
-**New reminder...**, **Title** or **Notes** keeps the value in the mounted
-draft. Ask Alpha can switch **Date** and **Time** on or off and press a
-visible date or time preset that changes the draft. Each press applies to
-the same visit and day. Android pickers stay with the owner. **Back** from
-a draft submenu returns to the same draft. **Back**
-from the form or a list that can hold quick reminder text waits for the
-owner's review because it can discard edits. The owner uses Reminders to
-add, save, complete or delete an item.
+Signed native Reminders offers its visible smart views, search, list sort
+and priority filters. The owner reviews the proposed text before Ask Alpha
+fills **New reminder...** on a list or **Title** or **Notes** on an open
+draft, including an empty field. The same list or draft must show the exact
+new text. **Search reminders** needs no draft review.
+
+In a new or edited reminder, the owner reviews a request to switch
+**Date** or **Time** on or off. Ask Alpha can press a visible preset that
+changes the draft. These presses apply only to the same visit and day.
+Turning Date off also clears the
+draft's time, repeat and alert. Android pickers and the choices on the
+List, Priority, Repeat and Alert pages stay with the owner. **Back** from
+one of those pages returns to the same draft. **Back** from the form or
+a list waits for the owner's review because it can discard edits. The
+owner uses Reminders to add, save, complete or delete an item.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 
-On an ordinary open list in the standalone renderer Reminders, Ask Alpha can fill Quick
-add reminder and use its Today and Tomorrow controls. A fill confirms the
-same mounted list and local draft. Its entered title stays private. The
+On an ordinary open list in the standalone Reminders renderer, Ask Alpha
+can fill Quick add reminder and use its Today and Tomorrow controls.
+A fill confirms the same mounted list and local draft. Its entered title stays private. The
 owner creates the reminder with Add or Enter.
 
 ```quint

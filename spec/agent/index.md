@@ -1747,6 +1747,13 @@ showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
 
 ```quint
+pure def localScreenFactAllowed(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
+  sameTurn and clear and toolFree and index > 0 and index <= count
+
+pure def lawLocalScreenFactsAreCurrentAndBounded(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
+  localScreenFactAllowed(sameTurn, clear, toolFree, index, count) implies
+    (sameTurn and clear and toolFree and count > 0 and index >= 1 and index <= count)
+
 pure val localTextProvider: str = "alpha-local-llm"
 pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
 pure def lawLocalModeNeverUnpins(localMode: bool, transport: bool): bool =

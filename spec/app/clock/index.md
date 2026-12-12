@@ -1,16 +1,16 @@
 # Clock
 
 Alpha's built-in Clock: [World Clock](./world.md), [Alarms](./alarms.md),
-[Timers](./timers.md) and [Stopwatch](./stopwatch.md), in that order, and
-Clock opens on World, the first of its tabs. This spec owns the screen's
-navigation between its four tabs, the editor or picker over it, Back
+[Timers](./timers.md) and [Stopwatch](./stopwatch.md), in that order.
+The renderer opens on World, the first of its tabs. This spec covers
+navigation between the four tabs, the editor or picker over them, Back
 priority, and the ringing alert priority between alarms and timers. A new
 timer is set on a page of its own that takes the whole screen, with Back at
 the left of its header; the alarm editor and the city picker open over the
 tabs.
 
-The alarms, timers and cities live with the resident agent, which the owner
-can also ask to change them. Alpha reads them from the agent when it starts,
+In the renderer, alarms, timers and cities live with the resident agent.
+The owner can also ask the agent to change them. Alpha reads them on launch,
 when it comes back to the front, and after each Ask Alpha turn, typed or
 spoken, that ran a Clock action, so a timer cancelled in chat or by Talk
 leaves Home and Clock at once.
@@ -24,18 +24,28 @@ screen.
 > World Clock, Alarms, Timers and Stopwatch, open one editor at a time, and
 > have Back close it before leaving Clock.
 
-On the signed native Clock, Ask Alpha names the current tab or editor.
-**New alarm** opens the draft even when the list is empty. Ask Alpha can
-fill the alarm and timer labels, adjust draft times, toggle vibration and
-choose a visible repeat preset in a new or existing alarm draft. It can open and search the
-World Clock city picker and clear a search while the clear control is drawn.
+Signed native Clock restores its saved tab on an ordinary launch and
+defaults to Alarms when none is saved. A request for a specific tab
+opens that tab. Clock keeps device-only data separate from the active
+account. The initial state below describes the renderer.
+
+Ask Alpha names the current native tab or editor. **New alarm** opens a
+draft even when the list is empty. The owner opens an existing alarm for
+editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
+shows the proposed text for the owner's approval, even when the label is
+empty. Ask Alpha can step the time in either draft. In an alarm draft it
+can switch AM or PM, toggle vibration and choose a visible repeat preset.
+The owner reviews **Cancel** before Ask Alpha discards an alarm draft.
+
+Ask Alpha can open and search the native World Clock city picker and
+press **Clear search** when drawn. Searching needs no draft review.
 On Stopwatch it can start, pause, resume and record a lap. It confirms
 the change on the mounted view, including the new lap row. Elapsed time
 alone does not end the visit. Changing the stopwatch session, replacing
 the saved alarm being edited or opening another layer ends the offer.
-The owner reviews **Cancel** before Ask Alpha discards an alarm draft.
-Starting a timer, scheduling an alarm, resetting the stopwatch and choosing
-a city stay with the owner's Clock controls.
+Starting a timer, saving an alarm, resetting the stopwatch and choosing
+a city stay with the owner's Clock controls. A ringing alert withdraws
+the offer.
 
 ### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
 
