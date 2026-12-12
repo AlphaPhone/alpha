@@ -86,6 +86,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
   let host = clock;
   let expanded = false;
   let tray = false;
+  let choice = false;
   let attachment = false;
   let revision = 0;
   let listening = false;
@@ -127,6 +128,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
         "screenOwned=" + String(host === notes), "accessibility=true", "residentServing=" + String(resident),
         "turnInFlight=false", "attach=" + bounds(20), "capture=" + (tray ? bounds(30) : "none"),
         "captureEnabled=" + String(consent), "attachments=" + (attachment ? "1" : "0"), "remove=" + bounds(40),
+        "screenshotChoice=" + (choice ? bounds(35) : "none"),
         "stop=" + bounds(60),
       ].join(" ");
     }
@@ -145,7 +147,12 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
         break;
       case "10": consent = !consent; break;
       case "20": tray = !tray; break;
-      case "30": attachment = true; tray = false; revision++; break;
+      case "30":
+        if (recorder === "choice") { choice = true; break; }
+        attachment = true; tray = false; revision++; break;
+      case "35":
+        if (!choice) throw new Error("No screenshot choice");
+        choice = false; attachment = true; tray = false; revision++; break;
       case "40": attachment = false; revision++; break;
       case "50": listening = true; break;
       case "60": listening = false; break;
@@ -254,6 +261,39 @@ test("consent violations restore the original preference and cannot continue to 
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedScreen(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
+});
+
+test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const result = await exercise(fixture);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const start = fixture.actions.indexOf("30");
+  expect(fixture.actions.slice(start, start + 3)).toEqual(["30", "35", "40"]);
+  expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["lost choice", "screenshotChoice=[30,10][40,20]", "screenshotChoice=none"],
+  ["another window", "Window{42", "Window{43"],
+  ["changed draft", "composerRevision=0", "composerRevision=1"],
+  ["lost source", "screenCurrent=true", "screenCurrent=false"],
+  ["control lease", "controlActive=false", "controlActive=true"],
+  ["other foreground", clock + "/.Activity", notes + "/.Activity"],
+])("a screenshot choice stops before input on %s", async (_scenario, before, after) => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const read = fixture.adb;
+  let shown = false;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (shown) return result.replace(before, after);
+    if (result.includes("screenshotChoice=[")) shown = true;
+    return result;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(shown).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  expect(fixture.actions).not.toContain("35");
+  expect(fixture.actions).not.toContain("40");
 });
 
 test.each([
@@ -979,7 +1019,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(clockReply.observe(exact, idleSheet)).toMatchObject({ description: "Minimize chat" });
   const privateReply = stableReply(liveStep("assistant-draft"));
   expect(() => privateReply.observe(liveAnswer(liveNode("Other", 'content-desc="Morning"')), overlayState("mode=SHEET turnInFlight=true"))).toThrow("echoed");
-  const disclosure = liveNode("Using Alpha Cloud", `resource-id="${core}:id/alpha_overlay_inference_notice"`);
+  const disclosure = liveNode("Alpha Cloud", `resource-id="${core}:id/alpha_overlay_inference_notice"`);
   const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();

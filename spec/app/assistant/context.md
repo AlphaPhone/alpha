@@ -1117,15 +1117,27 @@ current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
 On Android 17 the elected Assistant can also need Android’s permission
 to read screen context. With See screen on and a current owner, the
-attachment panel can offer **Allow Ask Alpha to read the screen…**.
-Only a tap with an idle composer opens the Android consent dialog.
+attachment panel offers **Screen**. If Android needs a decision, tapping
+**Screen** reveals **Take screenshot** and **Let Alpha read the screen**.
+Only the latter with an idle composer opens the Android consent dialog.
+A screenshot is a separate one-time attachment. It never grants ongoing access.
+On Android 14 and later, the bubble stays visible while the selected app
+window is captured. The draft keeps its text. The owner can remove the
+thumbnail or send it. A retired window, chat or turn cannot add an image.
 A voice command, an old sheet or changing the owner cannot grant access.
 After granting access the owner opens Ask Alpha again. A denial leaves
 ordinary chat available and does not grant a screen read.
 **Press Minimize chat**, **Hide Ask Alpha** and **Press Hide Ask Alpha**
 use the same visible minimize control on the unlocked, idle sheet.
-The owner can expand or shrink chat, open and close history, start a new
-chat and open the attachment panel to search chat. Appending **on the Ask
+The header lets the owner expand, shrink or minimize chat. In the attachment
+panel, **Search** opens search within the current chat. **Chat history**
+in the search bar opens earlier chats and offers **New chat**.
+**Clear chat** in **Settings → Phone Use** starts a fresh conversation
+in the bubble after the owner confirms. Earlier chats remain in history.
+The confirmation is valid only for its original owner and chat. A pending
+turn, review, attachment or draft prevents the reset. A restart must not
+reopen the previous chat after a successful reset.
+Appending **on the Ask
 Alpha sheet** to a named press distinguishes it from the same label in the
 app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**
 and a value updates only the mounted search field.
@@ -1787,9 +1799,11 @@ pure def lawAZoneIsAlwaysTold(ui: str, reported: str): bool = zoneOf(ui, reporte
 
 ### A hosted provider is named wherever the owner can send, and on-device inference is never claimed for it
 
-With Alpha Cloud or the owner's own key bound as the provider, the empty
-chat and the composer name it ("Prompts and the context you share go to
-…"); on-device inference names none.
+The empty chat and composer show only the current destination's public
+label. They show “Alpha Cloud” for Cloud, the provider name for a known
+direct provider, and “Custom provider” for an unrecognized endpoint.
+A paired Mac is labeled “Paired Mac”. The label includes no key, model
+or endpoint details. On-device inference shows no label.
 
 ```quint
 type Inference = OnDevice | Cloud | OwnKey

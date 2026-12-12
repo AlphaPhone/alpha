@@ -39,7 +39,7 @@ public final class AlphaInferenceNoticeTest {
         var stale = reads.remove();
         listener.get().run();
         shadowOf(main).idle();
-        String cloud = "Prompts and the context you share go to Alpha Cloud.";
+        String cloud = "Alpha Cloud";
         reads.remove().complete(cloud);
         stale.complete("Former provider");
         shadowOf(main).idle();

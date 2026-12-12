@@ -94,6 +94,82 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void resetFromSettingsIsSingleUseAndKeepsProtectedSettingsHidden() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var current = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, current::get);
+        var client = overlay.chatClientForTest();
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.os.settings", "AlphaSettingsHubActivity", true, true);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(overlay.isSensitiveHidden());
+            String ticket = overlay.resetFromSettings(false, null).getString("token");
+            assertNotNull(ticket);
+            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
+            current.set(owner);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            users.setUserForeground(false);
+            assertEquals("unavailable", overlay.resetFromSettings(true, ticket).getString("reason"));
+            users.setUserForeground(true);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            client.startNewConversation();
+            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
+            setField(overlay, "turnInFlight", true);
+            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
+            setField(overlay, "turnInFlight", false);
+            var field = new EditText(app);
+            field.setText("draft");
+            setField(overlay, "inputField", field);
+            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
+            assertEquals("draft", field.getText().toString());
+            setField(overlay, "inputField", null);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            java.util.ArrayDeque<Object> queue = getField(overlay, "queuedReviews");
+            queue.add(new Object());
+            assertEquals("busy", overlay.resetFromSettings(true, ticket).getString("reason"));
+            assertEquals(1, queue.size());
+            queue.clear();
+            assertNull(AlphaOverlayReset.read(app, owner));
+            client.adoptConversation("old-thread");
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            assertTrue(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
+            assertFalse(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
+            assertTrue(client.draftRoute().fresh());
+            assertTrue(client.draftRoute().handed().isEmpty());
+            assertTrue(AlphaOverlayReset.read(app, owner).fresh());
+            assertTrue(overlay.isSensitiveHidden());
+            assertNull(overlay.chatHeight());
+            assertNull(getField(overlay, "capturedScreen"));
+        } finally {
+            users.setUserForeground(true);
+            client.close();
+        }
+    }
+
+    @Test public void resetRoutePersistsAcrossEpochsButNotOwnersAndRejectsLateBindings() throws Exception {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7, "first");
+        var restarted = new ai.alphacompute.alphaphone.AlphaAgentService.Session(9, "first");
+        var other = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8, "second");
+        assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+        var pending = AlphaOverlayReset.read(app, restarted);
+        assertTrue(pending.fresh());
+        assertNull(AlphaOverlayReset.read(app, other));
+        assertFalse(AlphaOverlayReset.bind(app, owner, pending, "obsolete", () -> false));
+        assertEquals(pending, AlphaOverlayReset.read(app, restarted));
+        assertTrue(AlphaOverlayReset.bind(app, restarted, pending, "fresh-thread", () -> true));
+        var saved = AlphaOverlayReset.read(app, owner);
+        assertEquals("fresh-thread", saved.conversation());
+        assertTrue(AlphaOverlayReset.begin(app, restarted, () -> true));
+        assertFalse(AlphaOverlayReset.bind(app, restarted, saved, "late", () -> true));
+        assertTrue(AlphaOverlayReset.read(app, restarted).fresh());
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -2142,7 +2218,15 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertDecisionTarget(button);
                 assertTrue(button.isShown());
                 assertTrue(button.isEnabled());
-                assertTrue(button.getText().toString().contains("read the screen"));
+                assertEquals("Let Alpha read the screen", button.getText().toString());
+                var option = new android.widget.Button(host);
+                sheet.addView(option);
+                setField(overlay, "screenshotChoice", option);
+                callInstanceMethod(overlay, "hideScreenOptions");
+                assertFalse(button.isShown());
+                assertFalse(button.hasOnClickListeners());
+                assertFalse(option.isShown());
+                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
                 input.setText(" keep this question ");
                 button.performClick();
                 assertEquals(" keep this question ", input.getText().toString());
@@ -2586,7 +2670,9 @@ public final class AlphaFloatingOverlayControllerTest {
                 overlay.setSeeScreenEnabledForTest(true);
                 submit.accept(readSheet);
                 String resting = messageText(messages.getChildAt(messages.getChildCount() - 1));
-                assertTrue(resting.contains("New chat, Chat history"));
+                assertFalse(resting.contains("New chat"));
+                assertFalse(resting.contains("Start new chat"));
+                assertFalse(resting.contains("Chat history"));
                 assertTrue(resting.contains("Minimize chat"));
                 assertTrue(resting.contains("Add attachment, Message Alpha, Talk."));
                 assertFalse(resting.contains("Search chat"));
@@ -2634,19 +2720,25 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(overlay.isSheetSearchOpen());
                 assertEquals("", search.getText().toString());
 
-                submit.accept("Press Chat history");
+                submit.accept("Press Add attachment");
+                submit.accept("Press Search chat");
+                submit.accept("Press Chat history" + onSheet);
                 View history = getField(overlay, "sheetHistoryPanel");
                 assertTrue(history.isShown());
                 submit.accept(readSheet);
                 assertTrue(messageText(messages.getChildAt(messages.getChildCount() - 1)).contains("Close chat history"));
                 submit.accept("Press Close chat history");
                 assertFalse(history.isShown());
+                submit.accept("Press Add attachment");
+                submit.accept("Press Search chat");
+                submit.accept("Press Chat history" + onSheet);
+                assertTrue(history.isShown());
 
                 List<AlphaOverlayAttachments.AttachmentItem> staged = getField(overlay, "pendingAttachments");
                 var attachment = new AlphaOverlayAttachments.AttachmentItem("fixture", "fixture.txt", "text/plain", "eA==", false);
                 staged.add(attachment);
                 int beforeNew = messages.getChildCount();
-                submit.accept("Press New chat" + onSheet);
+                submit.accept("Press Start new chat" + onSheet);
                 submit.accept("Fill Message Alpha with draft alongside attachment");
                 submit.accept(dictation);
                 assertEquals(List.of(attachment), staged);
@@ -2662,11 +2754,11 @@ public final class AlphaFloatingOverlayControllerTest {
                     }
                 };
                 composer.addTextChangedListener(ownerEdit);
-                submit.accept("Press New chat" + onSheet);
+                submit.accept("Press Start new chat" + onSheet);
                 composer.removeTextChangedListener(ownerEdit);
                 assertEquals("Newer edit", composer.getText().toString());
                 assertEquals(beforeNew, messages.getChildCount());
-                submit.accept("Press New chat" + onSheet);
+                submit.accept("Press Start new chat" + onSheet);
                 assertEquals(0, messages.getChildCount());
                 assertEquals("", composer.getText().toString());
 

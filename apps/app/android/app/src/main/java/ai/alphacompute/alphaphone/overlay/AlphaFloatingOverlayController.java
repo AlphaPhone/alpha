@@ -42,6 +42,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -586,6 +587,8 @@ public final class AlphaFloatingOverlayController implements
     private record ChatOrigin(long generation, Object presentation, long revision, DraftBinding binding) {}
     private record BrowserTicket(String token, ChatOrigin origin, long startedAt, boolean claimed) {}
     private BrowserTicket browserTicket;
+    private record ResetTicket(String token, ChatOrigin origin, long expires) {}
+    private ResetTicket resetTicket;
     private static final int HISTORY_LIMIT = 25;
     private static final int SAVED_TEXT_LIMIT = 65_536;
     private final java.util.Map<Slot, RehostDraft> conversationDrafts = new java.util.HashMap<>();
@@ -699,7 +702,6 @@ public final class AlphaFloatingOverlayController implements
     private FrameLayout sheetGrabberWrap;
     private View sheetGrabberBar;
     private View hideSheetControl;
-    private ImageButton sheetNewChatButton;
     private ImageButton sheetHistoryButton;
     private ImageButton sheetExpandButton;
     private ImageButton sheetCollapseButton;
@@ -708,6 +710,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout attachMediaSheet;
     private LinearLayout attachScreenshotTile;
     private Button screenContextButton;
+    private Button screenshotChoice;
     private boolean screenConsentHidden;
     private LinearLayout attachSearchTile;
     private TextView historyNewChat;
@@ -776,6 +779,7 @@ public final class AlphaFloatingOverlayController implements
     private ValueAnimator sheetHeightAnimator;
     private final SheetDragController sheetDragController = new SheetDragController();
     private boolean pickerHidden;
+    private volatile Object screenshotRequest;
     private volatile AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
@@ -1006,7 +1010,8 @@ public final class AlphaFloatingOverlayController implements
                 + " refreshing=" + (pendingScreenRefresh != null));
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
-                + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
+                + " captureEnabled=" + capturing + " screenshotChoice=" + screenshotChoiceBounds(active)
+                + " remove=" + screenBounds(remove));
             out.println("interactionGeneration=" + interactionGeneration.get() + " composerRevision=" + composerRevision
                 + " servingEpoch=" + ai.eliza.os.agent.AgentService.channel().policy().servingEpoch());
             View talk = mode == Mode.SHEET ? sendButton : pillMicButton;
@@ -1014,6 +1019,23 @@ public final class AlphaFloatingOverlayController implements
                 ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
+    }
+
+    private String screenshotChoiceBounds(boolean active) {
+        Button choice = screenshotChoice;
+        if (!BuildConfig.DEBUG || !active || !currentLeaseSource(sheetPresentation, capturedScreen)
+            || !isRootVisible() || sheetDismissing || sheetDragging || controlActive || pendingLease != null
+            || approvingLease || pendingScreenReview != null || turnInFlight || isVoiceSessionActive()
+            || composerBusy() || !pendingAttachments.isEmpty() || isScreenshotTileBlockedOrFull()
+            || !shownOnSheet(choice) || !choice.isEnabled() || !choice.hasOnClickListeners()
+            || !choice.hasWindowFocus() || !shownOnSheet(screenContextButton)
+            || choice.getParent() != attachMediaSheet || screenContextButton.getParent() != attachMediaSheet
+            || choice.getWindowToken() != sheetCard.getWindowToken()) return "none";
+        Rect target = new Rect();
+        Rect consent = new Rect();
+        if (!choice.getGlobalVisibleRect(target) || target.width() != choice.getWidth() || target.height() != choice.getHeight()
+            || !screenContextButton.getGlobalVisibleRect(consent) || Rect.intersects(target, consent)) return "none";
+        return screenBounds(choice);
     }
 
     private static String screenBounds(View view) {
@@ -1711,6 +1733,7 @@ public final class AlphaFloatingOverlayController implements
     private void clearResidentState() {
         if (screenConsentHidden) AlphaScreenContextActivity.cancel();
         browserTicket = null;
+        resetTicket = null;
         activeBackup = null;
         conversationDrafts.clear();
         AlphaAgentBrokerService.clearRecentNativeCaller();
@@ -3891,7 +3914,6 @@ public final class AlphaFloatingOverlayController implements
         sheetGrabberWrap = null;
         sheetGrabberBar = null;
         hideSheetControl = null;
-        sheetNewChatButton = null;
         sheetHistoryButton = null;
         sheetExpandButton = null;
         sheetCollapseButton = null;
@@ -3900,6 +3922,7 @@ public final class AlphaFloatingOverlayController implements
         attachMediaSheet = null;
         attachScreenshotTile = null;
         screenContextButton = null;
+        screenshotChoice = null;
         attachSearchTile = null;
         historyNewChat = null;
         historyClose = null;
@@ -3952,6 +3975,7 @@ public final class AlphaFloatingOverlayController implements
         readingAloudMessageId = "";
         editingMessageId = "";
         mode = Mode.HIDDEN;
+        screenshotRequest = null;
         sheetPresentation = null;
     }
 
@@ -4683,6 +4707,28 @@ public final class AlphaFloatingOverlayController implements
         headerLeft.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
         sheetHeaderMarkBadge = mark;
 
+        LinearLayout status = new LinearLayout(hostContext);
+        status.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.setMarginStart(dp(8));
+        headerLeft.addView(status, statusLp);
+
+        TextView disclosure = new TextView(hostContext);
+        disclosure.setId(R.id.alpha_overlay_inference_notice);
+        disclosure.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        disclosure.setTextColor(activePalette.secondary());
+        disclosure.setMaxLines(2);
+        disclosure.setEllipsize(TextUtils.TruncateAt.END);
+        disclosure.setMaxWidth(dp(96));
+        disclosure.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.addView(disclosure, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        inferenceNotice = new AlphaInferenceNotice(disclosure, mainHandler,
+            () -> CompletableFuture.supplyAsync(() -> AlphaAgentService.inferenceDisclosure(appContext)),
+            AlphaAgentService::observe);
+        if (mode == Mode.SHEET) inferenceNotice.open();
+
         TextView privacyBadge = new TextView(hostContext);
         privacyBadge.setId(R.id.alpha_overlay_privacy_badge);
         privacyBadge.setText("Private");
@@ -4697,8 +4743,13 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        privacyLp.setMarginStart(dp(8));
-        headerLeft.addView(privacyBadge, privacyLp);
+        status.addView(privacyBadge, privacyLp);
+        header.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int limit = Math.max(0, (right - left) / 2 - dp(34 + 8 + 32 + 4));
+            if (privacyBadge.getMaxWidth() != limit) privacyBadge.setMaxWidth(limit);
+            int width = Math.min(dp(112), limit);
+            if (disclosure.getMaxWidth() != width) disclosure.setMaxWidth(width);
+        });
         sheetPrivacyBadge = privacyBadge;
 
         header.addView(headerLeft, new FrameLayout.LayoutParams(
@@ -4724,38 +4775,6 @@ public final class AlphaFloatingOverlayController implements
         LinearLayout headerRight = new LinearLayout(hostContext);
         headerRight.setOrientation(LinearLayout.HORIZONTAL);
         headerRight.setGravity(Gravity.CENTER_VERTICAL);
-
-        ImageButton newChatBtn = createDockIconButton(
-            hostContext,
-            R.id.alpha_overlay_new_chat,
-            "New chat",
-            R.drawable.ic_alpha_lucide_square_pen,
-            36
-        );
-        newChatBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
-        newChatBtn.setOnClickListener(view -> {
-            if (view.isShown()) requestChatSwitch(null, List.of());
-        });
-        headerRight.addView(newChatBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
-        sheetNewChatButton = newChatBtn;
-
-        ImageButton historyBtn = createDockIconButton(
-            hostContext,
-            R.id.alpha_overlay_history,
-            "Chat history",
-            R.drawable.ic_alpha_lucide_history,
-            36
-        );
-        historyBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
-        historyBtn.setOnClickListener(view -> {
-            if (sheetHistoryPanel != null && sheetHistoryPanel.getVisibility() == View.VISIBLE) {
-                closeSheetHistoryPanel();
-            } else {
-                openSheetHistoryPanel();
-            }
-        });
-        headerRight.addView(historyBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
-        sheetHistoryButton = historyBtn;
 
         ImageButton expandBtn = createDockIconButton(
             hostContext,
@@ -4897,20 +4916,6 @@ public final class AlphaFloatingOverlayController implements
         footer.setBackgroundColor(activePalette.sheetSurface());
         footer.setPadding(0, dp(6), 0, Math.max(navBottomInsetPx, imeBottomInsetPx) + dp(12));
         sheetFooterContainer = footer;
-        TextView disclosure = new TextView(hostContext);
-        disclosure.setId(R.id.alpha_overlay_inference_notice);
-        disclosure.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        disclosure.setTextColor(activePalette.secondary());
-        disclosure.setGravity(Gravity.CENTER);
-        disclosure.setPadding(dp(16), dp(2), dp(16), dp(6));
-        disclosure.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        footer.addView(disclosure, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        inferenceNotice = new AlphaInferenceNotice(disclosure, mainHandler,
-            () -> CompletableFuture.supplyAsync(() -> AlphaAgentService.inferenceDisclosure(appContext)),
-            AlphaAgentService::observe);
-        if (mode == Mode.SHEET) inferenceNotice.open();
-
         LinearLayout previewChip = new LinearLayout(hostContext);
         previewChip.setId(R.id.alpha_overlay_screen_chip);
         previewChip.setOrientation(LinearLayout.HORIZONTAL);
@@ -5141,16 +5146,18 @@ public final class AlphaFloatingOverlayController implements
         bar.setContentDescription("Search chat bar");
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(4), dp(6), dp(4));
+        bar.setPadding(dp(2), dp(4), dp(6), dp(4));
         bar.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(16)));
         bar.setVisibility(View.GONE);
 
-        ImageView icon = new ImageView(ctx);
-        icon.setImageResource(R.drawable.ic_alpha_lucide_search);
-        icon.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(16), dp(16));
-        iconLp.setMarginEnd(dp(8));
-        bar.addView(icon, iconLp);
+        ImageButton history = createDockIconButton(ctx, R.id.alpha_overlay_history,
+            "Chat history", R.drawable.ic_alpha_lucide_history, 40);
+        history.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        history.setOnClickListener(view -> {
+            if (view.isShown() && isSheetSearchOpen()) openSheetHistoryPanel();
+        });
+        bar.addView(history, new LinearLayout.LayoutParams(dp(40), dp(44)));
+        sheetHistoryButton = history;
 
         EditText searchInput = new EditText(ctx);
         searchInput.setId(R.id.alpha_overlay_search_input);
@@ -5453,6 +5460,15 @@ public final class AlphaFloatingOverlayController implements
         ));
 
         if (BuildConfig.ALPHA_CORE_HEADLESS && Build.VERSION.SDK_INT >= 37) {
+            screenshotChoice = decisionButton(ctx, "Take screenshot", false);
+            screenshotChoice.setVisibility(View.GONE);
+            screenshotChoice.setOnClickListener(view -> {
+                if (view != screenshotChoice || !shownOnSheet(view) || !view.isEnabled() || isScreenshotTileBlockedOrFull()) return;
+                closeAttachMediaSheet();
+                captureScreenshotIntoPending();
+            });
+            sheet.addView(screenshotChoice, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             screenContextButton = decisionButton(ctx, "", false);
             screenContextButton.setVisibility(View.GONE);
             sheet.addView(screenContextButton, new LinearLayout.LayoutParams(
@@ -5481,6 +5497,7 @@ public final class AlphaFloatingOverlayController implements
         headerRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView newChatBtn = new TextView(ctx);
+        newChatBtn.setId(R.id.alpha_overlay_new_chat);
         newChatBtn.setText("New chat");
         newChatBtn.setMinimumHeight(dp(48));
         newChatBtn.setContentDescription("Start new chat");
@@ -5713,6 +5730,52 @@ public final class AlphaFloatingOverlayController implements
         return new ChatOrigin(interactionGeneration.get(), sheetPresentation, composerRevision, currentDraftBinding());
     }
 
+    private boolean resetAllowed() {
+        return !isDeviceLocked() && !setupHidden && (NATIVE_SETTINGS_PACKAGE.equals(foregroundPackage)
+            || (!isSensitiveHidden() && !protectedForeground));
+    }
+
+    private boolean resetBusy() {
+        return composerBusy() || pendingExpand != null || pendingVoiceHandoff != null || sheetDismissing ||
+            controlActive || stoppingControl || externalScreenReveal != null || screenFocusYield != null ||
+            !queuedReviews.isEmpty() || presentedReview != null || pendingReviewId != null ||
+            activeTurnDraft != null || chatClient.isVoiceActivityActive();
+    }
+
+    Bundle resetFromSettings(boolean confirm, String token) {
+        if (Looper.myLooper() != Looper.getMainLooper() || !BuildConfig.ALPHA_CORE_HEADLESS) {
+            return AlphaOverlayReset.result("unavailable");
+        }
+        ResetTicket pending = resetTicket;
+        if (confirm && (pending == null || !pending.token().equals(token))) return AlphaOverlayReset.result("stale");
+        resetTicket = null;
+        ChatOrigin origin = chatOrigin();
+        if (confirm && (SystemClock.elapsedRealtime() >= pending.expires() || !origin.equals(pending.origin()))) {
+            return AlphaOverlayReset.result("stale");
+        }
+        if (origin.binding() == null || !resetAllowed()) {
+            return AlphaOverlayReset.result("unavailable");
+        }
+        if (resetBusy()) return AlphaOverlayReset.result("busy");
+        if (!confirm) {
+            resetTicket = new ResetTicket(UUID.randomUUID().toString(), origin, SystemClock.elapsedRealtime() + 60_000);
+            Bundle result = AlphaOverlayReset.result(null);
+            result.putString("token", resetTicket.token());
+            return result;
+        }
+        BooleanSupplier current = () -> origin.equals(chatOrigin()) && resetAllowed() && !resetBusy();
+        if (!AlphaOverlayReset.begin(appContext, origin.binding().owner(), current)) {
+            return AlphaOverlayReset.result(current.getAsBoolean() ? "storage" : "stale");
+        }
+        if (!current.getAsBoolean()) return AlphaOverlayReset.result("stale");
+        browserTicket = null;
+        startNewChatFromOverlay();
+        draftBinding = currentDraftBinding();
+        if (draftBinding == null || !origin.binding().owner().equals(draftBinding.owner()) ||
+            !draftBinding.route().fresh() || !messageEntries.isEmpty()) return AlphaOverlayReset.result("stale");
+        return AlphaOverlayReset.result(null);
+    }
+
     private boolean acceptsBrowserDraft(ChatOrigin origin) {
         return BuildConfig.ALPHA_CORE_HEADLESS && Looper.myLooper() == Looper.getMainLooper()
             && origin.binding() != null && !isDeviceLocked() && !isSensitiveHidden() && canOpenAssist(null)
@@ -5943,6 +6006,7 @@ public final class AlphaFloatingOverlayController implements
         tile.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
         tile.setOnClickListener(view -> {
             if (!view.isEnabled()) return;
+            if (view == attachScreenshotTile && showScreenOptions()) return;
             closeAttachMediaSheet();
             action.run();
         });
@@ -6710,7 +6774,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean hasPendingComposerWork() {
-        return pickerHidden || screenConsentHidden || !pendingAttachments.isEmpty()
+        return pickerHidden || screenshotRequest != null || screenConsentHidden || !pendingAttachments.isEmpty()
             || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || pendingLease != null
             || pendingScreenReview != null || turnInFlight || isVoiceSessionActive();
     }
@@ -6932,6 +6996,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void handleComposerActionClicked() {
+        if (screenshotRequest != null) return;
         if (turnInFlight) {
             cancelActiveTurnAndResetUi();
             return;
@@ -6961,7 +7026,11 @@ public final class AlphaFloatingOverlayController implements
 
     private void updateComposerActionButton() {
         if (sendButton == null) return;
-        if (turnInFlight) {
+        if (screenshotRequest != null) {
+            sendButton.setEnabled(false);
+            sendButton.setContentDescription("Capturing screenshot");
+            sendButton.setAlpha(0.45f);
+        } else if (turnInFlight) {
             sendButton.setImageResource(R.drawable.ic_alpha_lucide_square);
             sendButton.setContentDescription("Stop");
             sendButton.setImageTintList(ColorStateList.valueOf(activePalette.onAlphaBlue()));
@@ -7108,7 +7177,7 @@ public final class AlphaFloatingOverlayController implements
             hideSoftKeyboard();
             closeExpandedMessageActions();
             updateAttachScreenshotTileState();
-            refreshScreenContextButton();
+            hideScreenOptions();
             updateAttachButtonRotation(true, true);
             attachMediaSheet.animate().cancel();
             attachMediaSheet.setVisibility(View.VISIBLE);
@@ -7150,6 +7219,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void closeAttachMediaSheet() {
+        hideScreenOptions();
         boolean wasVisible = attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE;
         if (wasVisible) {
             attachMediaSheet.animate().cancel();
@@ -7159,6 +7229,19 @@ public final class AlphaFloatingOverlayController implements
             attachMediaSheet.setVisibility(View.GONE);
         }
         updateAttachButtonRotation(false, wasVisible);
+    }
+
+    private boolean showScreenOptions() {
+        if (screenContextButton == null || screenshotChoice == null || isScreenshotTileBlockedOrFull()) return false;
+        refreshScreenContextButton();
+        if (screenContextButton.getVisibility() != View.VISIBLE) return false;
+        screenshotChoice.setVisibility(View.VISIBLE);
+        return true;
+    }
+
+    private void hideScreenOptions() {
+        if (screenContextButton != null) bindScreenContextButton(AlphaScreenContextActivity.Access.HIDDEN);
+        if (screenshotChoice != null) screenshotChoice.setVisibility(View.GONE);
     }
 
     private void refreshScreenContextButton() {
@@ -7175,7 +7258,7 @@ public final class AlphaFloatingOverlayController implements
         if (!seeScreenEnabled || (!requestable && access != AlphaScreenContextActivity.Access.BLOCKED)) return;
         var binding = currentDraftBinding();
         if (binding == null) return;
-        button.setText(requestable ? "Allow Ask Alpha to read the screen…" : "Review screen access in Android assistant settings");
+        button.setText(requestable ? "Let Alpha read the screen" : "Screen access blocked in Android settings");
         button.setEnabled(requestable);
         button.setVisibility(View.VISIBLE);
         if (!requestable) return;
@@ -7212,7 +7295,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void launchMediaPicker(String pickerMode) {
         int remaining = AlphaOverlayAttachments.MAX_ATTACHMENTS - pendingAttachments.size();
-        if (remaining <= 0) return;
+        if (remaining <= 0 || screenshotRequest != null) return;
         hideSoftKeyboard();
         long generation = interactionGeneration.get();
         long picker = ++pickerGeneration;
@@ -7244,7 +7327,8 @@ public final class AlphaFloatingOverlayController implements
 
     private void updateAttachScreenshotTileState() {
         if (attachScreenshotTile == null) return;
-        if (isScreenshotTileBlockedOrFull()) {
+        if (screenshotRequest != null || isScreenshotTileBlockedOrFull()) {
+            hideScreenOptions();
             attachScreenshotTile.setEnabled(false);
             attachScreenshotTile.setAlpha(0.42f);
             return;
@@ -7300,37 +7384,56 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void captureScreenshotIntoPending() {
-        if (isScreenshotTileBlockedOrFull()) return;
+        if (screenshotRequest != null || pickerHidden || turnInFlight || isScreenshotTileBlockedOrFull()) return;
         if (!canCaptureScreenshotNow()) {
             showScreenCaptureAccessibilityNotice();
             return;
         }
-        hideSoftKeyboard();
-        pickerHidden = true;
-        applyVisibilityState();
+        Object request = new Object();
+        screenshotRequest = request;
+        updateComposerActionButton();
+        updateAttachScreenshotTileState();
         var source = capturedScreen;
         var presentation = sheetPresentation;
         long generation = interactionGeneration.get();
         long turn = uiTurnEpoch.get();
-        BooleanSupplier current = () -> generation == interactionGeneration.get() && turn == uiTurnEpoch.get()
+        boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+        BooleanSupplier current = () -> request == screenshotRequest && mode == Mode.SHEET
+            && generation == interactionGeneration.get() && turn == uiTurnEpoch.get()
             && currentLeaseSource(presentation, source);
-        mainHandler.postDelayed(() -> {
-            if (generation != interactionGeneration.get()) return;
+        Runnable capture = () -> {
             if (!current.getAsBoolean() || !canCaptureScreenshotNow()) {
-                pickerHidden = false;
-                applyVisibilityState();
+                finishScreenshot(request, wholeDisplay);
                 return;
             }
             chatClient.captureScreenshotAttachment(source, current, item -> mainHandler.post(() -> {
-                if (generation != interactionGeneration.get()) return;
-                pickerHidden = false;
-                if (current.getAsBoolean() && !isScreenshotTileBlockedOrFull()) {
+                boolean accept = current.getAsBoolean() && !isScreenshotTileBlockedOrFull();
+                finishScreenshot(request, wholeDisplay);
+                if (accept) {
                     if (item != null) addPendingAttachment(item);
                     else showScreenCaptureAccessibilityNotice();
                 }
-                applyVisibilityState();
             }));
-        }, SCREENSHOT_SETTLE_MS);
+        };
+        if (wholeDisplay) {
+            hideSoftKeyboard();
+            pickerHidden = true;
+            applyVisibilityState();
+            mainHandler.postDelayed(capture, SCREENSHOT_SETTLE_MS);
+        } else {
+            capture.run();
+        }
+    }
+
+    private void finishScreenshot(Object request, boolean wholeDisplay) {
+        if (request != screenshotRequest) return;
+        screenshotRequest = null;
+        updateComposerActionButton();
+        updateAttachScreenshotTileState();
+        if (wholeDisplay) {
+            pickerHidden = false;
+            applyVisibilityState();
+        }
     }
 
     private void handlePickedAttachments(List<AlphaOverlayAttachments.AttachmentItem> items) {
@@ -7524,6 +7627,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void submitCurrentInput(Submission source) {
+        if (screenshotRequest != null) return;
         boolean speakReply = source == Submission.SPOKEN;
         if (inputField == null || turnInFlight) return;
         String request = inputField.getText() == null ? "" : inputField.getText().toString();
@@ -7802,7 +7906,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private View[] sheetControls() {
-        return new View[] { sheetNewChatButton, sheetHistoryButton, sheetExpandButton, hideSheetControl,
+        return new View[] { sheetExpandButton, hideSheetControl, sheetHistoryButton,
             historyNewChat, historyClose, attachSearchTile, sheetSearchInput, sheetSearchPrevButton,
             sheetSearchNextButton, sheetSearchCloseButton, attachButton, inputField, sendButton };
     }
@@ -7836,7 +7940,7 @@ public final class AlphaFloatingOverlayController implements
             boolean localOnly = hide || scoped;
             if (!localOnly && !shownOnSheet(control)) continue;
             if (!localOnly && hasAppBehindSheet()) {
-                if (control == sheetNewChatButton) continue;
+                if (control == historyNewChat) continue;
                 if (control == sheetSearchCloseButton && !sheetSearchBar.hasFocus()) continue;
                 if (control == attachButton && "Close attachments".equals(label) && !attachMediaSheet.hasFocus()) continue;
             }
@@ -8567,6 +8671,11 @@ public final class AlphaFloatingOverlayController implements
         }
         mode = next;
         sheetWantsKeyboard = next == Mode.SHEET && showKeyboard;
+        if (screenshotRequest != null) {
+            screenshotRequest = null;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) pickerHidden = false;
+            updateComposerActionButton();
+        }
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (inferenceNotice != null) {
             if (next == Mode.SHEET) inferenceNotice.open();
@@ -9403,8 +9512,8 @@ public final class AlphaFloatingOverlayController implements
         }
         if (sheetFooterContainer != null) {
             sheetFooterContainer.setBackgroundColor(palette.sheetSurface());
-            if (inferenceNotice != null) inferenceNotice.setColor(palette.secondary());
         }
+        if (inferenceNotice != null) inferenceNotice.setColor(palette.secondary());
         if (sheetCard != null) {
             AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
             syncSheetFullContainerLayout(bounds);
@@ -9418,9 +9527,6 @@ public final class AlphaFloatingOverlayController implements
         }
         if (sheetHeaderMarkBadge != null) {
             sheetHeaderMarkBadge.setBackground(roundedRect(palette.alphaBlue(), palette.alphaBlue(), 0, dp(17)));
-        }
-        if (sheetNewChatButton != null) {
-            sheetNewChatButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
         }
         if (sheetHistoryButton != null) {
             sheetHistoryButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
@@ -9524,7 +9630,7 @@ public final class AlphaFloatingOverlayController implements
     private void applySeeScreenPreference(boolean next) {
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
-        if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) refreshScreenContextButton();
+        if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) hideScreenOptions();
         if (!seeScreenEnabled) {
             screenConsent = new Object();
             if (screenConsentHidden) AlphaScreenContextActivity.cancel();
