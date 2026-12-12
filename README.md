@@ -375,6 +375,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
+| `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
@@ -395,6 +396,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
+| `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Reads positions without names, opens Row 61 and returns to the parent |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected, no passes | Names both tabs and the selection, opens and reads the blank Add to Passes form, closes it and returns to Crypto |

@@ -908,6 +908,20 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveStep("clock-weekday", 3).reply.test(weekly(true))).toBe(true);
   expect(liveStep("clock-weekday", 3).reply.test(weekly(false))).toBe(false);
   expect(liveStep("clock-weekday").reply.test(weekly(false))).toBe(true);
+  const durations = (current: string, extra = "") => liveUi("ai.alphacompute.native.clock", liveNode("Close snooze duration")
+    + ["5m", "10m", "15m", "20m", "30m"].map((label) => choice(label, current === label)).join("") + extra);
+  const lengthPicker = liveStep("clock-snooze", 1);
+  expect(lengthPicker.after(durations("10m"))).toBe(true);
+  expect(lengthPicker.after(durations("15m"))).toBe(false);
+  expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
+  const folders = liveStep("files-scroll", 0);
+  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61.";
+  expect(folders.reply.test(shown)).toBe(true);
+  expect(folders.reply.test(shown + " Row 61")).toBe(false);
+  expect(folders.reply.test(shown + " Open folder in position 1.")).toBe(false);
+  const child = (label: string) => liveUi("ai.alphacompute.native.files", liveNode(label) + liveNode("Parent folder") + liveNode("Empty folder"));
+  expect(liveStep("files-scroll", 1).after(child("Row 61"))).toBe(true);
+  expect(liveStep("files-scroll", 1).after(child("Row 62"))).toBe(false);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
