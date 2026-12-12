@@ -120,7 +120,12 @@ export DIST_DIR="$AOSP_ROOT/out/dist"
 set +u
 source build/envsetup.sh
 lunch "$LUNCH_TARGET"
-m -j"$JOBS" target-files-package dist
+targets=(target-files-package updatepackage)
+if [[ "$TARGET" == cuttlefish ]]; then targets+=(hosttar); fi
+m -j"$JOBS" "${targets[@]}" dist
+if [[ "$TARGET" == cuttlefish ]]; then
+  cp "$(get_build_var HOST_OUT)/cvd-host_package.tar.gz" "$DIST_DIR/"
+fi
 set -u
 apksigner=$(find /opt/alpha-android -name apksigner -type f)
 test -x "$apksigner"

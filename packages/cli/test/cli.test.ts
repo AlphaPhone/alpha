@@ -1961,6 +1961,24 @@ sys.exit(2)
     const cfScript = renderGcpBootstrapScript(cfPlan.data.plan);
     expect(cfScript).toContain("--target cuttlefish");
     expect(cfScript).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
+    const buildOutputs = (bootstrap: string, target: string) => {
+      const start = bootstrap.indexOf('\nlunch "$LUNCH_TARGET"\n');
+      const end = bootstrap.indexOf("\nset -u\n", start);
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      return execFileSync("bash", ["-ec", [
+        'TARGET="$1" JOBS=8 DIST_DIR=dist',
+        "lunch() { :; }",
+        'm() { echo "$@"; }',
+        'get_build_var() { test "$1" = HOST_OUT && echo out/host/linux-x86; }',
+        'cp() { echo "copy $@"; }',
+        bootstrap.slice(start, end),
+      ].join("\n"), "build", target], { encoding: "utf8" }).trim();
+    };
+    expect(buildOutputs(script, planPayload.data.plan.target)).toBe("-j8 target-files-package updatepackage dist");
+    expect(buildOutputs(cfScript, cfPlan.data.plan.target)).toBe(
+      "-j8 target-files-package updatepackage hosttar dist\ncopy out/host/linux-x86/cvd-host_package.tar.gz dist/",
+    );
     expect(cfScript).toContain("storage -T cvd-host_package.tar.gz");
     expect(cfScript).toContain("--require-release-signer");
     expect(cfPlan.data.plan.commands.flashLocal.join(" ")).toContain("cvd start --start_webrtc=true");
