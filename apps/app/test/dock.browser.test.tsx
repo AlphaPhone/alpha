@@ -122,6 +122,10 @@ describe("Ask Alpha dock", () => {
     await expect.element(openChat).toBeVisible();
     await userEvent.keyboard("{Tab}");
     await expect.element(openChat).toHaveFocus();
+    actions.getByRole("menuitem", { name: "New folder", exact: true }).element().dispatchEvent(
+      new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: openChat.element() }),
+    );
+    await expect.element(openChat).toHaveFocus();
 
     const openConversation = async () => {
       await openChat.click();

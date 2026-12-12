@@ -31,6 +31,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -92,6 +96,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
+    private data class PlacedRoutine(val owner: WorkflowsUiState, val routine: RoutineItem, val coordinates: LayoutCoordinates)
+    private val placedRoutines = mutableMapOf<Int, PlacedRoutine>()
+    private var keyboardBeforeFocusLoss = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -164,7 +171,11 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
                     onRefresh = { sessionScope.launch { store.refreshAll() } },
-                    onOpenRoutine = { id -> sessionScope.launch { store.openRoutineDetail(id) } },
+                    onOpenRoutine = { id -> store.launchRoutineDetail(sessionScope, id) },
+                    onRoutinePlaced = { position, routine, coordinates ->
+                        placedRoutines[position] = PlacedRoutine(uiState, routine, coordinates)
+                        currentScreen()
+                    },
                     onCloseRoutine = store::closeRoutineDetail,
                     onReviewRoutine = { action ->
                         if (isActivityResumed && account?.store === store) store.reviewRoutine(uiState, action)
@@ -241,7 +252,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         }
         if (verified != null) {
             WorkflowsAgentOpenHandler.apply(current.store, verified) { id ->
-                current.scope.launch { current.store.openRoutineDetail(id) }
+                current.store.launchRoutineDetail(current.scope, id)
             }
         }
     }
@@ -268,23 +279,48 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         this.topResumed = topResumed
         if (topResumed) screenFrames.pills.foregroundChanged(isActivityResumed) else {
+            keyboardBeforeFocusLoss = 0
             screenFrames.leave()
             if (::contextPublisher.isInitialized) contextPublisher.clear()
         }
         currentScreen()
     }
 
+    private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
+        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        keyboardBeforeFocusLoss = if (hasFocus || !topResumed) 0 else keyboardInset()
+        currentScreen()
+    }
+
     override fun currentScreen(): WorkflowsScreenFrame? {
+        placedRoutines.values.removeAll { !it.coordinates.isAttached }
         val state = displayedState?.takeIf {
             topResumed && isActivityResumed && it === account?.store?.uiState?.value
         }
         val visible = state?.layer()?.let(placements::visible).orEmpty()
-        return screenFrames.capture(state, visible).also(::screenRendered)
+        val rows = if (state?.offersRoutineRows() != true) emptyList() else {
+            val height = window.decorView.height
+            val keyboard = maxOf(keyboardBeforeFocusLoss, keyboardInset())
+            val dock = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value * resources.displayMetrics.density
+            val bottom = minOf((height - keyboard).toFloat(), height - dock)
+            placedRoutines.mapNotNull { (position, placed) ->
+                if (placed.owner !== state) return@mapNotNull null
+                val bounds = placed.coordinates.boundsInWindow()
+                if (bounds.isEmpty || bounds.width + 1 < placed.coordinates.size.width ||
+                    bounds.height + 1 < placed.coordinates.size.height || bounds.bottom > bottom
+                ) return@mapNotNull null
+                MountedRoutineRow(position, placed.routine, placed.coordinates)
+            }.sortedBy { it.position }
+        }
+        return screenFrames.capture(state, visible, rows).also(::screenRendered)
     }
 
     override fun describeScreen(state: WorkflowsScreenFrame) =
-        account?.store?.takeIf { topResumed && isActivityResumed && it.uiState.value === state.state }
-            ?.workflowsScreenSurface(state, screenFrames)
+        account?.takeIf { topResumed && isActivityResumed && it.store.uiState.value === state.state }
+            ?.let { it.store.workflowsScreenSurface(state, screenFrames, it.scope) }
 
     private fun launchClockAlarms() {
         val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {

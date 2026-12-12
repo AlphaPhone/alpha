@@ -72,6 +72,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: turbo-cache-read
+    outputs:
+      artifact-attempt: ${{ github.run_attempt }}
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && 'local:rw,remote:r' || 'local:rw' }}
@@ -125,7 +127,7 @@ jobs:
       - name: Download prebuilt Alpha Cloud artifact
         uses: actions/download-artifact@v8
         with:
-          name: alpha-cloud-dist-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: alpha-cloud-dist-${{ github.sha }}-${{ github.run_id }}-${{ needs.build.outputs.artifact-attempt }}
           path: .
       - run: pnpm eliza
       - name: Write the private profile

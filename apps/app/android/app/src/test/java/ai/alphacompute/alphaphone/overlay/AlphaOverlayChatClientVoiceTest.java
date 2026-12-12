@@ -1383,6 +1383,29 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void aQuotedDictationStaysADraftThroughAnotherSheetAndBack() {
+        var listener = new RecordingListener();
+        var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+        try (var client = continuingClient(listener)) {
+            client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), () -> true, true);
+            ShadowLooper.shadowMainLooper().idle();
+            prefix.complete("Let me check");
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(client.handoffConfirmed());
+            long recording = client.voiceGeneration();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.carrySheetVoiceCapture(listener.transcripts::add);
+            assertEquals(recording, client.voiceGeneration());
+            assertTrue(client.finishAmbientRecording());
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(List.of("Let me check my calendar"), listener.drafts);
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
     @Test
     @Config(shadows = FrameworkResultReceiver.class)
     public void aMissingPrefixBecomesADraftAndRetiredOrMutedSessionsCannotReceiveWords() {
@@ -1591,10 +1614,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
         try {
             client.continueHandedOffVoice("", "first", listener.transcripts::add);
+            long recording = client.voiceGeneration();
             client.pauseVoiceCapture();
             client.resumeVoiceCapture();
             client.resumeVoiceCapture();
             assertEquals(2, starts.get());
+            assertEquals(BuildConfig.DEBUG ? recording + 1 : 0, client.voiceGeneration());
             assertTrue(client.finishAmbientRecording());
             client.continueHandedOffVoice("", "stale", listener.transcripts::add);
             client.pauseVoiceCapture();

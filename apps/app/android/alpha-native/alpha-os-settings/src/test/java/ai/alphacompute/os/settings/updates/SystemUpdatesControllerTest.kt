@@ -1,10 +1,12 @@
 // spec/app/update/index.md, "Native Settings shows when no compatible Core update is offered"
 package ai.alphacompute.os.settings.updates
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -28,7 +30,7 @@ class SystemUpdatesControllerTest {
 
     private class FakeUpdatesBridge : SettingsPlatformBridge {
         override var isPlatformConnected: Boolean = true
-        override var isAgentConnected: Boolean = false
+        override val residentSession = MutableStateFlow<ResidentSession?>(null)
         var diagnosticsJson: String? = null
         var pluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
             CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED")
@@ -37,7 +39,7 @@ class SystemUpdatesControllerTest {
 
         override fun start() {}
         override fun close() {}
-        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+        override suspend fun agentRequest(session: ResidentSession, method: String, path: String, bodyJson: String?, timeoutMs: Long) =
             SettingsBrokerReply(status = 404)
         override suspend fun cloudRequest(
             method: String,

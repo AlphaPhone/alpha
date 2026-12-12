@@ -1,3 +1,5 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+// spec/app/inbox/access.md, "Every deed needs reading, and sending or changing needs its own consent besides"
 package ai.alphacompute.alphaphone.headless;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -48,9 +50,9 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -69,8 +71,7 @@ public final class AlphaHeadlessWidgetSync {
         "google.gmail.triage",
         "google.gmail.mailbox",
         "google.gmail.manage",
-        "google.gmail.drafts",
-        "google.gmail.send"
+        "google.gmail.drafts"
     );
     private static final int MAX_SLACK_ACCOUNTS = 5;
     private static final long SYNC_INTERVAL_MS = 5L * 60L * 1000L;
@@ -103,7 +104,7 @@ public final class AlphaHeadlessWidgetSync {
     private final AgentRequester requester;
     private final CloudRequester cloudRequester;
     private final BooleanSupplier isServing;
-    private final IntSupplier unreadSmsCounter;
+    private final Supplier<Integer> unreadSmsCounter;
     private final LongSupplier clockMs;
     private final AtomicBoolean started = new AtomicBoolean(false);
     private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
@@ -143,7 +144,7 @@ public final class AlphaHeadlessWidgetSync {
         Context appContext,
         AgentRequester requester,
         BooleanSupplier isServing,
-        IntSupplier unreadSmsCounter,
+        Supplier<Integer> unreadSmsCounter,
         LongSupplier clockMs
     ) {
         this(appContext, requester, null, isServing, unreadSmsCounter, clockMs);
@@ -154,7 +155,7 @@ public final class AlphaHeadlessWidgetSync {
         AgentRequester requester,
         CloudRequester cloudRequester,
         BooleanSupplier isServing,
-        IntSupplier unreadSmsCounter,
+        Supplier<Integer> unreadSmsCounter,
         LongSupplier clockMs
     ) {
         this.appContext = appContext.getApplicationContext();
@@ -270,106 +271,84 @@ public final class AlphaHeadlessWidgetSync {
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
         MailSummary cloudMail = mail ? fetchCloudMailSummary() : null;
-        JSONObject notificationsJson = mail && cloudMail == null
-            ? getJson("/api/notifications?nativeTransport=true&limit=30")
-            : null;
 
-        int smsUnread = comms ? Math.max(0, unreadSmsCounter.getAsInt()) : 0;
+        Integer smsUnread = comms ? unreadSmsCounter.get() : null;
+        ItemSummary reminders = day || brief ? parseItems(remindersJson, true) : null;
         if (!isServing.getAsBoolean()) return NO_UPDATES;
         synchronized (publication) {
             if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
             return new SyncReport(
-                day && updateDayWidget(calendarJson, remindersJson),
-                brief && updateBriefWidget(notesJson, remindersJson),
+                day && updateDayWidget(calendarJson, reminders),
+                brief && updateBriefWidget(notesJson, reminders),
                 comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
-                mail && updateMailWidget(cloudMail, notificationsJson),
+                mail && updateMailWidget(cloudMail),
                 clock && updateClockWidget(clockJson)
             );
         }
     }
 
-    private boolean updateDayWidget(JSONObject calendarJson, JSONObject remindersJson) {
-        if (calendarJson == null && remindersJson == null) return false;
-        long now = clockMs.getAsLong();
-        ZoneId zone = ZoneId.systemDefault();
-        LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
-
-        EventSummary nextEvent = findNextEvent(calendarJson, now, today, zone);
-        ReminderStats reminders = parseReminders(remindersJson);
-
+    private boolean updateDayWidget(JSONObject calendarJson, ItemSummary reminders) {
+        CalendarSummary calendar = readCalendar(calendarJson, clockMs.getAsLong(), ZoneId.systemDefault());
+        EventSummary next = calendar.next();
+        boolean complete = calendar.complete() && reminders.complete();
         String title;
         String subtitle;
-        if (nextEvent != null) {
-            title = nextEvent.title();
-            StringBuilder sub = new StringBuilder();
-            if (!nextEvent.timeLabel().isEmpty()) {
-                sub.append(nextEvent.timeLabel());
-            }
-            if (reminders.activeCount() > 0) {
-                if (sub.length() > 0) sub.append(" - ");
-                sub.append(reminders.activeCount()).append(reminders.activeCount() == 1 ? " reminder" : " reminders");
-            }
-            subtitle = sub.length() > 0 ? sub.toString() : "Upcoming on Calendar";
-        } else if (reminders.activeCount() > 0) {
-            title = reminders.firstTitle().isEmpty()
-                ? reminders.activeCount() + (reminders.activeCount() == 1 ? " reminder due" : " reminders due")
-                : reminders.firstTitle();
-            subtitle = reminders.activeCount() == 1
-                ? "1 active reminder"
-                : reminders.activeCount() + " active reminders";
-        } else {
+        if (next != null) {
+            title = next.title();
+            subtitle = next.timeLabel();
+            if (reminders.count() > 0) subtitle += " - " + reminders.countLabel("reminder");
+        } else if (reminders.count() > 0) {
+            title = reminders.title();
+            subtitle = reminders.countLabel("reminder");
+        } else if (complete) {
             title = "Clear schedule today";
             subtitle = "No upcoming events or reminders";
+        } else {
+            title = null;
+            subtitle = null;
         }
-
+        if (!complete) {
+            String missing = calendar.complete() ? "Reminders unavailable"
+                : reminders.complete() ? "Calendar incomplete" : "Schedule incomplete";
+            subtitle = subtitle == null ? missing : subtitle + " - " + missing;
+        }
         AlphaDayWidgetProvider.updateSummary(appContext, title, subtitle);
         return true;
     }
 
-    private boolean updateBriefWidget(JSONObject notesJson, JSONObject remindersJson) {
-        if (notesJson == null && remindersJson == null) return false;
-        NoteStats notes = parseNotes(notesJson);
-        ReminderStats reminders = parseReminders(remindersJson);
-
-        String summary;
-        if (!reminders.firstTitle().isEmpty()) {
-            summary = reminders.firstTitle();
-        } else if (!notes.latestTitle().isEmpty()) {
-            summary = notes.latestTitle();
-        } else {
-            summary = "Your daily brief";
+    private boolean updateBriefWidget(JSONObject notesJson, ItemSummary reminders) {
+        ItemSummary notes = parseItems(notesJson, false);
+        boolean complete = notes.complete() && reminders.complete();
+        String summary = !reminders.title().isEmpty() ? reminders.title() : notes.title();
+        List<String> details = new ArrayList<>();
+        if (notes.count() > 0) details.add(notes.countLabel("note"));
+        if (reminders.count() > 0) details.add(reminders.countLabel("reminder"));
+        if (!complete) {
+            details.add(notes.complete() ? "Reminders unavailable"
+                : reminders.complete() ? "Notes unavailable" : "Sources unavailable");
+        } else if (details.isEmpty()) {
+            details.add("All caught up on notes and reminders");
         }
-
-        StringBuilder detail = new StringBuilder();
-        if (notes.activeCount() > 0) {
-            detail.append(notes.activeCount()).append(notes.activeCount() == 1 ? " note" : " notes");
-        }
-        if (reminders.activeCount() > 0) {
-            if (detail.length() > 0) detail.append(" - ");
-            detail.append(reminders.activeCount()).append(reminders.activeCount() == 1 ? " reminder" : " reminders");
-        }
-        String detailText = detail.length() > 0 ? detail.toString() : "All caught up on notes and reminders";
-        String statusMeta = notes.activeCount() > 0 || reminders.activeCount() > 0 ? "Synced" : "Notes & Reminders";
-
-        AlphaBriefWidgetProvider.updateSummary(appContext, summary, detailText, statusMeta);
+        boolean anyRead = notes.complete() || reminders.complete() || notes.count() > 0 || reminders.count() > 0;
+        String status = complete ? "Synced" : anyRead ? "Partial" : "Unavailable";
+        AlphaBriefWidgetProvider.updateSummary(appContext, summary.isEmpty() && complete ? "Your daily brief" : summary,
+            String.join(" - ", details), status);
         return true;
     }
 
-    private boolean updateCommsWidget(ChannelSummary slack, JSONObject telegramJson, JSONObject signalJson, int smsUnread) {
-        if (!slack.available() && telegramJson == null && signalJson == null && smsUnread == 0) {
-            return false;
-        }
+    private boolean updateCommsWidget(ChannelSummary slack, JSONObject telegramJson, JSONObject signalJson, Integer sms) {
         ChannelSummary tg = parseChatList(telegramJson, "Telegram");
         ChannelSummary sig = parseChatList(signalJson, "Signal");
-
-        int totalUnread = smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount();
+        int smsUnread = sms == null ? 0 : Math.max(0, sms);
+        int totalUnread = (int) Math.min(Integer.MAX_VALUE,
+            (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount());
         List<String> connected = new ArrayList<>();
-        if (smsUnread > 0) connected.add("Messages (" + smsUnread + ")");
+        if (sms != null) connected.add(smsUnread > 0 ? "Messages (" + smsUnread + ")" : "Messages");
         if (tg.available()) connected.add("Telegram");
         if (sig.available()) connected.add("Signal");
         if (slack.available()) connected.add("Slack");
-
-        String headline;
+        boolean complete = sms != null && tg.complete() && sig.complete() && slack.complete();
+        String headline = complete ? "All caught up" : null;
         if (totalUnread > 0) {
             String latest = !tg.latestTitle().isEmpty()
                 ? tg.latestTitle()
@@ -377,64 +356,26 @@ public final class AlphaHeadlessWidgetSync {
             headline = latest.isEmpty()
                 ? totalUnread + (totalUnread == 1 ? " unread message" : " unread messages")
                 : latest;
-        } else {
-            headline = "All caught up";
         }
-        String detail = connected.isEmpty()
-            ? "Messages, Calls, Telegram, Slack, Signal"
-            : String.join(", ", connected);
-        String status = connected.isEmpty() ? "Ready" : "Live";
-
-        AlphaCommsWidgetProvider.updateSummary(appContext, headline, detail, totalUnread, status);
+        String status = connected.isEmpty() ? "Unavailable" : complete ? "Live" : "Partial";
+        AlphaCommsWidgetProvider.updateSummary(appContext, headline, String.join(", ", connected), totalUnread, status);
         return true;
     }
 
-    private boolean updateMailWidget(MailSummary cloudMail, JSONObject notificationsJson) {
-        if (cloudMail != null) {
-            if (cloudMail.unreadCount() == 0 && cloudMail.latestSubject().isEmpty()) {
-                AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
-                return true;
-            }
+    private boolean updateMailWidget(MailSummary cloudMail) {
+        if (cloudMail == null) {
+            AlphaMailWidgetProvider.showUnavailable(appContext);
+        } else if (cloudMail.unreadCount() == 0) {
+            AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
+        } else {
             AlphaMailWidgetProvider.updateSummary(
                 appContext,
-                cloudMail.latestSubject().isEmpty() ? cloudMail.unreadCount() + " unread" : cloudMail.latestSubject(),
+                cloudMail.latestSubject(),
                 cloudMail.latestSender().isEmpty() ? "Tap to open Inbox" : cloudMail.latestSender(),
                 cloudMail.unreadCount(),
-                "Synced"
+                cloudMail.more() ? "More results" : "Synced"
             );
-            return true;
         }
-        if (notificationsJson == null) return false;
-        JSONArray list = extractArray(notificationsJson, "notifications", "items");
-        if (list == null) return false;
-
-        int unreadMail = 0;
-        String latestSubject = "";
-        String latestSender = "";
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject row = list.optJSONObject(i);
-            if (row == null) continue;
-            if (!isMailNotification(row)) continue;
-            boolean read = row.optBoolean("read", false) || !row.optString("readAt", "").isEmpty();
-            if (!read) {
-                unreadMail++;
-            }
-            if (latestSubject.isEmpty()) {
-                latestSubject = firstNonBlank(row, "title", "subject", "summary");
-                latestSender = firstNonBlank(row, "body", "subtitle", "sender", "from");
-            }
-        }
-        if (unreadMail == 0 && latestSubject.isEmpty()) {
-            AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
-            return true;
-        }
-        AlphaMailWidgetProvider.updateSummary(
-            appContext,
-            latestSubject.isEmpty() ? unreadMail + " unread" : latestSubject,
-            latestSender.isEmpty() ? "Tap to open Inbox" : latestSender,
-            unreadMail,
-            "Synced"
-        );
         return true;
     }
 
@@ -472,7 +413,9 @@ public final class AlphaHeadlessWidgetSync {
             if (reply == null || reply.status() < 200 || reply.status() >= 300 || reply.body() == null || reply.body().isBlank()) {
                 return null;
             }
-            return new JSONObject(reply.body());
+            JSONObject body = new JSONObject(reply.body());
+            return !body.isNull("error") || Boolean.FALSE.equals(body.opt("success"))
+                || "unavailable".equals(body.opt("state")) ? null : body;
         } catch (Exception unavailable) {
             return null;
         }
@@ -492,9 +435,9 @@ public final class AlphaHeadlessWidgetSync {
             ));
     }
 
-    private static int readUnreadSmsCount(Context context) {
+    private static Integer readUnreadSmsCount(Context context) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
-            return 0;
+            return null;
         }
         try (Cursor cursor = context.getContentResolver().query(
             Telephony.Sms.Inbox.CONTENT_URI,
@@ -503,123 +446,131 @@ public final class AlphaHeadlessWidgetSync {
             null,
             null
         )) {
-            return cursor == null ? 0 : Math.min(cursor.getCount(), 999);
+            return cursor == null ? null : Math.min(cursor.getCount(), 999);
         } catch (RuntimeException unavailable) {
-            return 0;
+            return null;
         }
     }
 
     private record EventSummary(String title, String timeLabel, long startMs) {}
 
-    private static EventSummary findNextEvent(JSONObject calendarJson, long nowMs, LocalDate today, ZoneId zone) {
-        if (calendarJson == null) return null;
-        JSONArray events = extractArray(calendarJson, "events", "items");
-        if (events == null) return null;
+    private record CalendarSummary(EventSummary next, boolean complete) {}
+
+    private static boolean completePage(JSONObject json) {
+        return (!json.has("state") || "complete".equals(json.opt("state")))
+            && (!json.has("truncated") || Boolean.FALSE.equals(json.opt("truncated")))
+            && json.isNull("nextPageToken") && firstNonBlank(json, "cursor", "nextCursor").isEmpty();
+    }
+
+    private static CalendarSummary readCalendar(JSONObject json, long nowMs, ZoneId zone) {
+        JSONArray events = extractArray(json, "events", "items");
+        if (events == null || json.has("state") && !"complete".equals(json.opt("state")) && !"partial".equals(json.opt("state"))) {
+            return new CalendarSummary(null, false);
+        }
+        boolean complete = completePage(json);
+        LocalDate today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
         DateTimeFormatter timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault());
         EventSummary best = null;
         for (int i = 0; i < events.length(); i++) {
-            JSONObject ev = events.optJSONObject(i);
-            if (ev == null) continue;
-            String title = firstNonBlank(ev, "title", "summary", "name");
-            if (title.isEmpty()) continue;
-            long startMs = parseTimestampMs(ev, "startAt", "start", "startTime", "startEpochMs");
-            long endMs = parseTimestampMs(ev, "endAt", "end", "endTime", "endEpochMs");
-            if (startMs <= 0L) continue;
-            if (endMs > 0L && endMs < nowMs) continue;
-            if (endMs <= 0L && startMs < nowMs - 30L * 60L * 1000L) continue;
-            LocalDate eventDate = Instant.ofEpochMilli(startMs).atZone(zone).toLocalDate();
-            if (eventDate.isAfter(today.plusDays(1))) continue;
-            String timeLabel = Instant.ofEpochMilli(startMs).atZone(zone).format(timeFmt);
-            if (best == null || startMs < best.startMs()) {
-                best = new EventSummary(title, timeLabel, startMs);
+            JSONObject event = events.optJSONObject(i);
+            if (event == null) {
+                complete = false;
+                continue;
+            }
+            String title = firstNonBlank(event, "title", "summary", "name");
+            String rawStart = firstNonBlank(event, "startAt", "start", "startTime", "startEpochMs");
+            boolean allDay = event.optBoolean("isAllDay") || rawStart.length() == 10;
+            long start = eventTime(event, zone, allDay, "startAt", "start", "startTime", "startEpochMs");
+            long end = eventTime(event, zone, allDay, "endAt", "end", "endTime", "endEpochMs");
+            if (start <= 0L || end <= start && (end > 0L || !event.isNull("endAt"))) {
+                complete = false;
+                continue;
+            }
+            var local = Instant.ofEpochMilli(start).atZone(zone);
+            LocalDate date = local.toLocalDate();
+            if (end <= 0L) end = allDay ? local.plusDays(1).toInstant().toEpochMilli() : start + 3_600_000L;
+            if (end <= nowMs || date.isAfter(today.plusDays(1))) continue;
+            String time = allDay ? "All day" : start < nowMs ? "In progress" : local.format(timeFmt);
+            if (date.isAfter(today)) time = "Tomorrow - " + time;
+            if (best == null || start < best.startMs()) {
+                best = new EventSummary(title.isEmpty() ? "Untitled event" : title, time, start);
             }
         }
-        return best;
+        return new CalendarSummary(best, complete);
     }
 
-    private record ReminderStats(int activeCount, String firstTitle) {}
+    private record ItemSummary(int count, String title, boolean complete) {
+        String countLabel(String noun) {
+            return count + " " + noun + (count == 1 ? "" : "s");
+        }
+    }
 
-    private static ReminderStats parseReminders(JSONObject remindersJson) {
-        if (remindersJson == null) return new ReminderStats(0, "");
-        JSONArray items = extractArray(remindersJson, "items", "reminders");
-        if (items == null) return new ReminderStats(0, "");
-        int active = 0;
-        String first = "";
+    private static ItemSummary parseItems(JSONObject json, boolean reminders) {
+        JSONArray items = reminders ? extractArray(json, "items", "reminders") : extractArray(json, "notes", "items");
+        if (items == null) return new ItemSummary(0, "", false);
+        boolean complete = completePage(json);
+        int count = 0;
+        String title = "";
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
-            if (item == null) continue;
-            boolean done = item.optBoolean("completed", false)
-                || "completed".equalsIgnoreCase(item.optString("status", ""))
-                || item.optBoolean("deleted", false);
-            if (done) continue;
-            active++;
-            if (first.isEmpty()) {
-                first = firstNonBlank(item, "title", "text", "name");
+            if (item == null) {
+                complete = false;
+                continue;
             }
+            if (item.optBoolean("deleted") || !item.isNull("deletedAt") && !item.optString("deletedAt").isEmpty()) continue;
+            if (reminders && (item.optBoolean("completed") || "completed".equalsIgnoreCase(item.optString("status")))) continue;
+            if (!reminders && item.optBoolean("trashed")) continue;
+            String text = reminders ? firstNonBlank(item, "title", "text", "name") : firstNonBlank(item, "title", "preview", "body");
+            if (text.isEmpty() && (reminders || !(item.opt("id") instanceof String))) {
+                complete = false;
+                continue;
+            }
+            count++;
+            if (title.isEmpty()) title = text.isEmpty() ? "Untitled note" : text;
         }
-        return new ReminderStats(active, first);
+        return new ItemSummary(count, title, complete);
     }
 
-    private record NoteStats(int activeCount, String latestTitle) {}
-
-    private static NoteStats parseNotes(JSONObject notesJson) {
-        if (notesJson == null) return new NoteStats(0, "");
-        JSONArray notes = extractArray(notesJson, "notes", "items");
-        if (notes == null) return new NoteStats(0, "");
-        int active = 0;
-        String latest = "";
-        for (int i = 0; i < notes.length(); i++) {
-            JSONObject note = notes.optJSONObject(i);
-            if (note == null) continue;
-            boolean trashed = note.optBoolean("trashed", false)
-                || note.optBoolean("deleted", false)
-                || !note.optString("deletedAt", "").isEmpty();
-            if (trashed) continue;
-            active++;
-            if (latest.isEmpty()) {
-                latest = firstNonBlank(note, "title", "preview", "body");
-            }
-        }
-        return new NoteStats(active, latest);
+    private record ChannelSummary(boolean available, int unreadCount, String latestTitle, boolean complete) {
+        static final ChannelSummary UNAVAILABLE = new ChannelSummary(false, 0, "", false);
     }
 
-    private record ChannelSummary(boolean available, int unreadCount, String latestTitle) {}
-
-    private record MailSummary(int unreadCount, String latestSubject, String latestSender) {}
+    private record MailSummary(int unreadCount, String latestSubject, String latestSender, boolean more) {}
 
     private ChannelSummary fetchSlackSummary(JSONObject slackAccountsJson) {
-        if (slackAccountsJson == null) return new ChannelSummary(false, 0, "");
         JSONArray accounts = extractArray(slackAccountsJson, "accounts", "workspaces");
-        if (accounts == null || accounts.length() == 0) {
-            return new ChannelSummary(false, 0, "");
-        }
-        int totalUnread = 0;
+        if (accounts == null || accounts.length() == 0) return ChannelSummary.UNAVAILABLE;
+        long totalUnread = 0;
         String latestTitle = "";
-        int limit = Math.min(accounts.length(), MAX_SLACK_ACCOUNTS);
-        for (int i = 0; i < limit; i++) {
-            JSONObject account = accounts.optJSONObject(i);
-            if (account == null) continue;
-            String accountId = firstNonBlank(account, "accountId", "id", "teamId");
+        int read = 0;
+        boolean complete = completePage(slackAccountsJson);
+        for (int i = 0; i < Math.min(accounts.length(), MAX_SLACK_ACCOUNTS); i++) {
+            String accountId = firstNonBlank(accounts.optJSONObject(i), "accountId", "id", "teamId");
             if (!isSafePathSegment(accountId)) continue;
             String path = "/api/slack/accounts/" + encodePathSegment(accountId) + "/conversations?section=unread";
             JSONObject convJson = getJson(path);
-            if (convJson == null) continue;
             JSONArray conversations = extractArray(convJson, "conversations", "channels", "items");
             if (conversations == null) continue;
+            read++;
+            complete &= completePage(convJson);
             for (int j = 0; j < conversations.length(); j++) {
                 JSONObject conv = conversations.optJSONObject(j);
-                if (conv == null || conv.optBoolean("muted", false)) continue;
-                int count = Math.max(0, conv.optInt("unread", conv.optInt("unreadCount", 0)));
-                totalUnread += count;
+                if (conv == null || !conv.optBoolean("counted", true)) {
+                    complete = false;
+                    continue;
+                }
+                if (conv.optBoolean("muted")) continue;
+                int count = conv.optInt("unread", conv.optInt("unreadCount", -1));
+                if (count < 0 || conv.optBoolean("unreadAtLeast")) complete = false;
+                totalUnread += Math.max(0, count);
                 if (count > 0 && latestTitle.isEmpty()) {
                     String title = firstNonBlank(conv, "title", "name");
-                    if (!title.isEmpty()) {
-                        latestTitle = "Slack: " + title;
-                    }
+                    if (!title.isEmpty()) latestTitle = "Slack: " + title;
                 }
             }
         }
-        return new ChannelSummary(true, totalUnread, latestTitle);
+        return new ChannelSummary(read > 0, (int) Math.min(Integer.MAX_VALUE, totalUnread), latestTitle,
+            complete && read == accounts.length());
     }
 
     private MailSummary fetchCloudMailSummary() {
@@ -674,9 +625,8 @@ public final class AlphaHeadlessWidgetSync {
     }
 
     private static String extractConnectedMailGrantId(JSONObject account) {
-        if (account == null || !account.optBoolean("connected", false)) return null;
-        String grantId = account.optString("connectionId", "").trim();
-        if (grantId.isEmpty() || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
+        if (account == null || !Boolean.TRUE.equals(account.opt("connected"))) return null;
+        if (!(account.opt("connectionId") instanceof String grantId) || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
         JSONArray caps = account.optJSONArray("grantedCapabilities");
         if (caps == null) return null;
         for (int i = 0; i < caps.length(); i++) {
@@ -692,42 +642,37 @@ public final class AlphaHeadlessWidgetSync {
         if (rawSearchJson == null || rawSearchJson.isBlank()) return null;
         try {
             JSONObject root = new JSONObject(rawSearchJson.trim());
-            JSONArray messages = extractArray(root, "messages", "items");
-            if (messages == null) return null;
+            JSONArray messages = root.getJSONArray("messages");
+            boolean more = !root.isNull("nextPageToken");
+            if (more && (!(root.opt("nextPageToken") instanceof String token) || token.isBlank())) return null;
             int unreadCount = 0;
             String latestSubject = "";
             String latestSender = "";
             for (int i = 0; i < messages.length(); i++) {
-                JSONObject msg = messages.optJSONObject(i);
-                if (msg == null) continue;
+                JSONObject msg = messages.getJSONObject(i);
+                if (!(msg.opt("id") instanceof String id) || id.isBlank()) return null;
                 if (!isUnreadCloudMessage(msg)) continue;
                 unreadCount++;
                 if (latestSubject.isEmpty()) {
-                    String subject = firstNonBlank(msg, "subject", "title");
+                    String subject = msg.opt("subject") instanceof String text ? text.trim() : "";
                     latestSubject = subject.isEmpty() ? "(No subject)" : subject;
-                    latestSender = formatSenderDisplay(firstNonBlank(msg, "from", "sender"));
+                    latestSender = formatSenderDisplay(msg.opt("from") instanceof String from ? from : "");
                 }
             }
-            return new MailSummary(unreadCount, latestSubject, latestSender);
+            if (unreadCount == 0 && more) return null;
+            return new MailSummary(unreadCount, latestSubject, latestSender, more);
         } catch (JSONException malformed) {
             return null;
         }
     }
 
-    private static boolean isUnreadCloudMessage(JSONObject msg) {
-        if (msg.has("isUnread")) {
-            return msg.optBoolean("isUnread", false);
+    private static boolean isUnreadCloudMessage(JSONObject msg) throws JSONException {
+        if (msg.opt("isUnread") instanceof Boolean unread) return unread;
+        JSONArray labels = msg.getJSONArray("labels");
+        for (int i = 0; i < labels.length(); i++) {
+            if ("UNREAD".equalsIgnoreCase(labels.optString(i, ""))) return true;
         }
-        JSONArray labels = msg.optJSONArray("labels");
-        if (labels != null) {
-            for (int i = 0; i < labels.length(); i++) {
-                if ("UNREAD".equalsIgnoreCase(labels.optString(i, ""))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        return true;
+        return false;
     }
 
     static String formatSenderDisplay(String rawFrom) {
@@ -833,35 +778,32 @@ public final class AlphaHeadlessWidgetSync {
     }
 
     private static ChannelSummary parseChatList(JSONObject json, String label) {
-        if (json == null) return new ChannelSummary(false, 0, "");
         JSONArray chats = extractArray(json, "chats", "conversations", "items");
-        if (chats == null) return new ChannelSummary(false, 0, "");
-        int unread = Math.max(0, json.optInt("totalUnread", 0));
-        int computedUnread = 0;
+        if (chats == null) return ChannelSummary.UNAVAILABLE;
+        boolean complete = completePage(json);
+        boolean signal = "Signal".equals(label);
+        long computed = 0;
         String latest = "";
         for (int i = 0; i < chats.length(); i++) {
             JSONObject chat = chats.optJSONObject(i);
-            if (chat == null) continue;
-            int count = Math.max(0, chat.optInt("unreadCount", chat.optInt("unread", 0)));
-            computedUnread += count;
+            int count = chat == null ? -1 : chat.optInt("unreadCount", chat.optInt("unread", -1));
+            if (count < 0) {
+                complete = false;
+                continue;
+            }
+            if (signal && (chat.optBoolean("muted") || chat.optBoolean("archived"))) continue;
+            computed += count;
             if (count > 0 && latest.isEmpty()) {
                 String name = firstNonBlank(chat, "title", "name", "displayName");
-                if (!name.isEmpty()) {
-                    latest = label + ": " + name;
-                }
+                if (!name.isEmpty()) latest = label + ": " + name;
             }
         }
-        return new ChannelSummary(true, Math.max(unread, computedUnread), latest);
-    }
-
-    private static boolean isMailNotification(JSONObject row) {
-        String combined = (
-            row.optString("source", "") + " "
-                + row.optString("category", "") + " "
-                + row.optString("kind", "") + " "
-                + row.optString("topic", "")
-        ).toLowerCase(Locale.ROOT);
-        return combined.contains("mail") || combined.contains("inbox") || combined.contains("gmail");
+        int total = json.optInt("totalUnread", json.optInt("unread", -1));
+        if (total < computed) {
+            if (total >= 0) complete = false;
+            total = (int) Math.min(Integer.MAX_VALUE, computed);
+        }
+        return new ChannelSummary(true, total, total > 0 ? latest : "", complete);
     }
 
     private static JSONArray extractArray(JSONObject obj, String... keys) {
@@ -883,13 +825,14 @@ public final class AlphaHeadlessWidgetSync {
     private static String firstNonBlank(JSONObject obj, String... keys) {
         if (obj == null) return "";
         for (String key : keys) {
-            String value = obj.optString(key, "").trim();
+            if (!(obj.opt(key) instanceof String text)) continue;
+            String value = text.trim();
             if (!value.isEmpty()) return value;
         }
         return "";
     }
 
-    private static long parseTimestampMs(JSONObject obj, String... keys) {
+    private static long eventTime(JSONObject obj, ZoneId zone, boolean allDay, String... keys) {
         if (obj == null) return 0L;
         for (String key : keys) {
             Object raw = obj.opt(key);
@@ -898,6 +841,13 @@ public final class AlphaHeadlessWidgetSync {
                 if (v > 0L) return v;
             } else if (raw instanceof String text && !text.isBlank()) {
                 String trimmed = text.trim();
+                if (allDay && trimmed.length() >= 10) {
+                    try {
+                        return LocalDate.parse(trimmed.substring(0, 10)).atStartOfDay(zone).toInstant().toEpochMilli();
+                    } catch (java.time.DateTimeException invalid) {
+                        return 0L;
+                    }
+                }
                 try {
                     return Instant.parse(trimmed).toEpochMilli();
                 } catch (RuntimeException notInstant) {
@@ -907,7 +857,7 @@ public final class AlphaHeadlessWidgetSync {
                     }
                 }
             } else if (raw instanceof JSONObject nested) {
-                long nestedMs = parseTimestampMs(nested, "dateTime", "iso", "epochMs");
+                long nestedMs = eventTime(nested, zone, allDay, "dateTime", "iso", "epochMs");
                 if (nestedMs > 0L) return nestedMs;
             }
         }

@@ -114,7 +114,7 @@ class AlphaThemeOverlayController(
             val bridge = phase1Bridge
             if (bridge != null) {
                 val bridgeResult = runCatching { bridge.applyTheme(mode.id) }.getOrNull()
-                if (bridgeResult != null && !bridgeResult.optBoolean("ok", false)) {
+                if (bridgeResult?.optBoolean("ok", false) != true) {
                     return currentState()
                 }
             } else {
@@ -143,7 +143,7 @@ class AlphaThemeOverlayController(
                 }
             }
         }
-        prefs.putString(KEY_THEME_MODE, mode.id)
+        runCatching { prefs.putString(KEY_THEME_MODE, mode.id) }.getOrElse { return currentState() }
         onThemeChanged(mode)
         return currentState()
     }
@@ -154,7 +154,7 @@ class AlphaThemeOverlayController(
             val bridge = phase1Bridge
             if (bridge != null) {
                 val result = runCatching { bridge.setNavigationMode(mode.id) }.getOrNull()
-                if (result != null && !result.optBoolean("ok", false)) {
+                if (result?.optBoolean("ok", false) != true) {
                     return currentState()
                 }
             } else {
@@ -164,7 +164,7 @@ class AlphaThemeOverlayController(
                 if (!ok) return currentState()
             }
         }
-        prefs.putString(KEY_NAV_MODE, mode.id)
+        runCatching { prefs.putString(KEY_NAV_MODE, mode.id) }.getOrElse { return currentState() }
         return currentState()
     }
 

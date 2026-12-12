@@ -190,7 +190,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 themeMode = AlphaThemeMode.InkDark,
                 systemDarkTheme = true,
             ) {
-                val reviewed = accountState.signIn
+                val reviewed = accountState
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
                     accountState = accountState,
@@ -221,8 +221,8 @@ class AlphaWelcomeActivity : ComponentActivity() {
                             OobeAiOption.LOCAL_AI -> viewModel.refreshLocalAiStatus()
                         }
                     },
-                    onChoosePlan = viewModel::chooseBillingPlan,
-                    onOpenBillingPortal = viewModel::openBillingPortal,
+                    onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onApplyReferralCode = viewModel::applyReferralCode,
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
@@ -244,7 +244,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = viewModel::activateLocalAiModel,
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
-                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed) },
+                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed.signIn) },
                     onRequestMicPermission = {
                         if (!viewModel.openOobeMicPermissionSettings()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -1385,14 +1385,6 @@ private fun PowerYourAiStepContent(
                                             Text(if (plan.subscriptionPlanKey == offer.key) "Current plan" else "Buy plan")
                                         }
                                     }
-                                }
-                            } else if (plan != null && !plan.includedPlanUsage) {
-                                Button(
-                                    onClick = { onChoosePlan("pro") },
-                                    enabled = accountState.busyAction == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Buy plan")
                                 }
                             }
 

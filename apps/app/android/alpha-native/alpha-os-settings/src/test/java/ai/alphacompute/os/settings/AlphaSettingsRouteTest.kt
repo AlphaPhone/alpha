@@ -10,6 +10,10 @@ import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.AgentRecoveryStatus
+import ai.alphacompute.os.settings.account.SignInAccountInfo
+import ai.alphacompute.os.settings.screens.residentAgentSummary
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -274,6 +278,26 @@ class AlphaSettingsRouteTest {
         val choices = requireNotNull(visit.frame()?.settingsChoices)
         assertEquals(listOf(true, false, true), NativeSettingsScreen.decode(panel, NativeSettingsScreen.encode(choices))?.map { it.selected() })
         assertNull(NativeSettingsScreen.decode(panel, arrayOf("+Private installed app fixture")))
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun hubRequiresServingSessionEvenAfterAccountVerification() {
+        val signedOut = AccountBillingUiState(loaded = true, agentConnected = true)
+        val verified = signedOut.copy(
+            signIn = SignInAccountInfo(signedIn = true),
+            agentRecoveryStatus = AgentRecoveryStatus.VERIFIED,
+        )
+        assertEquals("Checking account…", residentAgentSummary(true, LocalAiMode.CLOUD, AccountBillingUiState()))
+        assertEquals("Sign in under Account for Alpha Cloud", residentAgentSummary(false, LocalAiMode.CLOUD, signedOut))
+        assertEquals("Sign in under Account for Alpha Cloud", residentAgentSummary(true, LocalAiMode.CLOUD, signedOut))
+        assertEquals("Connected", residentAgentSummary(true, LocalAiMode.CLOUD, verified))
+        assertEquals("Waiting for Alpha Core", residentAgentSummary(false, LocalAiMode.CLOUD, verified))
+        val retry = verified.copy(agentRecoveryStatus = AgentRecoveryStatus.NEEDS_RETRY)
+        assertEquals("Reconnect in Account", residentAgentSummary(false, LocalAiMode.CLOUD, retry))
+        assertEquals("Check AI engine & API keys", residentAgentSummary(false, LocalAiMode.OWN_KEY, signedOut))
+        assertEquals("Connected", residentAgentSummary(true, LocalAiMode.LOCAL, signedOut))
+        assertEquals("Connected", residentAgentSummary(true, LocalAiMode.OWN_KEY, signedOut))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

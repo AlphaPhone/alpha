@@ -8,6 +8,10 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +34,7 @@ class WorkflowsStore(
 
     private var listRequest = 0L
     private var detailRequest = 0L
+    internal val detailNavigation: Long get() = detailRequest
     private fun routine(id: String) = uiState.value.run {
         routines.singleOrNull { it.id == id && !it.removed && it.kind !in unavailableKinds && !isLoading }
     }
@@ -88,12 +93,15 @@ class WorkflowsStore(
         _uiState.update { it.copy(statusNotice = null) }
     }
 
-    suspend fun refreshAll(): Boolean {
+    suspend fun refreshAll(fromFilters: WorkflowsUiState? = null): Boolean {
+        if (fromFilters != null && (_uiState.value !== fromFilters || !fromFilters.showsFilters ||
+                fromFilters.isLoading || !agentClient.isLive)) return false
         val request = ++listRequest
         ++detailRequest
         _uiState.update {
             it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, routineReview = null, isLoadingDetail = false)
         }
+        val loading = _uiState.value
         val payload = try {
             agentClient.fetchAll()
         } catch (e: CancellationException) {
@@ -104,6 +112,10 @@ class WorkflowsStore(
         }
         if (request != listRequest) return false
         val previous = _uiState.value
+        if (fromFilters != null && previous !== loading) {
+            _uiState.update { it.copy(isLoading = false) }
+            return false
+        }
         val combined = AutomationKind.entries.flatMap { kind ->
             payload?.routines?.get(kind) ?: previous.routines.filter { it.kind == kind }
         }
@@ -141,6 +153,19 @@ class WorkflowsStore(
             )
         }
         return true
+    }
+
+    internal fun launchRoutineDetail(scope: CoroutineScope, id: String) {
+        if (scope.isActive) scope.launch(start = CoroutineStart.UNDISPATCHED) { openRoutineDetail(id) }
+    }
+
+    internal fun openMountedRoutine(scope: CoroutineScope, shown: WorkflowsUiState, routine: RoutineItem): Long? {
+        if (uiState.value !== shown || !shown.offersRoutineRows() || !agentClient.isLive || this.routine(routine.id) !== routine) {
+            return null
+        }
+        val previous = detailRequest
+        launchRoutineDetail(scope, routine.id)
+        return detailRequest.takeIf { it != previous && uiState.value.selectedRoutine === routine }
     }
 
     suspend fun openRoutineDetail(routineId: String): Boolean {

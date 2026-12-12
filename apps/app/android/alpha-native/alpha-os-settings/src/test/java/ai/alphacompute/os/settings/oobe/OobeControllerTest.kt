@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.os.settings.account.AccountBillingUiState
@@ -14,6 +15,7 @@ import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import android.content.Intent
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -182,10 +184,10 @@ class OobeControllerTest {
     ) : SettingsPlatformBridge {
         val coreCalls = mutableListOf<Triple<String, String, String>>()
         override val isPlatformConnected: Boolean = true
-        override val isAgentConnected: Boolean = true
+        override val residentSession = MutableStateFlow<ResidentSession?>(null)
         override fun start() = Unit
         override fun close() = Unit
-        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+        override suspend fun agentRequest(session: ResidentSession, method: String, path: String, bodyJson: String?, timeoutMs: Long) =
             SettingsBrokerReply(status = 200, body = "{}")
         override suspend fun cloudRequest(
             method: String,

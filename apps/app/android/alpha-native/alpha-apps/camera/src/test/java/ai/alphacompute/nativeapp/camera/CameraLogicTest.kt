@@ -15,6 +15,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraLogicTest {
+    // spec/app/camera/index.md, "Story: Open the camera"
+    @Test
+    fun cameraAndVideoConsentAreSeparateAcrossVisits() {
+        val store = CameraStore()
+        assertEquals(CameraAccess.ASK_CAMERA, store.uiState.value.access)
+        store.updatePermissions(hasCamera = false, hasAudio = false, askedCamera = true)
+        assertEquals(CameraAccess.CAMERA_SETTINGS, store.uiState.value.access)
+        store.updatePermissions(hasCamera = true, hasAudio = false, askedCamera = true)
+        assertNull(store.uiState.value.access)
+        assertTrue(store.selectMode(CameraMode.VIDEO))
+        assertEquals(CameraAccess.ASK_MICROPHONE, store.uiState.value.access)
+        store.updatePermissions(hasCamera = true, hasAudio = false, askedCamera = true, askedMicrophone = true)
+        assertEquals(CameraAccess.MICROPHONE_SETTINGS, store.uiState.value.access)
+        store.markVideoRecordingStarted()
+        assertNull(store.uiState.value.access)
+        store.markVideoRecordingStopped(null)
+        store.updatePermissions(hasCamera = true, hasAudio = true, askedCamera = true, askedMicrophone = true)
+        assertNull(store.uiState.value.access)
+        val secure = CameraStore()
+        secure.applyLaunchIntent(CameraIntentParser.parse(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE))
+        assertNull(secure.uiState.value.access)
+    }
+
     @Test
     fun flashAndTimerCycleDeterministically() {
         val store = CameraStore()

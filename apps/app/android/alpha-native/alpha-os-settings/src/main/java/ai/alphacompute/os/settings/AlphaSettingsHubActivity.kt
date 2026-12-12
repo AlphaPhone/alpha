@@ -245,8 +245,10 @@ private fun AlphaSettingsNavApp(
             fun reportHub() {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
+            val resident by viewModel.residentSession.collectAsStateWithLifecycle()
             HubScreen(
                 state = state,
+                serving = resident != null && resident === viewModel.residentSession.value,
                 accountState = accountState,
                 updatesState = updatesState,
                 vaultState = vaultState,
@@ -284,9 +286,9 @@ private fun AlphaSettingsNavApp(
                     onSendEmailCode = viewModel::sendEmailSignInCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
-                    onChoosePlan = viewModel::chooseBillingPlan,
-                    onOpenBillingPortal = viewModel::openBillingPortal,
-                    onOpenInvoice = viewModel::openBillingInvoice,
+                    onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
+                    onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = viewModel::keepSubscription,
                     onRedeemCode = viewModel::redeemSubscriptionCode,

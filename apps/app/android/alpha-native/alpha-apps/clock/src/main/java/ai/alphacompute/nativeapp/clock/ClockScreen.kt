@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.ui.draftImePadding
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,6 +103,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -114,6 +117,8 @@ import java.time.ZoneId
 internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
+
+private class CityResultMount(val result: CityResult)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
     private val controls = mutableMapOf<Any, Pair<String, LayoutCoordinates>>()
@@ -131,6 +136,14 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
+            if (token is CityResultMount) {
+                if (token.result.picker != page || token.result.label != label) continue
+                if (put(label, token to bounds) != null) {
+                    clear()
+                    return@buildMap
+                }
+                continue
+            }
             when (label) {
                 ALARM_LABEL_FIELD -> if (page is ClockScreenPage.Alarm && fieldText[label] == page.draft.label) put(label, token)
                 TIMER_LABEL_FIELD -> if (page is ClockScreenPage.TimerDraft && fieldText[label] == page.label) put(label, token)
@@ -175,9 +188,9 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
 }
 
 @Composable
-private fun Modifier.clockControl(label: String): Modifier {
+private fun Modifier.clockControl(label: String, result: CityResult? = null): Modifier {
     val mounts = LocalClockScreenMounts.current ?: return this
-    val token = remember(label) { Any() }
+    val token = remember(label, result) { result?.let(::CityResultMount) ?: Any() }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
@@ -307,7 +320,7 @@ internal fun ClockScreen(
     onOpenAddCity: () -> Unit,
     onCloseAddCity: () -> Unit,
     onCitySearchChange: (String) -> Unit,
-    onAddCity: (WorldClockCatalog.CitySpec) -> Unit,
+    onAddCity: (CityResult) -> Unit,
     onRemoveCity: (String) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
@@ -337,6 +350,7 @@ internal fun ClockScreen(
 
     val ringing = uiState.ringingAlert
     val alarmDraft = uiState.alarmDraft
+    val picker = uiState.cityPicker
 
     when {
         ringing != null -> RingingAlertScreen(
@@ -400,10 +414,9 @@ internal fun ClockScreen(
                     onClose = { onCloseAlarmDraft(alarmDraft.visit) },
                     onSave = { onSaveAlarmDraft(alarmDraft.visit) },
                 )
-            } else if (uiState.showAddCitySheet) {
+            } else if (picker != null) {
                 AddWorldCitySheetOverlay(
-                    query = uiState.citySearchQuery,
-                    existingZones = uiState.worldCities.map { it.city.lowercase() }.toSet(),
+                    picker = picker,
                     nowEpochMs = uiState.nowEpochMs,
                     palette = palette,
                     onQueryChange = onCitySearchChange,
@@ -686,8 +699,19 @@ private fun WorldClockTabContent(
     val localZone = remember { ZoneId.systemDefault() }
     val (heroDigits, heroPeriod) = AlarmScheduleCalculator.formatLocalHeroTimeParts(uiState.nowEpochMs, localZone)
     val heroSubline = AlarmScheduleCalculator.formatLocalHeroDateAndZone(uiState.nowEpochMs, localZone)
+    val list = rememberLazyListState()
+    val cities = uiState.worldCities
+    var picking by remember { mutableStateOf<List<WorldCityRecord>?>(null) }
+    LaunchedEffect(uiState.cityPickerVisit, cities) {
+        val before = picking
+        picking = cities.takeIf { uiState.showAddCitySheet }
+        if (before != null && !uiState.showAddCitySheet && cities.size == before.size + 1 && cities.dropLast(1) == before) {
+            list.scrollToItem(cities.size + 1)
+        }
+    }
 
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -816,7 +840,7 @@ private fun WorldCityCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clockControl(city.cardKey),
     ) {
         Row(
             modifier = Modifier
@@ -1981,7 +2005,7 @@ private fun AlarmEditorSheetOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .draftImePadding(draft.visit)
                     .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(
@@ -2139,21 +2163,26 @@ private fun AlarmEditorSheetOverlay(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            for ((bit, dayLabel) in AlarmScheduleCalculator.dayLabels) {
-                                val selected = (draft.daysMask and bit) != 0
+                            for (day in AlarmScheduleCalculator.repeatDays) {
+                                val active = (draft.daysMask and day.bit) != 0
                                 Box(
                                     modifier = Modifier
+                                        .clockControl(day.label)
                                         .size(42.dp)
                                         .clip(CircleShape)
-                                        .background(if (selected) palette.foreground else palette.secondary)
-                                        .clickable { onToggleDay(bit) },
+                                        .background(if (active) palette.foreground else palette.secondary)
+                                        .semantics {
+                                            contentDescription = day.label
+                                            selected = active
+                                        }
+                                        .clickable { onToggleDay(day.bit) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = dayLabel,
+                                        text = day.name.take(1),
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (selected) palette.background else palette.foreground,
+                                        color = if (active) palette.background else palette.foreground,
                                     )
                                 }
                             }
@@ -2412,15 +2441,14 @@ private fun AlarmEditorSheetOverlay(
 
 @Composable
 private fun AddWorldCitySheetOverlay(
-    query: String,
-    existingZones: Set<String>,
+    picker: ClockScreenPage.CityPicker,
     nowEpochMs: Long,
     palette: OgClockPalette,
     onQueryChange: (String) -> Unit,
-    onSelectCity: (WorldClockCatalog.CitySpec) -> Unit,
+    onSelectCity: (CityResult) -> Unit,
     onClose: () -> Unit,
 ) {
-    val matches = remember(query) { WorldClockCatalog.search(query) }
+    val matches = remember(picker) { picker.results() }
     val localZone = remember { ZoneId.systemDefault() }
     val screenMounts = LocalClockScreenMounts.current
 
@@ -2496,7 +2524,7 @@ private fun AddWorldCitySheetOverlay(
                 }
 
                 MaterialPillSearchBar(
-                    query = query,
+                    query = picker.query,
                     onQueryChange = onQueryChange,
                     placeholder = SEARCH_CITY_LABEL,
                     onPlaced = { pill, placed -> screenMounts?.citySearchPlaced(pill, placed) },
@@ -2530,7 +2558,7 @@ private fun AddWorldCitySheetOverlay(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    matches.forEachIndexed { idx, city ->
+                                    matches.forEachIndexed { idx, result ->
                                         if (idx > 0) {
                                             HorizontalDivider(
                                                 color = palette.border.copy(alpha = 0.6f),
@@ -2538,7 +2566,7 @@ private fun AddWorldCitySheetOverlay(
                                                 modifier = Modifier.padding(start = 18.dp),
                                             )
                                         }
-                                        val alreadyAdded = city.city.lowercase() in existingZones
+                                        val city = result.city
                                         val offset = AlarmScheduleCalculator.formatWorldOffsetRelative(
                                             nowEpochMs,
                                             city.timeZoneId,
@@ -2547,7 +2575,8 @@ private fun AddWorldCitySheetOverlay(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable(enabled = !alreadyAdded) { onSelectCity(city) }
+                                                .then(if (result.enabled) Modifier.clockControl(result.label, result) else Modifier)
+                                                .clickable(enabled = result.enabled) { onSelectCity(result) }
                                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -2555,7 +2584,7 @@ private fun AddWorldCitySheetOverlay(
                                                 Text(
                                                     text = city.city,
                                                     fontSize = 16.sp,
-                                                    color = if (alreadyAdded) palette.mutedForeground else palette.foreground,
+                                                    color = if (result.enabled) palette.foreground else palette.mutedForeground,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -2568,7 +2597,7 @@ private fun AddWorldCitySheetOverlay(
                                                 )
                                             }
                                             Text(
-                                                text = if (alreadyAdded) {
+                                                text = if (result.pinned) {
                                                     "Added"
                                                 } else {
                                                     AlarmScheduleCalculator.formatWorldTime(nowEpochMs, city.timeZoneId)

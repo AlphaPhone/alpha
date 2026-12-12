@@ -155,6 +155,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private var copySetupJob: Job? = null
 
     val uiState: StateFlow<AlphaOsUiState> = client.state
+    internal val residentSession = platformBridge.residentSession
     val accountState: StateFlow<AccountBillingUiState> = accountController.state
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
@@ -349,11 +350,11 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
-    fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
+    fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.startPlanCheckout(planKey, reviewed)
 
-    fun openBillingPortal() = accountController.openBillingPortal()
+    fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
 
-    fun openBillingInvoice(url: String) = accountController.openInvoice(url)
+    fun openBillingInvoice(url: String, reviewed: AccountBillingUiState) = accountController.openInvoice(url, reviewed)
 
     fun cancelSubscription(reviewed: AccountBillingUiState) = accountController.cancelSubscription(reviewed)
 

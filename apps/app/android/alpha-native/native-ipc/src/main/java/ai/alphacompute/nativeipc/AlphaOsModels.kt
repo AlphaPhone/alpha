@@ -6,10 +6,8 @@ import ai.alphacompute.playbridge.AlphaPlayBridge
 
 /** Resident agent runtime summary surfaced on the Alpha OS Settings Hub. */
 data class AgentRuntimeStatus(
-    val connectedViaBinder: Boolean = false,
     val modelLabel: String = "Gemma 4 E2B",
     val routingLabel: String = "Local + Eliza Cloud",
-    val runtimeStatusLabel: String = "Ready",
     val deviceRamGb: Double = 8.0,
     val meetsLocalRamGuardrail: Boolean = true,
 ) {
@@ -186,8 +184,7 @@ data class NotificationSummaryState(
     val mode: NotificationSummaryMode = NotificationSummaryMode.HYBRID,
     val deviceRamGb: Double = 8.0,
     val meetsLocalModelRamGuardrail: Boolean = true,
-    val installedUserAppsCount: Int = 0,
-    val livePackagesDiscovered: Boolean = false,
+    val refreshingApps: Boolean = false,
     val privacyShieldBlockedCategories: List<String> = listOf(
         "OTP & 2FA codes",
         "Banking & payment alerts",
@@ -195,7 +192,11 @@ data class NotificationSummaryState(
         "Lockscreen private notifications",
     ),
     val appPolicies: List<AppNotificationPolicy> = emptyList(),
-)
+    val preferenceError: String? = null,
+) {
+    val installedUserAppsCount: Int get() = appPolicies.size
+    val livePackagesDiscovered: Boolean get() = !refreshingApps && appPolicies.isNotEmpty()
+}
 
 /** Lifecycle phase for Sandboxed Google Play installation. */
 enum class PlayInstallPhase {

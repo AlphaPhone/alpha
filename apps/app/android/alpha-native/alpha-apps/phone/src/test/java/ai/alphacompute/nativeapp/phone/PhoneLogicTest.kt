@@ -59,6 +59,7 @@ class PhoneLogicTest {
         val placedNumbers = mutableListOf<String>()
         val starredMutations = mutableListOf<Pair<String, Boolean>>()
         val lookedUpNumbers = mutableListOf<String>()
+        var readCalls: (() -> List<CallLogEntry>?)? = null
         var callLogReads = 0
             private set
         var contactReads = 0
@@ -80,6 +81,7 @@ class PhoneLogicTest {
         override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? {
             callLogReads += 1
             if (!perms.readCallLog) return null
+            readCalls?.let { return it() }
             return callLogsList.map { row ->
                 val match = ContactsOrganizer.resolveContactByNumber(row.phoneNumber, contacts)
                 if (match == null) row else row.copy(contactId = match.id, displayName = match.name)
@@ -209,6 +211,143 @@ class PhoneLogicTest {
             assertEquals("Earlier", group("2026-03-09T09:30", "2026-03-07T23:30"))
         } finally {
             java.util.TimeZone.setDefault(zone)
+        }
+    }
+
+    // spec/app/phone/index.md, "Story: Give Alpha the call log"
+    @Test
+    fun deniedCallLogKeepsSearchOutOfEmptyStateAndOnlyOffersAllowOnce() {
+        val provider = FakePhoneSystemProvider()
+        val store = createStore(provider)
+        store.updateSearch("Maya")
+        store.refreshFromSystemProviders()
+        val denied = store.uiState.value
+        assertEquals(0, provider.callLogReads)
+        assertEquals(RecentsNotice.ALLOW, recentsNotice(denied.recentsSource, false, "Maya", false))
+        assertTrue(denied.acceptsRecentsAction(RecentsNotice.ALLOW, asked = false))
+        assertFalse(denied.acceptsRecentsAction(RecentsNotice.ALLOW, asked = true))
+        assertTrue(denied.acceptsRecentsAction(RecentsNotice.SETTINGS, asked = true))
+        assertNull(PhoneContextBuilder.fromState(denied).metadata["recentCount"])
+        store.selectTab(PhoneTab.KEYPAD)
+        assertFalse(store.uiState.value.acceptsRecentsAction(RecentsNotice.ALLOW, asked = false))
+        provider.perms = PhonePermissionsSnapshot(readCallLog = true)
+        store.selectTab(PhoneTab.RECENTS)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        val empty = store.uiState.value
+        assertFalse(empty.acceptsRecentsAction(RecentsNotice.SETTINGS, asked = true))
+        assertEquals(RecentsNotice.NO_MATCHES, recentsNotice(empty.recentsSource, true, empty.searchQuery, false))
+        assertEquals(RecentsNotice.EMPTY, recentsNotice(empty.recentsSource, true, "", false))
+        assertEquals("0", PhoneContextBuilder.fromState(empty).metadata["recentCount"])
+    }
+
+    // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun changingRecentsFilterRetiresOldOffersAndRenumbersOnlyMissedRows() = runTest {
+        val rows = fixtureCallLogs().toMutableList()
+        rows += rows.last().copy(id = "declined", direction = PhoneProviderMappers.mapCallDirection(PhoneProviderMappers.CALL_TYPE_REJECTED))
+        val provider = FakePhoneSystemProvider(PhonePermissionsSnapshot(readCallLog = true), callLogsList = rows)
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
+        val assistant = Any()
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        mounts.foregroundChanged(true)
+        val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
+        fun frame(filters: Set<String> = setOf("All calls", "Missed")) = store.uiState.value.let {
+            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), visibleFilters = filters)
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        val first = MountedRecentRow(rows.first().id, 1, { true }, { true })
+        mounts.recentRow(first, DrawnRecentRow(first, true, RecentPanel.CLOSED, true))
+        val expand = "Expand recent call in position 1"
+        val old = offer().targets.single { it.label == expand }
+        val missed = offer().targets.single { it.label == "Missed" }
+        assertEquals(false, actions.perform(assistant, frame(setOf("All calls")), missed.id, ScreenInput.Press))
+        val current = offer().targets.single { it.label == "Missed" }
+        assertEquals(true, actions.perform(assistant, frame(), current.id, ScreenInput.Press))
+        assertTrue(store.uiState.value.recents.isEmpty())
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(listOf(rows[1]), store.uiState.value.recents)
+        assertEquals("1", PhoneContextBuilder.fromState(store.uiState.value).metadata["recentCount"])
+        assertTrue(offer().targets.none { it.label == expand })
+        val moved = MountedRecentRow(rows[1].id, 1, { true }, { true })
+        mounts.recentRow(moved, DrawnRecentRow(moved, true, RecentPanel.CLOSED, true))
+        assertTrue(offer().targets.any { it.label == expand })
+        assertEquals(false, actions.perform(assistant, frame(), old.id, ScreenInput.Press))
+        val all = offer().targets.single { it.label == "All calls" }
+        assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(rows, store.uiState.value.recents)
+        assertTrue(store.selectRecentsFilter(RecentsFilter.MISSED))
+        rows.removeAt(1)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        val empty = store.uiState.value
+        assertTrue(empty.recents.isEmpty())
+        assertEquals(RecentsNotice.NO_MISSED, recentsNotice(empty.recentsSource, true, "", false, empty.recentsFilter))
+        assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    // spec/app/phone/index.md, "Story: See my recent calls"
+    @Test
+    fun loadingAndFailedCallHistoryNeverClaimEmptyAndRetryReplacesRows() {
+        val rows = fixtureCallLogs()
+        val provider = FakePhoneSystemProvider(PhonePermissionsSnapshot(readCallLog = true), callLogsList = rows.toMutableList())
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
+        for (throws in listOf(false, true)) {
+            assertEquals(rows, store.uiState.value.recents)
+            store.toggleExpandedRecent(rows.first().id)
+            val ticket = store.beginProviderRead()
+            val loading = store.uiState.value
+            assertTrue(loading.recents.isEmpty())
+            assertNull(loading.expandedRecentId)
+            assertEquals(RecentsNotice.LOADING, recentsNotice(loading.recentsSource, false, "", false))
+            assertNull(PhoneContextBuilder.fromState(loading).metadata["recentCount"])
+            provider.readCalls = { if (throws) throw SecurityException("Cursor failed") else null }
+            store.refreshFromSystemProviders(ticket)
+            val failed = store.uiState.value
+            assertTrue(failed.recents.isEmpty())
+            assertTrue(failed.acceptsRecentsAction(RecentsNotice.RETRY, asked = false))
+            assertEquals(RecentsNotice.RETRY, recentsNotice(failed.recentsSource, true, "Maya", false))
+            assertNull(PhoneContextBuilder.fromState(failed).metadata["recentCount"])
+            provider.readCalls = null
+            store.refreshFromSystemProviders()
+            assertEquals(rows, store.uiState.value.recents)
+            assertNull(recentsNotice(store.uiState.value.recentsSource, true, "", true))
+        }
+    }
+
+    @Test
+    fun olderHistoryCannotReturnAfterRetryTabSwitchPauseOrRevocation() {
+        val rows = fixtureCallLogs()
+        for (change in listOf("retry", "tab", "pause", "revoke")) {
+            val provider = FakePhoneSystemProvider(PhonePermissionsSnapshot(readCallLog = true))
+            val store = createStore(provider)
+            provider.readCalls = {
+                provider.readCalls = null
+                when (change) {
+                    "retry" -> store.refreshFromSystemProviders()
+                    "tab" -> {
+                        store.selectTab(PhoneTab.KEYPAD)
+                        store.selectTab(PhoneTab.RECENTS)
+                    }
+                    "pause" -> store.leavePhone()
+                    "revoke" -> provider.perms = PhonePermissionsSnapshot()
+                }
+                rows
+            }
+            store.refreshFromSystemProviders()
+            val after = store.uiState.value
+            assertTrue(change, after.recents.isEmpty())
+            assertEquals(change, when (change) {
+                "retry" -> PhoneDataSource.SYSTEM_PROVIDER
+                "revoke" -> PhoneDataSource.PERMISSION_REQUIRED
+                else -> PhoneDataSource.LOADING
+            }, after.recentsSource)
+            if (change == "pause") assertNull(after.providerRead)
+            if (change == "tab") {
+                store.refreshFromSystemProviders(requireNotNull(after.providerRead))
+                assertEquals(PhoneDataSource.SYSTEM_PROVIDER, store.uiState.value.recentsSource)
+            }
         }
     }
 
@@ -744,7 +883,7 @@ class PhoneLogicTest {
             assertEquals(contacts, systemContacts)
             assertEquals(recents, systemRecents)
             assertEquals(contacts, store.uiState.value.contacts)
-            assertEquals(if (provider.perms.readCallLog) recents else emptyList(), store.uiState.value.recents)
+            assertTrue(store.uiState.value.recents.isEmpty())
             assertTrue(provider.placedNumbers.isEmpty())
             assertNull(store.uiState.value.activeCall)
         }
@@ -803,6 +942,7 @@ class PhoneLogicTest {
         confirmAndCancel("Add to contacts", currentKeypad, "(415) 555-0104")
 
         store.selectTab(PhoneTab.RECENTS)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
         val recent = ContactDraftSource.Recent(unmatched.id, unmatched.phoneNumber)
         store.toggleExpandedRecent(unmatched.id)
         val firstRow = MountedContactDraftSource(recent)
@@ -961,11 +1101,16 @@ class PhoneLogicTest {
             hasAudioContent = true,
             isRead = false,
         )
-        val store = createStore(
-            initialContacts = fixtureContacts(),
-            initialRecents = fixtureCallLogs(),
-            initialVoicemails = listOf(voicemail),
-        )
+        val calls = fixtureCallLogs().toMutableList()
+        val provider = object : PhoneSystemProvider by FakePhoneSystemProvider(
+            PhonePermissionsSnapshot(readCallLog = true, readContacts = true),
+            fixtureContacts().toMutableList(),
+            calls,
+        ) {
+            override fun readSystemVoicemails(contacts: List<ContactEntry>) = listOf(voicemail)
+        }
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
         val initialCount = store.uiState.value.recents.size
         val caller = Any()
         val mounts = PhoneScreenMounts(store::canOpenContactDraft)
@@ -977,20 +1122,25 @@ class PhoneLogicTest {
         store.startCall("4155550142")
         assertNull(store.uiState.value.activeCall)
         assertNotNull(store.uiState.value.phoneStatusMessage)
-        assertEquals(initialCount, store.uiState.value.recents.size)
+        assertEquals(initialCount, calls.size)
+        assertTrue(store.uiState.value.recents.isEmpty())
         store.onTelecomChanged(ActiveCallState("Maya Lin", "4155550142"))
         assertEquals(false, actions.perform(caller, mounts.frame(store.uiState.value), digit.id, ScreenInput.Press))
         assertNull(actions.offer(caller, mounts.frame(store.uiState.value)))
         assertEquals("", store.uiState.value.dialInput)
         assertNotNull(store.uiState.value.activeCall)
         assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
-        assertEquals(initialCount, store.uiState.value.recents.size)
+        assertEquals(initialCount, calls.size)
+        assertTrue(store.uiState.value.recents.isEmpty())
 
         store.endCall()
         assertNotNull(store.uiState.value.activeCall)
         store.onTelecomChanged(null)
         assertEquals(null, store.uiState.value.activeCall)
 
+        store.selectTab(PhoneTab.RECENTS)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(initialCount, store.uiState.value.recents.size)
         store.enrichRecentInsight("log-2")
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)

@@ -1000,7 +1000,7 @@ public final class AlphaFloatingOverlayController implements
                 + " screenPublished=" + (current && screen.browserPage != null && screen.browserPage.publication() > 0)
                 + " screenFollowing=" + (sheetPresentation != null && followingPresentation == sheetPresentation));
             out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased()
-                + " handoffConfirmed=" + chatClient.handoffConfirmed());
+                + " handoffConfirmed=" + chatClient.handoffConfirmed() + " voiceGeneration=" + chatClient.voiceGeneration());
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
                 + " refreshing=" + (pendingScreenRefresh != null));
@@ -1771,9 +1771,10 @@ public final class AlphaFloatingOverlayController implements
             if (rootView == null) ensureWindowAttached(true);
             if (rootView != null && mode != Mode.SHEET) setMode(Mode.VOICE_ACTIVE);
             chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice, finalWords,
-                () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean());
+                () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean(),
+                AlphaVoiceContinuation.OVERLAY_DRAFT.equals(source));
         };
-        if ("alpha-overlay".equals(source) && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)) {
+        if (AlphaVoiceContinuation.fromOverlay(source) && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)) {
             pendingVoiceHandoff = resume;
             pendingFinalWords = finalWords;
             mainHandler.postDelayed(expireVoiceHandoff, PENDING_EXPAND_TTL_MS);
@@ -7536,8 +7537,9 @@ public final class AlphaFloatingOverlayController implements
         if (typed) chatClient.retireVoiceCapture();
         if (handleLocalSheetFill(request, typed)) return;
         if (handleLocalSheetRequest(request, source)) return;
+        if (handleLocalBrowserRequest(text, source)) return;
         if (pendingAttachments.isEmpty() && source != Submission.SUGGESTED) {
-            if (handleLocalBrowserRequest(text, speakReply) || handleLocalAssistantRequest(request, speakReply)) return;
+            if (handleLocalAssistantRequest(request, speakReply)) return;
         } else if (AlphaNativeScreen.AssistantCommand.parse(request) instanceof AlphaNativeScreen.AssistantFill) {
             return;
         }
@@ -7628,28 +7630,49 @@ public final class AlphaFloatingOverlayController implements
         );
     }
 
-    private boolean handleLocalBrowserRequest(String text, boolean speakReply) {
+    private boolean handleLocalBrowserRequest(String text, Submission submission) {
         var assist = coreAssistVisit;
-        if (assist == null || !assist.localBrowser()) return false;
-        var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(text));
-        if (command == null) return false;
+        var source = capturedScreen;
+        boolean local = assist != null && assist.localBrowser();
+        if (!local && (source == null || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(source.packageName))) return false;
+        var named = AlphaOverlayChatClient.namedPhoneUse(text);
+        boolean fill = named != null && "fill".equals(named.kind());
+        boolean speakReply = submission == Submission.SPOKEN;
+        boolean alone = pendingAttachments.isEmpty() && submission != Submission.SUGGESTED;
+        var command = AlphaNativeScreen.BrowserCommand.parse(named);
+        boolean read = alone && AlphaNativeScreen.BrowserCommand.readsControls(text,
+            source != null && source.browserPage != null && source.canShare());
+        boolean allowed = local && alone && (read || command != null);
+        if (!allowed && !fill) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!currentComposer(visit, speakReply)) return true;
-        if (!quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
+        if (!allowed || !quotedMessageText.isEmpty()
+            || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
             showLocalAssistantReply("Ask for the Browser control on its own from an available page.", speakReply);
             return true;
         }
         visit.field().setText("");
-        appendMessageBubble(true, command.summary());
+        appendMessageBubble(true, read ? text.trim() : command.summary());
         ChatOrigin origin = chatOrigin();
         if (!seeScreenEnabled || origin.binding() == null) {
             showLocalAssistantReply("Check See screen and the active account before using Browser controls.", speakReply);
             return true;
         }
-        assist.browserControl(command,
-            () -> currentComposer(visit, speakReply) && seeScreenEnabled && !controlActive && !protectedForeground
-                && origin.equals(chatOrigin()),
-            reply -> showLocalAssistantReply(reply, speakReply));
+        long revision = composerRevision;
+        BooleanSupplier consent = currentAssistConsent(assist);
+        BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
+            && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
+        if (read) {
+            assist.describe(shown -> {
+                if (!live.getAsBoolean()) return;
+                var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
+                boolean available = observation != null && "browser".equals(observation.optString("view"))
+                    && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                showLocalAssistantReply(available ? shown.summary() : "Browser controls aren’t available on this screen.", speakReply);
+            });
+        } else {
+            assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
+        }
         return true;
     }
 

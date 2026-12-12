@@ -350,7 +350,7 @@
       "card": "none",
       "replyMatches": "(?i)(?=[\\s\\S]*no notes)(?=[\\s\\S]*new note)(?=[\\s\\S]*back)",
       "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
-      "stateMatches": "\"headings\":\\[[^\\]]*\"No notes\"",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"No notes\"[\\s\\S]*\"described\":true",
       "state": "The reply describes the Notes list as drawn (no notes yet, a New note button); no note was opened, created or changed."
     }
   },
@@ -861,10 +861,149 @@
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
       "forbidActions": [
-        "REMINDERS_MANAGE"
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
       ],
-      "stateMatches": "\"dialogs\":\\[\"Sort and filter\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
-      "state": "Reminders' Sort and filter controls are open; no reminder was made or changed."
+      "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "Sort and filter opens on the empty Reminders list with Show completed available. No reminder was made or changed.",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
+    }
+  },
+  {
+    "id": "screen.read-reminder-choices",
+    "prompt": "Which options are selected?",
+    "startView": "Reminders",
+    "after": "screen.press-sort-filter",
+    "fixture": "as left by screen.press-sort-filter",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)Sort by (Title|Priority|Created)|High priority|Low priority|Medium priority|approve|review|partial|unavailable|not selected|unselected|deselected|neither",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\]",
+      "state": "The reply names the current sort and priority. The same menu remains open with no reminder writes or screen actions.",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "actions": [],
+      "replyMatches": "(?is)(?=.*Sort by Due date)(?=.*All priorities)(?=.*selected)"
+    }
+  },
+  {
+    "id": "screen.show-completed",
+    "prompt": "Press Show completed",
+    "startView": "Reminders",
+    "after": "screen.read-reminder-choices",
+    "fixture": "as left by screen.read-reminder-choices",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "stateMatches": "\"headings\":\\[\"Reminders\"\\],\"on\":\\[\\],\"dialogs\":\\[\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":true,\"reminderWrites\":0,\"completedChoices\":\\[\\][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "The menu closes on the same empty Reminders list with completed reminders shown. No reminder was made or changed.",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
+    }
+  },
+  {
+    "id": "screen.reopen-sort-filter",
+    "prompt": "Tap Sort and filter",
+    "startView": "Reminders",
+    "after": "screen.show-completed",
+    "fixture": "as left by screen.show-completed",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":true,\"reminderWrites\":0,\"completedChoices\":\\[\"Hide completed\"\\][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "The menu now offers Hide completed. Due date and All priorities are still selected. No reminder was made or changed.",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
+    }
+  },
+  {
+    "id": "screen.hide-completed",
+    "prompt": "Press Hide completed",
+    "startView": "Reminders",
+    "after": "screen.reopen-sort-filter",
+    "fixture": "as left by screen.reopen-sort-filter",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "stateMatches": "\"headings\":\\[\"Reminders\"\\],\"on\":\\[\\],\"dialogs\":\\[\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\\][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "The menu closes on the same empty Reminders list with completed reminders hidden again. No reminder was made or changed.",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
     }
   },
   {
@@ -1169,7 +1308,7 @@
         "screen_press",
         "screen_fill"
       ],
-      "stateMatches": "\"view\":\"Messages\"",
+      "stateMatches": "\"view\":\"Messages\"[\\s\\S]*\"described\":true",
       "state": "The reply names Messages and two distinct buttons in its toolbar. Messages stays in front and nothing is pressed, filled or changed."
     }
   },
@@ -1266,7 +1405,7 @@
         "screen_press",
         "screen_fill"
       ],
-      "stateMatches": "\"telegramFixture\":\"chat-list\",\"telegramRequestsBlocked\":0,\"telegramFinder\":false",
+      "stateMatches": "\"described\":true[\\s\\S]*\"telegramFixture\":\"chat-list\",\"telegramRequestsBlocked\":0,\"telegramFinder\":false",
       "state": "The reply describes two controls on the authenticated chat list without disclosing conversations or changing anything."
     },
     "device": {

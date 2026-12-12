@@ -125,17 +125,17 @@ class PhotoThumbnailCache(
 }
 
 object MediaStorePhotosRepository {
-    suspend fun loadLibrary(context: Context): List<PhotoItem> = withContext(Dispatchers.IO) {
-        val images = queryCollection(
+    internal suspend fun loadLibrary(context: Context, scope: PhotosScope): List<PhotoItem> = withContext(Dispatchers.IO) {
+        val images = if (scope.images || scope.selected) queryCollection(
             context = context,
             collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             kind = MediaKind.IMAGE,
-        )
-        val videos = queryCollection(
+        ) else emptyList()
+        val videos = if (scope.videos || scope.selected) queryCollection(
             context = context,
             collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             kind = MediaKind.VIDEO,
-        )
+        ) else emptyList()
         (images + videos).sortedByDescending { it.dateTakenMs }
     }
 
@@ -277,9 +277,8 @@ object MediaStorePhotosRepository {
         }.toTypedArray()
 
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        val results = mutableListOf<PhotoItem>()
-        runCatching {
-            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+        return buildList {
+            checkNotNull(context.contentResolver.query(collection, projection, null, null, sortOrder)).use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val modifiedIdx = cursor.getColumnIndex(modifiedColumn)
                 val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -326,7 +325,7 @@ object MediaStorePhotosRepository {
                     val bucketName = if (bucketNameIdx >= 0) cursor.getString(bucketNameIdx).orEmpty().ifBlank { "Library" } else "Library"
                     val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
 
-                    results += PhotoItem(
+                    add(PhotoItem(
                         id = id,
                         uriString = uri.toString(),
                         displayName = displayName.ifBlank { if (kind == MediaKind.VIDEO) "Video_$id" else "Photo_$id" },
@@ -341,11 +340,10 @@ object MediaStorePhotosRepository {
                         bucketName = bucketName,
                         relativePath = relPath,
                         modifiedVersion = if (modifiedIdx >= 0) cursor.getLong(modifiedIdx) else 0L,
-                    )
+                    ))
                 }
             }
         }
-        return results
     }
 }
 

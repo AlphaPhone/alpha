@@ -1,8 +1,11 @@
 package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
+import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -128,6 +131,9 @@ import kotlinx.coroutines.delay
 internal fun PhoneScreen(
     uiState: PhoneUiState,
     onSelectTab: (PhoneTab) -> Unit,
+    onSelectRecentsFilter: (RecentsFilter) -> Unit,
+    recentsFilters: ScreenPlacements<Unit>,
+    onRetryVoicemail: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
@@ -156,6 +162,8 @@ internal fun PhoneScreen(
     onToggleSpeaker: () -> Unit,
     onAnswerCall: () -> Unit = {},
     onEndCall: () -> Unit,
+    callLogAsked: Boolean,
+    onCallLogAction: (RecentsNotice) -> Unit,
     onRequestPermissions: () -> Unit = {},
     onTogglePlayVoicemail: (VoicemailEntry) -> Unit = {},
     onSeekVoicemail: (String, Long) -> Unit = { _, _ -> },
@@ -254,13 +262,15 @@ internal fun PhoneScreen(
                                 contentDescription = PhoneTab.KEYPAD.label,
                                 onClick = { onSelectTab(PhoneTab.KEYPAD) },
                             )
-                            PhoneTabPillItem(
-                                selected = uiState.selectedTab == PhoneTab.VOICEMAIL,
-                                icon = Icons.Outlined.Voicemail,
-                                contentDescription = PhoneTab.VOICEMAIL.label,
-                                showBadge = unreadVoicemails > 0,
-                                onClick = { onSelectTab(PhoneTab.VOICEMAIL) },
-                            )
+                            if (uiState.voicemailReady) {
+                                PhoneTabPillItem(
+                                    selected = uiState.selectedTab == PhoneTab.VOICEMAIL,
+                                    icon = Icons.Outlined.Voicemail,
+                                    contentDescription = PhoneTab.VOICEMAIL.label,
+                                    showBadge = unreadVoicemails > 0,
+                                    onClick = { onSelectTab(PhoneTab.VOICEMAIL) },
+                                )
+                            }
                             PhoneTabPillItem(
                                 selected = uiState.selectedTab == PhoneTab.CONTACTS,
                                 icon = if (uiState.selectedTab == PhoneTab.CONTACTS) Icons.Rounded.People else Icons.Outlined.People,
@@ -312,6 +322,16 @@ internal fun PhoneScreen(
                         )
                     }
                 }
+                if (uiState.selectedTab == PhoneTab.RECENTS && uiState.recentsSource == PhoneDataSource.SYSTEM_PROVIDER) {
+                    AlphaSegmentedFilterRail(
+                        items = RecentsFilter.entries,
+                        selected = uiState.recentsFilter,
+                        labelOf = { it.label },
+                        onSelect = onSelectRecentsFilter,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        itemModifier = { Modifier.screenPlacement(recentsFilters, Unit, it.label) },
+                    )
+                }
                 if (!uiState.phoneStatusMessage.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -353,8 +373,10 @@ internal fun PhoneScreen(
                 contacts = uiState.contacts,
                 blockedNumbers = uiState.blockedNumbers,
                 searchQuery = uiState.searchQuery,
-                hasCallLogPermission = uiState.permissions.readCallLog,
-                onRequestPermissions = onRequestPermissions,
+                recentsSource = uiState.recentsSource,
+                recentsFilter = uiState.recentsFilter,
+                callLogAsked = callLogAsked,
+                onCallLogAction = onCallLogAction,
                 expandedRecentId = uiState.expandedRecentId,
                 onToggleExpand = { id ->
                     onToggleExpandRecent(id)
@@ -403,6 +425,7 @@ internal fun PhoneScreen(
             PhoneTab.VOICEMAIL -> VoicemailTab(
                 voicemails = uiState.voicemails,
                 voicemailSource = uiState.voicemailSource,
+                onRetry = onRetryVoicemail,
                 playback = uiState.voicemailPlayback,
                 blockedNumbers = uiState.blockedNumbers,
                 searchQuery = uiState.searchQuery,
@@ -548,8 +571,10 @@ private fun RecentsTab(
     contacts: List<ContactEntry>,
     blockedNumbers: List<BlockedNumberEntry>,
     searchQuery: String,
-    hasCallLogPermission: Boolean,
-    onRequestPermissions: () -> Unit,
+    recentsSource: PhoneDataSource,
+    recentsFilter: RecentsFilter,
+    callLogAsked: Boolean,
+    onCallLogAction: (RecentsNotice) -> Unit,
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
@@ -564,54 +589,29 @@ private fun RecentsTab(
 ) {
     val context = LocalContext.current
     val grouped = remember(recents, searchQuery) { recentCallGroups(recents, searchQuery) }
+    val notice = recentsNotice(recentsSource, callLogAsked, searchQuery, grouped.isNotEmpty(), recentsFilter)
 
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
-        if (!hasCallLogPermission && searchQuery.isBlank()) {
-            item(key = "recents-perm-row") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Allow Call Log access to show recent calls",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRequestPermissions) {
-                            Text("Allow")
-                        }
-                    }
-                }
-            }
-        }
-        if (grouped.isEmpty()) {
-            item(key = "recents-empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 48.dp),
-                    contentAlignment = Alignment.Center,
+        if (notice != null) {
+            item(key = "recents-notice") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = if (searchQuery.isBlank()) "No recent calls" else "No matching calls",
+                        text = notice.message,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    notice.action?.let { label ->
+                        TextButton(onClick = { onCallLogAction(notice) }) { Text(label) }
+                    }
                 }
             }
+            return@LazyColumn
         }
         grouped.forEach { (group, entries) ->
             item(key = "header-$group") {
@@ -711,6 +711,7 @@ private fun RecentsTab(
                                         CallDirection.INCOMING -> Icons.AutoMirrored.Outlined.CallReceived
                                         CallDirection.OUTGOING -> Icons.AutoMirrored.Outlined.CallMade
                                         CallDirection.MISSED -> Icons.AutoMirrored.Outlined.CallMissed
+                                        CallDirection.REJECTED -> Icons.Outlined.Block
                                         CallDirection.VOICEMAIL -> Icons.Outlined.Voicemail
                                     },
                                     contentDescription = entry.direction.name,
@@ -833,7 +834,7 @@ private fun RecentsTab(
                                         Text(RECENT_CONTACT_LABEL, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
-                            } else if (hasCallLogPermission && entry.phoneNumber.isNotBlank()) {
+                            } else if (entry.phoneNumber.isNotBlank()) {
                                 item(key = "act-contact") {
                                     val source = ContactDraftSource.Recent(entry.id, entry.phoneNumber)
                                     FilledTonalButton(
@@ -1524,6 +1525,7 @@ private class ContactDetailGeometry {
 private fun VoicemailTab(
     voicemails: List<VoicemailEntry>,
     voicemailSource: PhoneDataSource,
+    onRetry: () -> Unit,
     playback: VoicemailPlaybackState,
     blockedNumbers: List<BlockedNumberEntry>,
     searchQuery: String,
@@ -1555,24 +1557,17 @@ private fun VoicemailTab(
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
-        if (voicemailSource == PhoneDataSource.PERMISSION_REQUIRED && searchQuery.isBlank()) {
-            item(key = "vm-role-banner") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+        if (voicemailSource == PhoneDataSource.FAILED) {
+            item(key = "vm-failed") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = "Set Alpha Phone as the default Phone app to sync carrier visual voicemails.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
+                    Text("Couldn’t load voicemail", style = MaterialTheme.typography.bodyLarge)
+                    TextButton(onClick = onRetry) { Text("Retry voicemail") }
                 }
             }
+            return@LazyColumn
         }
 
         if (grouped.isEmpty()) {

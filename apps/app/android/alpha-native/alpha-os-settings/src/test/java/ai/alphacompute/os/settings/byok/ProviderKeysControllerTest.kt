@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.byok
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
@@ -9,6 +10,7 @@ import ai.alphacompute.os.settings.vault.AesGcmVaultCipher
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -39,12 +41,13 @@ class ProviderKeysControllerTest {
         val coreCalls = mutableListOf<Triple<String, String, String>>()
 
         override val isPlatformConnected: Boolean = true
-        override val isAgentConnected: Boolean = true
+        override val residentSession = MutableStateFlow<ResidentSession?>(null)
 
         override fun start() = Unit
         override fun close() = Unit
 
         override suspend fun agentRequest(
+            session: ResidentSession,
             method: String,
             path: String,
             bodyJson: String?,

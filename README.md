@@ -342,7 +342,8 @@ pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
 
 The driver types only in Ask Alpha. It checks the reply about Alarms,
 the transitions to World and Add city, the panel and field the model
-identifies, and the separate London field and result. It stops before
+identifies, and the separate London field and result. It checks that
+Ask Alpha can identify the first result by position and stops before
 selecting the city. The resident can answer explicit control listings
 and handle literal commands locally without model generation.
 
@@ -360,7 +361,7 @@ access off. If any field already contains text, the check stops before
 asking Alpha to fill Recipient. It leaves the draft intact and keeps its
 contents out of the report.
 
-Calendar, Reminders and Contacts require the owner's decision. Wait until
+Changing a draft text field in Calendar, Reminders or Contacts requires the owner's decision. Wait until
 the driver reports that it sees the expected review on the emulator.
 Check the field, proposed value and app before deciding. The driver never
 presses Approve or Decline. A pass requires the matching review, a new
@@ -372,19 +373,31 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
-| `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
+| `live-phone-keypad` | Empty Recents | Reads the empty keypad, enters 2, clears it with Backspace and returns to Recents without calling |
+| `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
+| `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
+| `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
+| `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
+| `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
+| `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
+| `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
+| `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17 | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents |
+| `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
+| `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
+| `live-contacts-types` | No contacts yet, read and write access granted | Chooses Phone Work and Email Work separately and checks both selections while all draft fields stay empty |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
-| `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
+| `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
+| `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
-| `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
+| `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected, no passes | Names both tabs and the selection, opens and reads the blank Add to Passes form, closes it and returns to Crypto |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
 | `live-slack-unlinked` | Connect Slack before any workspace is linked | Ask Alpha withholds setup controls and leaves Connect workspace untouched |
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
@@ -393,9 +406,11 @@ unanswered review, a refusal or a changed foreground cannot pass.
 
 The three unlinked journeys write only a report. They cover privacy on
 setup screens and require no accounts. The other live journeys save the
-first typed prompt as `<journey>-typing.png` in the report directory.
-Each turn checks that the focused draft and Send
-sit above the visible Android keyboard. The editor must focus and the keyboard
+first typed prompt as `<journey>-typing.png` and later prompts with their
+turn number in the report directory. Capture stops before a private draft
+or a review. The driver checks gesture navigation and verifies the focused
+draft and Send are above the visible Android keyboard before and after
+each capture. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
@@ -404,6 +419,21 @@ A missing control, a successful reply without the expected app state, or
 an edit to another visible field fails the journey. If Contacts asks for
 access or a Calendar warning prevents verifying an empty timeline, the
 live check reports `needs-setup` and exits unsuccessfully.
+
+The API 36 emulator ran Core, Settings and Clock from
+[the same Android build](https://github.com/AlphaPhone/alpha/actions/runs/49010122269)
+with a common lab signature, gesture navigation and HeliBoard. The
+resident loaded Gemma 4 E2B while answering the panel question. The
+search field and the first result both displayed London. The weekday
+journey also ran on these APKs. It compared the seven choices in the
+alarm form with three fresh Ask Alpha replies, first with every day off,
+then only Monday on, then every day off again. No alarm was scheduled.
+
+Install matching Core and Clock builds for weekday readback. An earlier
+Clock can offer a button without its checked state. Core leaves that
+state unknown. To check keyboard ownership, focus Label in a new alarm
+before opening Ask Alpha. Ask for the visible controls. The list should
+follow the scrolled form, excluding any time steppers above its viewport.
 
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 

@@ -101,10 +101,19 @@ const SCENARIOS = [
   ["loading", "Loading"],
   ["offline", "Offline / Error"],
   ["signed-out", "Signed Out"],
+  ["photos-ask", "Photos / Before the first request"],
+  ["photos-error", "Photos / Read failed"],
+  ["photos-denied", "Photos / Access denied"],
+  ["photos-limited", "Photos / No selected items"],
+  ["photos-locked", "Photos / Locked"],
   ["approval", "Pending Approval"],
   ["emergency", "Emergency Refusal"],
   ["control-lease", "Control Lease"],
   ["incoming-call", "Incoming Call"],
+  ["phone-log", "Phone / Before the first request"],
+  ["phone-denied", "Phone / Call log denied"],
+  ["phone-error", "Phone / Read failed"],
+  ["phone-no-voicemail", "Phone / No visual voicemail"],
   ["phone-roles", "Other phone and SMS apps"],
   ["ringing", "Ringing Alarm"],
   ["reminder-alert", "Due Reminder"],
@@ -775,7 +784,7 @@ function bootPrototype(config = {}) {
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
       if (native && controls.length >= limit) break;
-      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows");
+      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter");
       const detail = choice ? el.getAttribute("aria-checked") === "true" ? "on" : el.getAttribute("aria-checked") === "false" ? "off"
         : el.getAttribute("aria-pressed") === "true" ? "selected" : "" : "";
       controls.push({ el, name, field, disabled, detail });

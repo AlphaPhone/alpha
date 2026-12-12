@@ -71,6 +71,7 @@ lemma sendNext_ensures(s: Photos, items: seq<int>, by_: app__photos__actor_Actor
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "sendNext", sendNext(s, items, by_).state, sendNext(s, items, by_).out))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepNothingChangesWithoutAccess(s, sendNext(s, items, by_).state, sendNext(s, items, by_).out))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepAPageKeepsWhatWasListed(s, "sendNext", sendNext(s, items, by_).state))
+  ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepFailedReadClearsTheGrid(s, "sendNext", sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepChangesAreTheOwners(s, "sendNext", sendNext(s, items, by_).state, sendNext(s, items, by_).out))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepAFavouriteToggles(s, "sendNext", sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepAlbumChangesCarryTheSelection(s, "sendNext", sendNext(s, items, by_).state, sendNext(s, items, by_).out))
@@ -100,7 +101,7 @@ lemma AccessRevokedShape(s: Photos, grant: kit__permission_Grant, videos: bool, 
   var access := kit__permission_observe(s.access, grant);
   var base := s.(access := access, videos := false, filter := (if s.filter.Videos? then Filter.Everything else s.filter));
   var same := (access.grant == s.access.grant) && (false == s.videos);
-  var cleared := if same then base else clearCameraVisit(base);
+  var cleared := if same then base else if s.videos then forgetting(false, base) else clearCameraVisit(base);
   var forgot := forgetting(true, cleared);
   ListingKeeps([Effect.Revoke], forgot);
   var d := accessIs(s, grant, videos, by_);
@@ -136,6 +137,7 @@ lemma AccessRevokedInvariants(s: Photos, after: Photos, out: seq<Effect>)
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", after, out)
   ensures stepNothingChangesWithoutAccess(s, after, out)
   ensures stepAPageKeepsWhatWasListed(s, "accessIs", after)
+  ensures stepFailedReadClearsTheGrid(s, "accessIs", after)
   ensures stepChangesAreTheOwners(s, "accessIs", after, out)
   ensures stepAFavouriteToggles(s, "accessIs", after)
   ensures stepAlbumChangesCarryTheSelection(s, "accessIs", after, out)
@@ -160,6 +162,7 @@ lemma AccessRevoked(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepNothingChangesWithoutAccess(s, accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepAPageKeepsWhatWasListed(s, "accessIs", accessIs(s, grant, videos, by_).state)
+  ensures stepFailedReadClearsTheGrid(s, "accessIs", accessIs(s, grant, videos, by_).state)
   ensures stepChangesAreTheOwners(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepAFavouriteToggles(s, "accessIs", accessIs(s, grant, videos, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
@@ -173,10 +176,10 @@ lemma ListingKeeps(out: seq<Effect>, t: Photos)
   ensures listing(out, t).state.rows == t.rows && listing(out, t).state.mine == t.mine && listing(out, t).state.starred == t.starred && listing(out, t).state.only == t.only
   ensures listing(out, t).state.made == t.made && listing(out, t).state.albums == t.albums && listing(out, t).state.album == t.album && listing(out, t).state.tab == t.tab
   ensures listing(out, t).state.selecting == t.selecting && listing(out, t).state.selected == t.selected && listing(out, t).state.job == t.job
-  ensures listing(out, t).state.visible == t.visible && listing(out, t).state.secure == t.secure
+  ensures listing(out, t).state.visible == t.visible && listing(out, t).state.secure == t.secure && listing(out, t).state.locked == t.locked
   ensures listing(out, t).state.access == t.access && listing(out, t).state.videos == t.videos && listing(out, t).state.filter == t.filter
-  ensures listing(out, t).state.cameraAlbum == (if t.visible then 0 else t.cameraAlbum)
-  ensures listing(out, t).state.shelf == (if t.visible && t.cameraAlbum != 0 then app__photos__albums_closeDialog(t.shelf) else t.shelf)
+  ensures listing(out, t).state.cameraAlbum == (if t.visible && !t.locked then 0 else t.cameraAlbum)
+  ensures listing(out, t).state.shelf == (if t.visible && !t.locked && t.cameraAlbum != 0 then app__photos__albums_closeDialog(t.shelf) else t.shelf)
   ensures forall e :: e in listing(out, t).out ==> e in out || e.Fetch? || e.DropCamera?
 {
 }
@@ -184,25 +187,30 @@ lemma ListingKeeps(out: seq<Effect>, t: Photos)
 lemma AccessAllowedShape(s: Photos, grant: kit__permission_Grant, videos: bool, by_: app__photos__actor_Actor)
   requires inv(s) && canAccessIs(s, by_)
   requires kit__permission_allows(kit__permission_observe(s.access, grant))
-  ensures accessIs(s, grant, videos, by_).state.rows == s.rows && accessIs(s, grant, videos, by_).state.mine == s.mine && accessIs(s, grant, videos, by_).state.starred == s.starred && accessIs(s, grant, videos, by_).state.only == s.only
+  ensures var after := accessIs(s, grant, videos, by_).state;
+    after.only == s.only
+    && ((after.rows == s.rows && after.mine == s.mine && after.starred == s.starred
+      && after.selecting == s.selecting && after.selected == s.selected && after.job == s.job
+      && after.shelf == (if s.cameraAlbum == 0 then s.shelf else app__photos__albums_closeDialog(s.shelf)))
+    || (after.rows == [] && after.mine == [] && after.starred == [] && !after.selecting && after.selected == []
+      && after.job == app__photos__changes_cancel(s.job) && after.shelf == app__photos__albums_closeDialog(s.shelf)))
   ensures accessIs(s, grant, videos, by_).state.made == s.made && accessIs(s, grant, videos, by_).state.albums == s.albums && accessIs(s, grant, videos, by_).state.album == s.album && accessIs(s, grant, videos, by_).state.tab == s.tab
-  ensures accessIs(s, grant, videos, by_).state.selecting == s.selecting && accessIs(s, grant, videos, by_).state.selected == s.selected && accessIs(s, grant, videos, by_).state.job == s.job
   ensures accessIs(s, grant, videos, by_).state.visible == s.visible && accessIs(s, grant, videos, by_).state.secure == s.secure
   ensures accessIs(s, grant, videos, by_).state.access == kit__permission_observe(s.access, grant)
   ensures accessIs(s, grant, videos, by_).state.filter == (if (s.filter.Videos? && !(accessIs(s, grant, videos, by_).state.videos)) then Filter.Everything else s.filter)
   ensures accessIs(s, grant, videos, by_).state.cameraAlbum == 0
-  ensures accessIs(s, grant, videos, by_).state.shelf == (if s.cameraAlbum == 0 then s.shelf else app__photos__albums_closeDialog(s.shelf))
   ensures forall e :: e in accessIs(s, grant, videos, by_).out ==> e.Fetch? || e.DropCamera?
 {
   var granted := kit__permission_observe(s.access, grant);
   var shown := videos && kit__permission_allows(granted);
   var observed := s.(access := granted, videos := shown, filter := (if (s.filter.Videos? && !(shown)) then Filter.Everything else s.filter));
   var same := (granted.grant == s.access.grant) && (shown == s.videos);
-  var kept := if same then observed else clearCameraVisit(observed);
+  var narrower := (s.access.grant.Granted? && grant.Limited?) || (s.videos && !shown);
+  var kept := if same then observed else if narrower then forgetting(false, observed) else clearCameraVisit(observed);
   var dropped := if same then [] else dropCamera(s);
   assert accessIs(s, grant, videos, by_) == listing(dropped, kept);
   assert forall e :: e in dropped ==> e.DropCamera?;
-  if !s.visible {
+  if !s.visible || s.locked {
     assert s.cameraAlbum == 0;
   }
   ListingKeeps(dropped, kept);
@@ -210,14 +218,17 @@ lemma AccessAllowedShape(s: Photos, grant: kit__permission_Grant, videos: bool, 
 
 lemma AccessAllowedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   requires inv(s)
-  requires after.rows == s.rows && after.mine == s.mine && after.starred == s.starred && after.only == s.only
+  requires after.only == s.only
+    && ((after.rows == s.rows && after.mine == s.mine && after.starred == s.starred
+      && after.selecting == s.selecting && after.selected == s.selected && after.job == s.job
+      && after.shelf == (if s.cameraAlbum == 0 then s.shelf else app__photos__albums_closeDialog(s.shelf)))
+    || (after.rows == [] && after.mine == [] && after.starred == [] && !after.selecting && after.selected == []
+      && after.job == app__photos__changes_cancel(s.job) && after.shelf == app__photos__albums_closeDialog(s.shelf)))
   requires after.made == s.made && after.albums == s.albums && after.album == s.album && after.tab == s.tab
-  requires after.selecting == s.selecting && after.selected == s.selected && after.job == s.job
   requires after.visible == s.visible && after.secure == s.secure
   requires kit__permission_allows(after.access)
   requires after.filter == (if (s.filter.Videos? && !(after.videos)) then Filter.Everything else s.filter)
   requires after.cameraAlbum == 0
-  requires after.shelf == (if s.cameraAlbum == 0 then s.shelf else app__photos__albums_closeDialog(s.shelf))
   requires forall e :: e in out ==> e.Fetch? || e.DropCamera?
   ensures alwaysVideosNeedTheirAccess(after)
   ensures alwaysOnlyOwnWithoutAccess(after)
@@ -231,11 +242,13 @@ lemma AccessAllowedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", after, out)
   ensures stepNothingChangesWithoutAccess(s, after, out)
   ensures stepAPageKeepsWhatWasListed(s, "accessIs", after)
+  ensures stepFailedReadClearsTheGrid(s, "accessIs", after)
   ensures stepChangesAreTheOwners(s, "accessIs", after, out)
   ensures stepAFavouriteToggles(s, "accessIs", after)
   ensures stepAlbumChangesCarryTheSelection(s, "accessIs", after, out)
 {
   app__photos__albums_closeDialog_ensures(s.shelf);
+  app__photos__changes_cancel_ensures(s.job);
 }
 
 lemma AccessAllowed(s: Photos, grant: kit__permission_Grant, videos: bool, by_: app__photos__actor_Actor)
@@ -253,6 +266,7 @@ lemma AccessAllowed(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepNothingChangesWithoutAccess(s, accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepAPageKeepsWhatWasListed(s, "accessIs", accessIs(s, grant, videos, by_).state)
+  ensures stepFailedReadClearsTheGrid(s, "accessIs", accessIs(s, grant, videos, by_).state)
   ensures stepChangesAreTheOwners(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
   ensures stepAFavouriteToggles(s, "accessIs", accessIs(s, grant, videos, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
@@ -275,6 +289,7 @@ lemma accessIs_ensures(s: Photos, grant: kit__permission_Grant, videos: bool, by
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepNothingChangesWithoutAccess(s, accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepAPageKeepsWhatWasListed(s, "accessIs", accessIs(s, grant, videos, by_).state))
+  ensures (inv(s) ==> canAccessIs(s, by_) ==> stepFailedReadClearsTheGrid(s, "accessIs", accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepChangesAreTheOwners(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepAFavouriteToggles(s, "accessIs", accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepAlbumChangesCarryTheSelection(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
@@ -301,6 +316,7 @@ lemma toggle_ensures(s: Photos, photo: int, by_: app__photos__actor_Actor)
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "toggle", toggle(s, photo, by_), []))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepNothingChangesWithoutAccess(s, toggle(s, photo, by_), []))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepAPageKeepsWhatWasListed(s, "toggle", toggle(s, photo, by_)))
+  ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepFailedReadClearsTheGrid(s, "toggle", toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepChangesAreTheOwners(s, "toggle", toggle(s, photo, by_), []))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepAFavouriteToggles(s, "toggle", toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepAlbumChangesCarryTheSelection(s, "toggle", toggle(s, photo, by_), []))
@@ -336,11 +352,14 @@ lemma ListedFailed(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepFailedReadClearsTheGrid(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
 {
   assert s.cameraAlbum == 0;
+  app__photos__changes_cancel_ensures(s.job);
+  app__photos__albums_closeDialog_ensures(s.shelf);
   var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
   assert forall e :: e in d.out ==> e.DropCamera?;
 }
@@ -359,6 +378,7 @@ lemma ListedRestarted(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: s
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepFailedReadClearsTheGrid(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
@@ -382,6 +402,7 @@ lemma ListedLoaded(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepFailedReadClearsTheGrid(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
   ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
@@ -439,6 +460,7 @@ lemma listed_ensures(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: se
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepFailedReadClearsTheGrid(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
   ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
@@ -454,6 +476,30 @@ lemma listed_ensures(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: se
   }
 }
 
+lemma lockedOut_ensures(s: Photos, ticket: int, by_: app__photos__actor_Actor)
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysVideosNeedTheirAccess(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysTheAlbumShowingIsListed(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysTheOwnersAlbumsAreListed(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysNothingShownWhileHidden(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysSelectionIsListed(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysRunsAreTheOwners(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> alwaysDialogNamesItsSubject(lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "lockedOut", lockedOut(s, ticket, by_).state, lockedOut(s, ticket, by_).out))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepNothingChangesWithoutAccess(s, lockedOut(s, ticket, by_).state, lockedOut(s, ticket, by_).out))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "lockedOut", lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepFailedReadClearsTheGrid(s, "lockedOut", lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepChangesAreTheOwners(s, "lockedOut", lockedOut(s, ticket, by_).state, lockedOut(s, ticket, by_).out))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepAFavouriteToggles(s, "lockedOut", lockedOut(s, ticket, by_).state))
+  ensures (inv(s) ==> canLockedOut(s, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "lockedOut", lockedOut(s, ticket, by_).state, lockedOut(s, ticket, by_).out))
+{
+  var d := lockedOut(s, ticket, by_);
+  assert d.out == [Effect.Revoke];
+  assert Effect.Revoke in d.out;
+  assert d.out[0].Revoke? && d.out[0] in d.out;
+}
+
 lemma cameraAlbumsLoaded_ensures(s: Photos, photo: int, ticket: int, choices: seq<int>, made: seq<int>, by_: app__photos__actor_Actor)
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysVideosNeedTheirAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
@@ -467,6 +513,7 @@ lemma cameraAlbumsLoaded_ensures(s: Photos, photo: int, ticket: int, choices: se
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepNothingChangesWithoutAccess(s, cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepFailedReadClearsTheGrid(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepChangesAreTheOwners(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAFavouriteToggles(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
@@ -495,6 +542,7 @@ lemma changed_ensures(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, 
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepNothingChangesWithoutAccess(s, changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepAPageKeepsWhatWasListed(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state))
+  ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepFailedReadClearsTheGrid(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepChangesAreTheOwners(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepAFavouriteToggles(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepAlbumChangesCarryTheSelection(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
@@ -511,7 +559,7 @@ lemma ChangedShape(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, dec
   ensures changed(s, attempt, done, stale, declined, known, by_).state.rows == s.rows && changed(s, attempt, done, stale, declined, known, by_).state.mine == s.mine && changed(s, attempt, done, stale, declined, known, by_).state.starred == s.starred && changed(s, attempt, done, stale, declined, known, by_).state.only == s.only
   ensures changed(s, attempt, done, stale, declined, known, by_).state.made == s.made && changed(s, attempt, done, stale, declined, known, by_).state.albums == s.albums && changed(s, attempt, done, stale, declined, known, by_).state.album == s.album && changed(s, attempt, done, stale, declined, known, by_).state.tab == s.tab
   ensures changed(s, attempt, done, stale, declined, known, by_).state.selecting == s.selecting && changed(s, attempt, done, stale, declined, known, by_).state.selected == s.selected
-  ensures changed(s, attempt, done, stale, declined, known, by_).state.visible == s.visible && changed(s, attempt, done, stale, declined, known, by_).state.secure == s.secure
+  ensures changed(s, attempt, done, stale, declined, known, by_).state.visible == s.visible && changed(s, attempt, done, stale, declined, known, by_).state.secure == s.secure && changed(s, attempt, done, stale, declined, known, by_).state.locked == s.locked
   ensures changed(s, attempt, done, stale, declined, known, by_).state.access == s.access && changed(s, attempt, done, stale, declined, known, by_).state.videos == s.videos && changed(s, attempt, done, stale, declined, known, by_).state.filter == s.filter
   ensures app__photos__changes_running(s.job) && app__photos__changes_inv(changed(s, attempt, done, stale, declined, known, by_).state.job)
   ensures |changed(s, attempt, done, stale, declined, known, by_).state.job.left| == 0 || changed(s, attempt, done, stale, declined, known, by_).state.job.left == s.job.left
@@ -523,7 +571,7 @@ lemma ChangedShape(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, dec
   var r := app__photos__changes_answered(s.job, attempt, done, stale, declined, known);
   var res := if (known && s.job.change.Trash? && (s.cameraItem in done)) then clearCameraVisit(s) else s;
   var t := res.(job := r);
-  if !s.visible {
+  if !s.visible || s.locked {
     assert s.cameraAlbum == 0;
   }
   if app__photos__changes_running(r) {
@@ -539,7 +587,7 @@ lemma ChangedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   requires after.rows == s.rows && after.mine == s.mine && after.starred == s.starred && after.only == s.only
   requires after.made == s.made && after.albums == s.albums && after.album == s.album && after.tab == s.tab
   requires after.selecting == s.selecting && after.selected == s.selected
-  requires after.visible == s.visible && after.secure == s.secure
+  requires after.visible == s.visible && after.secure == s.secure && after.locked == s.locked
   requires after.access == s.access && after.videos == s.videos && after.filter == s.filter
   requires app__photos__changes_running(s.job) && app__photos__changes_inv(after.job)
   requires |after.job.left| == 0 || after.job.left == s.job.left
@@ -558,6 +606,7 @@ lemma ChangedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "changed", after, out)
   ensures stepNothingChangesWithoutAccess(s, after, out)
   ensures stepAPageKeepsWhatWasListed(s, "changed", after)
+  ensures stepFailedReadClearsTheGrid(s, "changed", after)
   ensures stepChangesAreTheOwners(s, "changed", after, out)
   ensures stepAFavouriteToggles(s, "changed", after)
   ensures stepAlbumChangesCarryTheSelection(s, "changed", after, out)

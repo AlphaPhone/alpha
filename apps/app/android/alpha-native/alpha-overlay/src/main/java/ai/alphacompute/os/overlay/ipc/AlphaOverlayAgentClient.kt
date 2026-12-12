@@ -22,7 +22,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -116,192 +115,131 @@ class AlphaOverlayAgentClient internal constructor(
     val ownerSession = sessions.session
     val conversationId: String? get() = cachedConversation?.takeIf { it.first === ownerSession.value }?.second
     private val bindLock = Any()
-    private val bound = AtomicBoolean(false)
-    private val wantsBinding = AtomicBoolean(false)
+    private var connection: BrokerConnection? = null
+    @Volatile
+    private var wantsBinding = false
     @Volatile
     private var remoteBroker: IBinder? = null
     @Volatile
     private var cachedConversation: Pair<ResidentSession?, String>? = null
     private var startFreshConversation: Boolean = false
-    private var connectSignal: CompletableDeferred<IBinder?> = CompletableDeferred()
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val connection = object : ServiceConnection {
+    private inner class BrokerConnection : ServiceConnection {
+        var ready = CompletableDeferred<IBinder?>()
+
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             synchronized(bindLock) {
-                if (bound.get() && service != null) {
-                    remoteBroker = service
-                    if (appContext != null) sessions.bind(service)
-                    _connected.value = true
-                    if (!connectSignal.isCompleted) {
-                        connectSignal.complete(service)
-                    }
-                } else {
-                    remoteBroker = null
-                    _connected.value = false
+                if (connection !== this) return
+                if (service == null) {
+                    releaseBindingLocked()
+                    return
                 }
+                remoteBroker = service
+                if (appContext != null) sessions.bind(service)
+                _connected.value = true
+                ready.complete(service)
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             synchronized(bindLock) {
-                remoteBroker = null
-                sessions.bind(null)
-                cachedConversation = null
-                _connected.value = false
-                if (connectSignal.isCompleted) {
-                    connectSignal = CompletableDeferred()
-                }
+                if (connection !== this) return
+                clearBrokerLocked()
+                if (ready.isCompleted) ready = CompletableDeferred()
             }
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            val shouldRebind: Boolean
             synchronized(bindLock) {
-                releaseDeadBindingLocked()
-                shouldRebind = wantsBinding.get()
-            }
-            if (shouldRebind) {
-                bind()
+                if (connection === this) rebindLocked()
             }
         }
 
         override fun onNullBinding(name: ComponentName?) {
             synchronized(bindLock) {
-                releaseDeadBindingLocked()
-                if (!connectSignal.isCompleted) {
-                    connectSignal.complete(null)
-                }
+                if (connection === this) releaseBindingLocked()
             }
         }
     }
 
-    private fun releaseDeadBinding() {
-        synchronized(bindLock) {
-            releaseDeadBindingLocked()
-        }
-    }
-
-    private fun releaseDeadBindingLocked() {
-        sessions.bind(null)
-        if (bound.compareAndSet(true, false)) {
-            try {
-                binderTransport.unbindService(connection)
-            } catch (_: IllegalArgumentException) {
-            } catch (_: RuntimeException) {
-            }
-        }
+    private fun clearBrokerLocked() {
         remoteBroker = null
+        sessions.bind(null)
         cachedConversation = null
         _connected.value = false
-        if (connectSignal.isCompleted) {
-            connectSignal = CompletableDeferred()
+    }
+
+    private fun releaseBindingLocked() {
+        val retired = connection
+        connection = null
+        clearBrokerLocked()
+        if (retired == null) return
+        retired.ready.complete(null)
+        try {
+            binderTransport.unbindService(retired)
+        } catch (_: RuntimeException) {
         }
+    }
+
+    private fun rebindLocked() {
+        releaseBindingLocked()
+        if (wantsBinding && connection == null) bindLocked()
     }
 
     private fun recoverDeadBinding(deadBroker: IBinder) {
-        val shouldRebind: Boolean
         synchronized(bindLock) {
-            if (remoteBroker !== deadBroker) return
-            releaseDeadBindingLocked()
-            shouldRebind = wantsBinding.get()
-        }
-        if (shouldRebind) {
-            bind()
+            if (remoteBroker === deadBroker) rebindLocked()
         }
     }
 
     private suspend fun ensureConnected(waitTimeoutMs: Long = REBIND_WAIT_TIMEOUT_MS): IBinder? {
-        val existing = remoteBroker
-        if (existing != null && existing.isBinderAlive) {
-            return existing
-        }
-        val signal: CompletableDeferred<IBinder?>?
-        synchronized(bindLock) {
+        val pending = synchronized(bindLock) {
+            if (!wantsBinding) return null
             val current = remoteBroker
-            if (current != null && current.isBinderAlive) {
-                return current
+            if (current != null) {
+                if (current.isBinderAlive) return current
+                releaseBindingLocked()
             }
-            if (current != null && !current.isBinderAlive) {
-                releaseDeadBindingLocked()
-            }
-            if (!wantsBinding.get()) {
-                signal = null
-            } else {
-                if (!bound.get()) {
-                    if (!bindLocked()) {
-                        signal = null
-                    } else {
-                        signal = connectSignal
-                    }
-                } else {
-                    signal = connectSignal
-                }
-            }
+            if (connection == null && !bindLocked()) return null
+            connection?.ready ?: return null
         }
-        val pending = signal ?: return null
-        val reconnected = withTimeoutOrNull(waitTimeoutMs) { pending.await() }
-        return reconnected?.takeIf { it.isBinderAlive }
+        val broker = withTimeoutOrNull(waitTimeoutMs) { pending.await() } ?: return null
+        return synchronized(bindLock) {
+            broker.takeIf { connection?.ready === pending && remoteBroker === it && it.isBinderAlive }
+        }
     }
 
     private fun bindLocked(): Boolean {
-        if (connectSignal.isCompleted) {
-            connectSignal = CompletableDeferred()
-        }
-        if (!bound.compareAndSet(false, true)) {
-            return _connected.value || bound.get()
-        }
-        return try {
-            val ok = binderTransport.bindService(connection)
-            if (!ok) {
-                bound.set(false)
-                remoteBroker = null
-                _connected.value = false
-                if (!connectSignal.isCompleted) {
-                    connectSignal.complete(null)
-                }
-            }
-            ok
-        } catch (_: SecurityException) {
-            bound.set(false)
-            remoteBroker = null
-            _connected.value = false
-            if (!connectSignal.isCompleted) {
-                connectSignal.complete(null)
-            }
-            false
+        val attempt = BrokerConnection()
+        connection = attempt
+        val accepted = try {
+            binderTransport.bindService(attempt)
         } catch (_: RuntimeException) {
-            bound.set(false)
-            remoteBroker = null
-            _connected.value = false
-            if (!connectSignal.isCompleted) {
-                connectSignal.complete(null)
-            }
             false
         }
+        if (!accepted && connection === attempt) releaseBindingLocked()
+        return accepted && connection != null
     }
 
     /** Attempts to bind to the resident `IAlphaAgentBroker` service; silent no-op if unavailable. */
     fun bind(): Boolean {
         synchronized(bindLock) {
-            wantsBinding.set(true)
-            val existing = remoteBroker
-            if (bound.get() && existing != null && !existing.isBinderAlive) {
-                releaseDeadBindingLocked()
-            }
-            if (bound.get()) {
-                return _connected.value
-            }
+            wantsBinding = true
+            if (remoteBroker?.isBinderAlive == false) releaseBindingLocked()
+            if (connection != null) return _connected.value
             return bindLocked()
         }
     }
 
     /** Unbinds cleanly when the overlay Activity stops. */
     fun unbind() {
-        wantsBinding.set(false)
-        releaseDeadBinding()
+        synchronized(bindLock) {
+            wantsBinding = false
+            releaseBindingLocked()
+        }
     }
 
     fun restoreConversation(session: ResidentSession?, savedId: String?, startFresh: Boolean) {
@@ -725,7 +663,7 @@ class AlphaOverlayAgentClient internal constructor(
             }
         } catch (_: DeadObjectException) {
             recoverDeadBinding(broker)
-            if (session == null && allowDeadRebindRetry && wantsBinding.get()) {
+            if (session == null && allowDeadRebindRetry && wantsBinding) {
                 return@withContext executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
             }
             return@withContext null
