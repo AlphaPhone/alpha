@@ -884,7 +884,7 @@ const liveJourneys: readonly LiveJourney[] = [
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
-        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("Empty") && !has("Close menu") },
+        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
     ],
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
