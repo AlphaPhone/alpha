@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -10,6 +11,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.PluginCall;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -114,6 +117,172 @@ public final class AlphaUnifiedVoiceBargeInTest {
   }
  }
 
+ private static final class PermissionHost extends AlphaCloudSpeechPlugin {
+  PermissionState mic = PermissionState.DENIED;
+  long epoch = 1L;
+  boolean protectedSurface;
+
+  @Override public Context getContext() { return RuntimeEnvironment.getApplication(); }
+  @Override public PermissionState getPermissionState(String alias) { return mic; }
+  @Override protected void requestPermissionForAlias(String alias, PluginCall call, String callback) {
+   assertEquals("microphone", alias);
+   assertEquals("unifiedMicrophoneReady", callback);
+  }
+  @Override protected long authorityEpoch() { return epoch; }
+  @Override protected boolean sensitiveSurfaceActive() { return protectedSurface; }
+  @Override protected String cloudOrigin(String environment) { return "http://127.0.0.1:1"; }
+  @Override protected Credential readCredential(String environment, String expectedId, long epoch) {
+   throw new SecurityException("Offline permission test");
+  }
+  @Override protected void notifyListeners(String name, JSObject data) {}
+ }
+
+ private static final class GrantCall extends PluginCall {
+  final List<String> results = new CopyOnWriteArrayList<>();
+
+  GrantCall(String session, String callback) {
+   super(null, "ElizaCloudSpeech", callback, "startUnifiedVoice", new JSObject().put("sessionId", session));
+  }
+  @Override public void reject(String message, String code, Exception failure, JSObject details) { results.add(code); }
+  @Override public void resolve(JSObject result) { results.add(result.getString("sessionId")); }
+  @Override public void resolve() { results.add("stopped"); }
+ }
+
+ @Test public void onlyTheRequestedGrantResumesAndOldStopsCannotCancelTheNextRequest() {
+  PermissionHost plugin = new PermissionHost();
+  plugin.load();
+  try {
+   GrantCall old = new GrantCall("old", "one");
+   GrantCall current = new GrantCall("current", "two");
+   plugin.startUnifiedVoice(old);
+   plugin.startUnifiedVoice(current);
+   assertEquals(List.of("cancelled"), old.results);
+   plugin.stopUnifiedVoice(new GrantCall("old", "three"));
+   plugin.onOverlayPause();
+   plugin.mic = PermissionState.GRANTED;
+   plugin.unifiedMicrophoneReady(old);
+   plugin.unifiedMicrophoneReady(new GrantCall("current", "two"));
+   plugin.onOverlayResume();
+   assertTrue(current.results.isEmpty());
+   plugin.onOverlayPause();
+   plugin.unifiedMicrophoneReady(current);
+   assertTrue(current.results.isEmpty());
+   plugin.onOverlayResume();
+   plugin.unifiedMicrophoneReady(current);
+   assertEquals(List.of("current"), current.results);
+  } finally {
+   plugin.onOverlayDestroy();
+  }
+ }
+
+ @Test public void grantAfterSignInChangeRevocationProtectionOrExplicitStopCannotStartCapture() {
+  PermissionHost plugin = new PermissionHost();
+  plugin.load();
+  try {
+   for (String reason : List.of("owner", "permission", "secret", "stop")) {
+    plugin.mic = PermissionState.DENIED;
+    GrantCall call = new GrantCall(reason, reason);
+    plugin.startUnifiedVoice(call);
+    plugin.onOverlayPause();
+    plugin.mic = PermissionState.GRANTED;
+    plugin.unifiedMicrophoneReady(call);
+    String expected = "authority-changed";
+    switch (reason) {
+     case "owner" -> plugin.epoch++;
+     case "permission" -> {
+      plugin.mic = PermissionState.DENIED;
+      expected = "permission-denied";
+     }
+     case "secret" -> plugin.protectedSurface = true;
+     case "stop" -> {
+      plugin.stopUnifiedVoice(new GrantCall(reason, "stop-this"));
+      expected = "cancelled";
+     }
+    }
+    plugin.onOverlayResume();
+    plugin.protectedSurface = false;
+    plugin.unifiedMicrophoneReady(call);
+    assertEquals(reason, List.of(expected), call.results);
+   }
+  } finally {
+   plugin.onOverlayDestroy();
+  }
+ }
+
+ @Test public void checksAdmissionBeforeAndAfterWaitingForTheOldMicrophoneToRetire() throws Exception {
+  CountDownLatch ending = new CountDownLatch(1);
+  CountDownLatch readOwner = new CountDownLatch(1);
+  AtomicLong owner = new AtomicLong(1L);
+  AtomicBoolean checking = new AtomicBoolean(false);
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost("http://127.0.0.1:1", "expired", 0L, new CopyOnWriteArrayList<>(), null, null, null) {
+   @Override public long authorityEpoch() {
+    long observed = owner.get();
+    if (checking.compareAndSet(true, false)) readOwner.countDown();
+    return observed;
+   }
+   @Override public void emit(String name, JSONObject event) {
+    if (!"ended".equals(event.optString("type"))) return;
+    ending.countDown();
+    try {
+     if (readOwner.await(5, TimeUnit.SECONDS)) owner.incrementAndGet();
+    } catch (InterruptedException interrupted) {
+     Thread.currentThread().interrupt();
+    }
+   }
+  });
+  var old = new AlphaUnifiedVoiceBridge.StartConfig("old", "staging", "cred-1", "voice-a", false, false, false);
+  var next = new AlphaUnifiedVoiceBridge.StartConfig("new", "staging", "cred-1", "voice-a", false, false, false);
+  assertThrows(IllegalStateException.class, () -> bridge.start(old, 1L, () -> false));
+  assertThrows(SecurityException.class, () -> bridge.start(old, 2L, () -> true));
+  bridge.start(old, 1L, () -> true);
+  bridge.stop("old");
+  assertTrue("Old host entered retirement", ending.await(5, TimeUnit.SECONDS));
+  checking.set(true);
+  assertThrows(SecurityException.class, () -> bridge.start(next, 1L, () -> true));
+  assertEquals(2L, owner.get());
+ }
+
+ @Test public void oldCaptureLosingAuthorityDuringReplacementCannotRetireTheNewSession() throws Exception {
+  CountDownLatch checking = new CountDownLatch(1);
+  CountDownLatch interrupted = new CountDownLatch(1);
+  CountDownLatch completed = new CountDownLatch(1);
+  AtomicBoolean holdCapture = new AtomicBoolean(false);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    writeHttpResponse(out, 200, "application/x-ndjson", "{\"t\":\"done\",\"text\":\"Fresh reply\"}\n", null);
+   } else {
+    writeHttpResponse(out, 503, "text/plain", "ws unavailable", null);
+   }
+  });
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, completed, null, null) {
+   @Override public long authorityEpoch() {
+    if ("alpha-unified-voice-capture".equals(Thread.currentThread().getName()) && holdCapture.compareAndSet(true, false)) {
+     checking.countDown();
+     try {
+      interrupted.await(5, TimeUnit.SECONDS);
+     } catch (InterruptedException retiring) {
+      interrupted.countDown();
+      Thread.currentThread().interrupt();
+      return -1L;
+     }
+    }
+    return super.authorityEpoch();
+   }
+  });
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("old", "staging", "cred-1", "voice-a", false, false, false));
+  holdCapture.set(true);
+  assertTrue("Old capture entered its authority check", checking.await(5, TimeUnit.SECONDS));
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("new", "staging", "cred-1", "voice-a", false, false, false));
+  assertTrue("Replacement interrupted that pending check", interrupted.await(5, TimeUnit.SECONDS));
+  bridge.commit("new", "latest", new JSONArray(), "New draft", "voice-a", false, 64);
+  assertTrue("New microphone session remained usable", completed.await(5, TimeUnit.SECONDS));
+  JSONObject reply = events.get(firstEventIndex(events, "turnDone"));
+  assertEquals("new", reply.getString("sessionId"));
+  assertEquals("latest", reply.getString("turnId"));
+  assertEquals("Fresh reply", reply.getString("text"));
+ }
+
  @Test public void preReadyRingBufferSurvivesMuteAndStreamsHttpTurnInOrder() throws Exception {
   AtomicReference<JSONObject> receivedBody = new AtomicReference<>();
   CountDownLatch requestSeen = new CountDownLatch(1);
@@ -123,7 +292,9 @@ public final class AlphaUnifiedVoiceBargeInTest {
     requestSeen.countDown();
     byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(96, 0.2f);
     String ndjson =
-     "{\"t\":\"transcript\",\"turnId\":\"turn-1\",\"text\":\"check my calendar\"}\n"
+     "{\"t\":\"transcript\",\"turnId\":\"old-http\",\"text\":\"old draft\"}\n"
+      + "{\"t\":\"error\",\"turnId\":\"old-http\",\"code\":\"insufficient_credits\"}\n"
+      + "{\"t\":\"transcript\",\"turnId\":\"turn-1\",\"text\":\"check my calendar\"}\n"
       + "{\"t\":\"llm_delta\",\"turnId\":\"turn-1\",\"delta\":\"You have \"}\n"
       + "{\"t\":\"llm_delta\",\"turnId\":\"turn-1\",\"delta\":\"two meetings.\"}\n"
       + "{\"t\":\"audio_chunk\",\"turnId\":\"turn-1\",\"sampleRate\":24000,\"pcm16Base64\":\""
@@ -164,6 +335,8 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue(requestSeen.await(5, TimeUnit.SECONDS));
   assertTrue(turnDoneLatch.await(5, TimeUnit.SECONDS));
 
+  assertFalse(events.stream().anyMatch(event -> "old-http".equals(event.optString("turnId"))));
+  assertEquals("check my calendar", events.get(firstEventIndex(events, "sttFinal")).getString("text"));
   JSONObject sent = receivedBody.get();
   assertNotNull(sent);
   assertEquals("turn-1", sent.getString("turnId"));
@@ -259,6 +432,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   CountDownLatch audioStartTurn1 = new CountDownLatch(1);
   CountDownLatch bargeInSeen = new CountDownLatch(1);
   CountDownLatch cancelFrameSeen = new CountDownLatch(1);
+  CountDownLatch staleFramesHandled = new CountDownLatch(1);
   CountDownLatch turn2Done = new CountDownLatch(1);
   CountDownLatch disconnectErrorSeen = new CountDownLatch(1);
   AtomicReference<JSONObject> disconnectError = new AtomicReference<>();
@@ -314,7 +488,9 @@ public final class AlphaUnifiedVoiceBargeInTest {
        writeServerWsFrame(out, 2, bin);
        writeServerWsFrame(out, 2, bin);
       } else if ("ws-turn-2".equals(tid)) {
+       bridge.cancel("sess-ws", "ws-turn-1", true);
        writeServerWsText(out, "{\"t\":\"cancelled\",\"turnId\":\"ws-turn-1\"}");
+       writeServerWsText(out, "{\"t\":\"turn_done\",\"turnId\":\"ws-turn-1\",\"text\":\"stale reply\"}");
        writeServerWsText(out, "{\"t\":\"llm_delta\",\"turnId\":\"ws-turn-2\",\"delta\":\"Fresh reply.\"}");
        byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(96, 0.2f);
        writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("ws-turn-2", pcm));
@@ -326,6 +502,10 @@ public final class AlphaUnifiedVoiceBargeInTest {
      } else if ("cancel".equals(t)) {
       if ("ws-turn-1".equals(msg.optString("turnId"))) {
        cancelFrameSeen.countDown();
+       writeServerWsText(out, "{\"t\":\"stt_final\",\"turnId\":\"ws-turn-1\",\"autoCommitted\":true,\"text\":\"stale draft\"}");
+       writeServerWsText(out, "{\"t\":\"error\",\"turnId\":\"ws-turn-1\",\"code\":\"insufficient_credits\"}");
+       writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("ws-turn-1", AlphaDebugAudioFeed.synthesizeSpeechBurst(96, 0.2f)));
+       writeServerWsText(out, "{\"t\":\"stt_resume\"}");
       }
      }
     }
@@ -339,6 +519,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
     String type = payload.optString("type");
     if ("ready".equals(type)) readySeen.countDown();
     if ("audioStart".equals(type) && "ws-turn-1".equals(payload.optString("turnId"))) audioStartTurn1.countDown();
+    if ("sttResume".equals(type)) staleFramesHandled.countDown();
     if ("turnDone".equals(type) && "ws-turn-2".equals(payload.optString("turnId"))) turn2Done.countDown();
     if ("error".equals(type) && "ws-turn-3".equals(payload.optString("turnId"))) {
      disconnectError.set(payload);
@@ -362,9 +543,13 @@ public final class AlphaUnifiedVoiceBargeInTest {
   AlphaDebugAudioFeed.shared().injectSpeechBurst(420, 0.65f, "stop");
   assertTrue("Expected barge-in over WS", bargeInSeen.await(5, TimeUnit.SECONDS));
   assertTrue("Expected WS cancel frame for ws-turn-1", cancelFrameSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected late frames before the next turn", staleFramesHandled.await(5, TimeUnit.SECONDS));
+  assertEquals(1L, events.stream().filter(event -> "audioStart".equals(event.optString("type"))).count());
+  assertFalse(events.stream().anyMatch(event -> "stale draft".equals(event.optString("text")) || "error".equals(event.optString("type"))));
 
   bridge.commit("sess-ws", "ws-turn-2", new JSONArray(), "new question", "voice-a", true, 128);
   assertTrue("Expected Turn 2 to complete despite stale ws-turn-1 cancelled ack", turn2Done.await(5, TimeUnit.SECONDS));
+  assertFalse(events.stream().anyMatch(event -> "turnDone".equals(event.optString("type")) && "ws-turn-1".equals(event.optString("turnId"))));
 
   bridge.commit("sess-ws", "ws-turn-3", new JSONArray(), "will disconnect", "voice-a", true, 128);
   assertTrue("Expected mid-turn WS disconnect to emit error instead of hanging", disconnectErrorSeen.await(5, TimeUnit.SECONDS));
@@ -386,9 +571,12 @@ public final class AlphaUnifiedVoiceBargeInTest {
     if ("text-turn-1".equals(tid)) {
      receivedBody.set(parsed);
      String ndjson =
-      "{\"t\":\"llm_delta\",\"turnId\":\"text-turn-1\",\"delta\":\"Hello \"}\n"
-       + "{\"t\":\"llm_delta\",\"turnId\":\"text-turn-1\",\"delta\":\"local voice.\"}\n"
-       + "{\"t\":\"done\",\"turnId\":\"text-turn-1\",\"transcript\":\"hi\",\"text\":\"Hello local voice.\"}\n";
+      "{\"t\":\"llm_delta\",\"turnId\":\"stale-turn\",\"delta\":\"Stale\"}\n"
+       + "{\"t\":\"error\",\"turnId\":\"stale-turn\",\"code\":\"insufficient_credits\"}\n"
+       + "{\"t\":\"llm_delta\",\"turnId\":\"text-turn-1\",\"delta\":\"Hello \"}\n"
+       + "{\"t\":\"llm_delta\",\"delta\":\"local voice.\"}\n"
+       + "{\"t\":\"done\",\"turnId\":\"text-turn-1\",\"transcript\":\"hi\",\"text\":\"Hello local voice.\"}\n"
+       + "{\"t\":\"llm_delta\",\"turnId\":\"text-turn-1\",\"delta\":\"After completion\"}\n";
      writeHttpResponse(out, 200, "application/x-ndjson", ndjson, null);
      return;
     }
@@ -439,6 +627,8 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue(slowStarted.await(5, TimeUnit.SECONDS));
   bridge.cancelTextTurn("text-turn-2");
   assertTrue("Expected text turn cancellation event", cancelSeen.await(5, TimeUnit.SECONDS));
+  assertFalse(events.stream().anyMatch(event -> "stale-turn".equals(event.optString("turnId"))));
+  assertEquals("Hello local voice.", streamedText.toString());
  }
 
  @Test public void http429PropagatesErrorCodeRetryAfterMsAndTurnId() throws Exception {
@@ -573,6 +763,8 @@ public final class AlphaUnifiedVoiceBargeInTest {
        writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("auto-turn-1", pcm));
        writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("auto-turn-1", pcm));
       } else if ("auto-turn-2".equals(tid)) {
+       writeServerWsText(out, "{\"t\":\"stt_final\",\"text\":\"stale draft\",\"turnId\":\"auto-turn-1\",\"autoCommitted\":true}");
+       writeServerWsText(out, "{\"t\":\"error\",\"code\":\"insufficient_credits\",\"turnId\":\"auto-turn-1\"}");
        writeServerWsText(out, "{\"t\":\"stt_final\",\"text\":\"second question\",\"endOfTurn\":true,\"turnId\":\"auto-turn-2\",\"autoCommitted\":true}");
        writeServerWsText(out, "{\"t\":\"llm_delta\",\"turnId\":\"auto-turn-2\",\"delta\":\"Starting\"}");
        break;
@@ -625,6 +817,8 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue("Expected mid-turn disconnect error for adopted auto-turn-2", disconnectTurn2Seen.await(5, TimeUnit.SECONDS));
   assertEquals("disconnect", disconnectEvent.get().getString("code"));
   assertEquals("auto-turn-2", disconnectEvent.get().getString("turnId"));
+  assertFalse(events.stream().anyMatch(event -> "stale draft".equals(event.optString("text")) ||
+   "insufficient_credits".equals(event.optString("code"))));
   assertEquals(null, serverFailure.get());
  }
 

@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.MediaType;
@@ -378,33 +379,43 @@ final class AlphaUnifiedVoiceBridge {
  }
 
  StartResult start(StartConfig config) throws Exception {
-  Context context = host.context();
-  if (destroyed || context == null || !host.foreground() || host.sensitiveSurfaceActive()) {
+  return start(config, host.authorityEpoch(), () -> true);
+ }
+
+ private void requireAdmission(Context context, StartConfig config, long epoch, BooleanSupplier current) {
+  if (destroyed || context == null || !current.getAsBoolean() || !host.foreground() || host.sensitiveSurfaceActive()) {
    throw new IllegalStateException("Voice is not in the foreground");
   }
+  if (host.authorityEpoch() != epoch) throw new SecurityException("Voice authority changed");
   if (!config.muted && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
    throw new SecurityException("Microphone permission required");
   }
-  AudioManager audioManager = context.getSystemService(AudioManager.class);
-  if (isCallActive(audioManager)) {
-   throw new IllegalStateException("call-active");
-  }
+  if (isCallActive(context.getSystemService(AudioManager.class))) throw new IllegalStateException("call-active");
+ }
 
+ StartResult start(StartConfig config, long epoch, BooleanSupplier current) throws Exception {
+  Context context = host.context();
+  requireAdmission(context, config, epoch, current);
   awaitPendingRetirement();
-  long epoch = host.authorityEpoch();
+  requireAdmission(context, config, epoch, current);
   Session previous;
-  Session created = new Session(config, epoch, audioManager);
+  Session created = new Session(config, epoch, context.getSystemService(AudioManager.class));
   synchronized (sessionLock) {
+   if (destroyed || !current.getAsBoolean()) throw new IllegalStateException("Voice start cancelled");
    previous = activeSession;
    activeSession = created;
   }
-  if (previous != null) {
-   previous.close(false);
-  }
-
-  submit(controlExecutor, created::connectWebSocket);
+  if (previous != null) previous.close(false);
   try {
+   requireAdmission(context, config, epoch, current);
+   if (activeSession != created) throw new IllegalStateException("Voice start cancelled");
+   submit(controlExecutor, created::connectWebSocket);
    created.openAudioCapture();
+   if (activeSession != created || !current.getAsBoolean() || !created.valid()) {
+    throw new IllegalStateException("Voice start cancelled");
+   }
+   created.startPlaybackWorker();
+   return new StartResult(created.config.sessionId, INPUT_RATE, created.echoCancelled, created.muted);
   } catch (Exception | Error failure) {
    synchronized (sessionLock) {
     if (activeSession == created) activeSession = null;
@@ -412,9 +423,6 @@ final class AlphaUnifiedVoiceBridge {
    created.close(false);
    throw failure;
   }
-
-  created.startPlaybackWorker();
-  return new StartResult(created.config.sessionId, INPUT_RATE, created.echoCancelled, created.muted);
  }
 
  void updateContext(
@@ -513,26 +521,28 @@ final class AlphaUnifiedVoiceBridge {
  }
 
  void retireAllAsync(String reasonCode) {
-  if ("authority-changed".equals(reasonCode)) {
-   credentialCache.clear();
+  retireAsync(null, reasonCode);
+ }
+
+ private void retireAsync(Session expected, String reasonCode) {
+  Session own;
+  ActiveTextTurn textTurn;
+  synchronized (sessionLock) {
+   if (expected != null && expected != activeSession) return;
+   own = activeSession;
+   textTurn = activeTextTurn.get();
+   activeSession = null;
+   if ("authority-changed".equals(reasonCode)) credentialCache.clear();
+   if (own != null) closeAsync(own, false);
   }
-  ActiveTextTurn textTurn = activeTextTurn.getAndSet(null);
-  if (textTurn != null) {
+  if (textTurn != null && (expected == null || !isTextTurnValid(textTurn)) && activeTextTurn.compareAndSet(textTurn, null)) {
    textTurn.cancel();
    if (reasonCode != null && !reasonCode.isBlank()) {
     emitStandaloneError(textTurn.sessionId, reasonCode, "Unified text voice turn retired", 0, textTurn.turnId, 0L);
    }
   }
-  Session own;
-  synchronized (sessionLock) {
-   own = activeSession;
-   activeSession = null;
-  }
-  if (own != null) {
-   if (reasonCode != null && !reasonCode.isBlank()) {
-    own.emitError(reasonCode, "Unified voice session retired", 0, own.activeTurnId, 0L);
-   }
-   closeAsync(own, false);
+  if (own != null && reasonCode != null && !reasonCode.isBlank()) {
+   own.emitError(reasonCode, "Unified voice session retired", 0, own.activeTurnId, 0L);
   }
  }
 
@@ -600,7 +610,8 @@ final class AlphaUnifiedVoiceBridge {
     .build();
    Call call = http.newCall(request);
    turn.call.set(call);
-   if (turn.cancelled.get()) {
+   if (!isTextTurnValid(turn)) {
+    turn.call.compareAndSet(call, null);
     call.cancel();
     return;
    }
@@ -609,6 +620,7 @@ final class AlphaUnifiedVoiceBridge {
     if (!response.isSuccessful()) {
      int status = response.code();
      HttpFailureDetail detail = readHttpFailureDetail(response, status);
+     if (!isTextTurnValid(turn)) return;
      if (status == 401) {
       invalidateCredential(environment, credentialId);
       host.reportCredentialRefused(environment, credentialId, "unauthorized");
@@ -632,6 +644,7 @@ final class AlphaUnifiedVoiceBridge {
       if (trimmed.isEmpty()) continue;
       if (handleTextTurnNdjsonLine(turn, trimmed)) {
        sawTerminal = true;
+       break;
       }
      }
     }
@@ -642,11 +655,11 @@ final class AlphaUnifiedVoiceBridge {
     turn.call.compareAndSet(call, null);
    }
   } catch (SecurityException refused) {
-   if (!turn.cancelled.get() && activeTextTurn.get() == turn) {
+   if (isTextTurnValid(turn)) {
     emitStandaloneError(turn.sessionId, "signed-out", "Cloud voice credential unavailable", 401, turn.turnId, 0L);
    }
   } catch (Exception failure) {
-   if (!turn.cancelled.get() && activeTextTurn.get() == turn) {
+   if (isTextTurnValid(turn)) {
     emitStandaloneError(turn.sessionId, "connect", "Unified text voice stream failed", 0, turn.turnId, 0L);
    }
   } finally {
@@ -658,7 +671,9 @@ final class AlphaUnifiedVoiceBridge {
   try {
    JSONObject row = new JSONObject(line);
    String type = row.optString("t", "");
-   String resolvedTurn = row.optString("turnId", turn.turnId);
+   String tagged = row.optString("turnId", "");
+   if (!tagged.isEmpty() && !tagged.equals(turn.turnId)) return false;
+   String resolvedTurn = turn.turnId;
    switch (type) {
     case "llm_delta" -> {
      String delta = row.optString("delta", "");
@@ -1141,7 +1156,7 @@ final class AlphaUnifiedVoiceBridge {
 
      if (closed.get()) break;
      if (!valid()) {
-      retireAllAsync("authority-changed");
+      retireAsync(this, "authority-changed");
       break;
      }
 
@@ -1202,10 +1217,11 @@ final class AlphaUnifiedVoiceBridge {
   }
 
   private void handleVoiceOnsetBargeIn(float peak) {
-   String interruptedTurn = activeTurnId;
-   interruptPlaybackImmediate();
-   cancelActiveHttpCall();
+   String interruptedTurn;
    synchronized (uplinkLock) {
+    interruptedTurn = activeTurnId;
+    interruptPlaybackImmediate();
+    cancelActiveHttpCall();
     activeTurnId = "";
     wsActiveTurnId = "";
     armedTurnId = "";
@@ -1265,11 +1281,14 @@ final class AlphaUnifiedVoiceBridge {
    }
   }
 
-  private boolean adoptAutoCommittedTurnIfNeeded(String incomingTurnId) {
+  private boolean acceptsWebSocketTurn(String incomingTurnId, boolean adopt) {
    if (incomingTurnId == null || incomingTurnId.isEmpty()) return false;
    synchronized (uplinkLock) {
-    if (!activeTurnId.isEmpty() || !contextArmed) return false;
-    if (!armedTurnId.isEmpty() && !armedTurnId.equals(incomingTurnId)) return false;
+    if (closed.get()) return false;
+    if (!activeTurnId.isEmpty()) return incomingTurnId.equals(activeTurnId) && incomingTurnId.equals(wsActiveTurnId);
+    if (!contextArmed) return false;
+    if (armedTurnId.isEmpty() || !armedTurnId.equals(incomingTurnId)) return false;
+    if (!adopt) return true;
     activeTurnId = incomingTurnId;
     wsActiveTurnId = incomingTurnId;
     armedTurnId = "";
@@ -1279,6 +1298,32 @@ final class AlphaUnifiedVoiceBridge {
      firstAudioEmitted = false;
     }
     vad.resetBargeIn();
+    return true;
+   }
+  }
+
+  private boolean retireTurn(String turnId) {
+   synchronized (uplinkLock) {
+    if (closed.get() || turnId.isEmpty() || !turnId.equals(activeTurnId)) return false;
+    interruptPlaybackImmediate();
+    activeTurnId = "";
+    wsActiveTurnId = "";
+    return true;
+   }
+  }
+
+  private boolean retireWebSocketTurn(String turnId) {
+   synchronized (uplinkLock) {
+    if (turnId.isEmpty()) {
+     retireTurn(wsActiveTurnId);
+    } else if (turnId.equals(wsActiveTurnId)) {
+     return retireTurn(turnId);
+    } else if (!contextArmed || !turnId.equals(armedTurnId)) {
+     return false;
+    }
+    armedTurnId = "";
+    contextArmed = false;
+    pendingContextFrame = null;
     return true;
    }
   }
@@ -1375,18 +1420,15 @@ final class AlphaUnifiedVoiceBridge {
    Integer maxTokens
   ) {
    if (!valid()) return;
-   interruptPlaybackImmediate();
-   cancelActiveHttpCall();
-   synchronized (playbackStateLock) {
-    firstAudioEmitted = false;
-   }
-   vad.resetBargeIn();
-
    String effectiveVoice = (voiceId != null && !voiceId.isBlank()) ? voiceId : config.voiceId;
    boolean effectiveTts = tts != null ? tts : config.tts;
 
    byte[] bufferedPcm;
    synchronized (uplinkLock) {
+    if (closed.get()) return;
+    interruptPlaybackImmediate();
+    cancelActiveHttpCall();
+    vad.resetBargeIn();
     activeTurnId = turnId;
     wsActiveTurnId = "";
     armedTurnId = "";
@@ -1446,18 +1488,16 @@ final class AlphaUnifiedVoiceBridge {
      .post(RequestBody.create(bodyJson, JSON_MEDIA))
      .build();
     Call call = http.newCall(request);
-    activeHttpCall.set(call);
-    if (closed.get() || !turnId.equals(activeTurnId)) {
-     activeHttpCall.compareAndSet(call, null);
-     call.cancel();
-     return;
+    synchronized (uplinkLock) {
+     if (closed.get() || !turnId.equals(activeTurnId)) return;
+     activeHttpCall.set(call);
     }
     try (Response response = call.execute()) {
-     if (closed.get() || !turnId.equals(activeTurnId)) return;
+     if (!valid() || !turnId.equals(activeTurnId)) return;
      if (!response.isSuccessful()) {
       int status = response.code();
       HttpFailureDetail detail = readHttpFailureDetail(response, status);
-      if (turnId.equals(activeTurnId)) activeTurnId = "";
+      if (!valid() || !retireTurn(turnId)) return;
       if (status == 401) {
        invalidateCredential(config.environment, config.credentialId);
        resolvedToken = null;
@@ -1471,9 +1511,7 @@ final class AlphaUnifiedVoiceBridge {
      }
      ResponseBody body = response.body();
      if (body == null) {
-      if (!closed.get() && turnId.equals(activeTurnId)) {
-       interruptPlaybackImmediate();
-       activeTurnId = "";
+      if (retireTurn(turnId)) {
        emitError("disconnect", "Unified voice stream ended unexpectedly", 0, turnId, 0L);
       }
       return;
@@ -1482,30 +1520,27 @@ final class AlphaUnifiedVoiceBridge {
      try (BufferedReader reader = new BufferedReader(new InputStreamReader(body.byteStream(), StandardCharsets.UTF_8))) {
       String line;
       while ((line = reader.readLine()) != null) {
-       if (closed.get() || !turnId.equals(activeTurnId)) break;
+       if (!valid() || !turnId.equals(activeTurnId)) return;
        String trimmed = line.trim();
        if (trimmed.isEmpty()) continue;
        if (handleNdjsonLine(turnId, trimmed)) {
         sawTerminal = true;
+        break;
        }
       }
      }
-     if (!sawTerminal && !closed.get() && turnId.equals(activeTurnId)) {
-      interruptPlaybackImmediate();
-      activeTurnId = "";
+     if (!sawTerminal && retireTurn(turnId)) {
       emitError("disconnect", "Unified voice stream ended unexpectedly", 0, turnId, 0L);
      }
     } finally {
      activeHttpCall.compareAndSet(call, null);
     }
    } catch (SecurityException refused) {
-    if (!closed.get() && turnId.equals(activeTurnId)) {
-     activeTurnId = "";
+    if (retireTurn(turnId)) {
      emitError("signed-out", "Cloud voice credential unavailable", 401, turnId, 0L);
     }
    } catch (Exception failure) {
-    if (!closed.get() && turnId.equals(activeTurnId)) {
-     activeTurnId = "";
+    if (retireTurn(turnId)) {
      emitError("connect", "Unified voice stream failed", 0, turnId, 0L);
     }
    } finally {
@@ -1516,20 +1551,22 @@ final class AlphaUnifiedVoiceBridge {
   private boolean handleNdjsonLine(String turnId, String line) {
    try {
     JSONObject row = new JSONObject(line);
+    String tagged = row.optString("turnId", "");
+    if (!tagged.isEmpty() && !tagged.equals(turnId)) return false;
     String type = row.optString("t", "");
     switch (type) {
      case "transcript" -> {
       JSONObject event = new JSONObject()
        .put("sessionId", config.sessionId)
        .put("type", "sttFinal")
-       .put("turnId", row.optString("turnId", turnId))
+       .put("turnId", turnId)
        .put("text", row.optString("text", ""))
        .put("endOfTurn", true);
       host.emit("unifiedVoiceEvent", event);
       return false;
      }
      case "llm_delta" -> {
-      emitLlmDelta(row.optString("turnId", turnId), row.optString("delta", ""));
+      emitLlmDelta(turnId, row.optString("delta", ""));
       return false;
      }
      case "audio_chunk" -> {
@@ -1537,22 +1574,18 @@ final class AlphaUnifiedVoiceBridge {
       if (!b64.isEmpty()) {
        byte[] pcm = Base64.getDecoder().decode(b64);
        int rate = row.optInt("sampleRate", outputSampleRate);
-       enqueueAudio(row.optString("turnId", turnId), pcm, rate);
+       enqueueAudio(turnId, pcm, rate);
       }
       return false;
      }
      case "done" -> {
-      String resolvedTurn = row.optString("turnId", turnId);
-      finishTurnAfterPlayback(resolvedTurn, row.optString("transcript", ""), row.optString("text", ""), row.optJSONObject("timing"));
+      finishTurnAfterPlayback(turnId, row.optString("transcript", ""), row.optString("text", ""), row.optJSONObject("timing"));
       return true;
      }
      case "error" -> {
-      String errTurn = row.optString("turnId", turnId);
-      if (errTurn.equals(activeTurnId)) {
-       interruptPlaybackImmediate();
-       activeTurnId = "";
+      if (retireTurn(turnId)) {
+       emitError(row.optString("code", "protocol"), row.optString("message", "Voice turn error"), 0, turnId, 0L);
       }
-      emitError(row.optString("code", "protocol"), row.optString("message", "Voice turn error"), 0, errTurn, 0L);
       return true;
      }
      default -> {
@@ -1565,11 +1598,13 @@ final class AlphaUnifiedVoiceBridge {
   }
 
   void cancelTurn(String turnId, boolean discardAudio) {
-   String target = (turnId != null && !turnId.isBlank()) ? turnId.trim() : activeTurnId;
-   interruptPlaybackImmediate();
-   cancelActiveHttpCall();
    synchronized (uplinkLock) {
-    if (target == null || target.isEmpty() || target.equals(activeTurnId)) {
+    boolean all = turnId == null || turnId.isBlank();
+    String target = all ? activeTurnId : turnId.trim();
+    if (!all && !target.equals(activeTurnId) && !(contextArmed && target.equals(armedTurnId))) return;
+    if (all || target.equals(activeTurnId)) {
+     interruptPlaybackImmediate();
+     cancelActiveHttpCall();
      activeTurnId = "";
      wsActiveTurnId = "";
     }
@@ -1606,7 +1641,7 @@ final class AlphaUnifiedVoiceBridge {
    boolean emitStart = false;
    synchronized (playbackStateLock) {
     if (closed.get()) return;
-    if (!activeTurnId.isEmpty() && !activeTurnId.equals(turnId)) return;
+    if (activeTurnId.isEmpty() || !activeTurnId.equals(turnId)) return;
     long gen = playbackGeneration.get();
     if (!firstAudioEmitted) {
      firstAudioEmitted = true;
@@ -1631,16 +1666,15 @@ final class AlphaUnifiedVoiceBridge {
   private void finishTurnAfterPlayback(String turnId, String transcript, String text, JSONObject timing) {
    if (closed.get()) return;
    synchronized (uplinkLock) {
+    if (activeTurnId.isEmpty() || !activeTurnId.equals(turnId)) return;
+    wsActiveTurnId = "";
     turnAudioBackup.clear();
    }
    boolean emitImmediate = false;
    synchronized (playbackStateLock) {
-    if (closed.get()) return;
+    if (closed.get() || !activeTurnId.equals(turnId)) return;
     if (!firstAudioEmitted) {
-     if (turnId != null && turnId.equals(activeTurnId)) {
-      activeTurnId = "";
-      wsActiveTurnId = "";
-     }
+     activeTurnId = "";
      emitImmediate = true;
     } else {
      long gen = playbackGeneration.get();
@@ -1696,13 +1730,10 @@ final class AlphaUnifiedVoiceBridge {
       synchronized (playbackStateLock) {
        playbackOutputRms = 0f;
        playbackStartedNs = 0L;
-       if (!closed.get() && chunk.generation == playbackGeneration.get()) {
+       if (!closed.get() && chunk.generation == playbackGeneration.get() && activeTurnId.equals(chunk.turnId)) {
         speaking.set(false);
         firstAudioEmitted = false;
-        if (chunk.turnId != null && chunk.turnId.equals(activeTurnId)) {
-         activeTurnId = "";
-         wsActiveTurnId = "";
-        }
+        activeTurnId = "";
         emitEnd = true;
        }
       }
@@ -2180,7 +2211,7 @@ final class AlphaUnifiedVoiceBridge {
     }
     if (retired) {
      ws.close(1000, "retired");
-     if (!closed.get()) retireAllAsync("authority-changed");
+     retireAsync(Session.this, "authority-changed");
      return;
     }
     try {
@@ -2192,7 +2223,7 @@ final class AlphaUnifiedVoiceBridge {
    }
 
    @Override public void onMessage(WebSocket ws, String text) {
-    if (!valid() || (socket != null && socket != ws)) return;
+    if (!valid() || socket != ws) return;
     try {
      JSONObject row = new JSONObject(text);
      String type = row.optString("t", "");
@@ -2224,9 +2255,7 @@ final class AlphaUnifiedVoiceBridge {
       case "stt_final" -> {
        String turnId = row.optString("turnId", "");
        boolean autoCommitted = row.optBoolean("autoCommitted", false);
-       if (autoCommitted && !turnId.isEmpty()) {
-        adoptAutoCommittedTurnIfNeeded(turnId);
-       }
+       if (!turnId.isEmpty() && !acceptsWebSocketTurn(turnId, autoCommitted)) return;
        JSONObject event = new JSONObject()
         .put("sessionId", config.sessionId)
         .put("type", "sttFinal")
@@ -2238,23 +2267,18 @@ final class AlphaUnifiedVoiceBridge {
       }
       case "llm_delta" -> {
        String tid = row.optString("turnId", "");
-       if (!tid.isEmpty()) adoptAutoCommittedTurnIfNeeded(tid);
-       emitLlmDelta(tid.isEmpty() ? activeTurnId : tid, row.optString("delta", ""));
+       if (tid.isEmpty()) tid = wsActiveTurnId;
+       if (!acceptsWebSocketTurn(tid, true)) return;
+       emitLlmDelta(tid, row.optString("delta", ""));
       }
       case "turn_done" -> {
-       String tid = row.optString("turnId", activeTurnId);
-       if (tid != null && !tid.isEmpty()) adoptAutoCommittedTurnIfNeeded(tid);
+       String tid = row.optString("turnId", wsActiveTurnId);
+       if (!acceptsWebSocketTurn(tid, true)) return;
        finishTurnAfterPlayback(tid, row.optString("transcript", ""), row.optString("text", ""), row.optJSONObject("timing"));
       }
       case "cancelled" -> {
        String cancelledTurn = row.optString("turnId", "");
-       if (cancelledTurn.isEmpty() || cancelledTurn.equals(activeTurnId)) {
-        interruptPlaybackImmediate();
-        synchronized (uplinkLock) {
-         activeTurnId = "";
-         wsActiveTurnId = "";
-        }
-       }
+       if (!retireWebSocketTurn(cancelledTurn)) return;
        host.emit("unifiedVoiceEvent", new JSONObject()
         .put("sessionId", config.sessionId)
         .put("type", "cancelled")
@@ -2263,14 +2287,8 @@ final class AlphaUnifiedVoiceBridge {
       case "error" -> {
        String code = row.optString("code", "protocol");
        String message = row.optString("message", "Voice stream error");
-       String errTurn = row.optString("turnId", activeTurnId);
-       if (errTurn != null && !errTurn.isEmpty() && errTurn.equals(activeTurnId)) {
-        interruptPlaybackImmediate();
-        synchronized (uplinkLock) {
-         activeTurnId = "";
-         wsActiveTurnId = "";
-        }
-       }
+       String errTurn = row.optString("turnId", wsActiveTurnId);
+       if (!retireWebSocketTurn(errTurn)) return;
        int status = 0;
        if ("invalid_credentials".equals(code) || "unauthorized".equals(code) || "authentication_required".equals(code)) {
         status = 401;
@@ -2292,10 +2310,10 @@ final class AlphaUnifiedVoiceBridge {
    }
 
    @Override public void onMessage(WebSocket ws, ByteString bytes) {
-    if (!valid() || (socket != null && socket != ws)) return;
+    if (!valid() || socket != ws) return;
     try {
      AlphaUnifiedVoiceWire.AudioFrame frame = AlphaUnifiedVoiceWire.decodeAudioFrame(bytes.toByteArray());
-     adoptAutoCommittedTurnIfNeeded(frame.turnId);
+     if (!acceptsWebSocketTurn(frame.turnId, true)) return;
      enqueueAudio(frame.turnId, frame.pcm16, outputSampleRate);
     } catch (IllegalArgumentException ignored) {
     }
@@ -2342,34 +2360,23 @@ final class AlphaUnifiedVoiceBridge {
      invalidateCredential(config.environment, config.credentialId);
      resolvedToken = null;
      resolvedExpiresAt = 0L;
-     if (!droppedTurn.isEmpty() && droppedTurn.equals(activeTurnId)) {
-      interruptPlaybackImmediate();
-      activeTurnId = "";
-     }
+     retireTurn(droppedTurn);
      host.reportCredentialRefused(config.environment, config.credentialId, "unauthorized");
      emitError("unauthorized", "Cloud speech credential refused", 401, droppedTurn, 0L);
      return;
     }
     if (httpStatus == 402 || closeCode == 4402) {
-     if (!droppedTurn.isEmpty() && droppedTurn.equals(activeTurnId)) {
-      interruptPlaybackImmediate();
-      activeTurnId = "";
-     }
+     retireTurn(droppedTurn);
      emitError("insufficient_credits", null, 402, droppedTurn, 0L);
      return;
     }
     if (httpStatus == 429 || closeCode == 4429) {
      long retryAfterMs = response != null ? parseRetryAfterMs(response.header("Retry-After")) : 0L;
-     if (!droppedTurn.isEmpty() && droppedTurn.equals(activeTurnId)) {
-      interruptPlaybackImmediate();
-      activeTurnId = "";
-     }
+     retireTurn(droppedTurn);
      emitError("too_many_voice_connections", "Voice stream rate limited", 429, droppedTurn, retryAfterMs);
      return;
     }
-    if (!droppedTurn.isEmpty() && droppedTurn.equals(activeTurnId)) {
-     interruptPlaybackImmediate();
-     activeTurnId = "";
+    if (retireTurn(droppedTurn)) {
      emitError("disconnect", "Voice stream disconnected", 0, droppedTurn, 0L);
     }
    }
