@@ -156,12 +156,15 @@
   gap: 0.625rem;
 }
 
-.phone-main:has(> .call-stage-card[role="group"]) > .asst-sheet-scrim {
+.phone-main:has(> :is(.call-stage-card[role="group"], .call-strip-stage)) > .asst-sheet-scrim {
   z-index: var(--z-assistant-sheet);
 }
 
-.phone-main > .call-stage-card[role="group"] {
+.phone-main > :is(.call-stage-card[role="group"], .call-strip-stage) {
   z-index: var(--z-sheet);
+}
+
+.phone-main > .call-stage-card[role="group"] {
   flex-flow: row wrap;
   align-items: center;
   justify-content: space-between;

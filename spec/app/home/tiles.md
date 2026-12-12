@@ -340,9 +340,9 @@ pure def sometimesARearrangedHomeIsReadBack(t: Tiles): bool =
 
 ## Story: See what waits in an app
 
-> As the owner, I want Phone, Messages, Inbox, Telegram and Slack to show
-> that something waits in them, and no badge to distract me while I
-> rearrange Home.
+> As the owner, I want Phone, Messages, Inbox, Telegram, Slack and Signal
+> to show that something waits in them, and no badge to distract me
+> while I rearrange Home.
 
 ### Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges
 

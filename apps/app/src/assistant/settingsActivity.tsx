@@ -11,7 +11,7 @@ import { useMachine as useComposer } from "../../gen/app__assistant__composer.re
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
 import { type Area, useStore } from "../runtime/ui.tsx";
 import { type AssistantProps } from "./Assistant.tsx";
-import { freedom, holds } from "./assistant.vibe";
+import { holds, startConversation } from "./assistant.vibe";
 import { chatsRead } from "./views.vibe";
 import { useSeen } from "./history.tsx";
 import assistant from "./index.tsx";
@@ -37,8 +37,7 @@ function ConversationActions({ runtime }: AssistantProps) {
   const asked = useStore(chatsRead);
   if (replying === undefined || !chats.state || held === undefined) return null;
   const shown = chats.state;
-  const free = freedom(replying, held, shown.chosen);
-  const start = { type: "start", ...free } as const;
+  const start = startConversation(replying, held, shown.chosen);
   const busy = making(shown);
   const raise = () => {
     void runtime.runPromiseExit(Effect.gen(function* () {
@@ -47,10 +46,10 @@ function ConversationActions({ runtime }: AssistantProps) {
     }));
   };
   const listed = (listing || shown.list.ticket === asked) && shown.list.status !== "Idle";
-  if (free.replying && !(listed && shown.list.status === "Failed")) return null;
+  if (replying && !(listed && shown.list.status === "Failed")) return null;
   return (
     <ListGroup aria-label="Chat history">
-      {free.replying ? null : <>
+      {replying ? null : <>
       <ListRow title="New" aria-label="New conversation" leading={<Plus />} disabled={!chats.can(start)} onClick={() => {
         void chats.send(start).then((result) => { if (result._tag === "Success") raise(); });
       }} />
@@ -60,7 +59,7 @@ function ConversationActions({ runtime }: AssistantProps) {
       }} />
       {listed ? shown.ids.map((id) => {
         const title = titles.get(id) ?? "Ask Alpha";
-        const choose = { type: "choose", conversation: id, ...free } as const;
+        const choose = { type: "choose", conversation: id, replying, holding: held } as const;
         return (
           <ListRow key={id} title={title} aria-label={`Restore conversation: ${title}`} selected={id === shown.chosen} leading={<Undo2 />} disabled={id !== shown.chosen && !chats.can(choose)} onClick={id === shown.chosen ? raise : () => {
             void chats.send(choose).then((result) => { if (result._tag === "Success") raise(); });
@@ -71,7 +70,7 @@ function ConversationActions({ runtime }: AssistantProps) {
       {listed && shown.list.status === "Failed" ? (
         <>
           <ListRow title="History" detail="Chats did not load" />
-          {free.replying ? null : <ListRow title="Retry" aria-label="Retry saved conversation" leading={<RotateCw />} onClick={() => void chats.send({ type: "browse" })} />}
+          {replying ? null : <ListRow title="Retry" aria-label="Retry saved conversation" leading={<RotateCw />} onClick={() => void chats.send({ type: "browse" })} />}
         </>
       ) : null}
     </ListGroup>

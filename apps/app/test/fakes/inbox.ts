@@ -206,7 +206,7 @@ const operations = `${google}/gmail/inbox-v1/operations`;
 const sha = (bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest("SHA-256", bytes)
   .then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""));
 
-function accountStatus(linked: { email: string; connection: string; capabilities: GoogleStatus["grantedCapabilities"] } | undefined): GoogleStatus {
+export function accountStatus(linked: { email: string; connection: string; capabilities: GoogleStatus["grantedCapabilities"] } | undefined): GoogleStatus {
   return {
     provider: "google", side: "owner", mode: "managed", configured: true, connected: linked !== undefined, reason: linked === undefined ? "disconnected" : "connected",
     identity: linked === undefined ? null : { email: linked.email }, grantedCapabilities: linked?.capabilities ?? [], grantedScopes: [], expiresAt: null,

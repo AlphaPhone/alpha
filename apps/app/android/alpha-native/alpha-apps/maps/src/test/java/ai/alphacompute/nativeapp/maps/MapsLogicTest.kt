@@ -266,9 +266,11 @@ class MapsLogicTest {
             }
         """.trimIndent()
 
+        val searches = mutableListOf<String>()
+        var places = nominatimJson
         val httpGateway = object : MapsHttpGateway {
             override suspend fun getText(url: String): String? = when {
-                url.contains("nominatim.openstreetmap.org") -> nominatimJson
+                url.contains("nominatim.openstreetmap.org") -> places.also { searches += url }
                 url.contains("router.project-osrm.org") -> osrmJson
                 else -> null
             }
@@ -288,6 +290,28 @@ class MapsLogicTest {
         val osmPlaces = service.searchPlaces("Blue Bottle", GeoPoint(37.7749, -122.4194))
         assertEquals(MapsDataSource.OPENSTREETMAP, osmPlaces.source)
         assertEquals("Blue Bottle", osmPlaces.places.single().name)
+        assertEquals(1, searches.size)
+
+        places = """[
+            {"name":"Away","lat":"37","lon":"-122"},
+            {"name":"Invalid","lat":"91","lon":"0"},
+            {"name":"Across","lat":"0","lon":"-179.95"},
+            {"name":"Here","lat":"0","lon":"179.9"}
+        ]"""
+        val across = service.searchPlaces("cafe", GeoPoint(0.0, 179.9))
+        assertEquals(listOf("Across", "Here", "Away"), across.places.map { it.name })
+        assertFalse(searches.last().contains("viewbox="))
+        val global = service.searchPlaces("cafe", null)
+        assertEquals(listOf("Away", "Across", "Here"), global.places.map { it.name })
+        assertFalse(searches.last().contains("viewbox="))
+        places = """[{"name":"Distant","lat":"48.86","lon":"2.29"}]"""
+        assertEquals("Distant", service.searchPlaces("Distant", GeoPoint(89.9, 3.0)).places.single().name)
+        assertTrue(searches.last().contains("viewbox=2.75000,90.00000,3.25000,89.65000"))
+        places = "[]"
+        assertTrue(service.searchPlaces("empty", GeoPoint(37.0, -122.0)).places.isEmpty())
+        assertEquals(5, searches.size)
+        assertTrue(searches.none { it.contains("bounded=1") })
+
 
         val osrmRoute = requireNotNull(service.fetchRoute(GeoPoint(37.7749, -122.4194), GeoPoint(37.7825, -122.4077), TravelMode.WALK))
         assertEquals(MapsDataSource.OPENSTREETMAP, osrmRoute.source)
