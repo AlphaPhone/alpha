@@ -2369,9 +2369,31 @@ describe("Account", () => {
       // spec/app/account/billing.md, "A page that did not open is never told as anything but paid by Cloud's answer to its checkout"
       await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.checkout.session === "cs_1" && b.confirm.outcome === "Refused" && b.notice === "BrowserUnopened");
       await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+      // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+      await press("Dismiss");
+      const code = document.querySelector<HTMLInputElement>("#account-redeem-code");
+      if (!code) throw new Error("Missing code field");
+      await drawn(() => typeInto(code, "GIFT-TEST"));
+      expect(button("Redeem")?.disabled).toBe(true);
+      const held = Promise.withResolvers<void>();
+      scene.holdConfirmation = held.promise;
       scene.confirmCheckoutStatus = "completed";
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "checkPayment", now: untimed })));
+      scene.checkoutStatus = "open";
+      try {
+        await press("Check payment status");
+        await vi.waitFor(() => expect(scene.holdConfirmation).toBeUndefined());
+        await vi.waitFor(() => expect(document.body.textContent).toContain("Checking payment status…"));
+        expect(button("Check payment status")).toBeUndefined();
+        const checking = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+        expect(checking.visit.number).toBe(1);
+        expect(checking.checkout).toMatchObject({ session: "cs_1", command: "cmd-chk-1", signIn });
+        expect(checking.confirm).toMatchObject({ id: 2, outcome: "Sent" });
+      } finally {
+        held.resolve();
+      }
       await waitFor(runtime, Billing.Machine, (b) => !b.pending && b.confirm.outcome === "Confirmed" && b.notice === "PlanActive");
+      expect(button("Check payment status")).toBeUndefined();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Plan active"));
     } else {
       try {
         await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");
