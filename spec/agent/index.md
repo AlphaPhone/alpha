@@ -1941,8 +1941,11 @@ can reuse the model or open a fresh stream if the reset fails.
 Gemma 4 receives the turn boundaries declared by the installed model.
 Only its public answer and completed tool calls leave the inference host.
 A private channel, even one cut short, supplies neither an answer nor a
-tool call. A screen request and its local model share the time left on
-the same turn. An answer that arrives after expiry is unavailable.
+tool call. A local text stream for a resident turn and a request about
+the screen share that turn's three-minute deadline. Planning and model
+startup use the same time as answering. Each call gets at most the time
+left, even when there is no screen description. Cancellation stops the
+wait earlier. An answer that arrives after expiry is unavailable.
 
 An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
@@ -1996,6 +1999,19 @@ The phone still checks the current view, any required review and the
 outcome before it reports a change.
 
 ```quint
+pure val nativeTurnLimitMs = 180000
+
+pure def localTimeLeft(elapsedMs: int): int =
+  if (elapsedMs <= 0) nativeTurnLimitMs
+  else if (elapsedMs >= nativeTurnLimitMs) 0
+  else nativeTurnLimitMs - elapsedMs
+
+pure def lawLocalTimeNeverRestarts(elapsedMs: int, laterMs: int): bool =
+  (laterMs >= elapsedMs) implies
+    (0 <= localTimeLeft(laterMs) and localTimeLeft(laterMs) <= localTimeLeft(elapsedMs)
+      and localTimeLeft(elapsedMs) <= nativeTurnLimitMs
+      and ((localTimeLeft(laterMs) == 0) == (laterMs >= nativeTurnLimitMs)))
+
 pure def localScreenFactAllowed(sameTurn: bool, clear: bool, toolFree: bool, index: int, count: int): bool =
   sameTurn and clear and toolFree and index > 0 and index <= count
 

@@ -2814,6 +2814,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 settled.set(text);
                 listener.onAssistantDelta(text);
             }, listener::onScreenReview, access.yieldFocus());
+        var local = AlphaAgentService.localInferenceForTurn(appContext, origin.channel(), origin.epoch());
         activeCoreTurn.set(turn);
         AlphaCoreScreenTurn.Result answer;
         try {
@@ -2837,7 +2838,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (preview == null) return false;
             notifyInterrupted(UNCONFIRMED, preview);
         } else if (answer.end() == AlphaCoreScreenTurn.End.FAILED) {
-            notifyInterrupted(coreScreenFailure(answer, AlphaAgentService.isLocalLlmMode(appContext)), preview == null ? "" : preview);
+            notifyInterrupted(coreScreenFailure(answer, local), preview == null ? "" : preview);
         } else {
             if (speakReply && !answer.text().isEmpty()) speakTurnReply(answer.text());
             listener.onAssistantDone(answer.text(), speakReply && !answer.text().isEmpty());
@@ -3379,7 +3380,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
                         JSONObject parsedError = reply.done ? null : parseJsonObject(effectiveErrorBody);
-                        TurnError bufferedFailure = hasFailureFields(parsedError) ? classifyTurnFailure(parsedError) : null;
+                        TurnError bufferedFailure = failedStatus < 400 && hasFailureFields(parsedError)
+                            ? classifyTurnFailure(parsedError, reply.localInference) : null;
                         if (failedStatus >= 400) {
                             TurnError httpError = classifyHttpStatusError(failedStatus, effectiveErrorBody);
                             logTurnFailure("http", failedStatus, parsedError, httpError);
@@ -3450,6 +3452,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     done.complete(StreamTurnResult.SETTLED);
                 }
             };
+            reply.localInference = AlphaAgentService.localInferenceForTurn(appContext, channel, epoch);
             verifyTurnSource(() -> AlphaAgentService.verifyInference(epoch, "POST", path),
                 shared == null ? null : shared.current());
             synchronized (channel.policy()) {
@@ -3517,6 +3520,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         AlphaFilesReply filesReply = AlphaFilesReply.EMPTY;
         AlphaFilesReply.Mode filesMode = AlphaFilesReply.Mode.NONE;
         AlphaFilesAction filesFrame;
+        BooleanSupplier localInference;
         BooleanSupplier filesOwner = () -> false;
         BooleanSupplier filesSource = () -> false;
         final String turnScope = UUID.randomUUID().toString();
@@ -3605,7 +3609,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean done = "done".equals(type) || "message".equals(type) || "final".equals(type);
         if ("error".equals(type) || (done && hasFailureFields(obj))) {
             reply.done = true;
-            TurnError classified = classifyTurnFailure(obj);
+            TurnError classified = classifyTurnFailure(obj, reply.localInference);
             logTurnFailure("sse-" + type, 200, obj, classified);
             notifyInterrupted(classified, reply.words.toString());
             return true;
@@ -4327,12 +4331,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     // spec/app/assistant/reply.md, "Story: Know what my agent changed"
-    private static TurnError coreScreenFailure(AlphaCoreScreenTurn.Result answer, boolean local) throws JSONException {
+    static TurnError coreScreenFailure(AlphaCoreScreenTurn.Result answer, BooleanSupplier local) throws JSONException {
         String kind = answer.failureKind();
-        if (local && (isNoProviderKey(kind) || "missing_capability".equals(kind) || "provider_issue".equals(kind))) {
-            return new TurnError("Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.",
-                "provider_issue".equals(kind), ErrorAction.NONE);
-        }
         return switch (kind) {
             case "peer_unavailable" -> classifyErrorMessage("Alpha couldn’t confirm that the agent supports screen context.");
             case "not_accepted" -> classifyErrorMessage("Alpha couldn’t accept that message. Try again in a moment.");
@@ -4341,13 +4341,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             case "aborted" -> new TurnError(TURN_ABORTED_ERROR, false, ErrorAction.NONE);
             case "timeout", "unconfirmed" -> UNCONFIRMED;
             default -> classifyTurnFailure(new JSONObject().put("failureKind", kind)
-                .put("retryAfterMs", answer.retryAfterMs()));
+                .put("retryAfterMs", answer.retryAfterMs()), local);
         };
     }
 
     // spec/app/assistant/reply.md, "Story: Know what my agent changed"
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     static TurnError classifyTurnFailure(JSONObject obj) {
+        return classifyTurnFailure(obj, null);
+    }
+
+    private static TurnError classifyTurnFailure(JSONObject obj, BooleanSupplier local) {
         if (obj != null && "applied".equals(obj.opt("cutOffEffect"))) return APPLIED_BEFORE_CUT_OFF;
         if (obj != null && ("insufficient_credits".equals(obj.opt("cloudCode")) || "allowance_exhausted".equals(obj.opt("cloudCode")))) {
             return new TurnError("Alpha Cloud couldn’t authorize this reply.", true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
@@ -4356,6 +4360,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (TURN_ABORTED_ERROR.equals(message)) return new TurnError(message, false, ErrorAction.NONE);
         if (TURN_TIMEOUT_ERROR.equals(message) || TURN_FAILED.equals(message)
             || (obj != null && "error".equals(obj.opt("type")) && PROVIDER_ISSUE_ERROR.equals(message))) return UNCONFIRMED;
+        if (local != null && obj != null) {
+            String kind = obj.optString("failureKind", "");
+            if ((isNoProviderKey(kind) && NO_AI_PROVIDER_ERROR.equals(message))
+                || ("missing_capability".equals(kind) && MISSING_CAPABILITY_ERROR.equals(message))
+                || ("provider_issue".equals(kind) && PROVIDER_ISSUE_ERROR.equals(message))) {
+                if (!local.getAsBoolean()) {
+                    return new TurnError("Alpha couldn’t reply. Check your current AI engine in Alpha Settings.", false, ErrorAction.NONE);
+                }
+                return new TurnError("Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.",
+                    "provider_issue".equals(kind), ErrorAction.NONE);
+            }
+        }
         return classifyErrorMessage(message);
     }
 

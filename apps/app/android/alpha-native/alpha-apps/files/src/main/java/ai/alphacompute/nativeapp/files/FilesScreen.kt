@@ -1162,7 +1162,7 @@ private fun FilesDirectoryContent(
     onOpenInfo: (FileEntry) -> Unit,
 ) {
     when {
-        uiState.isLoading && uiState.entries.isEmpty() -> {
+        uiState.isLoading && (uiState.entries.isEmpty() || uiState.section == FilesSection.BROWSE) -> {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1181,6 +1181,7 @@ private fun FilesDirectoryContent(
                 palette = palette,
                 section = uiState.section,
                 hasSearch = uiState.searchQuery.isNotBlank(),
+                unavailable = uiState.listing == FilesListing.UNAVAILABLE,
             )
         }
         uiState.layoutMode == FilesLayoutMode.GRID -> {
@@ -1449,6 +1450,7 @@ private fun FilesEmptyState(
     palette: FilesPalette,
     section: FilesSection,
     hasSearch: Boolean,
+    unavailable: Boolean,
 ) {
     val icon = when {
         hasSearch -> Icons.Rounded.Search
@@ -1461,6 +1463,7 @@ private fun FilesEmptyState(
         else -> Icons.Outlined.Folder
     }
     val label = when {
+        unavailable -> "Couldn’t read this location. Use Refresh to try again."
         hasSearch -> "No matches"
         section == FilesSection.TRASH -> "Trash is empty"
         section == FilesSection.BROWSE -> "Empty folder"

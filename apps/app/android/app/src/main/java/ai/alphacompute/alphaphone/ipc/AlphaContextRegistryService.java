@@ -268,7 +268,9 @@ public final class AlphaContextRegistryService extends Service {
 
         @Override public void setForegroundAppBar(IBinder clientToken, long topSinceNanos, boolean visible) {
             String callingPkg = requireAuthorizedPackage();
-            if (!policy.ownsCommunicationsBar(callingPkg) || clientToken == null
+            boolean camera = AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(callingPkg)
+                && AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg);
+            if ((!camera && !policy.ownsCommunicationsBar(callingPkg)) || clientToken == null
                 || topSinceNanos <= 0 || topSinceNanos > SystemClock.elapsedRealtimeNanos()) return;
             if (visible) {
                 claimForegroundAppBar(callingPkg, clientToken, topSinceNanos);
@@ -543,8 +545,18 @@ public final class AlphaContextRegistryService extends Service {
         return !currentForegroundAppBarOwnerPackage().isEmpty();
     }
 
-    /** Package name of the live signed app that owns a foreground bottom bar, or empty string if none. */
+    /** A Camera report affects the resting dock only. It grants no foreground observation. */
+    public static boolean cameraOwnsRestingDock() {
+        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(currentDockOwnerPackage());
+    }
+
+    /** Only a communications app can report an app bar for foreground view resolution. */
     public static String currentForegroundAppBarOwnerPackage() {
+        String owner = currentDockOwnerPackage();
+        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner) ? "" : owner;
+    }
+
+    private static String currentDockOwnerPackage() {
         AlphaContextRegistryService instance = liveInstance;
         if (instance == null) return "";
         synchronized (instance.appBarLock) {

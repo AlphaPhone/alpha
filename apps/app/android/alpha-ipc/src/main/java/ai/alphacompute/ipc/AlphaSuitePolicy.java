@@ -466,7 +466,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/alpha/clock"), Set.of(), Set.of(), false);
         put(rules, "native_reminders", null, "native", "ai.alphacompute.native.reminders",
             Set.of("/api/health", "/api/status", "/api/alpha/reminders", "/api/scheduled-tasks"), Set.of(), Set.of(), false);
-        put(rules, "native_camera", null, "native", "ai.alphacompute.native.camera",
+        put(rules, "native_camera", null, "native", AlphaIpcContract.NATIVE_CAMERA_PACKAGE,
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         put(rules, "native_photos", null, "native", "ai.alphacompute.native.photos",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);

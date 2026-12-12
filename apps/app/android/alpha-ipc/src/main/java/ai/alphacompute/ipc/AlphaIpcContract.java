@@ -19,6 +19,7 @@ public final class AlphaIpcContract {
     public static final int DOCK_BAR_HEIGHT_DP = 58;
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
     public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
+    public static final String NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
     public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";
     public static final String EXTRA_UPDATE_ACTIVATION_ID = "alpha.updateActivationId";
     public static final String OS_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";

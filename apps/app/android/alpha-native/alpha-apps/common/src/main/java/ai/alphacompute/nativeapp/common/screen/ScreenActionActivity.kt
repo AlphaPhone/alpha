@@ -26,7 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
     private var topResumed = false
-    private var lastOwnerIme = 0
+    private var ownerImeAtBlur: Int? = null
     private var rendered: State? = null
 
     protected abstract fun currentScreen(): State?
@@ -39,10 +39,10 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        lastOwnerIme = if (hasFocus || !topResumed) 0 else keyboardInset()
+        ownerImeAtBlur = if (hasFocus || !topResumed) null else ownerImeAtBlur ?: keyboardInset()
     }
 
-    protected fun keyboardViewportBottom() = window.decorView.height - maxOf(lastOwnerIme, keyboardInset())
+    protected fun keyboardViewportBottom() = window.decorView.height - (ownerImeAtBlur ?: keyboardInset())
 
     protected fun rowViewportBottom(): Float {
         val root = window.decorView
@@ -65,7 +65,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
         if (!isTopResumedActivity) {
-            lastOwnerIme = 0
+            ownerImeAtBlur = null
             retireScreenOffer()
         }
         onAppBarForegroundChanged(topResumed)
@@ -78,7 +78,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     override fun onStop() {
         topResumed = false
-        lastOwnerIme = 0
+        ownerImeAtBlur = null
         retireScreenOffer()
         onAppBarForegroundChanged(false)
         super.onStop()

@@ -2,7 +2,7 @@
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import type { Notice as BillingNotice } from "../../gen/app__account__billing.ts";
+import { type Notice as BillingNotice, quiet as billingQuiet } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import type { Notice as ChangeNotice } from "../../gen/app__account__change.ts";
 import { useMachine as useChange } from "../../gen/app__account__change.react.ts";
@@ -309,7 +309,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
-  const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
+  const billingBusy = !billingQuiet(billState);
+  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+  const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
@@ -424,7 +426,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={billState.notice === "PlanActive" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void billing.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {billingNotices[billState.notice]}
+          {billState.notice === "ConfirmUnknown" && !billState.unsettled && billState.checkout.session !== ""
+            ? "Payment status unconfirmed" : billingNotices[billState.notice]}
         </Banner>
       ) : null}
 
@@ -452,6 +455,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
         >
           Waiting for Stripe…
+        </Banner>
+      ) : billState.confirm.outcome === "Sent" ? (
+        <p role="status" className="text-sm">Checking payment status…</p>
+      ) : billing.can(checkPayment) ? (
+        <Banner
+          variant="info"
+          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
+        >
+          Check the existing checkout without opening Stripe again.
         </Banner>
       ) : null}
 

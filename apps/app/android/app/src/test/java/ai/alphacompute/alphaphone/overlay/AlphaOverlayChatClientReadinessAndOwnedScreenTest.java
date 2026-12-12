@@ -89,6 +89,49 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         app = RuntimeEnvironment.getApplication();
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void localAdviceRequiresCurrentProofForBothStreamedAndOwnedFailures() throws Exception {
+        var listener = new RecordingListener();
+        var none = AlphaOverlayChatClient.ErrorAction.NONE;
+        String advice = "Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.";
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            for (String kind : List.of("provider_issue", "no_provider", "missing_capability")) {
+                var expected = new AlphaOverlayChatClient.TurnError(advice, "provider_issue".equals(kind), none);
+                var result = new AlphaCoreScreenTurn.Result(AlphaCoreScreenTurn.End.FAILED, "", kind, -1L);
+                var event = new JSONObject().put("type", "done").put("failureKind", kind).put("message", "private");
+                var reply = new AlphaOverlayChatClient.StreamedReply("Hello");
+                reply.localInference = () -> true;
+                assertTrue(client.consumeEventObject(event, reply, null, false));
+                assertEquals(List.of(expected), listener.failures);
+                assertEquals(expected, AlphaOverlayChatClient.coreScreenFailure(result, reply.localInference));
+                listener.failures.clear();
+
+                var stale = new AlphaOverlayChatClient.StreamedReply("Hello");
+                stale.localInference = () -> false;
+                assertTrue(client.consumeEventObject(event, stale, null, false));
+                var changed = AlphaOverlayChatClient.coreScreenFailure(result, stale.localInference);
+                assertEquals(List.of(changed), listener.failures);
+                assertFalse(changed.message().contains("Local AI"));
+                assertFalse(changed.retryable());
+                assertEquals(none, changed.action());
+                listener.failures.clear();
+            }
+            for (var event : List.of(
+                new JSONObject().put("type", "done").put("failureKind", "provider_issue").put("cutOffEffect", "applied"),
+                new JSONObject().put("type", "done").put("failureKind", "provider_issue").put("cloudCode", "allowance_exhausted"),
+                new JSONObject().put("type", "error").put("failureKind", "provider_issue"),
+                new JSONObject().put("type", "done").put("failureKind", "timeout"),
+                new JSONObject().put("type", "done").put("failureKind", "aborted"))) {
+                var reply = new AlphaOverlayChatClient.StreamedReply("Hello");
+                reply.localInference = () -> { throw new AssertionError("Outcome must take precedence"); };
+                assertTrue(client.consumeEventObject(event, reply, null, false));
+                assertEquals(List.of(AlphaOverlayChatClient.classifyTurnFailure(event)), listener.failures);
+                listener.failures.clear();
+            }
+        }
+    }
+
     @Test
     public void ownedDirectActionAppsAllowScreenCaptureWhenScreenClearWithoutScrapingNodes() {
         List<AlphaAccessibilityService.SerializedNode> sampleNodes = List.of(
@@ -585,7 +628,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             var account = AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT;
             record Example(String mode, String kind, String message, boolean retry, AlphaOverlayChatClient.ErrorAction action) {}
             for (var example : List.of(
-                new Example("local", "no_provider", "Local AI couldn’t reply. Check the selected model in Alpha Settings under Local AI.", false, none),
+                new Example("local", "provider_issue", AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR, true, none),
                 new Example("cloud", "no_provider", AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR, true, AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI),
                 new Example("cloud", "credential_invalid", AlphaOverlayChatClient.AUTH_REQUIRED_ERROR, true, account),
                 new Example("cloud", "insufficient_credits", AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR, true, account),
