@@ -98,16 +98,16 @@ lemma erase_ensures(g: Google)
   }
 }
 
-lemma lawSigningOutLeavesNoGoogle_ensures(read: bool, send: bool)
-  ensures (lawSigningOutLeavesNoGoogle(read, send) == true)
+lemma lawSigningOutLeavesNoGoogle_ensures(read: bool, send: bool, driveRead: bool)
+  ensures (lawSigningOutLeavesNoGoogle(read, send, driveRead) == true)
 {
-  var g := initial.(links := [Link(1, read, false, send)], tab := app__account__outside_Visit(true, 1, false, 0));
+  var g := initial.(links := [Link(1, read, false, send, driveRead, false)], tab := app__account__outside_Visit(true, 1, false, 0));
   var p := (b: Link) => (!(holds([], b.id)) || (b.read && !(readable([], b.id))));
   UnreadableIs(g.links, []);
   ProofLib.FilterCons(p, g.links);
   ProofLib.FilterNil(p, g.links[1..]);
-  assert unreadable(g.links, []) == [Link(1, read, false, send)];
-  Forgets(g.links, [], Link(1, read, false, send));
+  assert unreadable(g.links, []) == [Link(1, read, false, send, driveRead, false)];
+  Forgets(g.links, [], Link(1, read, false, send, driveRead, false));
 }
 
 lemma UnreadableIs(before: seq<Link>, after: seq<Link>)

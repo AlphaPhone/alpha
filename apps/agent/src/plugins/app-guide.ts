@@ -72,6 +72,8 @@ export const ALPHA_DEFERRED_PROVIDER_NAMES = [
   "CALENDAR_CONTEXT",
   "CLOCK_CONTEXT",
   "CURRENT_TODOS",
+  "DRIVE_ACCESS",
+  "DRIVE_RECENT_CONTEXT",
   "INBOX_ACCESS",
   "MAPS_PHONE_POSITION",
   "MEMORY_GRAPH_CONTEXT",
@@ -281,6 +283,31 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "documents"
     ],
     "content": "Files: Files tools > Scan document; Trash, with Restore, or Empty and confirm Empty to erase all for good; in a folder, Files options > Select, the file, Move, the folder and Move here."
+  },
+  {
+    "id": "guide.drive",
+    "title": "Drive",
+    "heading": "Drive (Google Drive, Docs, Sheets & Slides)",
+    "keywords": [
+      "google drive",
+      "drive",
+      "docs",
+      "sheets",
+      "slides",
+      "shared drives",
+      "my drive",
+      "starred",
+      "shared",
+      "upload",
+      "new folder",
+      "share",
+      "manage access",
+      "trash",
+      "empty trash",
+      "storage",
+      "drive changes"
+    ],
+    "content": "Drive: Home, Starred, Shared and Files (My Drive and Shared drives) tabs, plus Search in Drive and the navigation drawer for Recent, Offline, Trash and Storage; + (New) offers Folder, Upload, Google Docs, Google Sheets and Google Slides; a file's More menu offers Share, Manage access, Add to Starred, Rename, Move, Make a copy, Download and Remove (moves to Trash); Trash offers Restore, Delete forever and Empty trash (which requires confirmation and cannot be undone); connect Google Drive from Drive's Connect Google Drive button or Settings > Account > Google > Connect Google, and control agent edits with Drive changes."
   },
   {
     "id": "guide.photos",
@@ -498,7 +525,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
   },
   {
     "id": "guide.connect_accounts",
-    "title": "Connect Email, Calendar, Slack, Telegram & Voice",
+    "title": "Connect Email, Calendar, Drive, Slack, Telegram & Voice",
     "heading": "Account & App Connections",
     "keywords": [
       "connect",
@@ -506,6 +533,9 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "gmail",
       "google",
       "calendar",
+      "drive",
+      "google drive",
+      "drive changes",
       "slack",
       "telegram",
       "voice",
@@ -518,7 +548,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "permissions",
       "contacts access"
     ],
-    "content": "Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar; agent edit toggles are Gmail changes and Calendar edits (Settings > Account > Google) or Gmail changes and Calendar changes (Settings > Privacy). Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen)."
+    "content": "Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar. Drive: open Drive (shows Connect Google Drive) or Settings > Account > Google > Connect Google; agent edit toggles are Gmail changes, Calendar edits and Drive changes (Settings > Account > Google) or Gmail changes, Calendar changes and Drive changes (Settings > Privacy). Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen)."
   },
   {
     "id": "guide.home_tiles",

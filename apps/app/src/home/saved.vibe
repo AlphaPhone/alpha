@@ -13,7 +13,7 @@ const earlierKey = "alpha.launcher.favorites.v1"
 const earlierViews: Readonly<Record<string, View>> = {
   phone: "Phone", messages: "Messages", inbox: "Inbox", telegram: "Telegram", slack: "Slack", signal: "Signal", calendar: "Calendar",
   clock: "Clock", reminders: "Reminders", browser: "Browser", camera: "Camera", photos: "Photos", maps: "Maps",
-  notes: "Notes", contacts: "Contacts", files: "Files", workflows: "Workflows", automations: "Workflows", wallet: "Wallet", inventory: "Wallet", settings: "Settings",
+  notes: "Notes", contacts: "Contacts", files: "Files", drive: "Drive", workflows: "Workflows", automations: "Workflows", wallet: "Wallet", inventory: "Wallet", settings: "Settings",
 }
 
 /** Built-in views shipped after version 1 tile records, added once on upgrade without disturbing newer user edits. */

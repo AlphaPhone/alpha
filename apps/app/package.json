@@ -28,6 +28,7 @@
     "@elizaos/os": "link:../../.eliza/packages/os",
     "@elizaos/os-bridges": "link:../../.eliza/packages/os-bridges",
     "@elizaos/plugin-calendar-client": "link:../../.eliza/packages/plugin-calendar-client",
+    "@elizaos/plugin-drive-client": "link:../../.eliza/packages/plugin-drive-client",
     "@elizaos/plugin-files-client": "link:../../.eliza/packages/plugin-files-client",
     "@elizaos/plugin-inbox-client": "link:../../.eliza/packages/plugin-inbox-client",
     "@elizaos/plugin-maps-client": "link:../../.eliza/packages/plugin-maps-client",

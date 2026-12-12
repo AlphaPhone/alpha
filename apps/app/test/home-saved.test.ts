@@ -13,7 +13,7 @@ it("Preserves the owner's tile selection when upgrading an earlier launcher reco
     { tag: "Own", view: "Settings" },
     { tag: "Installed", app: "com.example.reader" },
     { tag: "Own", view: "Notes" },
-    ...["Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Files", "Workflows"]
+    ...["Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Files", "Drive", "Workflows"]
       .map((view) => ({ tag: "Own", view })),
   ]);
 
@@ -21,7 +21,7 @@ it("Preserves the owner's tile selection when upgrading an earlier launcher reco
     .split(" ").map((app) => `alpha:${app}`), 2, "alpha-apps");
   expect(pixel).toEqual({
     found: "Saved",
-    tiles: ["Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings"]
+    tiles: ["Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Drive", "Workflows", "Settings"]
       .map((view) => ({ tag: "Own", view })),
   });
 
