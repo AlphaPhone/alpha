@@ -1170,6 +1170,20 @@ const returnToToday: LiveStep = {
   prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
 };
 
+const emptyEvent: Matches = ({ has, fields, selectedDate }) => has("Cancel") && has("Save") && has("Date")
+  && fields.length === 3 && fields.every((field) => field.text === "") && selectedDate !== undefined;
+
+function chooseDraftDate(today: boolean) {
+  return (ui: LiveWindow): LiveStep => {
+    const target = ui.dates.find((date) => !date.selected && date.today === today);
+    if (!emptyEvent(ui) || !target) throw new LivePrerequisite("Use a blank event with Today and another date visible.");
+    return {
+      prompt: "Press Choose date " + target.iso, reply: /^Done\.$/u,
+      after: (current) => emptyEvent(current) && current.selectedDate?.iso === target.iso,
+    };
+  };
+}
+
 const practiceDay: Matches = ({ has, fields, selectedDate }) => selectedDate?.today === true && fields.length === 0
   && has("Open month picker") && has("New event") && has("Willow practice") && has("All day")
   && !has("Willow exhibition") && !has("Close event") && !has("Checking calendars…");
@@ -1255,6 +1269,11 @@ const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("D
   && ui.buttonEnabled("Refresh workflows") === true;
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
+const emptyNotes: Matches = ({ has }) => has("No notes") && has("Notes options") && !has("New folder") && !has("Close recently deleted");
+const notesOptions: LiveStep = {
+  prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create"),
+};
+const emptyTrash: Matches = ({ has }) => has("Close recently deleted") && has("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
@@ -1270,6 +1289,7 @@ const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled,
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
   && labels.filter((label) => label === "2").length === (two ? 2 : 1);
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
+const photoTimer = (setting: string): Matches => (ui) => photoMode(ui) && ui.has("Timer: " + setting) && !ui.has("Cancel capture");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
@@ -1328,6 +1348,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-camera-timer", app: "Camera", criterion: "Ask Alpha changes the timer twice and restores Off on the live preview without capturing",
+    initial: photoTimer("Off"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include .*Timer: Off/u, after: photoTimer("Off") },
+      { prompt: "Press Timer: Off", reply: /^Done\.$/u, after: photoTimer("3s") },
+      { prompt: "Press Timer: 3s", reply: /^Done\.$/u, after: photoTimer("10s") },
+      { prompt: "Press Timer: 10s", reply: /^Done\.$/u, after: photoTimer("Off") },
+    ],
+  },
+  {
     id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
     initial: mapWith("Light map"),
     steps: [
@@ -1350,11 +1380,21 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-notes-folder", app: "Notes", criterion: "Ask Alpha opens New folder from Notes options and identifies the untouched name field",
-    initial: ({ has }) => has("No notes") && has("Notes options") && !has("New folder"),
+    initial: emptyNotes,
     steps: [
-      { prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create") },
+      notesOptions,
       { prompt: "Press New folder", reply: /^Done\.$/, after: newFolder },
       { prompt: "What controls are visible", reply: /^New folder\s+Visible controls include (?=.*Folder name)(?=.*Cancel)/u, after: newFolder },
+    ],
+  },
+  {
+    id: "live-notes-trash", app: "Notes", criterion: "Ask Alpha identifies only the close action in empty Recently deleted and returns to the Notes list",
+    initial: emptyNotes,
+    steps: [
+      notesOptions,
+      { prompt: "Press Recently deleted", reply: /^Done\.$/u, after: emptyTrash },
+      { prompt: "What controls are visible", reply: /^Recently deleted\s+Visible controls include Close recently deleted\.?$/u, after: emptyTrash },
+      { prompt: "Press Close recently deleted", reply: /^Done\.$/u, after: emptyNotes },
     ],
   },
   {
@@ -1477,6 +1517,15 @@ export const liveJourneys: readonly LiveJourney[] = [
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  {
+    id: "live-calendar-date", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha changes the selected date in an empty event draft and returns to Today without saving",
+    steps: [
+      { prompt: "Press New event", reply: /^Done\.$/u, after: (ui) => emptyEvent(ui) && ui.selectedDate?.today === true },
+      chooseDraftDate(false),
+      chooseDraftDate(true),
+    ],
+  },
   {
     id: "live-calendar-events", app: "Calendar", initial: practiceDay,
     criterion: "Ask Alpha opens today's local practice on the correct date, switches Schedule back to Day, fills Search events and opens the second result by position",

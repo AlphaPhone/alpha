@@ -826,6 +826,21 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const emptyDraft = [liveNode("Cancel"), liveNode("Save"), liveNode("Date"), liveField("Title"), liveField("Location"), liveField("Notes")].join("");
+  const draftDate = liveStep("calendar-date", 1, liveUi(calendar, emptyDraft + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"')));
+  expect(draftDate.prompt).toBe("Press Choose date 2026-12-02");
+  expect(draftDate.after(timeline("Wednesday, December 2, 2026"))).toBe(false);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Wednesday, December 2, 2026")))).toBe(true);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Thursday, December 3, 2026")))).toBe(false);
+  const photoScene = (timer: string) => liveUi("ai.alphacompute.native.camera", liveNode("Take photo") + liveNode("Switch camera")
+    + liveNode("Video") + liveNode("", 'content-desc="Timer: ' + timer + '"'));
+  expect(liveStep("camera-timer", 1).after(photoScene("3s"))).toBe(true);
+  expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
+  expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
+  const closeTrash = liveStep("notes-trash", 2);
+  expect(closeTrash.after(liveUi("ai.alphacompute.native.notes", liveNode("Close recently deleted") + liveNode("No recently deleted notes.")))).toBe(true);
+  expect(closeTrash.reply.test("Recently deleted\nVisible controls include Close recently deleted, New note.")).toBe(false);
   const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
     + liveNode("Willow practice") + liveNode("All day"));
   expect(initialBlocker("Calendar", practice)).toBeUndefined();
