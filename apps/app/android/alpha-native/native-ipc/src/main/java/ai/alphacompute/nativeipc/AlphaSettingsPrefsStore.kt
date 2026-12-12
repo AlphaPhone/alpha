@@ -16,6 +16,9 @@ interface SettingsPreferenceStore {
     fun putStringSet(key: String, values: Set<String>)
 
     companion object {
+        // Settings activities and the digest provider share one process but wrap the file separately.
+        internal val writeLock = Any()
+
         const val PREFS_NAME = "alpha_os_settings_prefs"
 
         const val KEY_THEME_MODE = "active_theme_mode"
@@ -25,6 +28,17 @@ interface SettingsPreferenceStore {
         const val KEY_SUMMARY_MODE = "notif_summary_mode"
         const val KEY_OPTED_OUT_PACKAGES = "notif_opted_out_packages"
         const val KEY_EXECUTION_MODE = "phone_use_execution_mode"
+    }
+}
+
+// Android publishes an edit to memory before commit reports a disk failure. Restore the
+// previous value before any reader or later successful edit can pick up the tentative one.
+internal inline fun <T> commitPreference(previous: T, value: T, persist: (T) -> Boolean) {
+    try {
+        check(persist(value)) { "Settings write failed" }
+    } catch (failure: Exception) {
+        persist(previous)
+        throw failure
     }
 }
 
@@ -38,25 +52,34 @@ class AndroidSettingsPreferenceStore(
 ) : SettingsPreferenceStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
-    override fun getString(key: String, defaultValue: String): String =
+    override fun getString(key: String, defaultValue: String): String = synchronized(SettingsPreferenceStore.writeLock) {
         prefs.getString(key, defaultValue) ?: defaultValue
-
-    override fun putString(key: String, value: String) {
-        prefs.edit().putString(key, value).commit()
     }
 
-    override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
-        prefs.getBoolean(key, defaultValue)
+    override fun putString(key: String, value: String) = synchronized(SettingsPreferenceStore.writeLock) {
+        commitPreference(prefs.getString(key, null), value) { prefs.edit().putString(key, it).commit() }
+    }
 
-    override fun putBoolean(key: String, value: Boolean) {
-        prefs.edit().putBoolean(key, value).commit()
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = synchronized(SettingsPreferenceStore.writeLock) {
+        prefs.getBoolean(key, defaultValue)
+    }
+
+    override fun putBoolean(key: String, value: Boolean) = synchronized(SettingsPreferenceStore.writeLock) {
+        val previous = if (prefs.contains(key)) prefs.getBoolean(key, false) else null
+        commitPreference(previous, value) {
+            val editor = prefs.edit()
+            if (it == null) editor.remove(key) else editor.putBoolean(key, it)
+            editor.commit()
+        }
     }
 
     override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> =
-        prefs.getStringSet(key, defaultValue)?.toSet() ?: defaultValue
+        synchronized(SettingsPreferenceStore.writeLock) { prefs.getStringSet(key, defaultValue)?.toSet() ?: defaultValue }
 
-    override fun putStringSet(key: String, values: Set<String>) {
-        prefs.edit().putStringSet(key, values.toSet()).commit()
+    override fun putStringSet(key: String, values: Set<String>) = synchronized(SettingsPreferenceStore.writeLock) {
+        commitPreference(prefs.getStringSet(key, null)?.toSet(), values.toSet()) {
+            prefs.edit().putStringSet(key, it).commit()
+        }
     }
 }
 
