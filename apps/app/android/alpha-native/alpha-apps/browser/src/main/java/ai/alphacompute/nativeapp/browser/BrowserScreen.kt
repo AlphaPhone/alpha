@@ -73,6 +73,9 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -187,6 +190,8 @@ fun BrowserScreen(
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onClearAllData: () -> Unit,
+    onRetryLibrary: (BrowserUiState) -> Unit,
+    onReplaceBookmarks: (BrowserUiState) -> Unit,
     onLibrarySearchChange: (String) -> Unit,
     onToggleDesktopMode: () -> Unit,
     onSetSearchEngine: (BrowserSearchEngine) -> Unit,
@@ -363,7 +368,7 @@ fun BrowserScreen(
                     onToggleBookmark()
                     onDismissSheet()
                 },
-                onOpenLibrary = { onOpenSheet(BrowserSheet.BOOKMARKS) },
+                onOpenLibrary = { onOpenSheet(uiState.librarySection) },
                 onOpenFindInPage = onOpenFindInPage,
                 onSharePage = {
                     onDismissSheet()
@@ -401,6 +406,10 @@ fun BrowserScreen(
             BrowserLibraryOverlay(
                 palette = palette,
                 section = uiState.activeSheet,
+                status = uiState.libraryStatus,
+                notice = uiState.statusBanner,
+                onRetry = { onRetryLibrary(uiState) },
+                onReplace = { onReplaceBookmarks(uiState) },
                 bookmarks = uiState.bookmarks,
                 history = uiState.history,
                 faviconsByHost = faviconsByHost,
@@ -551,6 +560,7 @@ private fun BrowserTopBar(
             modifier = Modifier
                 .size(width = 42.dp, height = 44.dp)
                 .clip(CircleShape)
+                .semantics { contentDescription = "Tabs, $tabCount open" }
                 .clickable(onClick = onOpenTabs),
             contentAlignment = Alignment.Center,
         ) {
@@ -838,7 +848,7 @@ private fun BrowserOverflowMenuOverlay(
             BrowserOverflowItem(
                 label = if (isBookmarked) "Bookmarked" else "Bookmark",
                 icon = if (isBookmarked) BrowserOgIcons.StarFilled else BrowserOgIcons.StarOutline,
-                enabled = hasPage,
+                enabled = activeTab?.shareable == true && !isPrivate,
                 onClick = onToggleBookmark,
             ),
         )
@@ -1540,6 +1550,10 @@ private fun BrowserTabsOverlay(
 private fun BrowserLibraryOverlay(
     palette: BrowserOgPalette,
     section: BrowserSheet,
+    status: BrowserLibraryStatus,
+    notice: String?,
+    onRetry: () -> Unit,
+    onReplace: () -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
     faviconsByHost: Map<String, Bitmap>,
@@ -1593,6 +1607,7 @@ private fun BrowserLibraryOverlay(
 
             Row(
                 modifier = Modifier
+                    .selectableGroup()
                     .clip(RoundedCornerShape(15.dp))
                     .background(palette.secondary)
                     .padding(3.dp),
@@ -1614,7 +1629,7 @@ private fun BrowserLibraryOverlay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            if (isHistory && history.isNotEmpty()) {
+            if (isHistory && history.isNotEmpty() && status == BrowserLibraryStatus.READY) {
                 IconButton(
                     onClick = { clearOpen = !clearOpen },
                     modifier = Modifier.size(44.dp),
@@ -1654,6 +1669,42 @@ private fun BrowserLibraryOverlay(
             )
         }
 
+        if (status != BrowserLibraryStatus.READY) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = when (status) {
+                        BrowserLibraryStatus.RETRYING -> "Reading Library…"
+                        BrowserLibraryStatus.DAMAGED -> if (isHistory) {
+                            "Check unreadable bookmarks in the Bookmarks tab."
+                        } else {
+                            "The saved bookmark list is damaged. You can replace it with an empty list."
+                        }
+                        else -> "Could not read the library. Saved entries have not been changed."
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = palette.foreground,
+                    textAlign = TextAlign.Center,
+                )
+                if (status == BrowserLibraryStatus.FAILED) {
+                    Button(onClick = onRetry) { Text("Retry") }
+                } else if (status == BrowserLibraryStatus.DAMAGED && !isHistory) {
+                    Button(onClick = onReplace) { Text("Review replacement") }
+                }
+            }
+            return@Column
+        }
+
+        notice?.let {
+            Text(
+                text = it,
+                color = palette.foreground,
+                modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (isHistory && clearOpen) {
             Column(
                 modifier = Modifier
@@ -1720,7 +1771,7 @@ private fun BrowserLibraryOverlay(
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
-                        text = "Empty",
+                        text = if (isHistory) "No history" else "No bookmarks",
                         color = palette.mutedForeground,
                         fontSize = 15.5.sp,
                     )
@@ -1807,10 +1858,10 @@ private fun LibrarySegmentTab(
 ) {
     Box(
         modifier = Modifier
-            .height(38.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) palette.alpha else Color.Transparent)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {

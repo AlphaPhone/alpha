@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface BrowserNavAction {
     data class LoadUrl(val url: String) : BrowserNavAction
@@ -106,6 +107,8 @@ data class BrowserUiState(
     val bookmarks: List<BookmarkEntry> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
     val librarySearchQuery: String = "",
+    val librarySection: BrowserSheet = BrowserSheet.BOOKMARKS,
+    val libraryStatus: BrowserLibraryStatus = BrowserLibraryStatus.READY,
     val searchEngine: BrowserSearchEngine = BrowserSearchEngine.GOOGLE,
     val findState: FindInPageState = FindInPageState(),
     val statusBanner: String? = null,
@@ -142,13 +145,20 @@ class BrowserStore(
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
 
-    private var idSeq = 1L
     private var commandSeq = 1L
+    private var savedTabs: List<PersistedTabEntry>? = null
+    private var damagedBookmarks: List<BookmarkEntry>? = null
+    private var libraryRead: BrowserUiState? = null
 
     init {
-        val loadedBookmarks = persistence.loadBookmarks()
-        val loadedHistory = persistence.loadHistory()
-        val restoredTabs = persistence.loadTabs().mapNotNull { entry ->
+        val library = BrowserLibraryRead.load(persistence::loadBookmarks, persistence::loadHistory)
+        if (library.status == BrowserLibraryStatus.DAMAGED) damagedBookmarks = library.bookmarks
+        savedTabs = try {
+            persistence.loadTabs()
+        } catch (_: Exception) {
+            null
+        }
+        val restoredTabs = savedTabs.orEmpty().mapNotNull { entry ->
             val safeUrl = if (entry.url.isBlank()) "" else BrowserUrlEngine.sanitizeWebUrl(entry.url) ?: return@mapNotNull null
             BrowserTab(
                 id = entry.id,
@@ -170,12 +180,13 @@ class BrowserStore(
                 tabs = initialTabs,
                 activeTabId = active.id,
                 omniboxText = active.url,
-                bookmarks = loadedBookmarks,
-                history = loadedHistory,
+                bookmarks = if (library.status == BrowserLibraryStatus.READY) library.bookmarks else emptyList(),
+                history = library.history,
+                libraryStatus = library.status,
+                statusBanner = if (savedTabs == null) "Reopen Browser to try restoring saved tabs." else null,
             ),
         )
         uiState = _uiState.asStateFlow()
-        persistNormalTabs()
     }
 
     fun updateOmniboxText(text: String) {
@@ -465,20 +476,18 @@ class BrowserStore(
             ?: targetBefore.title.takeIf { it != "New Tab" }
             ?: BrowserUrlEngine.displayHost(effectiveUrl).ifBlank { "New Tab" }
 
-        if (!targetBefore.isPrivate && safeUrl != null) {
-            val visit = HistoryEntry(
-                id = "hist-${stamp}-${++idSeq}",
-                url = safeUrl,
-                title = effectiveTitle,
-                visitedEpochMs = stamp,
-            )
-            persistence.recordHistory(visit)
-        }
-
-        val updatedHistory = if (!targetBefore.isPrivate && safeUrl != null) {
-            persistence.loadHistory()
-        } else {
-            _uiState.value.history
+        val before = _uiState.value
+        var updatedHistory = before.history
+        var historyFailed = false
+        if (!targetBefore.isPrivate && safeUrl != null && before.libraryStatus == BrowserLibraryStatus.READY) {
+            val visit = HistoryEntry(java.util.UUID.randomUUID().toString(), safeUrl, effectiveTitle, stamp)
+            try {
+                persistence.recordHistory(visit)
+                updatedHistory = (listOf(visit) + before.history.filterNot { it.url == visit.url })
+                    .sortedByDescending { it.visitedEpochMs }.take(BrowserDbSchema.MAX_HISTORY_ENTRIES)
+            } catch (_: Exception) {
+                historyFailed = true
+            }
         }
 
         val effectiveUrlChanged = AlphaContextContract.canonicalHttpUrl(effectiveUrl) !=
@@ -519,7 +528,8 @@ class BrowserStore(
             state.copy(
                 tabs = updatedTabs,
                 history = updatedHistory,
-                statusBanner = state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE && state.activeTabId == tabId },
+                statusBanner = if (historyFailed) "Could not save this visit." else
+                    state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE && state.activeTabId == tabId },
                 omniboxText = if (shouldSyncOmnibox) effectiveUrl else state.omniboxText,
                 findState = if (state.activeTabId == tabId && (effectiveUrlChanged || safeUrl == null)) {
                     FindInPageState()
@@ -621,46 +631,129 @@ class BrowserStore(
         }
     }
 
-    fun toggleBookmarkForActiveTab(): Boolean {
-        val active = _uiState.value.activeTab ?: return false
-        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return false
-        val alreadySaved = _uiState.value.bookmarks.any { it.url == safeUrl }
-        if (alreadySaved) {
-            persistence.deleteBookmarkByUrl(safeUrl)
-        } else {
-            val entry = BookmarkEntry(
-                id = "bm-${nowMs()}-${++idSeq}",
-                url = safeUrl,
-                title = active.title.trim().ifEmpty { BrowserUrlEngine.displayHost(safeUrl) },
-                createdEpochMs = nowMs(),
-            )
-            persistence.upsertBookmark(entry)
-        }
-        val refreshed = persistence.loadBookmarks()
-        _uiState.update { state ->
-            state.copy(
-                bookmarks = refreshed,
-                statusBanner = if (alreadySaved) "Removed bookmark." else "Bookmarked page.",
-            )
-        }
-        return !alreadySaved
+    private fun libraryNotice(message: String): Boolean {
+        _uiState.update { it.copy(statusBanner = message) }
+        return false
     }
 
-    fun deleteBookmark(url: String) {
-        persistence.deleteBookmarkByUrl(url)
-        _uiState.update { it.copy(bookmarks = persistence.loadBookmarks()) }
+    internal fun cancelLibraryRead() {
+        if (libraryRead == null) return
+        libraryRead = null
+        _uiState.update { it.copy(libraryStatus = BrowserLibraryStatus.FAILED) }
+    }
+
+    internal suspend fun retryLibrary(expected: BrowserUiState): Boolean {
+        if (_uiState.value !== expected || expected.libraryStatus != BrowserLibraryStatus.FAILED ||
+            expected.activeSheet !in setOf(BrowserSheet.BOOKMARKS, BrowserSheet.HISTORY) || expected.clearing
+        ) return false
+        val owner = ownerSession.value
+        val reading = expected.copy(libraryStatus = BrowserLibraryStatus.RETRYING)
+        libraryRead = reading
+        _uiState.value = reading
+        return try {
+            val read = withTimeoutOrNull(2_000L) { persistence.retryLibrary() } ?: return false
+            if (_uiState.value !== reading || libraryRead !== reading || ownerSession.value !== owner) return false
+            damagedBookmarks = read.bookmarks.takeIf { read.status == BrowserLibraryStatus.DAMAGED }
+            if (read.status != BrowserLibraryStatus.READY && damagedBookmarks == null) return false
+            libraryRead = null
+            _uiState.value = reading.copy(
+                libraryStatus = read.status,
+                bookmarks = if (damagedBookmarks == null) read.bookmarks else emptyList(),
+                history = read.history,
+                statusBanner = null,
+            )
+            read.status == BrowserLibraryStatus.READY
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (libraryRead === reading) cancelLibraryRead()
+        }
+    }
+
+    internal fun replaceDamagedBookmarks(expected: BrowserUiState): Boolean {
+        val damaged = damagedBookmarks ?: return false
+        if (_uiState.value !== expected || expected.libraryStatus != BrowserLibraryStatus.DAMAGED ||
+            expected.activeSheet != BrowserSheet.BOOKMARKS || expected.clearing
+        ) return false
+        val replaced = try {
+            persistence.replaceDamagedBookmarks(damaged)
+        } catch (_: Exception) {
+            false
+        }
+        damagedBookmarks = null
+        _uiState.value = expected.copy(
+            libraryStatus = if (replaced) BrowserLibraryStatus.READY else BrowserLibraryStatus.FAILED,
+            statusBanner = if (replaced) "Bookmarks reset." else "Could not replace bookmarks. Read the library again.",
+        )
+        return replaced
+    }
+
+    fun toggleBookmarkForActiveTab(): Boolean {
+        val state = _uiState.value
+        val active = state.activeTab ?: return false
+        if (!active.shareable || active.isPrivate) return libraryNotice("Open a loaded normal page to bookmark it.")
+        if (state.libraryStatus != BrowserLibraryStatus.READY || state.clearing) {
+            return libraryNotice("Open Library to check your saved bookmarks.")
+        }
+        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return libraryNotice("Check the page address.")
+        if (state.isCurrentPageBookmarked) {
+            if (deleteBookmark(safeUrl)) libraryNotice("Removed bookmark.")
+            return false
+        }
+        if (!BrowserUrlEngine.isSecureUrl(safeUrl)) return libraryNotice("Only HTTPS pages can be bookmarked.")
+        if (state.bookmarks.size >= BrowserDbSchema.MAX_BOOKMARKS) {
+            return libraryNotice("Remove a bookmark before adding another. You can save up to 100.")
+        }
+        val entry = BookmarkEntry(
+            id = java.util.UUID.randomUUID().toString(),
+            url = safeUrl,
+            title = active.title.trim().ifEmpty { BrowserUrlEngine.displayHost(safeUrl) },
+            createdEpochMs = nowMs(),
+        )
+        try {
+            persistence.upsertBookmark(entry)
+        } catch (_: Exception) {
+            return libraryNotice("Could not save bookmark.")
+        }
+        _uiState.value = state.copy(
+            bookmarks = (listOf(entry) + state.bookmarks).sortedByDescending { it.createdEpochMs },
+            statusBanner = "Bookmarked page.",
+        )
+        return true
+    }
+
+    fun deleteBookmark(url: String): Boolean {
+        val state = _uiState.value
+        if (state.clearing || state.libraryStatus != BrowserLibraryStatus.READY || state.bookmarks.none { it.url == url }) return false
+        try {
+            persistence.deleteBookmarkByUrl(url)
+        } catch (_: Exception) {
+            return libraryNotice("Could not remove bookmark.")
+        }
+        _uiState.value = state.copy(bookmarks = state.bookmarks.filterNot { it.url == url })
+        return true
     }
 
     fun deleteHistoryEntry(id: String) {
-        persistence.deleteHistoryEntry(id)
-        _uiState.update { it.copy(history = persistence.loadHistory()) }
+        val state = _uiState.value
+        if (state.clearing || state.libraryStatus != BrowserLibraryStatus.READY || state.history.none { it.id == id }) return
+        try {
+            persistence.deleteHistoryEntry(id)
+        } catch (_: Exception) {
+            libraryNotice("Could not remove visit.")
+            return
+        }
+        _uiState.value = state.copy(history = state.history.filterNot { it.id == id })
     }
 
     fun clearAllBrowsingData(): Long? {
         val state = _uiState.value
-        if (state.clearing) return null
+        if (state.clearing || state.libraryStatus != BrowserLibraryStatus.READY) return null
         try {
             persistence.clearHistoryAndTabs()
+            savedTabs = emptyList()
         } catch (_: Exception) {
             _uiState.value = state.copy(statusBanner = "History could not be cleared.", activeSheet = BrowserSheet.NONE)
             return null
@@ -696,6 +789,7 @@ class BrowserStore(
         _uiState.update { state ->
             state.copy(
                 activeSheet = sheet,
+                librarySection = if (sheet == BrowserSheet.BOOKMARKS || sheet == BrowserSheet.HISTORY) sheet else state.librarySection,
                 statusBanner = state.statusBanner?.takeUnless { it == FIND_NEEDS_PAGE },
                 librarySearchQuery = if (sheet == BrowserSheet.NONE) "" else state.librarySearchQuery,
                 tabSwitcherPrivateFilter = if (sheet == BrowserSheet.TABS) {
@@ -844,7 +938,8 @@ class BrowserStore(
     }
 
     private fun persistNormalTabs() {
-        if (_uiState.value.clearing) return
+        // An unread session is not an empty one. Never overwrite it with the fallback tab.
+        if (_uiState.value.clearing || savedTabs == null) return
         val normal = _uiState.value.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->
@@ -857,7 +952,13 @@ class BrowserStore(
                     updatedEpochMs = tab.updatedEpochMs,
                 )
             }
-        persistence.replaceTabs(normal)
+        if (normal == savedTabs) return
+        try {
+            persistence.replaceTabs(normal)
+            savedTabs = normal
+        } catch (_: Exception) {
+            libraryNotice("Could not save tabs.")
+        }
     }
 
     private fun createFreshTab(isPrivate: Boolean): BrowserTab {

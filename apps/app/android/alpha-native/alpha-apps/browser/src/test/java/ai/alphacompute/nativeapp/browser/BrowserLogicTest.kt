@@ -74,6 +74,7 @@ class BrowserLogicTest {
         val db = InMemoryBrowserPersistence()
         val store = createStore(db)
         val id = requireNotNull(store.openUrlInNewTab("https://example.org/page"))
+        store.onWebPageFinished(id, "https://example.org/page", "Example", false, false)
         assertTrue(store.toggleBookmarkForActiveTab())
         val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
         val active = store.uiState.value.activeTab
@@ -207,6 +208,178 @@ class BrowserLogicTest {
         store.clearAllBrowsingData()
         assertEquals(clearBefore + 1, store.uiState.value.allDataClearNonce)
         assertTrue(store.uiState.value.history.isEmpty())
+    }
+
+    @Test
+    fun unreadStorageDoesNotOverwriteSavedTabsOrPretendAHistoryOrBookmarkWriteSucceeded() {
+        var writes = 0
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadTabs(): List<PersistedTabEntry> = error("Cannot open")
+            override fun loadHistory(): List<HistoryEntry> = error("Cannot read")
+            override fun recordHistory(entry: HistoryEntry) { writes++ }
+            override fun upsertBookmark(entry: BookmarkEntry) { writes++ }
+            override fun replaceTabs(tabs: List<PersistedTabEntry>) { writes++ }
+            override fun clearHistoryAndTabs() { writes++ }
+        }
+        val store = createStore(db)
+        assertTrue(store.navigateActiveTab("https://example.org/"))
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Example", false, false)
+        assertEquals(BrowserLibraryStatus.FAILED, store.uiState.value.libraryStatus)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertNull(store.clearAllBrowsingData())
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun failedWritesLeaveTheVisibleLibraryAndSessionIntact() {
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun recordHistory(entry: HistoryEntry) = error("Full")
+            override fun upsertBookmark(entry: BookmarkEntry) = error("Full")
+            override fun replaceTabs(tabs: List<PersistedTabEntry>) = error("Full")
+        }
+        val store = createStore(db)
+        val url = "https://example.org/"
+        assertTrue(store.navigateActiveTab(url))
+        store.onWebPageFinished(store.uiState.value.activeTabId, url, "Example", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertTrue(store.uiState.value.history.isEmpty())
+        assertTrue(store.uiState.value.bookmarks.isEmpty())
+        assertEquals(url, store.uiState.value.activeTab?.url)
+        assertEquals("Could not save bookmark.", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun libraryRequiresAShownSecureNormalPageAndRetainsOnlyTheNewestHundredVisits() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        assertTrue(store.navigateActiveTab("https://example.org/"))
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertFalse(store.navigateActiveTab("https://user:secret@example.org/"))
+        store.onWebPageFinished(id, "http://example.org/", "Insecure", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        repeat(100) { i ->
+            store.onWebPageFinished(id, "https://example.org/$i", "Page", false, false)
+            assertTrue(store.toggleBookmarkForActiveTab())
+        }
+        store.onWebPageFinished(id, "https://example.org/100", "Next", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertEquals(100, db.loadBookmarks().size)
+        assertEquals(100, db.loadHistory().size)
+        assertEquals("https://example.org/100", db.loadHistory().first().url)
+        assertEquals("https://example.org/1", db.loadHistory().last().url)
+        val privateId = requireNotNull(store.openNewTab(true))
+        store.onWebPageFinished(privateId, "https://example.org/99", "Private", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertEquals(100, db.loadBookmarks().size)
+        assertEquals(100, db.loadHistory().size)
+    }
+
+    @Test
+    fun libraryRetryIsVisibleOnlyForAnOrdinaryFailedReadAndWaitsForTheNewResult() = runTest {
+        val reply = CompletableDeferred<BrowserLibraryRead>()
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadBookmarks(): List<BookmarkEntry> = error("Read unavailable")
+            override suspend fun retryLibrary() = reply.await()
+        }
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        store.onWebPageFinished(id, url, "Example", false, false)
+        store.onWebPageTextExtracted(id, url, "Example")
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        val frames = BrowserScreenFrames()
+        val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame) { false } }
+        val caller = Any()
+        fun frame() = frames.capture(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(caller, frame()))
+        val retry = offer().targets.single { it.label == "Retry" }
+        val press = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(caller, frame(), retry.id, ScreenInput.Press)
+        }
+        assertFalse(press.isCompleted)
+        assertEquals(BrowserLibraryStatus.RETRYING, store.uiState.value.libraryStatus)
+        assertFalse(store.retryLibrary(store.uiState.value))
+        assertFalse(offer().targets.any { it.label == "Retry" })
+        reply.complete(BrowserLibraryRead(BrowserLibraryStatus.READY,
+            history = listOf(HistoryEntry("1", url, "Local history title", 123))))
+        assertEquals(true, press.await())
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+        assertEquals("Local history title", store.uiState.value.history.single().title)
+        assertFalse(offer().toString().contains("Local history title"))
+        assertFalse(offer().toString().contains("example.org"))
+        assertFalse(offer().targets.any { it.label == "Retry" })
+        store.setActiveSheet(BrowserSheet.MENU)
+        val library = offer().targets.single { it.label == "Library" }
+        assertEquals(true, actions.perform(caller, frame(), library.id, ScreenInput.Press))
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun retryRefusesChangedOwnerSectionPageAndExpiredOrCancelledRequests() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var reply = CompletableDeferred<BrowserLibraryRead>()
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun loadHistory(): List<HistoryEntry> = error("Unavailable")
+            override suspend fun retryLibrary() = reply.await()
+        }
+        val store = createStore(db, sessions = sessions)
+        val recovered = BrowserLibraryRead(BrowserLibraryStatus.READY,
+            history = listOf(HistoryEntry("secret", "https://example.org/", "Prior library", 123)))
+        for (change in listOf("owner", "section", "navigation", "revoked", "timeout", "cancelled")) {
+            store.setActiveSheet(BrowserSheet.BOOKMARKS)
+            reply = CompletableDeferred()
+            val retry = async(start = CoroutineStart.UNDISPATCHED) { store.retryLibrary(store.uiState.value) }
+            when (change) {
+                "owner" -> sessions.value = session(2, "b")
+                "section" -> {
+                    store.setActiveSheet(BrowserSheet.HISTORY)
+                    store.setActiveSheet(BrowserSheet.BOOKMARKS)
+                }
+                "navigation" -> store.navigateActiveTab("https://example.org/new")
+                "revoked" -> store.cancelLibraryRead()
+                "timeout" -> assertFalse(retry.await())
+                "cancelled" -> {
+                    retry.cancel()
+                    retry.join()
+                }
+            }
+            reply.complete(recovered)
+            if (!retry.isCancelled) assertFalse(change, retry.await())
+            assertEquals(change, BrowserLibraryStatus.FAILED, store.uiState.value.libraryStatus)
+            assertTrue(change, store.uiState.value.history.isEmpty())
+        }
+        reply = CompletableDeferred(recovered)
+        assertTrue(store.retryLibrary(store.uiState.value))
+    }
+
+    @Test
+    fun damagedBookmarksRequireAnExactOwnerReviewAndNeverOfferRecoveryToAlpha() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val invalid = BookmarkEntry("bad", "file:///unavailable", "Damaged", 1)
+        db.upsertBookmark(invalid)
+        val store = createStore(db)
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/"
+        store.onWebPageFinished(id, url, "Example", false, false)
+        store.onWebPageTextExtracted(id, url, "Example")
+        store.setActiveSheet(BrowserSheet.BOOKMARKS)
+        val state = store.uiState.value
+        assertEquals(BrowserLibraryStatus.DAMAGED, state.libraryStatus)
+        assertFalse(store.retryLibrary(state))
+        val controls = requireNotNull(store.browserScreenSurface(BrowserScreenFrame(state)) { false })
+        assertEquals(setOf("Bookmarks", "History", "Back to page"), controls.controls.map { it.label }.toSet())
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertFalse(store.replaceDamagedBookmarks(state))
+        store.setActiveSheet(BrowserSheet.BOOKMARKS)
+        db.upsertBookmark(BookmarkEntry("new", url, "New entry", 2))
+        assertFalse(store.replaceDamagedBookmarks(store.uiState.value))
+        assertEquals(2, db.loadBookmarks().size)
+        assertTrue(store.retryLibrary(store.uiState.value).not())
+        assertEquals(BrowserLibraryStatus.DAMAGED, store.uiState.value.libraryStatus)
+        assertTrue(store.replaceDamagedBookmarks(store.uiState.value))
+        assertTrue(db.loadBookmarks().isEmpty())
+        assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
     }
 
     @Test

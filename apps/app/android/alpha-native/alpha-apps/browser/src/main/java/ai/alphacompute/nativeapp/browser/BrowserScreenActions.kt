@@ -46,18 +46,21 @@ internal fun BrowserStore.browserScreenSurface(
         return when (state.activeSheet) {
             BrowserSheet.MENU -> ScreenSurface("browser", "browser-menu", listOf(
                 sheet("Close menu", BrowserSheet.NONE),
-                sheet("Library", BrowserSheet.BOOKMARKS),
+                sheet("Library", state.librarySection),
                 ScreenControl.Button("Find in page") {
                     if (uiState.value !== state) return@Button false
                     openFindInPage()
                     uiState.value.activeSheet == BrowserSheet.NONE && uiState.value.findState.active
                 },
             ))
-            BrowserSheet.BOOKMARKS, BrowserSheet.HISTORY -> ScreenSurface("browser", "browser-library", listOf(
-                sheet("Back to page", BrowserSheet.NONE),
-                sheet("Bookmarks", BrowserSheet.BOOKMARKS),
-                sheet("History", BrowserSheet.HISTORY),
-            ))
+            BrowserSheet.BOOKMARKS, BrowserSheet.HISTORY -> ScreenSurface("browser", "browser-library", buildList {
+                add(sheet("Back to page", BrowserSheet.NONE))
+                add(sheet("Bookmarks", BrowserSheet.BOOKMARKS))
+                add(sheet("History", BrowserSheet.HISTORY))
+                if (state.libraryStatus == BrowserLibraryStatus.FAILED) {
+                    add(ScreenControl.Button("Retry") { retryLibrary(state) })
+                }
+            })
             else -> null
         }
     }
@@ -108,12 +111,15 @@ internal fun BrowserStore.browserScreenSurface(
                     true
                 },
             )
-            add(
-                ScreenControl.Button(if (state.isCurrentPageBookmarked) "Remove bookmark" else "Bookmark page") {
-                    toggleBookmarkForActiveTab()
-                    true
-                },
-            )
+            if (state.libraryStatus == BrowserLibraryStatus.READY) {
+                add(
+                    ScreenControl.Button(if (state.isCurrentPageBookmarked) "Remove bookmark" else "Bookmark page") {
+                        if (uiState.value !== state) return@Button false
+                        toggleBookmarkForActiveTab()
+                        uiState.value.isCurrentPageBookmarked != state.isCurrentPageBookmarked
+                    },
+                )
+            }
         }
         if (active.canAskAlpha) {
             add(sheet("Menu", BrowserSheet.MENU))

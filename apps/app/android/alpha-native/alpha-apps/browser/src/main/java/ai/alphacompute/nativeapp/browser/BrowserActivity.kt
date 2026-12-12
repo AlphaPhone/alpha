@@ -62,6 +62,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var excerptReview: BrowserExcerptReview
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
+    private var bookmarkRepair: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
@@ -90,6 +91,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             clear = { contextPublisher?.clear() },
             revokeReview = {
                 pendingAsk?.cancel()
+                store.cancelLibraryRead()
+                bookmarkRepair?.dismiss()
                 screenRendered(screenFrames.capture(null))
             },
         )
@@ -176,7 +179,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
-                    onDeleteBookmark = store::deleteBookmark,
+                    onRetryLibrary = { state ->
+                        if (topVisit.active) lifecycleScope.launch { store.retryLibrary(state) }
+                    },
+                    onReplaceBookmarks = ::confirmBookmarkRepair,
+                    onDeleteBookmark = { store.deleteBookmark(it) },
                     onDeleteHistory = store::deleteHistoryEntry,
                     onClearAllData = {
                         if (isActivityResumed && store.uiState.value.activeSheet == BrowserSheet.HISTORY) {
@@ -243,6 +250,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         pendingAsk?.cancel()
+        store.cancelLibraryRead()
+        bookmarkRepair?.dismiss()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -320,7 +329,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun currentScreen(): BrowserScreenFrame? {
         val state = displayedState?.takeIf {
-            topVisit.active && it === store.uiState.value && it.activeTab?.let { tab ->
+            topVisit.active && bookmarkRepair == null && it === store.uiState.value && it.activeTab?.let { tab ->
                 tab.isBlank || pageSharing.permits(tab)
             } == true
         }
@@ -383,6 +392,27 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     private fun pageChanged() {
         Toast.makeText(this, "Page changed. Review it and try again.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun confirmBookmarkRepair(expected: BrowserUiState) {
+        val owner = transport.ownerSession.value
+        fun current() = topVisit.active && AlphaCrossAppIntents.isUnlocked(this) &&
+            owner === transport.ownerSession.value && store.uiState.value === expected &&
+            expected.activeSheet == BrowserSheet.BOOKMARKS && expected.libraryStatus == BrowserLibraryStatus.DAMAGED
+        if (bookmarkRepair != null || !current()) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Replace unreadable bookmarks?")
+            .setMessage("This deletes every saved bookmark, including any readable entries. History and tabs will stay.")
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Replace bookmarks") { _, _ ->
+                if (current()) store.replaceDamagedBookmarks(expected) else pageChanged()
+            }
+            .setOnDismissListener { bookmarkRepair = null }
+            .create()
+        bookmarkRepair = dialog
+        screenRendered(screenFrames.capture(null))
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
     }
 
     private fun leavePrivatePage(page: BrowserTab, action: String, proceed: () -> Unit) {
