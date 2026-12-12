@@ -127,6 +127,9 @@ public final class AlphaFloatingOverlayController implements
     private static final long PANEL_TRANSITION_DURATION_MS = 150L;
     private static final long SHEET_RISE_DURATION_MS = AlphaOverlayMotion.DURATION_SHEET_RISE_MS;
     private static final long WINDOW_HANDOVER_FALLBACK_MS = 48L;
+    // Android can briefly report a child popup while the sheet and IME withdraw.
+    // Allow the host to settle before validating the exact original window.
+    private static final long SCREENSHOT_SETTLE_MS = 230L;
     private static final int TUCKED_PILL_WIDTH_DP = 156;
     private static final int STOWED_PILL_WIDTH_DP = 64;
     private static final int STOWED_PILL_HEIGHT_DP = 20;
@@ -7327,7 +7330,7 @@ public final class AlphaFloatingOverlayController implements
                 }
                 applyVisibilityState();
             }));
-        }, 60L);
+        }, SCREENSHOT_SETTLE_MS);
     }
 
     private void handlePickedAttachments(List<AlphaOverlayAttachments.AttachmentItem> items) {
