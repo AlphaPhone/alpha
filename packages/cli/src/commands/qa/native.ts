@@ -782,12 +782,12 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  const selectedDates = pkg === nativePackage("Calendar") ? controls.flatMap(({ attrs, description, parent }) => {
+  const selectedDates = controls.flatMap(({ attrs, description, parent }) => {
     const day = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([A-Za-z]+) (\d{1,2}), (\d{4})(, today)?$/u.exec(description);
     const node = attrs.includes('clickable="true"') ? attrs : parent;
     return day && node?.includes('checked="true"') && node.includes('clickable="true"') && node.includes('package="' + pkg + '"')
       ? [{ month: day[1], day: Number(day[2]), year: day[3], today: !!day[4] }] : [];
-  }) : [];
+  });
   return { labels, has, disabled, exposes, button, field, fields, review, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
