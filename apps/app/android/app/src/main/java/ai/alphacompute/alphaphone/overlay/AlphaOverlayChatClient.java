@@ -355,7 +355,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
 
         public boolean canShare() {
-            return !protectedScreen && !blockedTarget && !packageName.isEmpty();
+            return !protectedScreen && !blockedTarget && !packageName.isEmpty()
+                && (!NATIVE_BROWSER_PACKAGE.equals(packageName) || browserPage != null);
         }
 
         ScreenSnapshot withoutContent() {
@@ -807,24 +808,51 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || AlphaControlPolicy.isBrowserPackage(clean);
     }
 
+    private static ScreenSnapshot withheldBrowser(String label) {
+        return new ScreenSnapshot(NATIVE_BROWSER_PACKAGE, label, null, true, false, "", 0);
+    }
+
+    private static ScreenSnapshot activeBrowser(ScreenSnapshot base, String label, JSONObject page) {
+        if (page == null) return withheldBrowser(label);
+        String url = canonicalHttpsBrowserPageUrl(page.optString("url", ""));
+        String tab = sanitizeBrowserToken(page.optString("tabId", ""), "");
+        String revision = sanitizeBrowserToken(page.optString("revision", ""), "");
+        long captured = page.optLong("capturedAt", 0);
+        if (url == null || tab.isBlank() || revision.isBlank() || captured <= 0) return withheldBrowser(label);
+        int query = url.indexOf('?');
+        String title = query < 0 ? sanitizePlainLine(page.optString("title", ""), MAX_BROWSER_PAGE_TITLE_CHARS) : "";
+        if (query >= 0) url = url.substring(0, query);
+        SanitizedLines body = sanitizePlainLines(page.optString("text", ""), MAX_BROWSER_PAGE_TEXT_CHARS);
+        BrowserPageSnapshot published = new BrowserPageSnapshot(tab, revision, url, title, captured, body.text(),
+            body.truncated() || page.optBoolean("truncated", false));
+        String summary = "App: " + label + (title.isBlank() ? "" : "\nPage: " + title) + "\nURL: " + url;
+        return new ScreenSnapshot(NATIVE_BROWSER_PACKAGE, label, url, false, false, summary, 1, false,
+            published, "", base == null ? -1 : base.primaryWindowId, base == null ? null : base.prepared);
+    }
+
+    static boolean sameBrowserPage(ScreenSnapshot source, String currentContext) {
+        if (source == null || source.browserPage == null || !NATIVE_BROWSER_PACKAGE.equals(source.packageName)) return false;
+        var current = applyActiveContext(new ScreenSnapshot(source.packageName, source.appLabel, null, false, false, "", 0),
+            currentContext);
+        return source.browserPage.equals(current.browserPage);
+    }
+
     static ScreenSnapshot applyActiveContext(ScreenSnapshot base, String activeContextJson) {
-        if (activeContextJson == null || activeContextJson.isBlank()) {
-            return base;
-        }
-        if (base != null && (base.protectedScreen || base.blockedTarget)) {
-            return base;
-        }
+        if (base != null && (base.protectedScreen || base.blockedTarget)) return base;
+        ScreenSnapshot fallback = base != null && NATIVE_BROWSER_PACKAGE.equals(base.packageName)
+            ? withheldBrowser(base.appLabel) : base;
+        if (activeContextJson == null || activeContextJson.isBlank()) return fallback;
         try {
             JSONObject root = new JSONObject(activeContextJson);
             String ctxPkg = root.optString("packageName", "").trim();
-            if (ctxPkg.isEmpty()) return base;
+            if (ctxPkg.isEmpty()) return fallback;
             if (AlphaNativeScreen.isOwnedScreenPackage(ctxPkg)
                 || AlphaControlPolicy.isBlockedTarget(ctxPkg, "")) {
-                return base;
+                return fallback;
             }
             boolean baseEmpty = base == null || base.packageName == null || base.packageName.isEmpty();
             if (!baseEmpty && !ctxPkg.equals(base.packageName)) {
-                return base;
+                return fallback;
             }
             JSONObject snapshot = root.optJSONObject("snapshot");
             JSONObject meta = snapshot == null
@@ -842,6 +870,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return new ScreenSnapshot(ctxPkg, appLabel, null, true, false, "", 0, false, null, "");
             }
             JSONObject browserPageJson = snapshot == null ? null : snapshot.optJSONObject("browserPage");
+            if (NATIVE_BROWSER_PACKAGE.equals(ctxPkg)) {
+                return activeBrowser(base, appLabel, browserPageJson);
+            }
             BrowserPageSnapshot parsedPage = isBrowserAppPackage(ctxPkg)
                 ? parseBrowserPageSnapshot(browserPageJson, root, snapshot, meta)
                 : null;
@@ -895,7 +926,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 base == null ? null : base.prepared
             );
         } catch (JSONException ignored) {
-            return base;
+            return fallback;
         }
     }
 
@@ -1060,12 +1091,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             SanitizedLines cleaned = sanitizePlainLines(bp.text(), MAX_BROWSER_PAGE_TEXT_CHARS);
             text = cleaned.text();
             truncated = bp.truncated() || cleaned.truncated();
-            if (text.isEmpty() && !screen.visibleText.isBlank()) {
+            if (text.isEmpty() && !NATIVE_BROWSER_PACKAGE.equals(screen.packageName) && !screen.visibleText.isBlank()) {
                 SanitizedLines fallbackLines = sanitizePlainLines(screen.visibleText, MAX_BROWSER_PAGE_TEXT_CHARS);
                 text = fallbackLines.text();
                 truncated = fallbackLines.truncated();
             }
         } else {
+            if (NATIVE_BROWSER_PACKAGE.equals(screen.packageName)) return;
             canonicalUrl = canonicalHttpsBrowserPageUrl(screen.webUri);
             if (canonicalUrl == null || screen.visibleText.isBlank()) return;
             tabId = "tab-1";
@@ -1943,6 +1975,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         try {
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
+            boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             if (readingScreen && !seeScreen) {
                 finishLocal("Turn on See screen to describe the active app screen.", speakReply);
                 return;
@@ -2015,6 +2048,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unavailable, speakReply);
                 return;
             }
+            if (nativePage && !sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson())) {
+                finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                return;
+            }
             NamedPhoneUse named = namedPhoneUse(prompt);
             if (named != null && !ownedScreen && description == null && !hasUserAttachments) {
                 runNamedPhoneUse(channel, named, screen, seeScreen, speakReply, turnCurrent, leaseSourceCurrent,
@@ -2060,6 +2097,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                 Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
+                if (nativePage && (!listener.isSeeScreenEnabled()
+                    || !sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson()))) {
+                    finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                    return;
+                }
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
@@ -2154,6 +2196,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private String readExternalScreen(ScreenSnapshot source, BooleanSupplier current, Supplier<Runnable> reveal) {
+        if (NATIVE_BROWSER_PACKAGE.equals(source.packageName)) {
+            if (!current.getAsBoolean() || !listener.isSeeScreenEnabled()
+                || !sameBrowserPage(source, AlphaContextRegistryService.currentActiveContextJson())) return SCREEN_UNAVAILABLE;
+            String text = source.browserPage.text();
+            return text.isBlank() ? source.summary : source.summary + "\n" + text;
+        }
         if (!current.getAsBoolean() || source.prepared == null || reveal == null) return SCREEN_UNAVAILABLE;
         Runnable restore = reveal.get();
         if (restore == null) return SCREEN_UNAVAILABLE;

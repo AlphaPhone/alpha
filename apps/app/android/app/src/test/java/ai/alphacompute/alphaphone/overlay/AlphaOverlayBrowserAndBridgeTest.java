@@ -181,9 +181,68 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         }
     }
 
-    @Test public void browserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
+    @Test public void nativeBrowserNeverReconstructsAWithheldPageFromAccessibilityOrLegacyMetadata() throws Exception {
+        var staleMeta = new JSONObject()
+            .put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser")
+            .put("route", "/browser/tab/1")
+            .put("snapshot", new JSONObject()
+                .put("summary", "private title")
+                .put("meta", new JSONObject().put("url", "https://example.com/secret").put("host", "example.com")));
+        var badPage = new JSONObject().put("tabId", "one").put("revision", "3")
+            .put("url", "http://example.com/").put("text", "private text").put("capturedAt", 20L);
+        String old = staleMeta.toString();
+        staleMeta.getJSONObject("snapshot").put("browserPage", badPage);
+        try (var client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER)) {
+            for (String raw : new String[]{null, "", "invalid", "{}", old, staleMeta.toString()}) {
+                var screen = AlphaOverlayChatClient.snapshotFromObservation(
+                    NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+                    "https://example.com/secret", List.of(node("private text")), raw);
+                assertFalse(screen.canShare());
+                assertTrue(screen.protectedScreen);
+                assertNull(screen.webUri);
+                assertNull(screen.browserPage);
+                assertEquals("", screen.visibleText);
+                assertEquals("", screen.summary);
+                assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Read this page", screen));
+                JSONObject payload = client.existingTurnPayload("Open Maps", screen, true);
+                assertFalse(payload.has("metadata"));
+                assertEquals("Open Maps", payload.getString("text"));
+            }
+        }
+    }
+
+    @Test public void approvedBrowserPageNeverMergesStaleFieldsAndExpiresOnNavigationOrRevocation() throws Exception {
+        var page = new JSONObject().put("tabId", "one").put("revision", "3")
+            .put("url", "https://example.com/docs?token=private").put("title", "private title")
+            .put("text", "").put("capturedAt", 20L);
+        var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser").put("route", "/browser/tab/one")
+            .put("snapshot", new JSONObject().put("browserPage", page).put("summary", "private summary"));
+        var screen = AlphaOverlayChatClient.snapshotFromObservation(
+            NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+            "https://example.com/private", List.of(node("private text")), context.toString());
+        assertTrue(screen.canShare());
+        assertTrue(AlphaOverlayChatClient.sameBrowserPage(screen, context.toString()));
+        assertEquals("https://example.com/docs", screen.webUri);
+        assertEquals("", screen.visibleText);
+        try (var client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER)) {
+            JSONObject payload = client.existingTurnPayload("Open Maps", screen, true);
+            assertFalse(payload.toString().contains("private"));
+            assertEquals("", payload.getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+        }
+        for (String field : List.of("tabId", "revision", "url", "text", "capturedAt")) {
+            var next = new JSONObject(context.toString());
+            next.getJSONObject("snapshot").getJSONObject("browserPage").put(field, "changed");
+            assertFalse(field, AlphaOverlayChatClient.sameBrowserPage(screen, next.toString()));
+        }
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, null));
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, context.put("sensitive", true).toString()));
+    }
+
+    @Test public void externalBrowserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
         AlphaOverlayChatClient.ScreenSnapshot snap = AlphaOverlayChatClient.snapshotFromObservation(
-            NATIVE_BROWSER_PKG,
+            "com.android.chrome",
             "Browser",
             "BrowserActivity",
             AlphaControlPolicy.ScreenProtection.ScreenClear,

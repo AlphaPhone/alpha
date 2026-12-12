@@ -198,10 +198,13 @@ public final class AlphaVoiceNoiseGateTest {
                 .put("snapshot", new JSONObject()
                     .put("summary", "Hacker News (news.ycombinator.com)")
                     .put("sensitive", false)
-                    .put("metadata", new JSONObject()
-                        .put("url", "https://news.ycombinator.com/item?id=42")
-                        .put("host", "news.ycombinator.com")
-                        .put("tabCount", "2")))
+                    .put("browserPage", new JSONObject()
+                        .put("tabId", "tab-1")
+                        .put("revision", "1")
+                        .put("capturedAt", 100L)
+                        .put("title", "Hacker News")
+                        .put("url", "https://news.ycombinator.com/item")
+                        .put("text", "")))
                 .toString();
 
             AlphaOverlayChatClient.ScreenSnapshot base = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -216,9 +219,9 @@ public final class AlphaVoiceNoiseGateTest {
             );
             AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
             assertTrue(enriched.canShare());
-            assertEquals("https://news.ycombinator.com/item?id=42", enriched.webUri);
+            assertEquals("https://news.ycombinator.com/item", enriched.webUri);
             assertTrue(enriched.summary.contains("Hacker News"));
-            assertTrue(enriched.summary.contains("https://news.ycombinator.com/item?id=42"));
+            assertTrue(enriched.summary.contains("https://news.ycombinator.com/item"));
 
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", enriched));
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Whats on screen", enriched));
@@ -226,10 +229,10 @@ public final class AlphaVoiceNoiseGateTest {
             assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Set an alarm for 7am", enriched));
 
             JSONObject payload = client.existingTurnPayload("What's on screen?", enriched, true);
-            assertTrue(payload.getString("text").contains("https://news.ycombinator.com/item?id=42"));
+            assertTrue(payload.getString("text").contains("https://news.ycombinator.com/item"));
             JSONObject overlayCtx = payload.getJSONObject("metadata").getJSONObject("overlayContext");
             assertEquals("ai.alphacompute.native.browser", overlayCtx.getString("packageName"));
-            assertEquals("https://news.ycombinator.com/item?id=42", overlayCtx.getString("webUri"));
+            assertEquals("https://news.ycombinator.com/item", overlayCtx.getString("webUri"));
             JSONArray images = payload.optJSONArray("images");
             assertNotNull(images);
             assertEquals(1, images.length());
