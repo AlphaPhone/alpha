@@ -383,7 +383,7 @@ class SlackApiClient(
             )
         }
         return agent.requestReplyDraft(
-            participant = conversation.displayTitle,
+            participant = SlackTextFormatter.formatTitle(conversation, directory),
             messages = turns,
             truncated = messages.size > 20,
         )
@@ -403,6 +403,19 @@ class SlackApiClient(
             return SlackAccount(accountId, teamId, teamName, userId, userName)
         }
 
+        internal fun extractAvatarUrl(json: JsonObject, vararg keys: String): String? {
+            for (key in keys) {
+                json.nonBlankStringOrNull(key)?.let { return it }
+            }
+            val profile = json.objectOrNull("profile")
+            if (profile != null) {
+                for (key in keys) {
+                    profile.nonBlankStringOrNull(key)?.let { return it }
+                }
+            }
+            return null
+        }
+
         internal fun parseConversation(json: JsonObject): SlackConversation? {
             val id = json.nonBlankStringOrNull("id") ?: return null
             val name = json.stringOrNull("name").orEmpty().ifBlank { id }
@@ -413,6 +426,8 @@ class SlackApiClient(
                 name = name,
                 title = title,
                 topic = json.nonBlankStringOrNull("topic"),
+                peer = json.nonBlankStringOrNull("peer") ?: json.nonBlankStringOrNull("user"),
+                peerImage = extractAvatarUrl(json, "peerImage", "userImage", "image", "picture", "avatar", "image_72", "image_48"),
                 latestTs = json.stringOrNull("latestTs").orEmpty(),
                 lastRead = json.stringOrNull("lastRead").orEmpty(),
                 unread = (json.intOrNull("unread") ?: 0).coerceAtLeast(0),
@@ -447,6 +462,7 @@ class SlackApiClient(
                 ts = ts,
                 user = json.stringOrNull("user").orEmpty(),
                 userName = json.nonBlankStringOrNull("userName") ?: json.stringOrNull("user").orEmpty().ifBlank { "Member" },
+                userImage = extractAvatarUrl(json, "userImage", "image", "picture", "avatar", "image_72", "image_48"),
                 text = json.stringOrNull("text").orEmpty(),
                 threadTs = json.nonBlankStringOrNull("threadTs"),
                 replyCount = (json.intOrNull("replyCount") ?: 0).coerceAtLeast(0),
@@ -462,7 +478,8 @@ class SlackApiClient(
             val id = json.nonBlankStringOrNull("id") ?: return null
             val name = json.stringOrNull("name").orEmpty()
             val realName = json.stringOrNull("realName").orEmpty().ifBlank { name }
-            return SlackUser(id, name, realName)
+            val image = extractAvatarUrl(json, "image", "userImage", "picture", "avatar", "image_72", "image_48")
+            return SlackUser(id = id, name = name, realName = realName, image = image)
         }
 
         internal fun parseSearchMatch(json: JsonObject): SlackSearchMatch? {

@@ -1289,4 +1289,36 @@ class PhoneLogicTest {
         assertEquals("Cached Caller", mapped[1].displayName)
         assertNull(mapped[1].contactId)
     }
+
+    @Test
+    fun mapContactsPreservesPhotoUrisAcrossDuplicatePhoneRowsAndExposesNumericContactId() {
+        val mapped = PhoneProviderMappers.mapContacts(
+            listOf(
+                RawContactPhoneRow(
+                    contactId = "77",
+                    displayName = "Elena Rostova",
+                    number = "+16505550131",
+                    phoneType = PhoneProviderMappers.PHONE_TYPE_MOBILE,
+                    starred = false,
+                    photoUri = null,
+                    photoThumbnailUri = null,
+                ),
+                RawContactPhoneRow(
+                    contactId = "77",
+                    displayName = "Elena Rostova",
+                    number = "+16505550132",
+                    phoneType = PhoneProviderMappers.PHONE_TYPE_WORK,
+                    starred = true,
+                    photoUri = "content://com.android.contacts/contacts/77/photo",
+                    photoThumbnailUri = "content://com.android.contacts/contacts/77/thumb",
+                ),
+            ),
+        )
+        assertEquals(1, mapped.size)
+        val elena = mapped.single()
+        assertEquals(77L, elena.numericContactId)
+        assertTrue(elena.isFavorite)
+        assertEquals("content://com.android.contacts/contacts/77/photo", elena.photoUri)
+        assertEquals("content://com.android.contacts/contacts/77/thumb", elena.photoThumbnailUri)
+    }
 }

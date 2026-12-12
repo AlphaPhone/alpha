@@ -8,11 +8,14 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +31,7 @@ import kotlinx.coroutines.launch
 class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private lateinit var store: PhoneStore
@@ -38,6 +42,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        contactPhotoLoader.clearAll()
         store.refreshFromSystemProviders()
     }
 
@@ -46,6 +51,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "phone")
         voicemailPlayer = VoicemailAudioPlayer(applicationContext)
         store = PhoneStore(
@@ -58,6 +64,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
         setContent {
             AlphaAppTheme {
+                CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
                 val uiState = store.uiState.collectAsState().value
                 val liveTelecomCall = TelecomCallBridge.liveCall.collectAsState().value
                 val mergedState = if (liveTelecomCall != null) {
@@ -122,7 +129,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     },
                     onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
-                    onSaveContactDraft = store::saveNewContactDraft,
+                    onSaveContactDraft = { visit ->
+                        store.saveNewContactDraft(visit)
+                        contactPhotoLoader.clearAll()
+                    },
                     onContactDraftDrawn = { drawn ->
                         if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
                         currentScreen()
@@ -190,6 +200,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     renderedState = uiState
                     currentScreen()
                 }
+                }
             }
         }
     }
@@ -209,6 +220,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         store.refreshFromSystemProviders()
     }
 
@@ -229,6 +241,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         voicemailPlayer.release()
         contextPublisher.close()
         super.onDestroy()

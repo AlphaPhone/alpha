@@ -229,6 +229,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String TAG_POLICY = "AlphaControlPolicy";
     private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
+    private static final String ANDROID_SYSTEM_PACKAGE = "android";
+    private static final int MAX_SYSTEM_SHEET_SCAN_NODES = 64;
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
     private static final long ACTION_FOCUS_LIMIT_MS = 500L;
@@ -534,7 +536,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
         CharSequence rawEventPkg = event.getPackageName();
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            refreshOverlayEnvironmentIfNeeded(false);
+            refreshOverlayEnvironmentIfNeeded(lastEnvSystemOverlayHidden);
             if (overlayEnvTrailingPending.compareAndSet(false, true)) {
                 overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
             }
@@ -546,6 +548,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (SYSTEM_UI_PACKAGE.equals(nodeText(rawEventPkg))) {
                 refreshOverlayEnvironmentIfNeeded(true);
                 scheduleSystemUiForegroundUpdate(event.getClassName() == null ? "" : event.getClassName().toString());
+                return;
+            }
+            if (ANDROID_SYSTEM_PACKAGE.equals(nodeText(rawEventPkg))) {
+                refreshOverlayEnvironmentIfNeeded(true);
+                if (overlayEnvTrailingPending.compareAndSet(false, true)) {
+                    overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
+                }
                 return;
             }
             String previousPackage = activePackage;
@@ -596,10 +605,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             CharSequence eventPkgSeq = event.getPackageName();
             String eventPkg = eventPkgSeq == null ? "" : eventPkgSeq.toString();
-            if (activePackage.isEmpty() && !eventPkg.isEmpty() && !AlphaControlPolicy.isBlockedTarget(eventPkg, null)) {
+            if (activePackage.isEmpty()
+                && !eventPkg.isEmpty()
+                && !ANDROID_SYSTEM_PACKAGE.equals(eventPkg)
+                && !AlphaControlPolicy.isBlockedTarget(eventPkg, null)) {
                 activePackage = eventPkg;
             }
-            refreshOverlayEnvironmentIfNeeded(false);
+            refreshOverlayEnvironmentIfNeeded(ANDROID_SYSTEM_PACKAGE.equals(eventPkg));
             long nowMs = SystemClock.elapsedRealtime();
             if (shouldRetryEmptyObservation(
                 activePackage,
@@ -1853,6 +1865,134 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             || clean.equals("com.sec.android.app.sbrowser");
     }
 
+    public static boolean isSystemBottomSheetMarker(String resourceId) {
+        if (resourceId == null || resourceId.isEmpty()) return false;
+        String id = resourceId.trim().toLowerCase(Locale.ROOT);
+        return id.equals("android:id/autofill_save")
+            || id.equals("android:id/autofill_save_button_bar")
+            || id.equals("android:id/autofill_save_yes")
+            || id.equals("android:id/autofill_save_no")
+            || id.equals("android:id/autofill_sheet_scroll_view")
+            || id.equals("android:id/autofill_dialog_container")
+            || id.equals("android:id/autofill_dialog_list")
+            || id.equals("android:id/autofill_dialog_yes")
+            || id.equals("android:id/autofill_dialog_no")
+            || id.equals("android:id/autofill_dialog_picker")
+            || id.equals("android:id/resolver_list")
+            || id.equals("android:id/chooser_row");
+    }
+
+    static boolean isSystemBottomSheetPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        return ANDROID_SYSTEM_PACKAGE.equals(packageName.trim().toLowerCase(Locale.ROOT));
+    }
+
+    interface SystemSheetNode {
+        boolean isVisibleToUser();
+        String getViewIdResourceName();
+        void fillBoundsInScreen(int[] outLtrb);
+        int getChildCount();
+        SystemSheetNode getChild(int index);
+    }
+
+    private static final class AccessibilitySystemSheetNode implements SystemSheetNode {
+        private final AccessibilityNodeInfo delegate;
+        private final Rect scratchBounds = new Rect();
+
+        AccessibilitySystemSheetNode(AccessibilityNodeInfo delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public boolean isVisibleToUser() {
+            return delegate.isVisibleToUser();
+        }
+
+        @Override public String getViewIdResourceName() {
+            return delegate.getViewIdResourceName();
+        }
+
+        @Override public void fillBoundsInScreen(int[] outLtrb) {
+            delegate.getBoundsInScreen(scratchBounds);
+            outLtrb[0] = scratchBounds.left;
+            outLtrb[1] = scratchBounds.top;
+            outLtrb[2] = scratchBounds.right;
+            outLtrb[3] = scratchBounds.bottom;
+        }
+
+        @Override public int getChildCount() {
+            return delegate.getChildCount();
+        }
+
+        @Override public SystemSheetNode getChild(int index) {
+            AccessibilityNodeInfo child = delegate.getChild(index);
+            return child == null ? null : new AccessibilitySystemSheetNode(child);
+        }
+    }
+
+    private static boolean isNodeBoundsVisibleInViewport(int[] ltrb, int screenWidth, int screenHeight) {
+        int left = ltrb[0];
+        int top = ltrb[1];
+        int right = ltrb[2];
+        int bottom = ltrb[3];
+        if (right <= left || bottom <= top) return false;
+        if (screenHeight > 0) {
+            int visibleTop = Math.max(0, top);
+            int visibleBottom = Math.min(screenHeight, bottom);
+            if (visibleBottom <= visibleTop) return false;
+        }
+        if (screenWidth > 0) {
+            int visibleLeft = Math.max(0, left);
+            int visibleRight = Math.min(screenWidth, right);
+            if (visibleRight <= visibleLeft) return false;
+        }
+        return true;
+    }
+
+    static boolean isSystemBottomSheetWindowActive(
+        String packageName,
+        SystemSheetNode root,
+        int screenWidth,
+        int screenHeight
+    ) {
+        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        java.util.ArrayDeque<SystemSheetNode> queue = new java.util.ArrayDeque<>();
+        queue.addLast(root);
+        int visited = 0;
+        int[] ltrb = new int[4];
+        while (!queue.isEmpty() && visited < MAX_SYSTEM_SHEET_SCAN_NODES) {
+            SystemSheetNode current = queue.pollFirst();
+            if (current == null) continue;
+            visited++;
+            if (current.isVisibleToUser() && isSystemBottomSheetMarker(current.getViewIdResourceName())) {
+                current.fillBoundsInScreen(ltrb);
+                if (isNodeBoundsVisibleInViewport(ltrb, screenWidth, screenHeight)) {
+                    return true;
+                }
+            }
+            int childCount = current.getChildCount();
+            for (int c = 0; c < childCount; c++) {
+                SystemSheetNode child = current.getChild(c);
+                if (child != null) queue.addLast(child);
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSystemBottomSheetWindowActive(
+        String packageName,
+        AccessibilityNodeInfo root,
+        int screenWidth,
+        int screenHeight
+    ) {
+        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        return isSystemBottomSheetWindowActive(
+            packageName,
+            new AccessibilitySystemSheetNode(root),
+            screenWidth,
+            screenHeight
+        );
+    }
+
     private static boolean isRecentsOrSystemOverlayVisible(
         List<AccessibilityWindowInfo> windows,
         AccessibilityNodeInfo primaryRoot,
@@ -1880,9 +2020,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (isLauncherPackageName(wPkg) && scanLauncherOverviewActive(root, 96, screenWidth, screenHeight)) {
                     return true;
                 }
+                if ((Build.VERSION.SDK_INT < Build.VERSION_CODES.R || window.getDisplayId() == Display.DEFAULT_DISPLAY)
+                    && isSystemBottomSheetWindowActive(wPkg, root, screenWidth, screenHeight)) {
+                    return true;
+                }
             }
         }
         if (isLauncherPackageName(pkg) && scanLauncherOverviewActive(primaryRoot, 96, screenWidth, screenHeight)) {
+            return true;
+        }
+        if (isSystemBottomSheetWindowActive(pkg, primaryRoot, screenWidth, screenHeight)) {
             return true;
         }
         return false;

@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: TelegramStore
+    private lateinit var mediaLoader: TelegramMediaLoader<ImageBitmap>
     private val frameCache = TelegramScreenFrameCache()
     private var renderedState: TelegramUiState? = null
     private var isActivityResumed by mutableStateOf(false)
@@ -58,13 +60,23 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         }
     }
 
+    private val profilePhotoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            importProfilePhotoFromUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "telegram")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "telegram")
-        store = TelegramStore(TelegramApiClient(agentClient))
+        val api = TelegramApiClient(agentClient)
+        mediaLoader = TelegramMediaLoader.createBitmapLoader(api)
+        store = TelegramStore(api)
         pendingIntent = intent
         if (intent != null) {
             pendingIntentVersion += 1
@@ -127,8 +139,16 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     }
                 }
 
+                LaunchedEffect(uiState.isSignedIn) {
+                    if (!uiState.isSignedIn) {
+                        mediaLoader.clearAll()
+                    }
+                }
+
                 BackHandler(enabled = uiState.activeChatId != null) {
                     when {
+                        uiState.forwardingMessage != null -> store.closeForwardSheet()
+                        uiState.profileTargetChat != null -> store.closeProfile()
                         uiState.editingMessage != null -> store.cancelEdit()
                         uiState.replyingToMessage != null -> store.cancelReply()
                         else -> lifecycleScope.launch { store.closeChat() }
@@ -137,6 +157,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
                 TelegramScreen(
                     uiState = uiState,
+                    mediaLoader = mediaLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
                     onSelectCountry = store::selectCountry,
                     onPhoneChange = store::updatePhoneInput,
@@ -168,6 +189,24 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     onConfirmDeleteMessage = { lifecycleScope.launch { store.confirmDeleteMessage() } },
                     onReactToMessage = { messageId, emoji ->
                         lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
+                    },
+                    onOpenForward = store::openForwardSheet,
+                    onCloseForward = store::closeForwardSheet,
+                    onForwardTo = { targetChatId, dropAuthor ->
+                        lifecycleScope.launch { store.forwardMessageTo(targetChatId, dropAuthor) }
+                    },
+                    onPinMessage = { messageId, unpin ->
+                        lifecycleScope.launch { store.pinMessage(messageId, unpin) }
+                    },
+                    onOpenProfile = { chatId -> lifecycleScope.launch { store.openProfile(chatId) } },
+                    onLoadMoreProfileMembers = { lifecycleScope.launch { store.loadMoreProfileMembers() } },
+                    onCloseProfile = store::closeProfile,
+                    onOpenEditProfile = { lifecycleScope.launch { store.openEditProfile() } },
+                    onCloseEditProfile = store::closeEditProfile,
+                    onPickProfilePhoto = ::launchProfilePhotoPicker,
+                    onClearProfilePhoto = store::markClearProfilePhoto,
+                    onSaveEditProfile = { first, last, about ->
+                        lifecycleScope.launch { store.saveMeProfile(first, last, about) }
                     },
                     onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveChat() } },
                     onInChatSearchToggle = store::setInChatSearchOpen,
@@ -255,6 +294,56 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         } catch (_: Exception) {
             store.reportError("File picker is unavailable on this device.")
         }
+    }
+
+    private fun launchProfilePhotoPicker() {
+        try {
+            profilePhotoPickerLauncher.launch("image/*")
+        } catch (_: Exception) {
+            store.reportEditProfileError("Photo picker is unavailable on this device.")
+        }
+    }
+
+    private fun importProfilePhotoFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val outcome: Pair<TelegramProfilePhotoUpload?, String?> = try {
+                withContext(Dispatchers.IO) {
+                    readBoundedProfilePhotoFromUri(uri)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                null to (err.message ?: "Could not read selected photo.")
+            }
+            val (upload, errMsg) = outcome
+            if (upload != null) {
+                store.stageProfilePhoto(upload)
+            } else {
+                store.reportEditProfileError(errMsg ?: "Could not read selected photo.")
+            }
+        }
+    }
+
+    private fun readBoundedProfilePhotoFromUri(uri: Uri): Pair<TelegramProfilePhotoUpload?, String?> {
+        val rawName = resolveDisplayName(uri)
+        val rawMime = contentResolver.getType(uri)
+        val limit = TelegramMediaPolicy.MAX_MEDIA_BYTES
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > limit) {
+                    return null to "Profile photos must be 4 MB or smaller."
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null to "Unable to open selected photo."
+        return TelegramMediaPolicy.validateProfilePhoto(bytes, rawName, rawMime)
     }
 
     private fun importMediaFromUri(uri: Uri, kind: TelegramMediaKind) {

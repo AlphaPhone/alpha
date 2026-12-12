@@ -57,7 +57,10 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -207,6 +210,7 @@ fun CalendarScreen(
     onConfirmDelete: (String) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
+    onJoinMeeting: (String) -> Unit = {},
 ) {
     val palette = rememberOgCalendarPalette()
     val zone = remember { ZoneId.systemDefault() }
@@ -246,6 +250,7 @@ fun CalendarScreen(
             onBack = onCloseEventDetail,
             onEdit = { onEditEvent(selectedEvent.id) },
             onRequestDelete = { onRequestDelete(selectedEvent.id) },
+            onJoinMeeting = onJoinMeeting,
         )
         if (pendingDelete != null) {
             DeleteEventDialog(
@@ -1539,9 +1544,13 @@ private fun CalendarEventPage(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onRequestDelete: () -> Unit,
+    onJoinMeeting: (String) -> Unit,
 ) {
     val eventDate = remember(event, zone) {
         java.time.Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
+    }
+    val meetingLink = remember(event.conferenceUrl, event.location, event.description) {
+        CalendarMeetingLinkExtractor.extract(event)
     }
     Scaffold(
         containerColor = palette.canvas,
@@ -1629,6 +1638,33 @@ private fun CalendarEventPage(
                         letterSpacing = (-0.2).sp,
                         color = palette.foreground,
                     )
+                }
+
+                if (meetingLink != null) {
+                    Button(
+                        onClick = { onJoinMeeting(meetingLink.url) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.alphaBlue,
+                            contentColor = palette.onAlphaBlue,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Videocam,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Join ${meetingLink.providerLabel}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Column(

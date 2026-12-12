@@ -13,6 +13,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.autofill.AutofillManager
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +27,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class AutofillRoleStatus(
     val deviceSecure: Boolean = false,
@@ -323,18 +329,30 @@ class PasswordVaultController(
     private val vault: AlphaKeystorePasswordVault,
     private val systemAdapter: PasswordSystemAdapter,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val _state = MutableStateFlow(
-        PasswordVaultUiState(
-            hasStoredVault = vault.hasVaultFile(),
-            autofill = systemAdapter.readLocalSystemStatus(),
-            protonPass = systemAdapter.readLocalProtonPassStatus(),
-        ),
-    )
+    private val _state = MutableStateFlow(PasswordVaultUiState())
     val state: StateFlow<PasswordVaultUiState> = _state.asStateFlow()
 
+    private val activeLoadingOps = AtomicInteger(0)
+    private val vaultSessionEpoch = AtomicLong(0L)
+    private val vaultMutex = Mutex()
     private var refreshJob: Job? = null
+    private var unlockJob: Job? = null
+
+    private fun beginLoading() {
+        if (activeLoadingOps.incrementAndGet() > 0) {
+            _state.update { it.copy(loading = true) }
+        }
+    }
+
+    private fun endLoading() {
+        val remaining = activeLoadingOps.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
+            _state.update { it.copy(loading = false) }
+        }
+    }
 
     fun start() {
         bridge.start()
@@ -343,59 +361,92 @@ class PasswordVaultController(
 
     fun close() {
         refreshJob?.cancel()
+        unlockJob?.cancel()
         lockVault()
         scope.cancel()
     }
 
     fun refreshStatus() {
         if (refreshJob?.isActive == true) return
-        _state.update { it.copy(loading = true, errorMessage = null) }
+        _state.update { it.copy(errorMessage = null) }
+        beginLoading()
         refreshJob = scope.launch {
-            val localStatus = systemAdapter.readLocalSystemStatus()
-            val localProton = systemAdapter.readLocalProtonPassStatus()
+            try {
+                val (localStatus, localProton, hasVault) = withContext(ioDispatcher) {
+                    Triple(
+                        systemAdapter.readLocalSystemStatus(),
+                        systemAdapter.readLocalProtonPassStatus(),
+                        vault.hasVaultFile(),
+                    )
+                }
 
-            val corePasswordsReply = bridge.corePluginCall("ElizaPasswords", "status", "{}")
-            val coreProtonReply = bridge.corePluginCall("AlphaDevice", "passwordProviderStatus", "{}")
+                val corePasswordsReply = bridge.corePluginCall("ElizaPasswords", "status", "{}")
+                val coreProtonReply = bridge.corePluginCall("AlphaDevice", "passwordProviderStatus", "{}")
 
-            val mergedAutofill = mergeCoreAutofillStatus(localStatus, corePasswordsReply.result)
-            val mergedProton = mergeProtonStatus(localProton, coreProtonReply.result)
+                val mergedAutofill = mergeCoreAutofillStatus(localStatus, corePasswordsReply.result)
+                val mergedProton = mergeProtonStatus(localProton, coreProtonReply.result)
 
-            _state.update { current ->
-                current.copy(
-                    loaded = true,
-                    loading = false,
-                    hasStoredVault = vault.hasVaultFile(),
-                    autofill = mergedAutofill,
-                    protonPass = mergedProton,
-                )
+                _state.update { current ->
+                    current.copy(
+                        loaded = true,
+                        hasStoredVault = hasVault,
+                        autofill = mergedAutofill,
+                        protonPass = mergedProton,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _state.update { current ->
+                    current.copy(
+                        errorMessage = current.errorMessage ?: "Could not refresh password vault status.",
+                    )
+                }
             }
+        }.also { job ->
+            job.invokeOnCompletion { endLoading() }
         }
     }
 
     fun onUnlockAuthenticated() {
-        val loaded = runCatching { vault.loadAll() }
-        if (loaded.isFailure) {
-            _state.update {
-                it.copy(
-                    unlocked = false,
-                    entries = emptyList(),
-                    revealedEntryIds = emptySet(),
-                    errorMessage = "Could not decrypt the hardware-backed vault. Check screen lock integrity.",
-                )
+        val startedEpoch = vaultSessionEpoch.get()
+        unlockJob?.cancel()
+        beginLoading()
+        unlockJob = scope.launch {
+            try {
+                val (records, hasVault) = vaultMutex.withLock {
+                    withContext(ioDispatcher) {
+                        val loaded = vault.loadAll()
+                        loaded to (loaded.isNotEmpty() || vault.hasVaultFile())
+                    }
+                }
+                if (vaultSessionEpoch.get() != startedEpoch) return@launch
+                AlphaAutofillSession.markUnlocked()
+                _state.update {
+                    it.copy(
+                        unlocked = true,
+                        hasStoredVault = hasVault,
+                        entries = records,
+                        revealedEntryIds = emptySet(),
+                        statusMessage = "Vault unlocked.",
+                        errorMessage = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (vaultSessionEpoch.get() != startedEpoch) return@launch
+                _state.update {
+                    it.copy(
+                        unlocked = false,
+                        entries = emptyList(),
+                        revealedEntryIds = emptySet(),
+                        errorMessage = "Could not decrypt the hardware-backed vault. Check screen lock integrity.",
+                    )
+                }
             }
-            return
-        }
-        val records = loaded.getOrDefault(emptyList())
-        AlphaAutofillSession.markUnlocked()
-        _state.update {
-            it.copy(
-                unlocked = true,
-                hasStoredVault = records.isNotEmpty() || vault.hasVaultFile(),
-                entries = records,
-                revealedEntryIds = emptySet(),
-                statusMessage = "Vault unlocked.",
-                errorMessage = null,
-            )
+        }.also { job ->
+            job.invokeOnCompletion { endLoading() }
         }
     }
 
@@ -408,6 +459,9 @@ class PasswordVaultController(
     }
 
     fun lockVault() {
+        vaultSessionEpoch.incrementAndGet()
+        unlockJob?.cancel()
+        unlockJob = null
         AlphaAutofillSession.lock()
         _state.update {
             it.copy(
@@ -483,12 +537,20 @@ class PasswordVaultController(
         }
     }
 
-    fun openEditEntryEditor(entryId: String) {
+    fun openEditEntryEditor(entryId: String, authenticated: Boolean = false) {
         val current = _state.value
-        if (!current.unlocked) return
+        if (!current.unlocked) {
+            _state.update { it.copy(errorMessage = "Unlock the vault before editing a credential.") }
+            return
+        }
+        if (!authenticated && entryId !in current.revealedEntryIds) {
+            _state.update { it.copy(errorMessage = "Verify your identity before editing a saved password.") }
+            return
+        }
         val existing = current.entries.firstOrNull { it.id == entryId } ?: return
         _state.update {
             it.copy(
+                revealedEntryIds = it.revealedEntryIds + entryId,
                 editorDraft = VaultCredentialDraft(
                     editingId = existing.id,
                     label = existing.label,
@@ -534,26 +596,39 @@ class PasswordVaultController(
             _state.update { it.copy(errorMessage = "Enter or generate a password.") }
             return
         }
-        val saved = runCatching { vault.save(draft) }
-        if (saved.isFailure) {
-            _state.update {
-                it.copy(errorMessage = saved.exceptionOrNull()?.message ?: "Could not save encrypted credential.")
+        val startedEpoch = vaultSessionEpoch.get()
+        beginLoading()
+        scope.launch {
+            try {
+                val updated = vaultMutex.withLock {
+                    withContext(ioDispatcher) {
+                        vault.save(draft)
+                    }
+                }
+                if (vaultSessionEpoch.get() != startedEpoch || !_state.value.unlocked) return@launch
+                _state.update {
+                    it.copy(
+                        entries = updated,
+                        hasStoredVault = updated.isNotEmpty(),
+                        editorDraft = null,
+                        statusMessage = if (draft.editingId != null) {
+                            "Updated ${draft.label.trim()} in encrypted vault."
+                        } else {
+                            "Saved ${draft.label.trim()} in encrypted vault."
+                        },
+                        errorMessage = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (vaultSessionEpoch.get() != startedEpoch) return@launch
+                _state.update {
+                    it.copy(errorMessage = err.message ?: "Could not save encrypted credential.")
+                }
             }
-            return
-        }
-        val updated = saved.getOrDefault(emptyList())
-        _state.update {
-            it.copy(
-                entries = updated,
-                hasStoredVault = updated.isNotEmpty(),
-                editorDraft = null,
-                statusMessage = if (draft.editingId != null) {
-                    "Updated ${draft.label.trim()} in encrypted vault."
-                } else {
-                    "Saved ${draft.label.trim()} in encrypted vault."
-                },
-                errorMessage = null,
-            )
+        }.also { job ->
+            job.invokeOnCompletion { endLoading() }
         }
     }
 
@@ -563,20 +638,33 @@ class PasswordVaultController(
             _state.update { it.copy(errorMessage = "Vault is locked.") }
             return
         }
-        val removed = runCatching { vault.delete(entryId) }
-        if (removed.isFailure) {
-            _state.update { it.copy(errorMessage = "Could not delete credential.") }
-            return
-        }
-        val updated = removed.getOrDefault(emptyList())
-        _state.update {
-            it.copy(
-                entries = updated,
-                hasStoredVault = updated.isNotEmpty(),
-                revealedEntryIds = it.revealedEntryIds - entryId,
-                statusMessage = "Credential removed from encrypted vault.",
-                errorMessage = null,
-            )
+        val startedEpoch = vaultSessionEpoch.get()
+        beginLoading()
+        scope.launch {
+            try {
+                val updated = vaultMutex.withLock {
+                    withContext(ioDispatcher) {
+                        vault.delete(entryId)
+                    }
+                }
+                if (vaultSessionEpoch.get() != startedEpoch || !_state.value.unlocked) return@launch
+                _state.update {
+                    it.copy(
+                        entries = updated,
+                        hasStoredVault = updated.isNotEmpty(),
+                        revealedEntryIds = it.revealedEntryIds - entryId,
+                        statusMessage = "Credential removed from encrypted vault.",
+                        errorMessage = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (vaultSessionEpoch.get() != startedEpoch) return@launch
+                _state.update { it.copy(errorMessage = "Could not delete credential.") }
+            }
+        }.also { job ->
+            job.invokeOnCompletion { endLoading() }
         }
     }
 

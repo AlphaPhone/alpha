@@ -82,6 +82,10 @@ internal class InboxRemoteImageLoader(
                 preserveAlpha = true,
                 minDimensionPx = minDimensionPx,
             ) ?: return@withContext null
+            if (!InboxBrandLogoValidator.isUsableBitmap(bitmap)) {
+                bitmap.recycle()
+                return@withContext null
+            }
             synchronized(cache) {
                 if (generation.get() != started) return@withContext null
                 cache.put(cacheKey, bitmap)
@@ -132,7 +136,7 @@ internal class InboxRemoteImageLoader(
         private const val DEFAULT_CACHE_KB = 12 * 1024
         private const val MAX_DIMENSION_PX = 1_080
         private const val AVATAR_MAX_DIMENSION_PX = 192
-        private const val AVATAR_MIN_DIMENSION_PX = 16
+        private const val AVATAR_MIN_DIMENSION_PX = InboxBrandLogoValidator.MIN_DIMENSION_PX
         private const val MAX_INLINE_BYTES = 4 * 1024 * 1024
     }
 }
