@@ -50,6 +50,8 @@ import {
   signalAlphaContextAllowed,
   signalAnswerConfirmed,
   signalMayAnswer,
+  signalMayVerifyIdentity,
+  signalTransferMayMatch,
   signalChatBehind,
   signalNoticeOpens,
   signalOffered,
@@ -59,6 +61,8 @@ import {
   signalShowsChats,
 } from "../../gen/app__signal.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import { messagingContextMessages } from "../../gen/app__assistant__context.effect.vibe"
+import { safetyQrBytes } from "./helpers.ts"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, boundedMessagingContext, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, Garbled, type NoticeLinkFor, type Reached, Refused, Unreachable, Unsent, agentRoute, ask } from "../platform/index.vibe"
@@ -135,6 +139,7 @@ export interface SignalShown {
 /** Input to `SignalDesk.migrateVerify`, optionally carrying a phone number so PIN recovery can start automatically. */
 export type SignalMigrateVerifyRequest = SignalMigrateVerifyInput & {
   readonly phone?: string
+  readonly displayedCode?: string | undefined
 }
 
 /** The owner's Signal account as the resident agent holds it, and every action the Signal screens take. */
@@ -191,7 +196,7 @@ export service SignalDesk {
   clearChatSearch(): void!!
   retireSearch(): void!!
   loadSafetyNumber(chat: string): void!!
-  verifySafetyNumber(chat: string): void!!
+  verifySafetyNumber(displayed: SignalSafetyNumber): void!!
   clearSafetyNumber(): void!!
   loadPolicy(): void!!
   updatePolicy(next: SignalPolicy): (SignalPolicy | undefined)!!
@@ -290,6 +295,15 @@ export function knownSignalChatOf(shown: SignalShown, chat: string): SignalChat 
   return listedChatOf(shown, chat) ?? (shown.openedFrom?.chat === chat ? shown.openedFrom : undefined)
 }
 
+/** The open thread and the latest list row must both still allow posting. */
+export function signalCanPost(shown: SignalShown, chat: SignalChat): boolean {
+  const state = shown.conversation.state
+  return state.signedIn && state.chat === chat.chat && state.requestState === "Accepted" && state.safetyState !== "Changed"
+    && state.isMember && (!state.adminOnly || state.isAdmin)
+    && !chat.blocked && chat.requestState === "Accepted" && chat.safetyState !== "Changed"
+    && chat.isMember && (!chat.adminOnly || chat.isAdmin)
+}
+
 function messagePreviewText(message: SignalMessage | undefined): string {
   if (message === undefined) return ""
   if (message.deletedForEveryone === true) return "Message deleted"
@@ -313,7 +327,7 @@ function contextOf(shown: SignalShown): MessagingContextSnapshot {
   const stage = shown.status?.auth.stage ?? "SignedOut"
   const authenticated = shown.status !== undefined && signalShowsChats(stage)
   const sensitive = isSignalShownSensitive(shown)
-  if (!authenticated || sensitive) {
+  if (!signalAlphaContextAllowed(authenticated, sensitive, shown.alpha.shareAllowed)) {
     return {
       platform: "signal",
       authenticated: false,
@@ -345,7 +359,7 @@ function contextOf(shown: SignalShown): MessagingContextSnapshot {
               : { participants: row.members.map((member) => member.name ?? member.phone ?? member.aci) }),
           },
         }),
-    recentMessages: [...shown.conversation.messages].reverse().map((message) => ({
+    recentMessages: shown.conversation.messages.slice(0, messagingContextMessages).reverse().map((message) => ({
       id: String(message.id),
       sender: message.out ? "You" : message.senderName ?? row?.title ?? message.senderId,
       at: message.timestamp,
@@ -356,7 +370,7 @@ function contextOf(shown: SignalShown): MessagingContextSnapshot {
   }
 }
 
-function accountSessionKey(status: SignalStatus | undefined): string {
+export function accountSessionKey(status: SignalStatus | undefined): string {
   if (status === undefined || !signalShowsChats(status.auth.stage)) return ""
   return `${status.profile?.aci ?? ""}:${status.auth.deviceId}:${status.auth.credentialRev}`
 }
@@ -441,6 +455,7 @@ function patchChatInList(
 function makeMediaAndTypingActions(deps: SignalCoreDeps & {
   readonly time: Time.Shape
   readonly getGeneration: () => number
+  readonly getVisit: () => number
   readonly uploadSession: string
   readonly nextUpload: () => number
 }): Pick<SignalDesk.Shape, "sendAttachment" | "getAttachment" | "sendTyping"> {
@@ -450,6 +465,15 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
 
   return {
     effect sendAttachment(chat, input, caption = "") {
+      const gen = getGeneration()
+      const visit = deps.getVisit()
+      const active = () => {
+        const live = shown.get()
+        const row = knownSignalChatOf(live, chat)
+        return gen === getGeneration() && visit === deps.getVisit() && row !== undefined && signalCanPost(live, row)
+      }
+      const interrupted = { outcome: "not-delivered" as const, reason: "The chat changed. Open it again to send the attachment." }
+      if (!active()) return interrupted
       const trimmedCaption = caption.trim()
       const uploaded = client.uploadAttachment({
         ...input,
@@ -457,6 +481,7 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
       }) catch (failure) => ({
         failed: refusalMessage(failure, "Couldn't upload attachment."),
       })
+      if (!active()) return interrupted
       if ("failed" in uploaded) {
         try show({ actionError: uploaded.failed })
         return { outcome: "not-delivered", reason: uploaded.failed }
@@ -466,6 +491,7 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
         failure instanceof SignalAccountRefused
           ? { outcome: "not-delivered", reason: refusalMessage(failure, "Couldn't send attachment.") }
           : { outcome: "unknown" }
+      if (!active()) return sent
       if (sent.outcome === "delivered") {
         try show({
           actionError: undefined,
@@ -473,6 +499,7 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
           attachments: { ...shown.get().attachments, [uploaded.id]: uploaded },
         })
         try look()
+        if (!active()) return sent
         try reopenCurrentChat(chat)
         try show({})
       } else {
@@ -769,19 +796,24 @@ function makeChatAndGroupActions(deps: SignalCoreDeps): Pick<
 
 function makeAlphaActions(deps: {
   readonly agent: Reached
-  readonly controller: TurnController
+  readonly currentController: () => TurnController
   readonly shown: Shelf<SignalShown>
   readonly show: (patch: Partial<SignalShown>) => void!!
   readonly look: () => void!!
 }): Pick<SignalDesk.Shape, "askAlpha" | "stopAlpha" | "clearAlphaError"> {
-  const { agent, controller, shown, show, look } = deps
+  const { agent, currentController, shown, show, look } = deps
+  let turn = 0
   let alphaMsgCounter = 0
 
   return {
     // spec/app/signal/index.md, "Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed"
     effect askAlpha(rawPrompt) {
       const prompt = rawPrompt.trim()
-      if (prompt === "" || shown.get().alpha.replying) return
+      const controller = currentController()
+      const owner = accountSessionKey(shown.get().status)
+      if (prompt === "" || shown.get().alpha.replying || owner === "") return
+      const mine = ++turn
+      const active = () => turn === mine && controller === currentController() && accountSessionKey(shown.get().status) === owner
       alphaMsgCounter += 1
       const userLine: SignalAlphaMessage = { id: `sig-u-${alphaMsgCounter}`, role: "user", text: prompt }
       const before = shown.get()
@@ -794,6 +826,7 @@ function makeAlphaActions(deps: {
           error: undefined,
         },
       })
+      if (!active()) return
       let conversationId = shown.get().alpha.conversationId
       if (conversationId === "") {
         try show({ alpha: { ...shown.get().alpha, opening: true } })
@@ -804,10 +837,12 @@ function makeAlphaActions(deps: {
               HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/conversations"), { title: "Signal · Ask Alpha" }),
               createdConversation(),
             )
+            if (!active()) return undefined
             try promise(() => controller.bind(conversation))
             return conversation.id
           }
         } catch () => undefined
+        if (!active()) return
         if (opened === undefined) {
           try show({
             alpha: {
@@ -822,6 +857,7 @@ function makeAlphaActions(deps: {
         conversationId = opened
         try show({ alpha: { ...shown.get().alpha, conversationId, opening: false } })
       }
+      if (!active()) return
       const live = shown.get()
       const stage = live.status?.auth.stage ?? "SignedOut"
       const authenticated = live.status !== undefined && signalShowsChats(stage)
@@ -846,12 +882,14 @@ function makeAlphaActions(deps: {
         {
           stream: {
             onPreview: (written) => {
+              if (!active()) return
               const cur = shown.get()
               shown.set({ ...cur, alpha: { ...cur.alpha, preview: written } })
             },
           },
         },
       )) catch () => undefined
+      if (!active()) return
       const outcome = turnReplyText(result)
       const after = shown.get()
       const nextMessages = outcome.text !== undefined && outcome.text !== ""
@@ -869,8 +907,10 @@ function makeAlphaActions(deps: {
       try look()
     },
     effect stopAlpha() {
+      const controller = currentController()
+      const mine = ++turn
       tryPromise(() => controller.interrupt()) catch () => undefined
-      try show({ alpha: { ...shown.get().alpha, replying: false, preview: "" } })
+      if (controller === currentController() && mine === turn) try show({ alpha: { ...shown.get().alpha, replying: false, opening: false, preview: "" } })
     },
     effect clearAlphaError() {
       try show({ alpha: { ...shown.get().alpha, error: undefined } })
@@ -1014,19 +1054,37 @@ function makeSearchAndPolicyActions(deps: SignalCoreDeps & {
       try show({ safetyNumber: undefined, safetyLoading: true })
       const fetched = client.safetyNumber(chat) catch () => undefined
       if (mine !== currentSafety() || gen !== getGeneration()) return
-      try show({ safetyNumber: fetched, safetyLoading: false })
+      const payload = fetched?.chat === chat ? (Effect.try(() => safetyQrBytes(fetched)) catch () => undefined) : undefined
+      if (mine !== currentSafety() || gen !== getGeneration()) return
+      try show({ safetyNumber: payload !== undefined ? fetched : undefined, safetyLoading: false })
     },
-    effect verifySafetyNumber(chat) {
+    effect verifySafetyNumber(displayed) {
+      const chat = displayed.chat
+      const gen = getGeneration()
+      const open = shown.get()
+      if (open.safetyNumber !== displayed || open.safetyLoading || displayed.state === "Verified" || !open.surface.viewingSafety || open.conversation.state.chat !== chat) return
+      const mine = bumpSafety()
+      const active = () => mine === currentSafety() && gen === getGeneration() && shown.get().safetyNumber === displayed && shown.get().surface.viewingSafety && shown.get().conversation.state.chat === chat
+      const matches = (item: SignalSafetyNumber | undefined) => item?.chat === chat && item.digits60 === displayed.digits60 && item.fingerprint === displayed.fingerprint
+      try show({ safetyLoading: true })
+      const current = client.safetyNumber(chat) catch () => undefined
+      if (!active()) return
+      if (!signalMayVerifyIdentity(active(), current?.state === displayed.state, matches(current))) {
+        try show({ safetyNumber: undefined, safetyLoading: false, actionError: "The safety number changed. Reopen it and compare again." })
+        return
+      }
       let failureMsg: string | undefined
       const verified = client.verifySafetyNumber(chat) catch (failure) => {
         failureMsg = refusalMessage(failure, "Couldn't verify safety number.")
         return undefined
       }
-      if (verified === undefined) {
-        try show({ actionError: failureMsg })
+      if (!active()) return
+      if (verified?.state !== "Verified" || !matches(verified)) {
+        try show({ safetyNumber: undefined, safetyLoading: false, actionError: failureMsg ?? "Could not confirm this safety number." })
         return
       }
       try show({
+        safetyLoading: false,
         safetyNumber: verified,
         actionError: undefined,
         openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { safetyState: verified.state }),
@@ -1036,6 +1094,7 @@ function makeSearchAndPolicyActions(deps: SignalCoreDeps & {
         try chats.send({ type: "verifySafetyNumber" })
       }
       try look()
+      if (mine !== currentSafety() || gen !== getGeneration()) return
       try reopenCurrentChat(chat, { safetyState: verified.state })
       try show({})
     },
@@ -1189,16 +1248,19 @@ function makeAuthAndDeviceActions(deps: {
 > {
   const { client, shown, getGeneration, show, took } = deps
 
-  effect function runAuthCall(run: () => SignalStatus!unknown, fallbackError: string): (SignalStatus | undefined)!! {
+  effect function runAuthCall(run: () => (SignalStatus | undefined)!unknown, fallbackError: string): (SignalStatus | undefined)!! {
     if (shown.get().asking) return undefined
+    const gen = getGeneration()
     try show({ asking: true, actionError: undefined })
+    if (getGeneration() !== gen) return undefined
     let failureMsg: string | undefined
     const status = run() catch (failure) => {
       failureMsg = refusalMessage(failure, fallbackError)
       return undefined
     }
+    if (getGeneration() !== gen) return undefined
     try show({ asking: false, ...(failureMsg === undefined ? {} : { actionError: failureMsg }) })
-    if (status !== undefined) try took(status)
+    if (status !== undefined && getGeneration() === gen) try took(status)
     return status
   }
 
@@ -1218,29 +1280,37 @@ function makeAuthAndDeviceActions(deps: {
     startLinkQr: (deviceName) => runAuthCall(() => client.startLinkQr(deviceName), "Couldn't start device linking."),
     confirmLink: (deviceName) => runAuthCall(() => client.confirmLink(deviceName), "Couldn't finish linking this device."),
     migrateStart: (input) => runAuthCall(() => client.migrateStart(input), "Couldn't start account transfer."),
-    migrateVerify: (input) => runAuthCall(() => effect {
-      const stage = shown.get().status?.auth.stage
-      if (input.method === "EncryptedBackupImport" && stage !== "MigrateBackupImport") {
-        try client.migrateStart({ method: "EncryptedBackupImport" })
-      } else if (input.method === "Svr2PinRecovery" && stage !== "MigrateSvrPin") {
-        const startPhone = input.phone?.trim()
-        try client.migrateStart({
-          method: "Svr2PinRecovery",
-          ...(startPhone ? { phone: startPhone } : {}),
-        })
+    effect migrateVerify(input) {
+      const gen = getGeneration()
+      const status = shown.get().status
+      const stage = status?.auth.stage
+      const matchingTransfer = () => {
+        const live = shown.get().status
+        return signalTransferMayMatch(
+          live?.auth.stage === "MigrateDeviceTransfer" && live.auth.sasPending === true,
+          /^\d{3} ?\d{3}$/u.test(input.displayedCode ?? ""),
+          live?.sasCode === input.displayedCode && live?.qrUri === status?.qrUri,
+        )
       }
-      const { phone: _ignoredPhone, ...verifyInput } = input
-      return try client.migrateVerify(verifyInput)
-    }, "Couldn't restore your account."),
+      const accepting = input.method === "DirectDeviceTransfer" && input.matched === true
+      if (accepting && !matchingTransfer()) return undefined
+      return try runAuthCall(() => effect {
+        if (input.method === "EncryptedBackupImport" && stage !== "MigrateBackupImport") {
+          try client.migrateStart({ method: "EncryptedBackupImport" })
+        } else if (input.method === "Svr2PinRecovery" && stage !== "MigrateSvrPin") {
+          const startPhone = input.phone?.trim()
+          try client.migrateStart({
+            method: "Svr2PinRecovery",
+            ...(startPhone ? { phone: startPhone } : {}),
+          })
+        }
+        if (getGeneration() !== gen || (accepting && !matchingTransfer())) return undefined
+        const { phone: _ignoredPhone, displayedCode: _reviewedCode, ...verifyInput } = input
+        return try client.migrateVerify(verifyInput)
+      }, "Couldn't restore your account.")
+    },
     effect signOut() {
-      try show({ asking: true, actionError: undefined })
-      let failureMsg: string | undefined
-      const status = client.signOut() catch (failure) => {
-        failureMsg = refusalMessage(failure, "Couldn't sign out of Signal.")
-        return undefined
-      }
-      try show({ asking: false, ...(failureMsg === undefined ? {} : { actionError: failureMsg }) })
-      if (status !== undefined) try took(status)
+      try runAuthCall(() => client.signOut(), "Couldn't sign out of Signal.")
     },
     effect loadDevices() {
       const gen = getGeneration()
@@ -1334,6 +1404,7 @@ function initialSignalShown(
 function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
   readonly sendTyping: (chat: string, typing: boolean) => void!!
   readonly onListFilterChange: () => void
+  readonly getVisit: () => number
   readonly onChatSwitch: () => void
 }): Pick<SignalDesk.Shape, "listCan" | "list" | "chatCan" | "chat" | "setSurface" | "clearError"> {
   const { lists, chats, shown, show, look, reopenCurrentChat, sendTyping, onListFilterChange, onChatSwitch } = deps
@@ -1347,18 +1418,26 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event, "Owner"),
     effect chat(event) {
       const beforeView = try chats.view()
+      const owner = accountSessionKey(shown.get().status)
       const prevChat = beforeView.state.chat
       const prevTold = beforeView.told
       if (event.type === "closeChat" || event.type === "openChat") {
         onChatSwitch()
-        if (prevChat !== "") try sendTyping(prevChat, false)
       }
-      if (event.type === "send" && prevChat !== "") {
+      const visit = deps.getVisit()
+      const active = () => visit === deps.getVisit() && owner === accountSessionKey(shown.get().status)
+      if ((event.type === "send" || event.type === "closeChat" || event.type === "openChat") && prevChat !== "") {
         try sendTyping(prevChat, false)
+      }
+      if (!active()) return false
+      if (event.type === "send") {
+        const row = knownSignalChatOf(shown.get(), prevChat)
+        if (row === undefined || !signalCanPost(shown.get(), row)) return false
       }
       const openedFrom = event.type === "openChat" ? listedChatOf(shown.get(), event.opening.chat) : undefined
       const accepted = try chats.send(event)
       const afterView = try chats.view()
+      if (!active()) return false
       const toldChanged = afterView.told !== prevTold && afterView.told !== undefined
       const failedTold = toldChanged && (afterView.told?.outcome === "not-delivered" || afterView.told?.outcome === "unknown")
         ? afterView.told
@@ -1414,7 +1493,7 @@ const made = effect {
   const client = clientOver(agent)
   const lists: SignalChatListScreen = try signalChatListScreen(client)
   const chats: SignalConversationScreen = try signalConversationScreen(client)
-  const controller = new TurnController(agent.runtime)
+  let controller = new TurnController(agent.runtime)
   const shown = createShelf<SignalShown>(initialSignalShown(try lists.view(), try chats.view(), try time.latest()))
 
   let sessionKey = ""
@@ -1422,6 +1501,7 @@ const made = effect {
   let typed = 0
   let chatSearchTicket = 0
   let safetyTicket = 0
+  let chatVisit = 0
   let uploadCounter = 0
   const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
 
@@ -1444,8 +1524,16 @@ const made = effect {
 
   function updateSession(nextKey: string): boolean {
     if (nextKey === sessionKey) return false
+    const prior = controller
+    controller = new TurnController(agent.runtime)
     sessionKey = nextKey
     generation += 1
+    const current = shown.get()
+    shown.set({
+      ...initialSignalShown(current.list, current.conversation, current.now),
+      alpha: { ...defaultAlpha, shareAllowed: current.alpha.shareAllowed },
+    })
+    void prior.interrupt().catch(() => undefined)
     return true
   }
 
@@ -1560,6 +1648,7 @@ const made = effect {
     ...coreDeps,
     time,
     getGeneration: () => generation,
+    getVisit: () => chatVisit,
     uploadSession,
     nextUpload: () => {
       uploadCounter += 1
@@ -1586,7 +1675,7 @@ const made = effect {
     },
     currentSafety: () => safetyTicket,
   })
-  const alphaActions = makeAlphaActions({ agent, controller, shown, show, look })
+  const alphaActions = makeAlphaActions({ agent, currentController: () => controller, shown, show, look })
   const controls = makeConversationControls({
     lists,
     chats,
@@ -1596,7 +1685,9 @@ const made = effect {
     reopenCurrentChat,
     sendTyping: mediaAndTyping.sendTyping,
     onListFilterChange: () => { typed += 1 },
+    getVisit: () => chatVisit,
     onChatSwitch: () => {
+      chatVisit += 1
       chatSearchTicket += 1
       safetyTicket += 1
     },
@@ -1734,6 +1825,7 @@ const listening = started(effect {
         const wallNow = try time.now()
         const liveNow = Math.max(cur.now, wallNow)
         const undoWindowMs = cur.policy?.mode === "AutoReplyAllowlist" ? (cur.policy.undoWindowMs ?? 0) : 0
+        if (event.decided !== undefined && cur.proposal === undefined && !(event.pending === undefined && event.decided.told === "Delivered" && undoWindowMs > 0)) break
         const undoableSend = event.pending === undefined
           && cur.proposal === undefined
           && event.decided?.told === "Delivered"
@@ -1753,6 +1845,7 @@ const listening = started(effect {
         try desk.loadDevices()
         break
       case "safety": {
+        if (event.state === "Changed" && desk.shown.get().safetyNumber?.chat === event.chat) try desk.clearSafetyNumber()
         if (event.state === "Changed" && desk.shown.get().conversation.state.chat === event.chat && desk.chatCan({ type: "safetyNumberChanged" })) {
           try desk.chat({ type: "safetyNumberChanged" })
         }
@@ -1801,7 +1894,8 @@ function publishSignalBridgeState(
   tellContext: (snapshot: MessagingContextSnapshot) => void,
   snapshot: SignalShown,
 ): void {
-  tellContext(contextOf(snapshot))
+  const context = contextOf(snapshot)
+  tellContext(boundedMessagingContext(context) ?? context)
   const { attention, chats } = snapshot.list
   const previewRows = chats
     .filter((entry) => entry.unread > 0 && !entry.archived && entry.requestState === "Accepted")

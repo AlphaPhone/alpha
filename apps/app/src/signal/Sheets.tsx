@@ -65,6 +65,7 @@ import {
   isValidSignalLinkUri,
   proposalActionLabel,
   signalLinkFingerprint,
+  safetyQrBytes,
   splitSafetyDigits,
 } from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
@@ -963,6 +964,7 @@ export function SafetyNumberSheet({
   if (chat === undefined) return null;
   const effectiveState = safetyNumber?.state ?? chat.safetyState;
   const verified = effectiveState === "Verified";
+  const payload = safetyNumber?.chat === chat.chat ? safetyQrBytes(safetyNumber) : undefined;
   const groups = safetyNumber ? splitSafetyDigits(safetyNumber.digits60) : [];
 
   return (
@@ -980,10 +982,10 @@ export function SafetyNumberSheet({
             <div className="flex justify-center py-8">
               <Spinner label="Loading safety number" />
             </div>
-          ) : safetyNumber ? (
+          ) : payload !== undefined ? (
             <>
               <div className="flex justify-center rounded-tile bg-secondary p-4">
-                <WalletQr value={safetyNumber.digits60} label={`Safety number QR code for ${chat.title}`} />
+                <WalletQr value={payload} label={`Safety number QR code for ${chat.title}`} />
               </div>
               <div
                 aria-label="60-digit safety number"

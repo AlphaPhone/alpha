@@ -118,6 +118,24 @@ pure def lawAnAdmittedListenerImageIsAQualifiedPixel(s: Stage): bool =
   (stageAdmitted(s) and listenerImage(s)) implies (s.target == Pixel10a and s.qualified and s.speechPinned and carriesListenerPatches(s))
 ```
 
+### The native Pixel build keeps each admitted app intact through signing
+
+For a split Pixel image the release compares Headless Core and every
+required app with the checksums from the separately verified suite.
+Each app must appear once, at the expected path in its assigned partition,
+with the same bytes in the unsigned and signed target files. The signing
+job checks the build against the original suite before starting. Publication
+checks that both jobs agree on the staged manifest and the admitted checksum
+list. A missing, relocated, repeated or changed app stops the release.
+
+```quint
+pure def suiteMemberIntact(copies: int, correctPath: bool, matchesUnsigned: bool, matchesSigned: bool): bool =
+  copies == 1 and correctPath and matchesUnsigned and matchesSigned
+pure def lawSuiteNeedsBothArchives(copies: int, correctPath: bool, matchesUnsigned: bool, matchesSigned: bool): bool =
+  (copies != 1 or not(correctPath) or not(matchesUnsigned) or not(matchesSigned)) implies
+    not(suiteMemberIntact(copies, correctPath, matchesUnsigned, matchesSigned))
+```
+
 ## Story: Keep the phone and messages on Alpha's phone
 
 > As the owner, I want my Alpha phone, a development one I built myself

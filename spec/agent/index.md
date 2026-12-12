@@ -28,6 +28,28 @@ then `check`).
 > with my account. A reply from a previous account or a previous agent
 > process cannot appear in my current session.
 
+### An unreadable credential store pauses startup and preserves the current account
+
+If the phone cannot read the credential journal or its active key, it
+withholds both cloud and local startup. It keeps the journal and key and
+declines sign-out until the store can be read. It retries after two seconds,
+then triples the delay between attempts up to five minutes. Unlocking the
+phone also prompts a retry. Recovery respects the foreground user, the
+selected agent mode and an explicit Stop. Only the owner can resume a
+stopped session. An empty readable store still allows an unsigned local
+session.
+
+```quint
+pure def residentRetrySeconds(previous: int): int =
+  if (previous <= 0) 2 else if (previous >= 100) 300 else previous * 3
+pure def residentMayRecover(readable: bool, unlockedOwner: bool, stopped: bool): bool =
+  readable and unlockedOwner and not(stopped)
+pure def lawResidentRetryBounded(previous: int): bool =
+  residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
+pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
+  (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
+
 ### The agent is Alpha, made by Alpha Compute, with a system prompt
 
 The name is the product's character name, `identity.characterName` of the

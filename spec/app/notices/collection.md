@@ -186,6 +186,25 @@ pure def stepRowsComeFromAListing(before: Collection, via: str, after: Collectio
     and ((after.chosen and not(before.chosen)) implies via == "choose")
 ```
 
+### The native digest respects the owner's per-app summary choices
+
+The overlay checks each unread item's source against the choices in
+Settings for the same unlocked profile. Notices relayed by Core must also
+pass the check for Core. The overlay asks once per distinct package and
+shares no title, route or message body with Settings. A missing or
+ambiguous decision withholds the digest. Changing the preference clears
+the displayed results and invalidates any lookup still in flight.
+Verification codes, including grouped digits, and private device-linking
+addresses stay out of message previews and suggestions.
+
+```quint
+pure def digestRowAllowed(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
+  policyFresh and unlocked and coreAllowed and sourcesAllowed and not(sensitive)
+pure def lawNativeDigestHonorsExclusions(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
+  (not(policyFresh) or not(unlocked) or not(coreAllowed) or not(sourcesAllowed) or sensitive) implies
+    not(digestRowAllowed(policyFresh, unlocked, coreAllowed, sourcesAllowed, sensitive))
+```
+
 ### A secret notification's text is never shown
 
 ```quint

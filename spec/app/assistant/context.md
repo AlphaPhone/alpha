@@ -785,9 +785,13 @@ one fully visible theme through its selector. The same mounted row must
 show the chosen theme before Alpha confirms the change. The owner handles
 system overlay and navigation policy changes and checks system overlay status.
 The native Notifications page describes the fully visible shade switches
-and summarization modes with their drawn state. Ask Alpha can press Smart
-bundles and confirms after the same switch shows the new setting. The
-owner controls summarization, model routing and per-app notification access.
+with their drawn state. Ask Alpha can press Smart bundles and confirms
+after the same switch shows the new setting. With Smart bundles off,
+the overlay lists eligible notices separately. The owner controls
+summarization and per-app notification access. Settings lists every
+launcher app visible to the current user and retains saved choices
+through an empty discovery result. It shows no sample apps or unsupported
+model choices.
 Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview
 diff for Focus Mode** or **Preview diff for Recording Mode** through the

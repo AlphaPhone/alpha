@@ -33,13 +33,42 @@ pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) i
 The native composer asks for a caption before sending an attachment.
 It checks that the text contains a nonblank character and fits in 4,096
 UTF-16 code units before uploading anything. The same text limit applies
-when sending without an attachment.
+when sending without an attachment. Before sending media the phone checks
+that the chat is accepted, the owner may post and any key change has been
+reviewed. It checks again after uploading. Voice notes retain their audio
+type. A recording that ends after leaving the thread cannot send.
 
 ```quint
 pure def signalComposerReady(nonblank: bool, units: int): bool =
   nonblank and units > 0 and units <= 4096
 pure def lawSignalSendNeedsBoundedText(nonblank: bool, units: int): bool =
   signalComposerReady(nonblank, units) implies (nonblank and units >= 1 and units <= 4096)
+```
+
+### A recorded voice message waits for review and a caption in the split app
+
+Recording starts only from a writable chat in the foreground. Granting
+microphone access leaves the microphone off until the owner taps Voice
+again. A pending reply, edit, upload or attachment prevents a new recording.
+Leaving the activity, switching chats or accounts, or revoking permission
+discards an unfinished recording and closes its preview.
+
+The phone records up to 90 seconds. Stop opens a review with Play, Attach
+and Cancel. Attach is unavailable during playback. It adds a voice note
+to this chat's composer without sending. Only an explicit Send with a
+valid caption can dispatch it. Cancel and recording errors send nothing.
+
+```quint
+pure def signalVoiceMayStart(currentVisit: bool, permitted: bool, ready: bool, tapped: bool): bool =
+  currentVisit and permitted and ready and tapped
+pure def signalVoiceMayAttach(currentVisit: bool, permitted: bool, ready: bool, stage: str, playing: bool): bool =
+  currentVisit and permitted and ready and stage == "Review" and not(playing)
+pure def lawSignalNoImplicitRecording(currentVisit: bool, permitted: bool, ready: bool, tapped: bool): bool =
+  (not(currentVisit) or not(permitted) or not(ready) or not(tapped)) implies
+    not(signalVoiceMayStart(currentVisit, permitted, ready, tapped))
+pure def lawSignalNoLateVoiceAttachment(currentVisit: bool, permitted: bool, ready: bool, stage: str, playing: bool): bool =
+  signalVoiceMayAttach(currentVisit, permitted, ready, stage, playing) implies
+    (currentVisit and permitted and ready and stage == "Review" and not(playing))
 ```
 
 ### Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link
@@ -100,7 +129,9 @@ withdraws access. A late response from the previous launch is discarded.
 
 Each owner scope has a separate encrypted store and a separate Android
 Keystore key. The phone leaves an older store without a verified owner
-intact and requests a fresh link before showing chats.
+intact and requests a fresh link before showing chats. On this bridge a
+successful sign-out requires confirmation that the current launch cleared
+its linked account. A late linking callback cannot undo the sign-out.
 
 ```quint
 pure def signalBridgeAdmits(loopback: bool, tokenMatch: bool, currentOwner: bool, liveLaunch: bool): bool =
@@ -162,7 +193,7 @@ pure def lawSignalNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, listed:
 
 > As the owner, when I create a new Signal account, link a secondary or
 > companion device, transfer or restore an account, or inspect a safety number
-> on my phone, I want the onboarding hub to offer all three entry paths, every
+> on my phone, I want to see the paths supported by this device, every
 > sensitive surface to stay shielded from ambient screen capture, and companion
 > device linking to appear only when this phone is my primary Signal device.
 
@@ -176,7 +207,19 @@ companion device, or running a migration or transfer sheet, the phone marks the
 surface with `data-alpha-sensitive="true"` and withholds ambient Signal context
 from `MessagingBridge`.
 
+The safety sheet compares 60 digits from the two Signal identity keys.
+Only the open review for the current owner, chat and unchanged key pair
+can mark a contact verified. An unavailable identity, a code calculated
+from account names, or a QR payload that disagrees with the digits cannot
+authorize verification. A changed key requires a fresh comparison.
+
 ```quint
+pure def signalMayVerifyIdentity(reviewOpen: bool, currentIdentity: bool, matchingFingerprint: bool): bool =
+  reviewOpen and currentIdentity and matchingFingerprint
+pure def lawSignalIdentityRequiresReview(reviewOpen: bool, currentIdentity: bool, matchingFingerprint: bool): bool =
+  signalMayVerifyIdentity(reviewOpen, currentIdentity, matchingFingerprint) implies
+    (reviewOpen and currentIdentity and matchingFingerprint)
+
 pure def signalSensitiveSurface(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
   stage != "Authenticated" or viewingSafety or linkingCompanion or migrating
 pure def lawSignalUnauthenticatedSurfaceIsAlwaysSensitive(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
@@ -199,14 +242,24 @@ pure def lawSignalLinkedDeviceNeverOffersCompanionLink(stage: str, mode: str): b
   signalPrimaryCanLinkCompanion(stage, mode) implies (stage == "Authenticated" and mode == "PrimaryDevice")
 ```
 
-### The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated
+### The onboarding hub offers linking and shows which setup paths the current provider supports
 
 Whenever the agent answers Signal status without HTTP 404 and the stage is not
-`Authenticated`, the phone presents the onboarding hub with choices to create a
-new account, link an existing account as a secondary device, or transfer and
-restore an existing account.
+`Authenticated`, the phone offers to link an existing account. The local
+Android bridge supports linking from a primary phone. It cannot register a
+new primary account or transfer or restore one, so those options stay
+unavailable. A provider that supports them may also offer those paths.
+A device transfer can be confirmed only while the current provider is
+waiting for a match and both devices display the same six-digit code.
+A missing code has no substitute. Cancel remains available.
 
 ```quint
+pure def signalTransferMayMatch(pending: bool, validCode: bool, sameDisplay: bool): bool =
+  pending and validCode and sameDisplay
+pure def lawSignalTransferNeedsCurrentCode(pending: bool, validCode: bool, sameDisplay: bool): bool =
+  (not(pending) or not(validCode) or not(sameDisplay)) implies
+    not(signalTransferMayMatch(pending, validCode, sameDisplay))
+
 pure def signalShowsOnboardingHub(status: int, stage: str): bool =
   signalOffered(status) and not(signalShowsChats(stage))
 pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage: str): bool =
@@ -225,7 +278,9 @@ pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage:
 The phone shares bounded Signal context with the integrated Ask Alpha panel and
 assistant bridge only when the account is authenticated, the active Signal
 surface is not sensitive, and the owner's privacy preferences allow
-`SignalContext`.
+`SignalContext`. With sharing off the bridge retains no Signal message
+excerpts. An account change clears the embedded conversation, preview,
+drafts, pending reviews and attachments before loading the next account.
 
 ```quint
 pure def signalAlphaContextAllowed(authenticated: bool, sensitive: bool, privacyShareAllowed: bool): bool =

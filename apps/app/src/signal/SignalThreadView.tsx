@@ -58,7 +58,7 @@ import {
   formatDisappearingShort,
   signalDeliveryStatus,
 } from "./helpers.ts";
-import { SignalDesk, type SignalShown } from "./desk.vibe";
+import { SignalDesk, type SignalShown, signalCanPost } from "./desk.vibe";
 import { SignalProposalCard } from "./Sheets.tsx";
 import {
   SignalAttachmentCard,
@@ -354,6 +354,8 @@ function SignalThreadBanners({
   );
 }
 
+type VoicePhase = "requesting" | "recording" | "finishing";
+
 interface StagedAttachment {
   readonly fileName: string;
   readonly mime: SignalAttachmentMime;
@@ -368,7 +370,8 @@ function SignalThreadFooter({
   isRequestPending,
   isBlocked,
   isSafetyChanged,
-  recordingVoice,
+  voicePhase,
+  sending,
   composerTarget,
   composerDraft,
   editTarget,
@@ -389,7 +392,8 @@ function SignalThreadFooter({
   readonly isRequestPending: boolean;
   readonly isBlocked: boolean;
   readonly isSafetyChanged: boolean;
-  readonly recordingVoice: boolean;
+  readonly voicePhase: VoicePhase | undefined;
+  readonly sending: boolean;
   readonly composerTarget: "chat" | "alpha";
   readonly composerDraft: string;
   readonly editTarget: SignalMessage | undefined;
@@ -417,7 +421,11 @@ function SignalThreadFooter({
             ? "Accept this message request to reply."
             : isBlocked
               ? "Contact blocked"
-              : "Verify safety number to send."}
+              : isSafetyChanged
+                ? "Verify safety number to send."
+                : !chat.isMember
+                  ? "You are no longer a member of this chat."
+                  : "Only administrators can post here."}
         </span>
         {isBlocked ? (
           <Button variant="secondary" size="sm" className="min-h-11" onClick={() => runDesk((desk) => desk.blockChat(chat.chat, false))}>
@@ -431,22 +439,22 @@ function SignalThreadFooter({
       </div>
     );
   }
-  if (recordingVoice) {
+  if (voicePhase !== undefined) {
     return (
       <div
         ref={coversDock}
         data-signal-voice-recording=""
         className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-secondary px-4 pt-3 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-surface=app]:pb-2"
       >
-        <span className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
+        <span role="status" className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
           <Mic aria-hidden className="size-4 text-destructive motion-safe:animate-pulse" />
-          Recording voice message…
+          {voicePhase === "requesting" ? "Waiting for microphone…" : voicePhase === "finishing" ? "Preparing voice message…" : "Recording voice message…"}
         </span>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" className="min-h-11" onClick={onCancelVoice}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" className="min-h-11" onClick={onSendVoice}>
+          <Button variant="primary" size="sm" className="min-h-11" disabled={voicePhase !== "recording"} onClick={onSendVoice}>
             Send voice
           </Button>
         </div>
@@ -472,7 +480,8 @@ function SignalThreadFooter({
       }
       onCancelContext={onCancelContext}
       onAttach={composerTarget === "chat" ? onAttach : undefined}
-      onTalk={composerTarget === "chat" ? onStartVoice : undefined}
+      onTalk={composerTarget === "chat" && !editTarget ? onStartVoice : undefined}
+      sending={sending}
       attachLabel="Attach media"
       sendLabel={composerTarget === "alpha" ? "Ask Alpha" : "Send"}
       onSend={onSend}
@@ -984,45 +993,62 @@ function SignalThreadOverlays({
 
 function useSignalVoiceControl(chatId: string, runDesk: RunDesk) {
   const [voiceError, setVoiceError] = useState<string | undefined>(undefined);
-  const [recordingVoice, setRecordingVoice] = useState(false);
-  const voiceRecorderRef = useRef<SignalVoiceRecorder | undefined>(undefined);
-
-  const handleStartVoice = useCallback(() => {
-    setVoiceError(undefined);
-    void beginSignalVoiceRecording().then((result) => {
-      if (!result.ok) {
-        setVoiceError(result.error);
-        return;
-      }
-      voiceRecorderRef.current = result.value;
-      setRecordingVoice(true);
-    });
-  }, []);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase | undefined>(undefined);
+  const activeRef = useRef<{ controller: AbortController; recorder?: SignalVoiceRecorder } | undefined>(undefined);
 
   const handleCancelVoice = useCallback(() => {
-    voiceRecorderRef.current?.cancel();
-    voiceRecorderRef.current = undefined;
-    setRecordingVoice(false);
+    const pending = activeRef.current;
+    if (!pending) return;
+    activeRef.current = undefined;
+    pending.controller.abort();
+    setVoicePhase(undefined);
   }, []);
 
-  const handleSendVoice = useCallback(() => {
-    const active = voiceRecorderRef.current;
-    voiceRecorderRef.current = undefined;
-    setRecordingVoice(false);
-    if (active === undefined) return;
-    void active.stop().then((result) => {
+  const handleStartVoice = () => {
+    if (activeRef.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeRef.current = { controller };
+    window.addEventListener("pagehide", handleCancelVoice, { signal });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) handleCancelVoice();
+    }, { signal });
+    setVoiceError(undefined);
+    setVoicePhase("requesting");
+    const failed = (error: string) => {
+      if (activeRef.current?.controller !== controller) return;
+      handleCancelVoice();
+      setVoiceError(error);
+    };
+    void beginSignalVoiceRecording(signal, failed).then((result) => {
+      if (activeRef.current?.controller !== controller) return;
+      if (!result.ok) return failed(result.error);
+      activeRef.current.recorder = result.value;
+      setVoicePhase("recording");
+    });
+  };
+
+  const handleSendVoice = () => {
+    const pending = activeRef.current;
+    if (!pending?.recorder) return;
+    const recorder = pending.recorder;
+    delete pending.recorder;
+    setVoicePhase("finishing");
+    void recorder.stop().then((result) => {
+      if (activeRef.current !== pending) return;
+      handleCancelVoice();
       if (!result.ok) {
         setVoiceError(result.error);
         return;
       }
       runDesk((target) => target.sendAttachment(chatId, result.value, ""));
     });
-  }, [chatId, runDesk]);
+  };
 
   return {
     voiceError,
     clearVoiceError: () => setVoiceError(undefined),
-    recordingVoice,
+    voicePhase,
     handleStartVoice,
     handleCancelVoice,
     handleSendVoice,
@@ -1091,6 +1117,7 @@ function useSignalThreadActions({
   editTarget,
   onComposerDraftChange,
   onClearEditing,
+  onCancelVoice,
   onOpenAlpha,
   runDesk,
 }: {
@@ -1102,12 +1129,30 @@ function useSignalThreadActions({
   readonly editTarget: SignalMessage | undefined;
   readonly onComposerDraftChange: (value: string) => void;
   readonly onClearEditing: () => void;
+  readonly onCancelVoice: () => void;
   readonly onOpenAlpha: () => void;
   readonly runDesk: RunDesk;
 }) {
+  const [sending, setSending] = useState(false);
+  const inFlightRef = useRef(false);
+  const editId = editTarget?.id;
+  const draft = useMemo(
+    () => ({ text: composerDraft, target: composerTarget, locked: composerLocked, editId }),
+    [composerDraft, composerTarget, composerLocked, editId],
+  );
+  const draftRef = useRef<typeof draft | undefined>(undefined);
+  const bindThread = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    draftRef.current = draft;
+    return () => {
+      draftRef.current = undefined;
+      onCancelVoice();
+    };
+  }, [draft, onCancelVoice]);
+
   const handleDownloadAttachment = useCallback((attId: string, fileName: string) => {
     void runtime.runPromise(desk.getAttachment(attId)).then((data) => {
-      if (data === undefined || data.base64 === "") return;
+      if (!draftRef.current || data === undefined || data.base64 === "") return;
       const bytes = decodeBase64(data.base64);
       if (bytes === undefined) return;
       const blob = blobOf([bytes], data.mime);
@@ -1116,34 +1161,46 @@ function useSignalThreadActions({
   }, [desk, runtime]);
 
   const handleSend = () => {
-    const trimmed = composerDraft.trim();
-    if (trimmed === "") return;
-    if (composerTarget === "alpha") {
+    const trimmed = draft.text.trim();
+    if (!trimmed || draft.locked || inFlightRef.current || draftRef.current !== draft) return;
+    if (draft.target === "alpha") {
       onComposerDraftChange("");
       onOpenAlpha();
       runDesk((target) => target.askAlpha(trimmed));
       return;
     }
-    if (composerLocked) return;
-    if (editTarget !== undefined) {
-      const targetId = editTarget.id;
-      const editCount = editTarget.editCount ?? 0;
-      void runtime.runPromise(desk.chat({ type: "edit", msg: targetId, text: trimmed, editCount })).then((ok) => {
-        if (ok) {
-          onClearEditing();
-          onComposerDraftChange("");
-        }
-      });
-      return;
-    }
-    void runtime.runPromise(desk.chat({ type: "send", text: trimmed, attachmentIds: [] })).then((ok) => {
-      if (ok) {
-        onComposerDraftChange("");
-      }
-    });
+    const action = draft.editId !== undefined
+      ? desk.chat({ type: "edit", msg: draft.editId, text: trimmed, editCount: editTarget?.editCount ?? 0 })
+      : desk.chat({ type: "send", text: trimmed, attachmentIds: [] });
+    inFlightRef.current = true;
+    setSending(true);
+    const complete = (ok: boolean) => {
+      inFlightRef.current = false;
+      if (!draftRef.current) return;
+      setSending(false);
+      if (!ok || draftRef.current !== draft) return;
+      if (draft.editId !== undefined) onClearEditing();
+      onComposerDraftChange("");
+    };
+    void runtime.runPromise(action).then(complete, () => complete(false));
   };
 
-  return { handleDownloadAttachment, handleSend };
+  return { bindThread, handleDownloadAttachment, handleSend, sending };
+}
+
+interface SignalThreadProps {
+  readonly runtime: ThreadRuntime;
+  readonly shown: SignalShown;
+  readonly chat: SignalChat;
+  readonly canLoadOlder: boolean;
+  readonly composerDraft: string;
+  readonly onComposerDraftChange: (value: string) => void;
+  readonly onCloseChat: () => void;
+  readonly onOpenInfo: () => void;
+  readonly onOpenSafety: () => void;
+  readonly onOpenAlpha: () => void;
+  readonly onCopy: (text: string, label?: string) => void;
+  readonly runDesk: RunDesk;
 }
 
 /** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, delete options, and unified Chat/Alpha composer. */
@@ -1160,20 +1217,7 @@ export function SignalThreadView({
   onOpenAlpha,
   onCopy,
   runDesk,
-}: {
-  readonly runtime: ThreadRuntime;
-  readonly shown: SignalShown;
-  readonly chat: SignalChat;
-  readonly canLoadOlder: boolean;
-  readonly composerDraft: string;
-  readonly onComposerDraftChange: (value: string) => void;
-  readonly onCloseChat: () => void;
-  readonly onOpenInfo: () => void;
-  readonly onOpenSafety: () => void;
-  readonly onOpenAlpha: () => void;
-  readonly onCopy: (text: string, label?: string) => void;
-  readonly runDesk: RunDesk;
-}) {
+}: SignalThreadProps) {
   const desk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
   const [composerTarget, setComposerTarget] = useState<"chat" | "alpha">("chat");
   const [editingMsgId, setEditingMsgId] = useState<number | undefined>(undefined);
@@ -1211,10 +1255,10 @@ export function SignalThreadView({
   const typing = shown.typingChats[chat.chat] === true || chat.typing === true;
 
   const isRequestPending = convState.requestState === "PendingRequest" || chat.requestState === "PendingRequest";
-  const isBlocked = convState.requestState === "Blocked" || chat.blocked;
+  const isBlocked = convState.requestState === "Blocked" || chat.requestState === "Blocked" || chat.blocked;
   const isSafetyChanged = convState.safetyState === "Changed" || chat.safetyState === "Changed";
   const isVerified = !isSafetyChanged && (convState.safetyState === "Verified" || chat.safetyState === "Verified");
-  const composerLocked = isRequestPending || isBlocked || isSafetyChanged;
+  const composerLocked = !signalCanPost(shown, chat);
 
   const disappearingSec = convState.chat === chat.chat ? convState.disappearingSeconds : chat.disappearingSeconds;
   const subtitle = threadSubtitle(chat, typing, disappearingSec);
@@ -1225,7 +1269,7 @@ export function SignalThreadView({
     ? candidateUnreadIndex
     : -1;
 
-  const { handleDownloadAttachment, handleSend } = useSignalThreadActions({
+  const { bindThread, handleDownloadAttachment, handleSend, sending } = useSignalThreadActions({
     runtime,
     desk,
     composerDraft,
@@ -1234,6 +1278,7 @@ export function SignalThreadView({
     editTarget,
     onComposerDraftChange,
     onClearEditing: () => setEditingMsgId(undefined),
+    onCancelVoice: voice.handleCancelVoice,
     onOpenAlpha,
     runDesk,
   });
@@ -1254,6 +1299,7 @@ export function SignalThreadView({
 
   return (
     <div
+      ref={bindThread}
       data-signal-surface="thread"
       data-alpha-signal-conversation={chat.chat}
       className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground"
@@ -1264,10 +1310,10 @@ export function SignalThreadView({
         safetyChanged={isSafetyChanged}
         disappearingSec={disappearingSec}
         subtitle={subtitle}
-        onCloseChat={onCloseChat}
-        onOpenInfo={onOpenInfo}
+        onCloseChat={() => { voice.handleCancelVoice(); onCloseChat(); }}
+        onOpenInfo={() => { voice.handleCancelVoice(); onOpenInfo(); }}
         onToggleSearch={search.toggle}
-        onOpenAlpha={onOpenAlpha}
+        onOpenAlpha={() => { voice.handleCancelVoice(); onOpenAlpha(); }}
       />
 
       {search.open ? (
@@ -1342,8 +1388,8 @@ export function SignalThreadView({
           typing={typing}
           isRequestPending={isRequestPending}
           onJumpToQuote={jumpTo}
-          onOpenMessageActions={setActionMsgId}
-          onOpenLightbox={(src, name) => setLightbox({ src, name })}
+          onOpenMessageActions={(id) => { voice.handleCancelVoice(); setActionMsgId(id); }}
+          onOpenLightbox={(src, name) => { voice.handleCancelVoice(); setLightbox({ src, name }); }}
           onDownloadAttachment={handleDownloadAttachment}
           runDesk={runDesk}
         />
@@ -1356,7 +1402,8 @@ export function SignalThreadView({
         isRequestPending={isRequestPending}
         isBlocked={isBlocked}
         isSafetyChanged={isSafetyChanged}
-        recordingVoice={voice.recordingVoice}
+        voicePhase={voice.voicePhase}
+        sending={sending}
         composerTarget={composerTarget}
         composerDraft={composerDraft}
         editTarget={editTarget}

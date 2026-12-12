@@ -250,6 +250,10 @@
       "## Story: Run Alpha's agent on the phone": [
         "32cad45bf0ac"
       ],
+      "Story: Run Alpha's agent on the phone / An unreadable credential store pauses startup and preserves the current account": [
+        "2037dceb8598",
+        "b7ffc22ceb0d"
+      ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
         "9612b0ce9929",
         "d112cecddc0f"
@@ -4297,7 +4301,7 @@
         "712b3333fd50"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "5fe44c733f26",
+        "87b6c86fa6c4",
         "f10a85af8894",
         "e74ec73b2f8e"
       ],
@@ -5941,7 +5945,7 @@
         "f7944f4d8039"
       ],
       "Story: Review an excerpt to ask about / Confirming hands over the reviewed words as shown": [
-        "ac77575c15f0",
+        "2253e0219a2f",
         "536c14f08b0c",
         "1a3cbe712450"
       ],
@@ -12277,6 +12281,10 @@
         "328d0b747c20",
         "e36cb7cb94c8"
       ],
+      "Story: Stage Alpha into an image / The native Pixel build keeps each admitted app intact through signing": [
+        "707fc92ec8dd",
+        "3dc60cc8bd38"
+      ],
       "## Story: Keep the phone and messages on Alpha's phone": [
         "2621d86054c9"
       ],
@@ -16970,6 +16978,10 @@
         "0c9c1f64303d",
         "0e7208670965"
       ],
+      "Story: Let Alpha see my notifications / The native digest respects the owner's per-app summary choices": [
+        "bd4c7d0528bd",
+        "4e496dddd21d"
+      ],
       "Story: Let Alpha see my notifications / A secret notification's text is never shown": [
         "e3b0c44298fc",
         "ce2f1c401b81",
@@ -17609,6 +17621,10 @@
       ],
       "## Story: Change owner or restart with a tap in hand": [
         "5003faad7a65"
+      ],
+      "Story: Change owner or restart with a tap in hand / A verified notification tap waits briefly for the resident agent on the split phone": [
+        "51cae9bc2355",
+        "a54e3a615062"
       ],
       "Story: Change owner or restart with a tap in hand / Changing owner drops the tap waiting for someone else, puts down the tap in hand and closes the question": [
         "f012880254e4",
@@ -21688,8 +21704,12 @@
         "aed64447fc79"
       ],
       "Story: Link and use my Signal account on my phone / The split composer requires message text even when sending attachments": [
-        "991dc57242ff",
+        "dcb2d646e3f0",
         "54f3ec42c87d"
+      ],
+      "Story: Link and use my Signal account on my phone / A recorded voice message waits for review and a caption in the split app": [
+        "b5168922041e",
+        "386a1b917945"
       ],
       "Story: Link and use my Signal account on my phone / Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link": [
         "42aad1581264",
@@ -21708,7 +21728,7 @@
         "92da4226d288"
       ],
       "Story: Protect the local Signal bridge and agent send proposals / The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token": [
-        "62f1cb83fc03",
+        "ff4d3b2181ce",
         "a4a607dc2ba6"
       ],
       "Story: Protect the local Signal bridge and agent send proposals / An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal": [
@@ -21723,26 +21743,26 @@
         "c54121ced3a0"
       ],
       "## Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone": [
-        "26797675d9d0"
+        "e5c6fb58afaa"
       ],
       "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context": [
-        "fbc52fac46d9",
-        "599b1f654041"
+        "727ad1b673c6",
+        "c24fc10ab5ad"
       ],
       "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Only a primary authenticated Signal device offers companion device linking on the phone": [
         "98ff323d88bc",
         "f6f25019e1b2"
       ],
-      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated": [
-        "1f8c679393f3",
-        "620e048cd9e2",
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / The onboarding hub offers linking and shows which setup paths the current provider supports": [
+        "ac4aa5aae2b8",
+        "9aa369d23fcf",
         "f46289826512"
       ],
       "## Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views": [
         "31231c4d3be6"
       ],
       "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views / Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed": [
-        "24c666492a29",
+        "94eea5901db4",
         "2454e155a6c1"
       ]
     },
