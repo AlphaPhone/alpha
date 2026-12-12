@@ -90,7 +90,10 @@ internal class MapsVisits(
     private val resident: () -> ResidentSession?,
     private val custody: () -> String?,
 ) {
-    class Visit(val session: ResidentSession?, val owner: String?)
+    class Visit(val session: ResidentSession?, val owner: String?) {
+        fun matches(next: Visit) = session === next.session && owner == next.owner
+        fun gainsSession(next: Visit) = session == null && owner != null && next.session?.ownerScope == owner
+    }
 
     private fun read(): Visit {
         val session = resident()
@@ -100,14 +103,23 @@ internal class MapsVisits(
     private val active = MutableStateFlow(read())
     val current = active.asStateFlow()
 
-    fun accepts(visit: Visit): Boolean = visit === active.value && visit.session === resident() &&
-        visit.owner == (visit.session?.ownerScope ?: custody())
+    fun accepts(visit: Visit): Boolean = visit === active.value && visit.matches(read())
+
+    fun workIsCurrent(): Boolean {
+        val visit = active.value
+        val next = read()
+        return visit.matches(next) || visit.gainsSession(next)
+    }
 
     fun refresh(store: MapsStore, leaving: Boolean = false, beforeReset: () -> Unit): Boolean {
-        if (accepts(active.value) && !(leaving && active.value.owner == null)) return false
-        beforeReset()
-        store.forgetVisit()
-        active.value = read()
+        val previous = active.value
+        val next = read()
+        if (previous.matches(next) && !(leaving && previous.owner == null)) return false
+        if (!previous.gainsSession(next)) {
+            beforeReset()
+            store.forgetVisit()
+        }
+        active.value = next
         return true
     }
 }
