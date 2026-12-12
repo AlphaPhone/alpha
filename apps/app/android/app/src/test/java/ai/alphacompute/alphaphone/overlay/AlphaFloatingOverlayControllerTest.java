@@ -1382,6 +1382,31 @@ public final class AlphaFloatingOverlayControllerTest {
         var searchField = nativeAction("calendar", "calendar-search", "field", "Search events");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField), 2));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton, searchField), 2));
+        var dayRow = nativeAction("calendar", "calendar-day", "button", "Open event in position 1");
+        var searchRow = nativeAction("calendar", "calendar-search", "button", "Open event in position 42");
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(dayRow, retry), 3));
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(
+            nativeAction("calendar", "calendar-agenda", "button", "Open event in position 1"),
+            nativeAction("calendar", "calendar-agenda", "button", "Day")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Day")), 3));
+        var results = AlphaNativeScreen.Offer.parse(calendar, List.of(searchField, searchRow), 3);
+        assertNotNull(results);
+        assertTrue(results.summary().contains("Open event in position 42"));
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(dayRow, searchRow), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(dayRow,
+            nativeAction("calendar", "calendar-day", "button", "Open event in position 1")), 3));
+        for (String layer : List.of("calendar-month", "calendar-event-detail", "calendar-new-event")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(
+                nativeAction("calendar", layer, "button", "Open event in position 1")), 3));
+        }
+        for (String invalid : List.of("0", "01", "1, Dentist", "1000000000")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(
+                nativeAction("calendar", "calendar-search", "button", "Open event in position " + invalid)), 3));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(
+            nativeAction("calendar", "calendar-search", "field", "Open event in position 1")), 3));
+        searchRow.getExtras().putString("eventId", "private-id");
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField, searchRow), 3));
 
         var title = nativeAction("calendar", "calendar-new-event", "field", "Title");
         title.getExtras().putString("value", "private event title");

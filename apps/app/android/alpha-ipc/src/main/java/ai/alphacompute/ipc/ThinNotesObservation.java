@@ -491,6 +491,10 @@ public final class ThinNotesObservation {
             && isReminderPosition(role, label);
     }
 
+    public static boolean isCalendarEventPosition(String role, String label) {
+        return "button".equals(role) && label != null && CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches();
+    }
+
     public static boolean isReminderPosition(String role, String label) {
         return "button".equals(role) && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
     }
@@ -989,8 +993,8 @@ public final class ThinNotesObservation {
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
                 if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
                     && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
-                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
-                        || !CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches() || control.length() != 3 || id == null)) return null;
+                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer)
+                        || !isCalendarEventPosition(role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
                 if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;

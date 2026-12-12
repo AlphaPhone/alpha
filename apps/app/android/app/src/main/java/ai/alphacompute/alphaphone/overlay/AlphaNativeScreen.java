@@ -419,7 +419,7 @@ final class AlphaNativeScreen {
         BROWSER,
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
             "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry"),
-            "calendar-agenda", CALENDAR_OVERVIEW,
+            "calendar-agenda", withButtons(CALENDAR_OVERVIEW, "Day"),
             "calendar-month", CALENDAR_MONTH,
             "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
                 new Control("button", "Close search"), new Control("field", "Search events")),
@@ -613,6 +613,10 @@ final class AlphaNativeScreen {
             return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
                 && ThinNotesObservation.isReminderPosition(control.role(), control.label());
         }
+        if (NATIVE_CALENDAR.equals(app.activity())) {
+            return ("calendar-day".equals(layer) || "calendar-agenda".equals(layer) || "calendar-search".equals(layer))
+                && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
+        }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
         }
@@ -756,8 +760,7 @@ final class AlphaNativeScreen {
             App app = appAt(activity);
             if (app == null) return null;
             int controlLimit = switch (app.activity().getPackageName()) {
-                case NATIVE_NOTES, REMINDERS_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
-                case CALENDAR_PACKAGE -> CALENDAR_MONTH.size();
+                case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
                 default -> 16;
             };
