@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "Signal's resident account contract reserves its actions and account routes for Alpha's Signal plugin"
 import http from "node:http";
 
 interface RecordedBridgeCall {
@@ -16,6 +16,7 @@ export interface MockBridgeServer {
   readonly token: string;
   readonly calls: RecordedBridgeCall[];
   setState(next: Partial<MockBridgeState>): void;
+  pushEvent(event: Record<string, unknown>): number;
   close(): Promise<void>;
 }
 
@@ -59,6 +60,8 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
     ...initial,
   };
   let nextSentIndex = 1;
+  let nextEventSeq = 0;
+  const events: Record<string, unknown>[] = [];
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -202,6 +205,14 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
         return;
       }
 
+      if (req.method === "GET" && reqUrl.pathname === "/events") {
+        const after = Number(reqUrl.searchParams.get("after") ?? "0");
+        const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get("limit") ?? "50")));
+        const matched = events.filter((item) => Number(item.seq ?? 0) > (Number.isFinite(after) ? after : 0)).slice(0, limit);
+        sendJson(200, { ok: true, events: matched });
+        return;
+      }
+
       if (req.method === "GET" && reqUrl.pathname === "/search") {
         const q = reqUrl.searchParams.get("q") ?? "";
         sendJson(200, {
@@ -334,6 +345,11 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
     calls,
     setState(next) {
       Object.assign(state, next);
+    },
+    pushEvent(event) {
+      nextEventSeq += 1;
+      events.push({ ...event, seq: nextEventSeq });
+      return nextEventSeq;
     },
     close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };

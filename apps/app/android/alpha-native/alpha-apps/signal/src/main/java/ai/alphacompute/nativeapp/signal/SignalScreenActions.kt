@@ -53,6 +53,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame): ScreenSu
         controls = listOf(
             ScreenControl.Field(SIGNAL_SEARCH_LABEL) { value ->
                 updateSearchQuery(value)
+                runSearch()
                 uiState.value.searchQuery == value
             },
             ScreenControl.Button(SIGNAL_REFRESH_LABEL) {

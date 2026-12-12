@@ -158,4 +158,87 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         ));
         assertEquals(List.of("alpha://maps/search?q=Blue%20Bottle%20Coffee"), launcher.uris);
     }
+
+    @Test public void viewsMapsPairedWithMapsPlaceLocateCardExtractsCardQuery() throws Exception {
+        String clientId = "client-maps-4";
+        JSONArray actionResults = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "VIEWS")
+                .put("data", new JSONObject()
+                    .put("values", new JSONObject()
+                        .put("navigationBinding", new JSONObject()
+                            .put("requestId", "req-maps-4")
+                            .put("clientId", clientId)
+                            .put("viewId", "maps")
+                            .put("viewType", "gui")
+                            .put("installationId", "alpha")))))
+            .put(new JSONObject()
+                .put("action", "MAPS_PLACE")
+                .put("data", new JSONObject()
+                    .put("state", "awaiting-location")
+                    .put("card", new JSONObject()
+                        .put("kind", "locate")
+                        .put("intent", "place-near")
+                        .put("query", "coffee"))));
+
+        AlphaHeadlessViewOpenHandler.PreparedView prepared =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, clientId, "turn-4");
+
+        assertNotNull(prepared);
+        assertEquals("maps", prepared.viewId());
+        CapturingLauncher launcher = new CapturingLauncher();
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(
+            prepared,
+            AlphaSuitePolicy.defaults(),
+            launcher,
+            fakeInteractRpc()
+        ));
+        assertEquals(List.of("ai.alphacompute.native.maps"), launcher.packages);
+        assertEquals(List.of("alpha://maps/search?q=coffee"), launcher.uris);
+    }
+
+    @Test public void bareMapsPlaceAwaitingLocationLocateCardOpensMapsDirectlyWithoutHijackingNormalResults() throws Exception {
+        String clientId = "client-maps-5";
+        JSONArray locateOnly = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "MAPS_PLACE")
+                .put("data", new JSONObject()
+                    .put("state", "awaiting-location")
+                    .put("card", new JSONObject()
+                        .put("kind", "locate")
+                        .put("intent", "place-near")
+                        .put("query", "coffee"))));
+
+        AlphaHeadlessViewOpenHandler.PreparedView prepared =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(locateOnly, clientId, "turn-5");
+
+        assertNotNull(prepared);
+        assertTrue(prepared.isMapsHandoff());
+        assertEquals("maps", prepared.viewId());
+
+        CapturingLauncher launcher = new CapturingLauncher();
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(
+            prepared,
+            AlphaSuitePolicy.defaults(),
+            launcher,
+            null
+        ));
+        assertEquals(List.of("ai.alphacompute.native.maps"), launcher.packages);
+        assertEquals(List.of("alpha://maps/search?q=coffee"), launcher.uris);
+        JSONObject payload = new JSONObject(launcher.payloads.get(0));
+        assertEquals("Maps", payload.getString("view"));
+        assertEquals("search", payload.getString("action"));
+        assertEquals("coffee", payload.getString("query"));
+
+        JSONArray normalSuccess = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "MAPS_PLACE")
+                .put("data", new JSONObject()
+                    .put("state", "ok")
+                    .put("query", "coffee")
+                    .put("places", new JSONArray()
+                        .put(new JSONObject().put("name", "Sightglass Coffee")))));
+
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(normalSuccess, clientId, "turn-6"));
+    }
 }

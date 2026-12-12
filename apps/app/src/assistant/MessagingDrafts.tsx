@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { SignalDesk, type SignalShown } from "../signal/desk.vibe";
-import { proposalActionLabel, proposalRequiresText } from "../signal/helpers.ts";
+import { proposalActionLabel, proposalOutcomeMessage, proposalRequiresText } from "../signal/helpers.ts";
 import { SlackDesk, type SlackShown } from "../slack/desk.vibe";
 import { TelegramDesk, type TelegramShown } from "../telegram/desk.vibe";
 
@@ -14,6 +14,7 @@ const selectTelegramProposal = (shown: TelegramShown) => shown.proposal;
 const selectTelegramDecided = (shown: TelegramShown) => shown.decided;
 const selectSignalProposal = (shown: SignalShown) => shown.proposal;
 const selectSignalDecided = (shown: SignalShown) => shown.decided;
+const selectSignalDecidedOpKind = (shown: SignalShown) => shown.decidedOpKind;
 const selectSlackDrafts = (shown: SlackShown) => shown.drafts;
 
 const secondaryPill = cn(
@@ -34,6 +35,7 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
   const telegramDecided = useStore(telegramDesk.shown, selectTelegramDecided);
   const signalProposal = useStore(signalDesk.shown, selectSignalProposal);
   const signalDecided = useStore(signalDesk.shown, selectSignalDecided);
+  const signalDecidedOpKind = useStore(signalDesk.shown, selectSignalDecidedOpKind);
   const slackDrafts = useStore(slackDesk.shown, selectSlackDrafts);
   const [edited, setEdited] = useState<Readonly<Record<string, string>>>({});
   const [editing, setEditing] = useState<ReadonlySet<string>>(() => new Set());
@@ -116,9 +118,6 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
             <div className="flex items-center gap-2">
               <MessageCircle aria-hidden className="size-4 shrink-0 text-alpha" />
               <div className="min-w-0 flex-1 text-sm font-semibold break-words">{`Signal · ${signalProposal.title}`}</div>
-              <span className="rounded-chip bg-background px-2 py-0.5 text-2xs font-semibold text-muted-foreground">
-                {proposalActionLabel(signalProposal.opKind)}
-              </span>
             </div>
             {signalProposal.text.trim() !== "" ? (
               <p className="mt-2 mb-0 rounded-sm bg-background px-3 py-2.5 text-base leading-details font-medium whitespace-pre-line text-foreground wrap-anywhere ring-1 ring-border ring-inset">
@@ -141,14 +140,14 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
               disabled={proposalRequiresText(signalProposal.opKind) && signalProposal.text.trim() === ""}
               onClick={() => { void runtime.runPromise(signalDesk.approve()); }}
             >
-              {proposalRequiresText(signalProposal.opKind) ? "Send" : proposalActionLabel(signalProposal.opKind)}
+              {proposalActionLabel(signalProposal.opKind)}
             </Button>
           </div>
         </section>
       ) : signalDecided === "NotDelivered" ? (
-        <Banner variant="destructive">Signal did not send this message.</Banner>
+        <Banner variant="destructive">{proposalOutcomeMessage(signalDecidedOpKind, signalDecided)}</Banner>
       ) : signalDecided === "Unsure" || signalDecided === "Stale" ? (
-        <Banner variant="warn">Signal did not confirm Alpha&apos;s message. Check the chat before sending again.</Banner>
+        <Banner variant="warn">{proposalOutcomeMessage(signalDecidedOpKind, signalDecided)}</Banner>
       ) : null}
 
       {waitingSlack.map((draft) => {

@@ -242,13 +242,18 @@ class InboxHtmlAndAvatarTest {
             }
         }
 
-        assertNull(fetcher.fetch("https://resolves-private.example.com/a.png"))
-        assertNull(fetcher.fetch("https://redirects.example.com/a.png"))
-        assertNull(fetcher.fetch("https://svg.example.com/a.svg"))
+        for (url in listOf(
+            "https://resolves-private.example.com/a.png",
+            "https://redirects.example.com/a.png",
+            "https://svg.example.com/a.svg",
+        )) {
+            assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(url))
+        }
         assertFalse(opened.any { it.contains("10.0.0.5") })
 
-        val image = requireNotNull(fetcher.fetch("https://cdn.example.com/a.png"))
-        assertTrue(image.contentEquals(png))
+        val image = fetcher.fetchResult("https://cdn.example.com/a.png")
+        assertTrue(image is InboxRemoteImageFetchResult.Success)
+        assertTrue((image as InboxRemoteImageFetchResult.Success).bytes.contentEquals(png))
     }
 
     internal class FakeImageConnection(
