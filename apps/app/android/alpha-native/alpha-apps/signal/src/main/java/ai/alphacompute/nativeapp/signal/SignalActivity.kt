@@ -42,7 +42,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var store: SignalStore
-    private val frameCache = SignalScreenFrameCache()
+    private val mounts = SignalScreenMounts(::publishScreen)
+    private val frameCache = SignalScreenFrameCache(mounts)
+    private var screenForeground = false
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
@@ -160,6 +162,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 }
 
                 SignalScreen(
+                    mounts = mounts,
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
@@ -191,7 +194,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onImportBackup = { lifecycleScope.launch { store.importEncryptedBackup() } },
                     onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
                     onSearchChange = store::updateSearchQuery,
-                    onRunSearch = { lifecycleScope.launch { store.runSearch() } },
+                    onRunSearch = { edit -> lifecycleScope.launch { store.runSearch(edit) } },
                     onOpenChat = { chatId, title -> lifecycleScope.launch { store.openChat(chatId, fallbackTitle = title) } },
                     onCloseChat = { lifecycleScope.launch { store.closeChat() } },
                     onCreateChat = { recipient, title -> lifecycleScope.launch { store.createNewChat(recipient, title) } },
@@ -204,6 +207,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onLeaveGroup = { groupId -> lifecycleScope.launch { store.leaveGroup(groupId) } },
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                    onOverlayChange = store::setOverlay,
+                    onActionTarget = store::setActionTarget,
+                    onPhotoViewerChange = store::setPhotoViewerOpen,
                     onStartReply = store::startReply,
                     onCancelReply = store::cancelReply,
                     onStartEdit = store::startEdit,
@@ -224,7 +230,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onSaveAttachment = ::launchSaveAttachment,
                     onInChatSearchToggle = store::setInChatSearchOpen,
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                    onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
+                    onRunInChatSearch = { edit -> lifecycleScope.launch { store.runInChatSearch(edit) } },
                     onOpenSafetyNumber = { chatId -> lifecycleScope.launch { store.openSafetyNumber(chatId) } },
                     onVerifySafetyNumber = { chatId -> lifecycleScope.launch { store.verifySafetyNumber(chatId) } },
                     onCloseSafetyNumber = store::closeSafetyNumber,
@@ -240,7 +246,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
                 SideEffect {
                     renderedState = uiState
-                    currentScreen()
+                    publishScreen()
                 }
             }
         }
@@ -248,9 +254,13 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenRendered(frameCache.rendered(null))
         setIntent(intent)
         if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            lifecycleScope.launch { handleIntent(intent) }
+            lifecycleScope.launch {
+                handleIntent(intent)
+                publishScreen()
+            }
         } else {
             pendingIntent = intent
             pendingIntentVersion += 1
@@ -274,6 +284,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        publishScreen()
         contextPublisher.clear()
         super.onPause()
     }
@@ -290,11 +301,20 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SignalScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        publishScreen()
     }
 
-    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
+    private fun publishScreen() {
+        screenRendered(mountedFrame())
+    }
+
+    private fun mountedFrame() = frameCache.rendered(renderedState?.takeIf { screenForeground && isActivityResumed })
+
+    override fun currentScreen() = mountedFrame()?.takeIf { it.state === store.uiState.value }
+
+    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state, frameCache)
 
     private fun launchPhotoPicker() {
         val launched = runCatching {

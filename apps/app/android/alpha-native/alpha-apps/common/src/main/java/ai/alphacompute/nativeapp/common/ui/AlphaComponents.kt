@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -120,6 +121,7 @@ fun <T> AlphaSegmentedFilterRail(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     badgeOf: (T) -> Int = { 0 },
+    itemModifier: @Composable (T) -> Modifier = { Modifier },
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -140,6 +142,7 @@ fun <T> AlphaSegmentedFilterRail(
                 val badge = badgeOf(item)
                 Surface(
                     onClick = { onSelect(item) },
+                    modifier = itemModifier(item),
                     shape = CircleShape,
                     color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
                     tonalElevation = 0.dp,
@@ -317,10 +320,13 @@ fun MaterialPillSearchBar(
             }
 
             if (query.isNotEmpty()) {
-                IconButton(onClick = clearQuery, modifier = Modifier.onGloballyPositioned {
-                    placement.clear = it
-                    reportPlacement(mount, true)
-                }) {
+                IconButton(
+                    onClick = clearQuery,
+                    modifier = Modifier.onGloballyPositioned {
+                        placement.clear = it
+                        reportPlacement(mount, true)
+                    }.wrapContentHeight(),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = CLEAR_SEARCH_LABEL,

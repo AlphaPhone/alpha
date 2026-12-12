@@ -554,11 +554,14 @@ function mapsCreditsScreen(holder: Element): SeenScreen {
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
-  const overlay = Array.from(doc.querySelectorAll(layers))
+  const floating = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
-      && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
+      && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
+  const overlay = floating.findLast((layer) => !page.contains(layer))
+    ?? floating.findLast((layer) => layer.matches("[data-state],[aria-modal='true'],[data-screen-asks]"));
   const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
   const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
+  if (front !== undefined && secret(front)) return { controls: [], text: "" };
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
@@ -588,10 +591,9 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
 /** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
   if (walletCloseSheets.has(seen.layer ?? "")) return seen.text;
-  const group = target.element.parentElement?.closest(groups) ?? undefined;
-  const page = frontShellPage(target.element.ownerDocument);
-  const layer = target.element.closest(layers);
-  const root = layer !== null && (page === undefined || !page.contains(layer)) ? layer : (page ?? group);
+  const root = seen.root;
+  const ancestor = target.element.parentElement?.closest(groups);
+  const group = ancestor && root?.contains(ancestor) ? ancestor : undefined;
   const surface = root === undefined ? undefined : visibleSurface(root);
   const named = group === undefined || surface === undefined ? "" : surface.referenced(group) || plain(group.getAttribute("aria-label") ?? "")
     || plain(surface.words(group.querySelector(`${headings},h4,h5,h6,legend`))) || (group.matches(rows) ? cut(plain(surface.words(group)), valueUnits) : "");

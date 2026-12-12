@@ -7,6 +7,8 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -308,28 +310,149 @@ class WorkflowsLogicTest {
         assertTrue(probe.requests.any { it.method == "DELETE" && it.path == "/api/triggers/evening-wrap?expectedRevision=2" })
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
-    fun screenActionsContextAndAgentOpenSupportTabsAndEditor() = runTest {
+    fun screenActionsContextAndAgentOpenSupportMountedPanelsAndLocalDrafts() = runTest {
         val probe = FakeWorkflowsProbe(isConnected = false) { null }
-        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        val schedule = RoutineItem("quiet", AutomationKind.SCHEDULED_TASK, "Evening", "", enabled = false)
+        val cache = InMemoryWorkflowsCachePersistence().apply {
+            saveRoutines(listOf(schedule, schedule.copy(id = "active", enabled = true),
+                schedule.copy(id = "prompt", kind = AutomationKind.TRIGGER)))
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
-        val actions = ScreenActions<Any, WorkflowsScreenFrame>(store::workflowsScreenSurface)
         val frames = WorkflowsScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val home = setOf("Filter workflows", "Add to Workflows")
+        val add = setOf("Back", "Automation", "Scheduled digest", "More options", "Alarm")
+        val editor = setOf("Close editor", "Name", "Instructions", "Save workflow")
+        var visible = home
+        fun frame() = frames.capture(store.uiState.value, visible)
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        fun act(label: String, input: ScreenInput = ScreenInput.Press) = async(start = CoroutineStart.UNDISPATCHED) {
+            val id = offer().targets.single { it.label == label }.id
+            actions.perform(assistant, frame(), id, input)
+        }
+        fun render(labels: Set<String>) {
+            visible = labels
+            frame()
+        }
 
-        val listOffer = requireNotNull(actions.offer(assistant, frame()))
-        val approvalsTab = listOffer.targets.single { it.label == "Tab Approvals" }
-        assertTrue(actions.perform(assistant, frame(), approvalsTab.id, ScreenInput.Press) == true)
-        assertEquals(WorkflowsTab.APPROVALS, store.uiState.value.activeTab)
+        val list = offer()
+        assertEquals(home, list.targets.map { it.label }.toSet())
+        val stale = list.targets.single { it.label == "Add to Workflows" }.id
+        val filters = act("Filter workflows")
+        assertFalse(filters.isCompleted)
+        render(setOf("Close filters"))
+        assertEquals(true, filters.await())
+        assertEquals("Close filters", offer().targets.single().label)
+        assertEquals(false, actions.perform(assistant, frame(), stale, ScreenInput.Press))
+        val close = act("Close filters")
+        render(home)
+        assertEquals(true, close.await())
+        val choices = setOf(
+            "Close filters", "All workflows", "Workflows", "Automations", "Schedules", "Approvals", "Run history",
+            "All", "Active", "Paused", "Done", "Refresh workflows",
+        )
+        fun selected() = offer().targets.filter { it.role == "selected" }.map { it.label }.toSet()
+        val reopen = act("Filter workflows")
+        render(choices)
+        assertEquals(true, reopen.await())
+        val context = WorkflowsContextBuilder.fromState(store.uiState.value)
+        assertEquals("/workflows/filters", context.route)
+        assertEquals("workflows-filters", context.screen)
+        assertEquals("Workflow filters", context.summary)
+        assertTrue(context.metadata.isEmpty())
+        assertNull(context.focusedEntityId)
+        assertEquals(setOf("All workflows", "All"), selected())
+        assertFalse(offer().targets.any { it.label == "Refresh workflows" })
+        assertEquals(false, act("All workflows").await())
+        val discardedClose = offer().targets.single { it.label == "Close filters" }.id
+        val pick = act("Schedules")
+        assertFalse(pick.isCompleted)
+        render(choices - "Schedules")
+        assertFalse(pick.isCompleted)
+        render(choices)
+        assertEquals(true, pick.await())
+        assertEquals(setOf("Schedules", "All"), selected())
+        assertFalse(offer().targets.any { it.label == "Close filters" })
+        assertEquals(false, actions.perform(assistant, frame(), discardedClose, ScreenInput.Press))
+        val paused = act("Paused")
+        frames.leave()
+        render(choices)
+        assertNull(paused.await())
+        assertEquals(setOf("Schedules", "Paused"), selected())
+        assertEquals(WorkflowFilters(), store.uiState.value.filters)
+        store.showPanel(WorkflowsPanel.ADD)
+        render(add)
+        assertFalse(offer().targets.any { it.label == "Done" })
+        store.showPanel(WorkflowsPanel.FILTERS)
+        render(choices)
+        assertEquals(setOf("Schedules", "Paused"), selected())
+        val approvals = act("Approvals")
+        render(choices)
+        assertEquals(true, approvals.await())
+        assertEquals(setOf("Approvals"), selected())
+        assertFalse(offer().targets.any { it.label in setOf("All", "Active", "Paused") })
+        val restore = act("Schedules")
+        render(choices)
+        assertEquals(true, restore.await())
+        assertEquals(setOf("Schedules", "Paused"), selected())
+        val clippedDone = offer().targets.single { it.label == "Done" }.id
+        render(choices - "Done")
+        assertEquals(false, actions.perform(assistant, frame(), clippedDone, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == "Done" })
+        render(choices)
+        val doneId = offer().targets.single { it.label == "Done" }.id
+        val done = act("Done")
+        render(home - "Filter workflows")
+        assertFalse(done.isCompleted)
+        render(home)
+        assertEquals(true, done.await())
+        assertEquals(WorkflowFilters(kind = OgKindFilter.SCHEDULES, status = OgStatusFilter.PAUSED), store.uiState.value.filters)
+        assertEquals(listOf(schedule), store.uiState.value.filteredRoutines)
+        assertEquals("1", WorkflowsContextBuilder.fromState(store.uiState.value).metadata["routinesCount"])
+        assertNull(store.uiState.value.filterDraft)
+        assertEquals(false, actions.perform(assistant, frame(), doneId, ScreenInput.Press))
+        assertTrue(probe.requests.isEmpty())
 
-        val nextOffer = requireNotNull(actions.offer(assistant, frame()))
-        val newBtn = nextOffer.targets.single { it.label == "New scheduled workflow" }
-        assertTrue(actions.perform(assistant, frame(), newBtn.id, ScreenInput.Press) == true)
+        val open = act("Add to Workflows")
+        render(add)
+        assertEquals(true, open.await())
+        assertFalse(offer().targets.any { it.label == "Alarm" })
+        val create = act("Automation")
         assertNotNull(store.uiState.value.editorDraft)
-
+        assertFalse(create.isCompleted)
+        render(editor)
+        assertEquals(true, create.await())
+        assertEquals(setOf("Name", "Instructions", "Close editor"), offer().targets.map { it.label }.toSet())
+        val fill = act("Name", ScreenInput.Fill("Private routine"))
+        assertFalse(fill.isCompleted)
+        render(editor)
+        assertEquals(true, fill.await())
+        assertEquals("Private routine", store.uiState.value.editorDraft?.displayName)
+        val beforeEdit = offer()
+        val oldClose = beforeEdit.targets.single { it.label == "Close editor" }.id
+        val rename = act("Name", ScreenInput.Fill("Revised routine"))
+        render(editor)
+        assertEquals(true, rename.await())
+        assertEquals("Revised routine", store.uiState.value.editorDraft?.displayName)
+        assertEquals(false, actions.perform(assistant, frame(), oldClose, ScreenInput.Press))
+        val details = act("Instructions", ScreenInput.Fill("First line\nNext line"))
+        render(editor)
+        assertEquals(true, details.await())
+        assertEquals("First line\nNext line", store.uiState.value.editorDraft?.instructions)
+        assertEquals(setOf("Name", "Instructions", "Close editor"), offer().targets.map { it.label }.toSet())
+        assertTrue(probe.requests.isEmpty())
         val ctx = WorkflowsContextBuilder.fromState(store.uiState.value)
         assertEquals("workflows", ctx.view)
         assertEquals("workflows-editor", ctx.screen)
+        assertFalse(ctx.summary.contains("Revised routine"))
+        val discard = act("Close editor")
+        render(home)
+        assertEquals(true, discard.await())
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(probe.requests.isEmpty())
 
         var openedId: String? = null
         var replied = false
@@ -344,6 +467,21 @@ class WorkflowsLogicTest {
         assertTrue(WorkflowsAgentOpenHandler.apply(store, verified) { openedId = it })
         assertTrue(replied)
         assertEquals("monthly-statement", openedId)
+        val beforeRoute = act("Filter workflows")
+        render(choices)
+        assertEquals(true, beforeRoute.await())
+        val pending = act("Active")
+        render(choices)
+        assertEquals(true, pending.await())
+        val oldDone = offer().targets.single { it.label == "Done" }.id
+        val approvalsLink = VerifiedAgentOpen("alpha://workflows/approvals", null, 0, null, null)
+        assertTrue(WorkflowsAgentOpenHandler.apply(store, approvalsLink) {})
+        render(home)
+        val afterRoute = act("Filter workflows")
+        render(choices)
+        assertEquals(true, afterRoute.await())
+        assertEquals(setOf("Approvals"), selected())
+        assertEquals(false, actions.perform(assistant, frame(), oldDone, ScreenInput.Press))
         assertFalse(WorkflowsAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://other/x", null, 0, null, null)) {})
     }
 

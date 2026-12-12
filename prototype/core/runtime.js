@@ -702,7 +702,110 @@ function bootPrototype(config = {}) {
     if (match.scenario) applyScenario(match.scenario);
   }
 
+  function screenControls() {
+    const phone = root.querySelector(".phone-main");
+    if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
+        S.view === "Signal" || !askAlphaDrawn(S)) return;
+    const front = [...phone.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')]
+      .filter(el => !el.closest('.asst-sheet-scrim,.asst-typing-scrim,[data-proto-id="screen-review"],[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length).at(-1);
+    const page = front || phone.querySelector(".view-layer");
+    if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
+        page.querySelector('[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
+        (S.view === "Wallet" && front)) return;
+    const controls = [];
+    const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
+    const viewport = phone.getBoundingClientRect();
+    for (const el of candidates) {
+      const field = el.matches("input,textarea,select");
+      const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
+      if (!action || action === "noop" || /^(?:asst|voice|dictation|pw|startup|approval|proto|signal-alpha)-/.test(action)) continue;
+      if (S.view === "Wallet" && !["wallet-tab", "wallet-open-receive"].includes(action)) continue;
+      if (el.closest('[inert],[hidden],[aria-hidden="true"],[data-secret],[data-screen-withheld]') ||
+          el.matches('[type="hidden"],[type="file"],[type="password"],[type="checkbox"],[type="radio"]') ||
+          !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
+      const bounds = el.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0 || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom ||
+          bounds.right <= viewport.left || bounds.left >= viewport.right) continue;
+      const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
+      const name = (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
+        el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
+      if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
+      const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
+      controls.push({ el, name, field, disabled });
+    }
+    const names = new Set(controls.map(control => control.name.toLowerCase()));
+    const assigned = new Set();
+    for (const control of controls) {
+      let label = control.name;
+      if (assigned.has(label.toLowerCase())) {
+        let i = 2;
+        do label = control.name + " (" + i++ + ")";
+        while (names.has(label.toLowerCase()) || assigned.has(label.toLowerCase()));
+      }
+      assigned.add(label.toLowerCase());
+      control.label = label;
+    }
+    const title = S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
+    return { page, title, controls };
+  }
+
+  function screenReply(text) {
+    const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?|what controls are visible)[.?!]?$/i.test(text);
+    const press = /^(?:press|tap|click) (.+)$/i.exec(text);
+    const fill = /^fill (.+?) with ([\s\S]+)$/i.exec(text);
+    if (!read && !press && !fill) return;
+    const seen = screenControls();
+    if (!seen) return "I can’t use this screen.";
+    if (read) {
+      const labels = seen.controls.map(({ label, field, disabled }) => label + (field ? " (field)" : "") + (disabled ? " (disabled)" : ""));
+      return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
+    }
+    const requested = (press || fill)[1].trim().toLowerCase();
+    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested);
+    const target = find(seen);
+    if (!target) return "I couldn’t find that available control on this screen.";
+    const value = fill?.[2];
+    const apply = ({ el, label, field }) => {
+      S.assistantDetent = "Bar";
+      if (!field) {
+        el.click();
+        return "Pressed “" + label + "”.";
+      }
+      const select = el.tagName === "SELECT";
+      const next = select ? [...el.options].find(option => option.textContent.trim() === value && !option.disabled)?.value : value;
+      if (next === undefined || (el.maxLength >= 0 && next.length > el.maxLength)) return "That value doesn’t fit this field.";
+      const check = el.cloneNode(true);
+      check.value = next;
+      if (check.value !== next || !check.validity.valid) return "That value doesn’t fit this field.";
+      el.value = next;
+      el.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
+      render();
+      return find(screenControls())?.el.value === next ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
+    };
+    const { el, label } = target;
+    const review = fill ? el.value !== "" && !/search|filter/i.test(label) :
+      /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
+    if (!review) return apply(target);
+    const identity = (view, control) => JSON.stringify([S.view, view.page.dataset.protoId, view.title, control.label, control.el.dataset, control.el.value]);
+    const original = identity(seen, target);
+    S.assistantDetent = "Bar";
+    openConfirm({
+      id: "screen-review",
+      title: (fill ? "Fill" : "Press") + " “" + label + "”?",
+      description: fill ? seen.title + " · " + value : seen.title,
+      confirmLabel: "Approve",
+      onConfirm: () => {
+        const current = screenControls();
+        const control = find(current);
+        showToast(control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
+      },
+    });
+    return "Review the action on your phone.";
+  }
+
   function findReply(text) {
+    const screen = screenReply(text);
+    if (screen !== undefined) return { text: screen, screen: true };
     for (const d of domains) {
       if (typeof d.reply === "function") {
         const res = d.reply(S, text, ctx);
@@ -800,6 +903,7 @@ function bootPrototype(config = {}) {
 
   function render() {
     const snap = captureFocusAndScroll();
+    const previousAnswers = root.querySelectorAll("[data-screen-reply]").length;
     const pack = THEME_PACKS.find((t) => t.id === S.themePack) || THEME_PACKS[0];
     document.documentElement.classList.toggle("dark", pack.dark);
     document.documentElement.dataset.theme = pack.dark ? "dark" : "light";
@@ -842,6 +946,7 @@ function bootPrototype(config = {}) {
         </select>
         ${renderSlot("toolbar/extra", S, ctx)}
         <span class="proto-bar-spacer"></span>
+        ${askAlphaDrawn(S) && S.view !== "Signal" && !S.confirmDialog && !S.sharePanel && !S.shadeOpen ? '<button type="button" class="proto-pill" data-act="asst-open-typing" data-proto-id="proto-ask-alpha">Ask Alpha</button>' : ""}
         <button type="button" class="proto-pill${S.shadeOpen ? " active" : ""}" data-act="shade-toggle" data-proto-id="proto-shade-toggle" aria-label="Toggle notification shade">
           ${ui.icon("bell", "ico-sm")} Shade
         </button>
@@ -864,6 +969,12 @@ function bootPrototype(config = {}) {
     </div>`;
 
     restoreFocusAndScroll(snap);
+    const transcript = root.querySelector(".assistant-transcript");
+    const answers = transcript?.querySelectorAll("[data-screen-reply]");
+    if (answers?.length > previousAnswers) {
+      const answer = answers[answers.length - 1];
+      transcript.scrollTop += answer.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+    }
   }
 
   function runDomainAction(act, target, e) {

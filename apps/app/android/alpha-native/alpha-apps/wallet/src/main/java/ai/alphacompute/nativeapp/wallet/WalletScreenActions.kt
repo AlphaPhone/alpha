@@ -2,96 +2,89 @@ package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+
+internal const val WALLET_RECEIVE = "Receive"
 
 class WalletScreenFrame internal constructor(
     internal val state: WalletUiState,
+    internal val receive: Boolean,
 )
 
 internal class WalletScreenFrames {
-    private var current: WalletScreenFrame? = null
     private val covers = mutableSetOf<Any>()
+    private val drawn = MutableStateFlow<WalletScreenFrame?>(null)
+    private val visit = MutableStateFlow(Any())
+    private val receiveSheet = MutableStateFlow<WalletUiState?>(null)
+
+    fun leave() {
+        visit.value = Any()
+        receiveSheet.value = null
+        drawn.value = null
+    }
+
+    fun receiveRendered(state: WalletUiState?) {
+        receiveSheet.value = state
+    }
 
     fun coverChanged(token: Any, mounted: Boolean) {
         if (mounted) covers.add(token) else covers.remove(token)
-        current = null
+        drawn.value = null
     }
 
-    fun capture(state: WalletUiState?): WalletScreenFrame? {
-        if (state == null || covers.isNotEmpty()) {
-            current = null
-        } else if (current?.state !== state) {
-            current = WalletScreenFrame(state)
+    fun capture(state: WalletUiState?, visible: Set<String>): WalletScreenFrame? {
+        if (state == null || WalletSectionTab.entries.any { it.label !in visible } ||
+            state.activeReview != null || state.isReviewLoading || state.isDeciding || state.isMutatingCustody ||
+            state.isImportingPass || state.isOpeningBankLink || state.selectedPassId != null ||
+            state.activeSheet != WalletSheet.NONE || covers.isNotEmpty()
+        ) {
+            drawn.value = null
+            return null
         }
-        return current
-    }
-}
-
-internal fun WalletStore.walletScreenSurface(frame: WalletScreenFrame): ScreenSurface? {
-    val state = frame.state
-    if (state.activeSheet == WalletSheet.REVIEW_TRANSFER || state.activeReview != null) {
-        return null
-    }
-    if (state.activeSheet != WalletSheet.NONE) {
-        return ScreenSurface(
-            view = "wallet",
-            layer = "wallet-${state.activeSheet.name.lowercase()}",
-            controls = listOf(
-                ScreenControl.Button("Close") {
-                    closeSheet()
-                    uiState.value.activeSheet == WalletSheet.NONE
-                },
-            ),
-        )
-    }
-
-    val controls = buildList {
-        if (state.activeTab == WalletSectionTab.PASSES) {
-            add(
-                ScreenControl.Button("Add pass") {
-                    openAddPassSheet(AddPassMode.MANUAL)
-                    uiState.value.activeSheet == WalletSheet.ADD_PASS
-                },
-            )
-            add(
-                ScreenControl.Button("Crypto") {
-                    selectTab(WalletSectionTab.CRYPTO)
-                    uiState.value.activeTab == WalletSectionTab.CRYPTO
-                },
-            )
-        } else {
-            add(
-                ScreenControl.Button("Refresh wallet") {
-                    refresh()
-                    true
-                },
-            )
-            if (state.canReceive) {
-                add(
-                    ScreenControl.Button("Receive") {
-                        openReceiveSheet()
-                        uiState.value.activeSheet == WalletSheet.RECEIVE
-                    },
-                )
-            }
-            if (state.canSend) {
-                add(
-                    ScreenControl.Button("Send") {
-                        openSendSheet()
-                        uiState.value.activeSheet == WalletSheet.SEND
-                    },
-                )
-            }
-            add(
-                ScreenControl.Button("Passes & Cards") {
-                    selectTab(WalletSectionTab.PASSES)
-                    uiState.value.activeTab == WalletSectionTab.PASSES
-                },
-            )
+        val receive = state.activeTab == WalletSectionTab.CRYPTO && state.canReceive && WALLET_RECEIVE in visible
+        val current = drawn.value
+        if (current == null || current.state !== state || current.receive != receive) {
+            drawn.value = WalletScreenFrame(state, receive)
         }
+        return drawn.value
     }
-    return ScreenSurface(
-        view = "wallet",
-        layer = if (state.activeTab == WalletSectionTab.PASSES) "wallet-passes" else "wallet-overview",
-        controls = controls,
-    )
+
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    fun surface(store: WalletStore, frame: WalletScreenFrame): ScreenSurface {
+        val other = WalletSectionTab.entries.single { it != frame.state.activeTab }
+        fun current() = drawn.value === frame && store.uiState.value === frame.state
+        suspend fun confirm(origin: Any, expected: WalletUiState): Boolean? {
+            fun mounted(screen: WalletScreenFrame?, sheet: WalletUiState?) =
+                if (expected.activeSheet == WalletSheet.RECEIVE) sheet === expected else screen?.state === expected
+            val result = combine(visit, store.uiState, drawn, receiveSheet) { active, live, screen, sheet ->
+                if (active !== origin || live !== expected) false else true.takeIf { mounted(screen, sheet) }
+            }.first { it != null }
+            return true.takeIf {
+                result == true && visit.value === origin && store.uiState.value === expected && mounted(drawn.value, receiveSheet.value)
+            }
+        }
+        val controls = buildList {
+            add(ScreenControl.Button(other.label) {
+                if (!current()) return@Button false
+                val origin = visit.value
+                store.selectTab(other)
+                val expected = store.uiState.value
+                if (expected.activeTab != other || expected.activeSheet != WalletSheet.NONE) return@Button false
+                confirm(origin, expected)
+            })
+            if (frame.receive) {
+                add(ScreenControl.Button(WALLET_RECEIVE) {
+                    if (!current()) return@Button false
+                    val origin = visit.value
+                    store.openReceiveSheet()
+                    val expected = store.uiState.value
+                    if (expected.activeSheet != WalletSheet.RECEIVE) return@Button false
+                    confirm(origin, expected)
+                })
+            }
+        }
+        return ScreenSurface("wallet", "wallet-sections", controls)
+    }
 }

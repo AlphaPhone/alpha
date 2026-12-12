@@ -161,6 +161,8 @@ data class InboxUiState(
     val folder: MailFolder = MailFolder.INBOX,
     val unreadOnly: Boolean = false,
     val searchQuery: String = "",
+    val searchOpen: Boolean = false,
+    val menuOpen: Boolean = false,
     val messages: List<MailSummary> = emptyList(),
     val nextPageToken: String? = null,
     val selectedMessageId: String? = null,
@@ -174,11 +176,18 @@ data class InboxUiState(
     val statusNotice: String? = null,
     val pendingUndo: PendingUndoAction? = null,
     val downloadingAttachmentKey: String? = null,
+    val pendingConnects: Int = 0,
     val pendingAuthUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
 ) {
+    val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
+    val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
+        connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && messages.isEmpty()
+    val activeSummary: MailSummary? get() = threadMessages.lastOrNull()?.summary
+        ?: messages.firstOrNull { it.id == selectedMessageId }
+
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()
 

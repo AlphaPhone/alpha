@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.photos
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.net.Uri
@@ -32,7 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,7 +83,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +100,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -113,6 +119,27 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
 internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
+
+internal val LocalPhotoPlacements = staticCompositionLocalOf<PhotoPlacements?> { null }
+
+@Composable
+private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)? = null): Modifier {
+    val placements = LocalPhotoPlacements.current ?: return this
+    val latest by rememberUpdatedState(playback)
+    val mount = remember(placements, target) {
+        if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() == true }
+    }
+    val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item) {
+        with(LocalDensity.current) { PHOTOS_ASK_ALPHA_DOCK_CLEARANCE.toPx() }
+    } else 0f
+    DisposableEffect(mount) {
+        onDispose { placements.report(target, mount, null) }
+    }
+    return onGloballyPositioned { placements.report(target, mount, it, inset) }
+}
+
+@Composable
+private fun Modifier.photoButton(label: String): Modifier = photoTarget(PhotoTarget.Button(label))
 
 private val PhotosAlphaBlue = Color(0xFF0000FF)
 private val PhotosErrorRed = Color(0xFFE5484D)
@@ -182,6 +209,8 @@ fun PhotosScreen(
     onSelectTab: (PhotosTab) -> Unit,
     onOpenAlbum: (String) -> Unit,
     onCloseAlbum: () -> Unit,
+    onToolsChange: (Boolean) -> Unit,
+    onSearchExpanded: (Boolean) -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectItem: (PhotoItem) -> Unit,
     onCloseViewer: () -> Unit,
@@ -209,21 +238,23 @@ fun PhotosScreen(
 
     val activeViewer = uiState.activeViewerItem
     if (activeViewer != null) {
-        PhotoViewerScreen(
-            item = activeViewer,
-            allVisible = uiState.visibleItems,
-            thumbnailCache = thumbnailCache,
-            isInfoOpen = uiState.isInfoSheetOpen,
-            exif = uiState.activeExif,
-            isLoadingExif = uiState.isLoadingExif,
-            statusMessage = uiState.statusMessage,
-            onClose = onCloseViewer,
-            onStep = onStepViewer,
-            onShare = { onShare(activeViewer) },
-            onOpenInfo = { onOpenInfo(activeViewer) },
-            onCloseInfo = onCloseInfo,
-            onDelete = { onRequestDelete(activeViewer) },
-        )
+        key(activeViewer.uriString) {
+            PhotoViewerScreen(
+                item = activeViewer,
+                allVisible = uiState.visibleItems,
+                thumbnailCache = thumbnailCache,
+                isInfoOpen = uiState.isInfoSheetOpen,
+                exif = uiState.activeExif,
+                isLoadingExif = uiState.isLoadingExif,
+                statusMessage = uiState.statusMessage,
+                onClose = onCloseViewer,
+                onStep = onStepViewer,
+                onShare = { onShare(activeViewer) },
+                onOpenInfo = { onOpenInfo(activeViewer) },
+                onCloseInfo = onCloseInfo,
+                onDelete = { onRequestDelete(activeViewer) },
+            )
+        }
     } else {
         PhotosGallerySurface(
             uiState = uiState,
@@ -232,6 +263,8 @@ fun PhotosScreen(
             onSelectTab = onSelectTab,
             onOpenAlbum = onOpenAlbum,
             onCloseAlbum = onCloseAlbum,
+            onToolsChange = onToolsChange,
+            onSearchExpanded = onSearchExpanded,
             onSearchChange = onSearchChange,
             onSelectItem = onSelectItem,
             onOpenCamera = onOpenCamera,
@@ -280,15 +313,15 @@ private fun PhotosGallerySurface(
     onSelectTab: (PhotosTab) -> Unit,
     onOpenAlbum: (String) -> Unit,
     onCloseAlbum: () -> Unit,
+    onToolsChange: (Boolean) -> Unit,
+    onSearchExpanded: (Boolean) -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectItem: (PhotoItem) -> Unit,
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    var searchExpanded by remember { mutableStateOf(false) }
-    val showSearchField = searchExpanded || uiState.searchQuery.isNotEmpty()
+    val showSearchField = uiState.showSearchField
     val isDenied = uiState.permissionState == PhotosPermissionState.DENIED
     val isDetail = uiState.selectedAlbumId != null
 
@@ -326,7 +359,7 @@ private fun PhotosGallerySurface(
             if (isDetail) {
                 IconButton(
                     onClick = onCloseAlbum,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.photoButton(PHOTOS_BACK_ALBUM_LABEL).size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ChevronLeft,
@@ -358,29 +391,31 @@ private fun PhotosGallerySurface(
             if (!uiState.isPickMode) {
                 Box {
                     IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(44.dp),
+                        onClick = { onToolsChange(true) },
+                        modifier = Modifier.photoButton(PHOTOS_TOOLS_LABEL).size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "Photos tools",
+                            contentDescription = PHOTOS_TOOLS_LABEL,
                             tint = palette.fg,
                             modifier = Modifier.size(24.dp),
                         )
                     }
 
                     DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
+                        expanded = uiState.toolsOpen,
+                        onDismissRequest = { onToolsChange(false) },
                         containerColor = palette.menuBg,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, palette.border),
                     ) {
                         if (!isDenied) {
+                            val action = if (showSearchField) "Hide search" else "Search"
                             DropdownMenuItem(
+                                modifier = Modifier.photoButton(action),
                                 text = {
                                     Text(
-                                        text = if (showSearchField) "Hide search" else "Search",
+                                        text = action,
                                         color = palette.fg,
                                         fontSize = 15.sp,
                                     )
@@ -393,17 +428,7 @@ private fun PhotosGallerySurface(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 },
-                                onClick = {
-                                    menuExpanded = false
-                                    if (showSearchField) {
-                                        searchExpanded = false
-                                        if (uiState.searchQuery.isNotEmpty()) {
-                                            onSearchChange("")
-                                        }
-                                    } else {
-                                        searchExpanded = true
-                                    }
-                                },
+                                onClick = { onSearchExpanded(!showSearchField) },
                             )
                         }
                         DropdownMenuItem(
@@ -423,7 +448,7 @@ private fun PhotosGallerySurface(
                                 )
                             },
                             onClick = {
-                                menuExpanded = false
+                                onToolsChange(false)
                                 onOpenCamera()
                             },
                         )
@@ -445,7 +470,7 @@ private fun PhotosGallerySurface(
                                     )
                                 },
                                 onClick = {
-                                    menuExpanded = false
+                                    onToolsChange(false)
                                     onOpenAppSettings()
                                 },
                             )
@@ -461,10 +486,7 @@ private fun PhotosGallerySurface(
                 placeholder = PHOTOS_SEARCH_LABEL,
                 palette = palette,
                 onQueryChange = onSearchChange,
-                onClose = {
-                    searchExpanded = false
-                    onSearchChange("")
-                },
+                onClose = { onSearchExpanded(false) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -598,17 +620,13 @@ private fun PhotosOgSegmentedTabs(
         ) {
             for (tab in PhotosTab.entries) {
                 val active = tab == selectedTab
-                val displayLabel = when (tab) {
-                    PhotosTab.ALL -> "Library"
-                    PhotosTab.ALBUMS -> "Albums"
-                    PhotosTab.VIDEOS -> "Videos"
-                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .background(if (active) palette.fg else Color.Transparent)
+                        .photoButton(tab.label)
                         .clickable { onSelectTab(tab) }
                         .semantics {
                             contentDescription = tab.label
@@ -617,7 +635,7 @@ private fun PhotosOgSegmentedTabs(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = displayLabel,
+                        text = tab.label,
                         color = if (active) palette.bg else palette.muted,
                         fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -689,6 +707,7 @@ private fun PhotosOgSearchPill(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var laidOutText by remember { mutableStateOf<String?>(null) }
     Surface(
         modifier = modifier.height(46.dp),
         shape = CircleShape,
@@ -723,6 +742,7 @@ private fun PhotosOgSearchPill(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
+                    onTextLayout = { laidOutText = it.layoutInput.text.text },
                     singleLine = true,
                     textStyle = TextStyle(
                         color = palette.fg,
@@ -732,16 +752,17 @@ private fun PhotosOgSearchPill(
                     cursorBrush = SolidColor(PhotosAlphaBlue),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = if (laidOutText == query) Modifier.fillMaxWidth().photoTarget(PhotoTarget.Field(query))
+                        else Modifier.fillMaxWidth(),
                 )
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.photoButton(CLEAR_SEARCH_LABEL).size(36.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Clear search",
+                    contentDescription = CLEAR_SEARCH_LABEL,
                     tint = palette.muted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -817,7 +838,10 @@ private fun PhotoGrid(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        var start = 0
         for (group in groups) {
+            val offset = start
+            start += group.items.size
             if (group.label.isNotEmpty()) {
                 item(
                     key = "header_${group.label}",
@@ -850,11 +874,12 @@ private fun PhotoGrid(
                     }
                 }
             }
-            items(
+            itemsIndexed(
                 items = group.items,
-                key = { it.uriString },
-            ) { item ->
+                key = { _, item -> item.uriString },
+            ) { index, item ->
                 PhotoGridTile(
+                    position = offset + index + 1,
                     item = item,
                     palette = palette,
                     thumbnailCache = thumbnailCache,
@@ -867,6 +892,7 @@ private fun PhotoGrid(
 
 @Composable
 private fun PhotoGridTile(
+    position: Int,
     item: PhotoItem,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
@@ -886,6 +912,7 @@ private fun PhotoGridTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(palette.secondary)
+            .then(if (bitmap != null && position <= 60) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
             .clickable(onClick = onClick),
     ) {
         if (bitmap != null) {
@@ -961,8 +988,9 @@ private fun AlbumsGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        items(albums, key = { it.bucketId }) { album ->
+        itemsIndexed(albums, key = { _, album -> album.bucketId }) { index, album ->
             AlbumTile(
+                position = index + 1,
                 album = album,
                 palette = palette,
                 thumbnailCache = thumbnailCache,
@@ -974,6 +1002,7 @@ private fun AlbumsGrid(
 
 @Composable
 private fun AlbumTile(
+    position: Int,
     album: PhotoAlbum,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
@@ -993,6 +1022,7 @@ private fun AlbumTile(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
+            .then(if (position <= 60) Modifier.photoTarget(PhotoTarget.Album(position, album.bucketId)) else Modifier)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1164,6 +1194,7 @@ private fun PhotoViewerScreen(
                             .size(42.dp)
                             .clip(CircleShape)
                             .background(ViewerBlack.copy(alpha = 0.55f))
+                            .then(if (chromeVisible) Modifier.photoButton(PHOTOS_PREVIOUS_LABEL) else Modifier)
                             .clickable { onStep(-1) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1184,6 +1215,7 @@ private fun PhotoViewerScreen(
                             .size(42.dp)
                             .clip(CircleShape)
                             .background(ViewerBlack.copy(alpha = 0.55f))
+                            .then(if (chromeVisible) Modifier.photoButton(PHOTOS_NEXT_LABEL) else Modifier)
                             .clickable { onStep(1) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1209,7 +1241,7 @@ private fun PhotoViewerScreen(
                         .padding(horizontal = 6.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = onClose, modifier = if (chromeVisible) Modifier.photoButton(PHOTOS_CLOSE_VIEWER_LABEL) else Modifier) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronLeft,
                             contentDescription = PHOTOS_CLOSE_VIEWER_LABEL,
@@ -1243,7 +1275,7 @@ private fun PhotoViewerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onOpenInfo) {
+                    IconButton(onClick = onOpenInfo, modifier = if (chromeVisible) Modifier.photoButton(PHOTOS_INFO_LABEL) else Modifier) {
                         Icon(
                             imageVector = Icons.Rounded.Info,
                             contentDescription = PHOTOS_INFO_LABEL,
@@ -1278,6 +1310,7 @@ private fun PhotoViewerScreen(
                     ViewerActionIcon(
                         icon = Icons.Rounded.Info,
                         label = "Info",
+                        modifier = if (chromeVisible) Modifier.photoButton("Info") else Modifier,
                         onClick = onOpenInfo,
                     )
                     ViewerActionIcon(
@@ -1319,6 +1352,7 @@ private fun PhotoViewerScreen(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         ) {
             PhotoInfoSheetContent(
+                onClose = onCloseInfo,
                 item = item,
                 exif = exif,
                 isLoading = isLoadingExif,
@@ -1330,11 +1364,12 @@ private fun PhotoViewerScreen(
 @Composable
 private fun ViewerActionIcon(
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     label: String,
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1426,25 +1461,32 @@ private fun NativeVideoPlayer(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = {
-                        val view = videoViewRef ?: return@IconButton
-                        if (isPlaying) {
-                            view.pause()
-                            isPlaying = false
-                        } else {
-                            if (positionMs >= durationMs && durationMs > 0) {
-                                view.seekTo(0)
-                                positionMs = 0
-                            }
-                            view.start()
-                            isPlaying = true
+                val playing = isPlaying
+                val playbackLabel = if (playing) "Pause" else "Play"
+                val togglePlayback: () -> Boolean = toggle@{
+                    val view = videoViewRef ?: return@toggle false
+                    if (playing != isPlaying || mediaPlayerRef == null || playing != view.isPlaying) return@toggle false
+                    if (playing) {
+                        view.pause()
+                    } else {
+                        if (positionMs >= durationMs && durationMs > 0) {
+                            view.seekTo(0)
+                            positionMs = 0
                         }
-                    },
+                        view.start()
+                    }
+                    isPlaying = view.isPlaying
+                    isPlaying != playing
+                }
+                IconButton(
+                    onClick = { togglePlayback() },
+                    enabled = mediaPlayerRef != null,
+                    modifier = if (mediaPlayerRef == null) Modifier
+                        else Modifier.photoTarget(PhotoTarget.Button(playbackLabel), togglePlayback),
                 ) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = playbackLabel,
                         tint = ViewerForeground,
                     )
                 }
@@ -1478,17 +1520,25 @@ private fun NativeVideoPlayer(
                     style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 )
 
+                val muted = isMuted
+                val muteLabel = if (muted) "Unmute" else "Mute"
+                val toggleMute: () -> Boolean = toggle@{
+                    val player = mediaPlayerRef ?: return@toggle false
+                    if (muted != isMuted) return@toggle false
+                    val volume = if (muted) 1f else 0f
+                    if (runCatching { player.setVolume(volume, volume) }.isFailure) return@toggle false
+                    isMuted = !muted
+                    true
+                }
                 IconButton(
-                    onClick = {
-                        val nextMuted = !isMuted
-                        isMuted = nextMuted
-                        val vol = if (nextMuted) 0f else 1f
-                        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-                    },
+                    onClick = { toggleMute() },
+                    enabled = mediaPlayerRef != null,
+                    modifier = if (mediaPlayerRef == null) Modifier
+                        else Modifier.photoTarget(PhotoTarget.Button(muteLabel), toggleMute),
                 ) {
                     Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                        imageVector = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = muteLabel,
                         tint = ViewerForeground,
                     )
                 }
@@ -1499,6 +1549,7 @@ private fun NativeVideoPlayer(
 
 @Composable
 private fun PhotoInfoSheetContent(
+    onClose: () -> Unit,
     item: PhotoItem,
     exif: PhotoExifMetadata?,
     isLoading: Boolean,
@@ -1511,16 +1562,17 @@ private fun PhotoInfoSheetContent(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "Details",
-            style = TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 19.sp,
-                letterSpacing = (-0.2).sp,
-            ),
-            color = ViewerForeground,
-        )
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Details",
+                style = PhotosDetailTitleStyle,
+                color = ViewerForeground,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onClose, modifier = Modifier.photoButton(PHOTOS_CLOSE_INFO_LABEL)) {
+                Icon(Icons.Rounded.Close, contentDescription = PHOTOS_CLOSE_INFO_LABEL)
+            }
+        }
         HorizontalDivider(color = ViewerDividerDark)
 
         MetadataRow("File", item.displayName)

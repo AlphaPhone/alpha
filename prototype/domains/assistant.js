@@ -287,13 +287,13 @@ function renderMessageBubble(S, msg) {
     </div>`;
   }
 
-  return `<div class="asst-msg-wrap alpha" data-proto-id="asst-msg-${esc(msg.id)}">
+  return `<div class="asst-msg-wrap alpha" ${msg.screen ? "data-screen-reply" : ""} data-proto-id="asst-msg-${esc(msg.id)}">
     <div class="asst-alpha-row">
       <span class="asst-alpha-mark" aria-hidden="true">${ui.alphaMark()}</span>
       <div class="asst-alpha-col">
         ${stepsHtml}
         <button type="button" class="asst-bubble alpha${isSelected ? " selected" : ""}" data-act="asst-msg-select" data-msg-id="${esc(msg.id)}" data-proto-id="asst-bubble-${esc(msg.id)}">
-          ${renderMarkdown(msg.text)}
+          ${msg.screen ? esc(msg.text) : renderMarkdown(msg.text)}
         </button>
         ${isReading ? `<div class="asst-reading-bar" data-proto-id="asst-reading-${esc(msg.id)}">${ui.icon("volume", "ico-xs")}<span>Reading aloud</span><button type="button" class="asst-link-btn" data-act="asst-msg-read" data-msg-id="${esc(msg.id)}">Stop</button></div>` : ""}
       </div>
@@ -659,6 +659,20 @@ function renderDictationControls(S) {
   </div>`;
 }
 
+function renderComposerAction(A) {
+  const canSend = (A.draftText || "").trim().length > 0 || A.attachments.length > 0;
+  const busy = A.turnStatus === "sending" || A.turnStatus === "thinking" || A.turnStatus === "working";
+  return canSend || busy ? `
+        <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn">
+          ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
+        </button>
+      ` : `
+        <button type="button" class="icon-btn primary" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-talk-btn">
+          ${ui.icon("audioLines")}
+        </button>
+      `;
+}
+
 function renderComposerFooter(S) {
   const A = S.assistant;
   if (S.voice.active) return renderTalkControls(S, false);
@@ -696,9 +710,6 @@ function renderComposerFooter(S) {
       </div>`
     : "";
 
-  const canSend = (A.draftText || "").trim().length > 0 || A.attachments.length > 0;
-  const busy = A.turnStatus === "sending" || A.turnStatus === "thinking" || A.turnStatus === "working";
-
   return `<div class="asst-composer-wrap" data-proto-id="asst-composer">
     ${awayNotice}
     ${quoteBar}
@@ -708,15 +719,7 @@ function renderComposerFooter(S) {
       <button type="button" class="icon-btn" data-act="asst-actions-open" aria-label="Chat actions" data-proto-id="asst-plus-btn">${ui.icon("plus")}</button>
       <input type="text" class="asst-composer-input" placeholder="Ask Alpha…" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha" />
       <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate message" data-proto-id="asst-dictation-btn">${ui.icon("mic")}</button>
-      ${canSend || busy ? `
-        <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn">
-          ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
-        </button>
-      ` : `
-        <button type="button" class="icon-btn primary" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-talk-btn">
-          ${ui.icon("audioLines")}
-        </button>
-      `}
+      ${renderComposerAction(A)}
     </div>
   </div>`;
 }
@@ -1383,6 +1386,7 @@ P.registerDomain("assistant", {
           id: `m-${Date.now() + 1}`,
           role: "assistant",
           text: replyObj.text,
+          screen: replyObj.screen,
           time: "Now",
         });
       }
@@ -1853,7 +1857,11 @@ P.registerDomain("assistant", {
       const wasEmpty = !(S.assistant.draftText || "").trim();
       S.assistant.draftText = el.value;
       const isEmpty = !(S.assistant.draftText || "").trim();
-      return wasEmpty !== isEmpty;
+      if (wasEmpty !== isEmpty) {
+        const action = el.parentElement.querySelector('[data-act="asst-send"],[data-act="voice-start"]');
+        if (action) action.outerHTML = renderComposerAction(S.assistant);
+      }
+      return false;
     },
     "asst-attach-search": (S, el) => {
       S.assistant.attachmentSheet.query = el.value;

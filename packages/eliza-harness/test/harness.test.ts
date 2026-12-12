@@ -14,6 +14,7 @@ import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflo
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
 import { qaState } from "../src/qa.ts";
+import { realModel } from "../src/serve.ts";
 import { type Cloud, type RealModel, said, scratch, startCloud } from "../src/services.ts";
 
 const repository = path.join(import.meta.dirname, "../../..");
@@ -282,6 +283,22 @@ describe("the eliza harness", () => {
       expect(answers[1].text).toContain(`"arguments":${JSON.stringify(called.function.arguments)}`);
       expect(JSON.stringify(answers)).not.toContain(key);
       expect(leaked).toEqual([]);
+
+      const model = "qwen2.5-7b-instruct";
+      for (const invalid of ["http://example.org:8080/v1", "http://owner@127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1?key=value"]) {
+        expect(() => realModel(`${invalid}#${model}`)).toThrow();
+      }
+      const local = await startProvider(key, realModel(`${upstream.baseUrl}#${model}`), undefined, undefined);
+      try {
+        const url = `${local.origin}/v1/chat/completions`;
+        const request = question("caller-alias", [strictTool], true, "calculate");
+        expect((await ask(url, "wrong", request)).status).toBe(401);
+        expect((await ask(`${local.origin}/operator/model`, key, {})).status).toBe(403);
+        expect((await ask(url, key, request)).text).toContain(called.function.name);
+        expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
+      } finally {
+        await local.stop();
+      }
     } finally {
       await upstream.stop();
     }

@@ -2,110 +2,264 @@ package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 internal const val FILES_SEARCH_LABEL = "Search files"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
-internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"
 internal const val FILES_CLOSE_PREVIEW_LABEL = "Close preview"
-internal const val FILES_OPEN_EXTERNAL_LABEL = "Open with"
 internal const val FILES_PREV_PAGE_LABEL = "Previous page"
 internal const val FILES_NEXT_PAGE_LABEL = "Next page"
-internal const val FILES_CLOSE_INFO_LABEL = "Close info"
+internal const val FILES_CLOSE_INFO_LABEL = "Close"
 internal const val FILES_PREVIEW_LABEL = "Preview"
 internal const val FILES_SHARE_LABEL = "Share"
 internal const val FILES_RENAME_LABEL = "Rename"
 internal const val FILES_DELETE_LABEL = "Delete"
+internal const val FILES_TOOLS_LABEL = "Files tools"
+internal const val FILES_OPTIONS_LABEL = "Files options"
+internal const val FILES_FILTER_LABEL = "Filter files"
+internal const val FILES_CLEAR_FILTER_LABEL = "Clear filter"
+internal const val FILES_CLOSE_FILTER_LABEL = "Close filter"
+internal const val FILES_PREVIEW_MENU_LABEL = "File actions"
+internal const val FILES_DETAILS_LABEL = "Details"
+internal const val FILES_ALL_LABEL = "All files"
+internal const val FILES_INTERNAL_LABEL = "Internal storage"
+internal const val FILES_REFRESH_LABEL = "Refresh"
+internal const val FILES_GRID_LABEL = "Grid view"
+internal const val FILES_LIST_LABEL = "List view"
+
+internal enum class FilesControlGroup { MAIN, LIBRARY_MENU, PREVIEW_MENU, INFO, OWNER }
+
+internal val FilesUiState.controlGroup: FilesControlGroup
+    get() = when {
+        hasOwnerDialog -> FilesControlGroup.OWNER
+        selectedInfoEntry != null -> FilesControlGroup.INFO
+        menu == FilesMenu.PREVIEW -> FilesControlGroup.PREVIEW_MENU
+        menu == FilesMenu.LIBRARY -> FilesControlGroup.LIBRARY_MENU
+        else -> FilesControlGroup.MAIN
+    }
+
+internal class FilesVisit
+
+class FilesScreenFrame internal constructor(
+    internal val state: FilesUiState,
+    internal val visible: Set<String>,
+    internal val previewReady: Boolean = false,
+    internal val visit: FilesVisit = FilesVisit(),
+)
+
+internal suspend fun FilesStore.confirmFilesFrame(
+    original: FilesVisit,
+    visit: StateFlow<FilesVisit?>,
+    expected: FilesUiState,
+    mounted: StateFlow<FilesScreenFrame?>,
+    current: () -> FilesScreenFrame?,
+    matches: (FilesScreenFrame) -> Boolean,
+): Boolean? {
+    fun confirmed(active: FilesVisit?, live: FilesUiState, frame: FilesScreenFrame?): Boolean? {
+        if (active !== original || live !== expected) return false
+        return true.takeIf {
+            frame != null && frame.visit === original && frame.state === expected &&
+                frame.visible.isNotEmpty() && matches(frame)
+        }
+    }
+    val drawn = combine(visit, uiState, mounted, ::confirmed).first { it != null }
+    return true.takeIf { drawn == true && confirmed(visit.value, uiState.value, current()) == true }
+}
+
+internal class FilesScreenHandlers(
+    val selectSection: (FilesSection) -> Unit,
+    val openAll: () -> Unit,
+    val navigateBack: () -> Unit,
+    val refresh: () -> Unit,
+    val openPreview: (FileEntry) -> Unit,
+    val closePreview: () -> Unit,
+    val stepPage: (Int) -> Boolean,
+    val scanDocument: () -> Boolean,
+    val newFolder: () -> Unit,
+)
 
 internal fun FilesStore.filesScreenSurface(
-    state: FilesUiState,
-    onScanDocument: () -> Boolean = { false },
-    onOpenSafPicker: () -> Boolean,
-    onOpenExternal: (FileEntry) -> Boolean,
-    onShare: (FileEntry) -> Boolean,
-    onPreview: (FileEntry) -> Boolean,
-    onPdfPageStep: (Int) -> Boolean,
-    onSelectSection: (FilesSection) -> Boolean,
-    onNavigateUp: () -> Boolean,
+    frame: FilesScreenFrame,
+    handlers: FilesScreenHandlers,
+    confirm: suspend ((FilesScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
+    val state = frame.state
+    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog) return null
+    if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
+
+    val controls = mutableListOf<ScreenControl>()
     val preview = state.previewState
-    if (preview != null) {
-        val controls = buildList {
-            add(ScreenControl.Button(FILES_CLOSE_PREVIEW_LABEL) {
-                closePreview()
-                uiState.value.previewState == null
-            })
-            add(ScreenControl.Button(FILES_OPEN_EXTERNAL_LABEL) { onOpenExternal(preview.entry) })
-            if (preview is QuickPreviewState.Pdf) {
-                if (preview.pageIndex > 0) {
-                    add(ScreenControl.Button(FILES_PREV_PAGE_LABEL) { onPdfPageStep(-1) })
-                }
-                if (preview.pageIndex < preview.pageCount - 1) {
-                    add(ScreenControl.Button(FILES_NEXT_PAGE_LABEL) { onPdfPageStep(1) })
-                }
-            }
-        }
-        return ScreenSurface(view = "files", layer = "files-preview", controls = controls)
-    }
-
     val info = state.selectedInfoEntry
-    if (info != null) {
-        val controls = buildList {
-            add(ScreenControl.Button(FILES_CLOSE_INFO_LABEL) {
-                closeInfo()
-                uiState.value.selectedInfoEntry == null
-            })
-            if (FilesOrganizer.supportsBuiltInPreview(info)) {
-                add(ScreenControl.Button(FILES_PREVIEW_LABEL) { onPreview(info) })
-            }
-            if (!info.isDirectory) {
-                add(ScreenControl.Button(FILES_OPEN_EXTERNAL_LABEL) { onOpenExternal(info) })
-                add(ScreenControl.Button(FILES_SHARE_LABEL) { onShare(info) })
-            }
-            if (info.canWrite) {
-                add(ScreenControl.Button(FILES_RENAME_LABEL) {
-                    openRenameDialog(info)
-                    uiState.value.renameTarget?.id == info.id
-                })
-                add(ScreenControl.Button(FILES_DELETE_LABEL) {
-                    openDeleteDialog(info)
-                    uiState.value.deleteTarget?.id == info.id
-                })
-            }
+    fun button(label: String, action: suspend () -> Boolean?) {
+        if (label in frame.visible) controls.add(ScreenControl.Button(label, action))
+    }
+    fun change(label: String, action: () -> Unit, matches: (FilesScreenFrame) -> Boolean) =
+        button(label) {
+            action()
+            confirm(matches)
         }
-        return ScreenSurface(view = "files", layer = "files-info", controls = controls)
+    fun menu(label: String, target: FilesMenu) =
+        change(label, { setMenu(target) }) { it.state.menu == target && it.visible.isNotEmpty() }
+    fun listingMatches(candidate: FilesUiState, section: FilesSection, path: String): Boolean =
+        candidate.section == section && candidate.currentDirectoryPath == path &&
+            !candidate.atHome && candidate.menu == null && !candidate.isLoading && candidate.previewState == null &&
+            candidate.selectedInfoEntry == null
+
+    fun ownerOptions(entry: FileEntry) {
+        if (!entry.canWrite) return
+        change(FILES_RENAME_LABEL, { openRenameDialog(entry) }) {
+            it.state.renameTarget === entry && FILES_RENAME_LABEL in it.visible
+        }
+        change(FILES_DELETE_LABEL, { openDeleteDialog(entry) }) {
+            it.state.deleteTarget === entry && FILES_DELETE_LABEL in it.visible
+        }
     }
 
-    val controls = buildList {
-        add(ScreenControl.Field(FILES_SEARCH_LABEL) { value ->
-            updateSearch(value)
-            uiState.value.searchQuery == value
-        })
-        for (section in FilesSection.entries) {
-            add(ScreenControl.Button(section.label) { onSelectSection(section) })
+    val layer = when {
+        info != null -> {
+            change(FILES_CLOSE_INFO_LABEL, ::closeInfo) {
+                val next = it.state
+                next.selectedInfoEntry == null && next.previewState === preview &&
+                    next.menu == null && it.visible.isNotEmpty()
+            }
+            if (preview?.entry?.id != info.id && FilesOrganizer.supportsBuiltInPreview(info)) {
+                change(FILES_PREVIEW_LABEL, { handlers.openPreview(info) }) {
+                    it.previewReady && it.state.previewState?.entry?.id == info.id &&
+                        it.state.selectedInfoEntry == null && FILES_CLOSE_PREVIEW_LABEL in it.visible
+                }
+            }
+            ownerOptions(info)
+            "files-info"
         }
-        for (sort in FileSortField.entries) {
-            add(ScreenControl.Button("Sort by ${sort.label}") {
-                selectSort(sort)
-                true
-            })
+        state.menu == FilesMenu.PREVIEW && preview != null -> {
+            change(FILES_DETAILS_LABEL, { openInfo(preview.entry) }) {
+                it.state.selectedInfoEntry?.id == preview.entry.id && it.state.previewState === preview &&
+                    it.state.menu == null && it.visible.isNotEmpty()
+            }
+            ownerOptions(preview.entry)
+            "files-preview-actions"
         }
-        add(ScreenControl.Button(FILES_SCAN_DOCUMENT_LABEL) { onScanDocument() })
-        add(ScreenControl.Button(FILES_OPEN_SAF_LABEL) { onOpenSafPicker() })
-        if (state.canNavigateUp) {
-            add(ScreenControl.Button(FILES_UP_FOLDER_LABEL) { onNavigateUp() })
+        preview != null -> {
+            change(FILES_CLOSE_PREVIEW_LABEL, handlers.closePreview) {
+                it.state.previewState == null && it.state.selectedInfoEntry == null && it.visible.isNotEmpty()
+            }
+            menu(FILES_PREVIEW_MENU_LABEL, FilesMenu.PREVIEW)
+            if (preview is QuickPreviewState.Pdf && frame.previewReady) {
+                listOf(FILES_PREV_PAGE_LABEL to -1, FILES_NEXT_PAGE_LABEL to 1).forEach { (label, step) ->
+                    val page = preview.pageIndex + step
+                    if (page in 0 until preview.pageCount) {
+                        button(label) {
+                            if (!handlers.stepPage(step)) {
+                                false
+                            } else {
+                                confirm {
+                                    val rendered = it.state.previewState as? QuickPreviewState.Pdf
+                                    it.previewReady && rendered?.entry?.id == preview.entry.id &&
+                                        rendered.pageIndex == page && it.state.selectedInfoEntry == null &&
+                                        it.state.menu == null && FILES_CLOSE_PREVIEW_LABEL in it.visible
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "files-preview"
         }
-        if (state.section == FilesSection.BROWSE && state.hasAllFilesAccess) {
-            add(ScreenControl.Button(FILES_NEW_FOLDER_LABEL) {
-                setNewFolderDialogOpen(true)
-                uiState.value.isNewFolderDialogOpen
-            })
+        state.menu == FilesMenu.LIBRARY -> {
+            change(FILES_FILTER_LABEL, ::openFilter) {
+                it.state.menu == null && FILES_SEARCH_LABEL in it.visible && it.state.showsFilter
+            }
+            if (state.atHome || state.section == FilesSection.BROWSE) {
+                change(FILES_NEW_FOLDER_LABEL, handlers.newFolder) {
+                    it.state.isNewFolderDialogOpen && FILES_NEW_FOLDER_LABEL in it.visible &&
+                        it.state.currentDirectoryPath == (if (state.atHome) state.rootPath else state.currentDirectoryPath)
+                }
+            }
+            if (state.atHome) {
+                button(FILES_SCAN_DOCUMENT_LABEL) {
+                    setMenu(null)
+                    handlers.scanDocument()
+                }
+            } else {
+                val target = if (state.layoutMode == FilesLayoutMode.LIST) FilesLayoutMode.GRID else FilesLayoutMode.LIST
+                change(if (target == FilesLayoutMode.GRID) FILES_GRID_LABEL else FILES_LIST_LABEL, ::toggleLayoutMode) {
+                    it.state.menu == null && it.state.layoutMode == target &&
+                        listingMatches(it.state, state.section, state.currentDirectoryPath)
+                }
+                for (sort in FileSortField.entries) {
+                    val direction = when {
+                        state.sortField == sort -> state.sortDirection.flipped()
+                        sort == FileSortField.NAME -> SortDirection.ASC
+                        else -> SortDirection.DESC
+                    }
+                    change(sort.label, { selectSort(sort) }) {
+                        it.state.menu == null && it.state.sortField == sort && it.state.sortDirection == direction &&
+                            listingMatches(it.state, state.section, state.currentDirectoryPath)
+                    }
+                }
+            }
+            "files-tools"
+        }
+        else -> {
+            if (state.showsFilter) {
+                if (FILES_SEARCH_LABEL in frame.visible) {
+                    controls.add(ScreenControl.Field(FILES_SEARCH_LABEL) { value ->
+                        updateSearch(value)
+                        confirm {
+                            it.state.showsFilter && it.state.searchQuery == value &&
+                                it.state.section == state.section && it.state.currentDirectoryPath == state.currentDirectoryPath &&
+                                FILES_SEARCH_LABEL in it.visible
+                        }
+                    })
+                }
+                if (state.searchQuery.isNotEmpty()) {
+                    change(FILES_CLEAR_FILTER_LABEL, { updateSearch("") }) {
+                        it.state.showsFilter && it.state.searchQuery.isEmpty() && FILES_SEARCH_LABEL in it.visible
+                    }
+                }
+                change(FILES_CLOSE_FILTER_LABEL, ::closeFilter) {
+                    !it.state.showsFilter && it.state.searchQuery.isEmpty() && it.visible.isNotEmpty()
+                }
+            } else if (state.atHome) {
+                change(FILES_SEARCH_LABEL, ::openFilter) {
+                    it.state.showsFilter && FILES_SEARCH_LABEL in it.visible
+                }
+            }
+            if (state.atHome) {
+                menu(FILES_TOOLS_LABEL, FilesMenu.LIBRARY)
+                for (label in listOf(FILES_ALL_LABEL, FILES_INTERNAL_LABEL)) {
+                    change(label, handlers.openAll) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
+                }
+                for (section in FilesSection.entries) {
+                    change(section.label, { handlers.selectSection(section) }) {
+                        listingMatches(it.state, section, state.currentDirectoryPath)
+                    }
+                }
+            } else {
+                menu(FILES_OPTIONS_LABEL, FilesMenu.LIBRARY)
+                val parent = FilesOrganizer.parentPath(state.rootPath, state.currentDirectoryPath)
+                    .takeIf { state.canNavigateUp }
+                change(FILES_UP_FOLDER_LABEL, handlers.navigateBack) {
+                    if (parent == null) {
+                        it.state.atHome && it.visible.isNotEmpty()
+                    } else {
+                        listingMatches(it.state, FilesSection.BROWSE, parent)
+                    }
+                }
+                change(FILES_REFRESH_LABEL, handlers.refresh) {
+                    listingMatches(it.state, state.section, state.currentDirectoryPath)
+                }
+            }
+            when {
+                state.showsFilter -> "files-filter"
+                state.atHome -> "files-home"
+                else -> "files-library"
+            }
         }
     }
-    return ScreenSurface(
-        view = "files",
-        layer = "files-${state.section.wireId}",
-        controls = controls.take(16),
-    )
+    return if (controls.isEmpty()) null else ScreenSurface(view = "files", layer = layer, controls = controls)
 }

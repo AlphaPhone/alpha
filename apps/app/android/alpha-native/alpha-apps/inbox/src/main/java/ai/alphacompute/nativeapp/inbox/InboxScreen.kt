@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -83,6 +84,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -95,6 +97,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -125,12 +131,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal val LocalInboxPlacements = staticCompositionLocalOf<ScreenPlacements<InboxGroup>> {
+    error("Missing Inbox placements")
+}
+
+@Composable
+private fun Modifier.mailTarget(label: String, group: InboxGroup = InboxGroup.MAIN) =
+    screenPlacement(LocalInboxPlacements.current, group, label)
+
 private val INBOX_DOCK_CLEARANCE = 96.dp
 
 @Composable
 internal fun InboxScreen(
     uiState: InboxUiState,
     remoteImageLoader: InboxRemoteImageLoader,
+    onSearchOpen: (Boolean) -> Unit,
+    onMenuOpen: (Boolean) -> Unit,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     avatarLoader: InboxSenderAvatarLoader,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
@@ -171,11 +188,7 @@ internal fun InboxScreen(
             val activeUndo = uiState.pendingUndo?.takeIf { it.notice == notice }
             snackbarHostState.currentSnackbarData?.dismiss()
             val result = try {
-                snackbarHostState.showSnackbar(
-                    message = notice,
-                    actionLabel = if (activeUndo != null) "Undo" else null,
-                    duration = SnackbarDuration.Short,
-                )
+                snackbarHostState.showSnackbar(MailNotice(notice, activeUndo?.id))
             } catch (ce: CancellationException) {
                 activeUndo?.let { onClearPendingUndo(it.id) }
                 throw ce
@@ -232,6 +245,9 @@ internal fun InboxScreen(
                 uiState = uiState,
                 avatarLoader = avatarLoader,
                 snackbarHostState = snackbarHostState,
+                onSearchOpen = onSearchOpen,
+                onMenuOpen = onMenuOpen,
+                onSearchPlaced = onSearchPlaced,
                 onSearchChange = onSearchChange,
                 onSearchSubmit = onSearchSubmit,
                 onSelectAccount = onSelectAccount,
@@ -250,6 +266,12 @@ internal fun InboxScreen(
     }
 }
 
+private class MailNotice(override val message: String, val undoId: Long?) : SnackbarVisuals {
+    override val actionLabel = undoId?.let { "Undo" }
+    override val duration = SnackbarDuration.Short
+    override val withDismissAction = false
+}
+
 @Composable
 private fun InboxSnackbarHost(
     hostState: SnackbarHostState,
@@ -259,8 +281,12 @@ private fun InboxSnackbarHost(
         hostState = hostState,
         modifier = modifier,
     ) { data ->
+        val undoId = (data.visuals as? MailNotice)?.undoId
         Snackbar(
             snackbarData = data,
+            modifier = if (undoId != null && hostState.currentSnackbarData === data) {
+                Modifier.mailTarget("Undo-$undoId")
+            } else Modifier,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
             actionColor = Color(0xFF8A93FF),
@@ -274,6 +300,9 @@ private fun InboxListView(
     uiState: InboxUiState,
     avatarLoader: InboxSenderAvatarLoader,
     snackbarHostState: SnackbarHostState,
+    onSearchOpen: (Boolean) -> Unit,
+    onMenuOpen: (Boolean) -> Unit,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onSelectAccount: (String) -> Unit,
@@ -288,11 +317,9 @@ private fun InboxListView(
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    var searchOpen by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
-    val showSearchField = searchOpen || uiState.searchQuery.isNotBlank()
-    val isDisconnected = (uiState.connectionStatus == InboxConnectionStatus.UNLINKED ||
-        uiState.connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && uiState.messages.isEmpty()
+    val showSearchField = uiState.showsSearch
+    val isDisconnected = uiState.disconnected
+    val searchAction = if (showSearchField) INBOX_CLOSE_SEARCH else INBOX_SEARCH_LABEL
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -336,34 +363,28 @@ private fun InboxListView(
                         labelOf = { it.label },
                         badgeOf = { folder -> if (folder == MailFolder.INBOX) uiState.unreadCount else 0 },
                         onSelect = onSelectFolder,
+                        itemModifier = { Modifier.mailTarget(it.label) },
                         modifier = Modifier.weight(1f),
                     )
                 }
                 IconButton(
-                    onClick = {
-                        if (showSearchField) {
-                            onSearchChange("")
-                            searchOpen = false
-                        } else {
-                            searchOpen = true
-                        }
-                    },
-                    modifier = Modifier.size(40.dp),
+                    onClick = { onSearchOpen(!showSearchField) },
+                    modifier = Modifier.mailTarget(searchAction).size(40.dp),
                 ) {
                     Icon(
                         imageVector = if (showSearchField) Icons.Rounded.Close else Icons.Rounded.Search,
-                        contentDescription = if (showSearchField) "Close search" else INBOX_SEARCH_LABEL,
+                        contentDescription = searchAction,
                         tint = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(21.dp),
                     )
                 }
                 IconButton(
                     onClick = if (isDisconnected) onConnectGoogle else onOpenCompose,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.mailTarget(INBOX_NEW).size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "New email",
+                        contentDescription = INBOX_NEW,
                         tint = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(23.dp),
                     )
@@ -371,33 +392,33 @@ private fun InboxListView(
                 if (!isDisconnected) {
                     Box {
                         IconButton(
-                            onClick = { menuOpen = true },
-                            modifier = Modifier.size(40.dp),
+                            onClick = { onMenuOpen(true) },
+                            modifier = Modifier.mailTarget(INBOX_OPTIONS).size(40.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreHoriz,
-                                contentDescription = "More mail options",
+                                contentDescription = INBOX_OPTIONS,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
+                            expanded = uiState.menuOpen,
+                            onDismissRequest = { onMenuOpen(false) },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             DropdownMenuItem(
+                                modifier = Modifier.mailTarget("Refresh mail", InboxGroup.MENU),
                                 text = { Text("Refresh mail") },
                                 onClick = {
-                                    menuOpen = false
+                                    onMenuOpen(false)
                                     onRefresh()
                                 },
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(if (uiState.unreadOnly) "Show all mail" else "Unread only")
-                                },
+                                modifier = Modifier.mailTarget(uiState.unreadAction, InboxGroup.MENU),
+                                text = { Text(uiState.unreadAction) },
                                 onClick = {
-                                    menuOpen = false
+                                    onMenuOpen(false)
                                     onToggleUnreadOnly()
                                 },
                             )
@@ -415,7 +436,7 @@ private fun InboxListView(
                                             )
                                         },
                                         onClick = {
-                                            menuOpen = false
+                                            onMenuOpen(false)
                                             onSelectAccount(acc.connectionId)
                                         },
                                     )
@@ -424,7 +445,7 @@ private fun InboxListView(
                             DropdownMenuItem(
                                 text = { Text("Account settings") },
                                 onClick = {
-                                    menuOpen = false
+                                    onMenuOpen(false)
                                     onOpenSettings()
                                 },
                             )
@@ -460,9 +481,13 @@ private fun InboxListView(
                         query = uiState.searchQuery,
                         onQueryChange = onSearchChange,
                         placeholder = INBOX_SEARCH_LABEL,
+                        onPlaced = onSearchPlaced,
                         trailingContent = {
                             if (uiState.searchQuery.isNotBlank()) {
-                                TextButton(onClick = onSearchSubmit) {
+                                TextButton(
+                                    onClick = onSearchSubmit,
+                                    modifier = Modifier.mailTarget("Search").wrapContentHeight(),
+                                ) {
                                     Text("Search", color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
@@ -480,6 +505,7 @@ private fun InboxListView(
                 ) {
                     Surface(
                         onClick = onToggleUnreadOnly,
+                        modifier = Modifier.mailTarget(INBOX_CLEAR_UNREAD),
                         shape = CircleShape,
                         color = AlphaBrandBlue,
                     ) {
@@ -495,7 +521,7 @@ private fun InboxListView(
                             )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear unread filter",
+                                contentDescription = INBOX_CLEAR_UNREAD,
                                 tint = Color.White,
                                 modifier = Modifier.size(14.dp),
                             )
@@ -585,10 +611,11 @@ private fun InboxListView(
                             ) {
                                 OutlinedButton(
                                     onClick = onLoadMore,
+                                    modifier = Modifier.mailTarget(INBOX_LOAD_MORE),
                                     enabled = !uiState.isLoadingList,
                                     shape = CircleShape,
                                 ) {
-                                    Text("Load older messages")
+                                    Text(INBOX_LOAD_MORE)
                                 }
                             }
                         }
@@ -620,8 +647,11 @@ private fun ConnectAccountEmptyState(
             modifier = Modifier.size(30.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
+        var titleFits by remember(reauth) { mutableStateOf(false) }
         Text(
-            text = if (reauth) "Reconnect mail" else "Sign in to Alpha",
+            text = if (reauth) "Reconnect mail" else INBOX_SIGNED_OUT_TITLE,
+            onTextLayout = { titleFits = !it.hasVisualOverflow },
+            modifier = if (!reauth && titleFits) Modifier.mailTarget(INBOX_SIGNED_OUT_TITLE) else Modifier,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Normal,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -980,8 +1010,7 @@ private fun InboxMessageViewer(
     onOpenLink: (String) -> Unit,
     onRetryLoad: () -> Unit,
 ) {
-    val activeSummary = uiState.threadMessages.lastOrNull()?.summary
-        ?: uiState.messages.firstOrNull { it.id == uiState.selectedMessageId }
+    val activeSummary = uiState.activeSummary
     val inTrash = uiState.folder == MailFolder.TRASH || activeSummary?.labels?.contains("TRASH") == true
     val inArchive = uiState.folder == MailFolder.ARCHIVE
 
@@ -998,7 +1027,7 @@ private fun InboxMessageViewer(
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = onBack, modifier = Modifier.mailTarget("Back")) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                         }
                     },
@@ -1008,6 +1037,7 @@ private fun InboxMessageViewer(
                             if (inTrash || inArchive) {
                                 IconButton(
                                     onClick = { onRestore(activeSummary.id) },
+                                    modifier = Modifier.mailTarget("Restore to Inbox"),
                                     enabled = !uiState.isOperating,
                                 ) {
                                     Icon(
@@ -1065,7 +1095,7 @@ private fun InboxMessageViewer(
                                     containerColor = AlphaBrandBlue,
                                     contentColor = Color.White,
                                 ),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.mailTarget("Reply").weight(1f),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
@@ -1075,7 +1105,7 @@ private fun InboxMessageViewer(
                                 onClick = { onReplyAll(activeSummary) },
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.mailTarget("Reply all").weight(1f),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ReplyAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
@@ -1085,7 +1115,7 @@ private fun InboxMessageViewer(
                                 onClick = { onForward(activeSummary) },
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.mailTarget("Forward").weight(1f),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
@@ -1600,6 +1630,7 @@ private fun LinkReviewDialog(
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
+        modifier = Modifier.mailTarget("Open link?", InboxGroup.REVIEW),
         onDismissRequest = onDismiss,
         title = { Text("Open link?") },
         text = {
@@ -1935,8 +1966,8 @@ private fun InboxComposeView(
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = onClose, enabled = !isSending) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close compose")
+                        IconButton(onClick = onClose, enabled = !isSending, modifier = Modifier.mailTarget(INBOX_CLOSE_COMPOSE)) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = INBOX_CLOSE_COMPOSE)
                         }
                     },
                     title = {
@@ -2045,7 +2076,7 @@ private fun InboxComposeView(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.mailTarget("Subject").fillMaxWidth(),
                 )
             }
             HorizontalDivider(
@@ -2061,7 +2092,7 @@ private fun InboxComposeView(
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
-                        text = "Write your message",
+                        text = INBOX_BODY,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2074,7 +2105,7 @@ private fun InboxComposeView(
                         lineHeight = 24.sp,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp),
+                    modifier = Modifier.mailTarget(INBOX_BODY).fillMaxWidth().heightIn(min = 240.dp),
                 )
             }
             draft.forwardAttachments?.attachments?.forEach { att ->
@@ -2158,7 +2189,7 @@ private fun ComposeInlineField(
                     color = MaterialTheme.colorScheme.onSurface,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.mailTarget(label).fillMaxWidth(),
             )
         }
     }

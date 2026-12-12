@@ -255,6 +255,22 @@ synthetic title. The owner discarded the draft and returned to
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
 provider echoes an unconfigured request.
+
+To use a local OpenAI-compatible model, start a server that supports streamed
+chat completions and tool calls on the same host as the harness. Use its
+exact model ID after `#` in either command.
+
+```sh
+ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm dev
+ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run
+```
+
+The harness accepts HTTP on `127.0.0.1` or `[::1]` with an explicit port
+and the path `/v1`. It sends the model ID and conversation to that server
+without an authorization header. Use synthetic data since QA records
+model output and tool arguments. Leave `ALPHA_DEV_MODEL` unset for scripted
+journeys.
+
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
 With signed Workflows and Core from `48d039997d`, Ask Alpha opened **Add
