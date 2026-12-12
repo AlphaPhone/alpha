@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
+import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -38,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -49,6 +51,8 @@ public final class AlphaAgentBrokerService extends Service {
     private static final String TAG = "AlphaAgentBroker";
     private static final String ARCHIVE_RECOVERY_PREFIX = "archiveRecovery:";
     private static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+    private static final String SIGNAL_SYNC = "/api/signal/account/sync";
+    private static final String SIGNAL_PACKAGE = "ai.alphacompute.native.signal";
     private static final String CLIENT_ID_HEADER = "x-elizaos-client-id";
     private static final String ENROLLMENT_KEY_HEADER = "x-eliza-device-key";
     private static final Pattern DEVICE_HEADER_PATTERN = Pattern.compile("^x-eliza-device-(?:[a-z0-9]+-)*([a-z0-9]+)$");
@@ -275,6 +279,7 @@ public final class AlphaAgentBrokerService extends Service {
     private record RecentCaller(String packageName, long atNanos, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {}
     private static volatile RecentCaller recentNativeCaller;
 
+    private volatile Function<AlphaAgentService.Session, SignalDeviceSync.Request> signalSync = AlphaAgentService::prepareSignalSync;
     private volatile Supplier<AlphaAgentService.Session> sessionSupplier = () -> AlphaAgentService.servingSession(this);
     private final Map<String, ActiveHandle> active = new ConcurrentHashMap<>();
     private final ExecutorService ioWorkers = PfdStreams.newBoundedDaemonPool(IO_MAX_THREADS, IO_QUEUE_CAPACITY, "AlphaAgentBrokerIo");
@@ -376,7 +381,7 @@ public final class AlphaAgentBrokerService extends Service {
             recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "request caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
-            submit(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb, null);
+            submit(callingPkg, owner, callId, method, path, inlineBody, bodyFd, headersJson, cb, null);
         }
 
         @Override public void requestStream(
@@ -416,7 +421,7 @@ public final class AlphaAgentBrokerService extends Service {
             recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "requestStream caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
-            submit(owner, callId, method, path, inlineBody, bodyFd, headersJson, null, cb);
+            submit(callingPkg, owner, callId, method, path, inlineBody, bodyFd, headersJson, null, cb);
         }
 
         @Override public boolean abort(String callId) {
@@ -524,6 +529,10 @@ public final class AlphaAgentBrokerService extends Service {
         };
     }
 
+    void setSignalSyncForTest(Function<AlphaAgentService.Session, SignalDeviceSync.Request> prepare) {
+        signalSync = prepare;
+    }
+
     void setEnsureAgentStartedForTest(Runnable starter) {
         this.ensureAgentStarted = starter;
     }
@@ -541,7 +550,7 @@ public final class AlphaAgentBrokerService extends Service {
         String headersJson,
         IAlphaRequestCallback cb
     ) {
-        submit(owner, callId, method, path, inlineBody, null, headersJson, cb, null);
+        submit(owner, owner, callId, method, path, inlineBody, null, headersJson, cb, null);
     }
 
     void executeStreamForTest(
@@ -553,7 +562,7 @@ public final class AlphaAgentBrokerService extends Service {
         String headersJson,
         IAlphaStreamCallback cb
     ) {
-        submit(owner, callId, method, path, inlineBody, null, headersJson, null, cb);
+        submit(owner, owner, callId, method, path, inlineBody, null, headersJson, null, cb);
     }
 
     boolean abortForTest(String owner, String callId) {
@@ -599,7 +608,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private void submit(
-        String owner, String id, String method, String path, byte[] inlineBody,
+        String callingPkg, String owner, String id, String method, String path, byte[] inlineBody,
         ParcelFileDescriptor bodyFd, String headersJson,
         IAlphaRequestCallback unary, IAlphaStreamCallback stream
     ) {
@@ -612,6 +621,15 @@ public final class AlphaAgentBrokerService extends Service {
             if (unary != null) notifyRequestError(unary, id, failCodeName(code), code.name());
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
+        boolean sync = signalRoute(path, SIGNAL_SYNC);
+        if (sync && (stream != null || !SIGNAL_PACKAGE.equals(callingPkg) || !"POST".equals(method)
+            || !SIGNAL_SYNC.equals(path) || bodyFd != null || inlineBody == null || inlineBody.length != 2
+            || inlineBody[0] != '{' || inlineBody[1] != '}'
+            || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, false))) {
+            closeQuietly(bodyFd);
+            reject.accept(FailCode.ROUTE_REFUSED);
+            return;
+        }
         FailCode refused = handle.register();
         if (refused != null) {
             reject.accept(refused);
@@ -620,11 +638,13 @@ public final class AlphaAgentBrokerService extends Service {
         Runnable shutdown = () -> {
             if (handle.finish(false)) reject.accept(FailCode.BROKEN);
         };
+        SignalDeviceSync.Request request = sync ? signalSync.apply(handle.session) : null;
+        long started = sync ? System.nanoTime() : 0L;
         Runnable task = PfdStreams.pfdTask(bodyFd, () -> {
             if (handle.ended) return;
             FailCode failure;
             try {
-                failure = dispatch(handle, method, path, inlineBody, headersJson, unary, stream);
+                failure = dispatch(handle, method, path, inlineBody, headersJson, unary, stream, request, started);
             } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                 failure = FailCode.TOO_LARGE;
             } catch (IOException | RuntimeException broken) {
@@ -646,13 +666,15 @@ public final class AlphaAgentBrokerService extends Service {
 
     private FailCode dispatch(
         ActiveHandle handle, String method, String path, byte[] inlineBody, String headersJson,
-        IAlphaRequestCallback unary, IAlphaStreamCallback stream
+        IAlphaRequestCallback unary, IAlphaStreamCallback stream,
+        SignalDeviceSync.Request request, long started
     ) throws IOException {
         if (!handle.current()) return FailCode.NOT_READY;
-        var headers = parseHeaders(headersJson, handle.session);
+        var headers = parseHeaders(headersJson, handle.session, SIGNAL_SYNC.equals(path));
         if (headers == null) return FailCode.NOT_READY;
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
+        if (request != null) return dispatchSignalSync(handle, unary, request, started);
         BooleanSupplier signalWipe = isSignalSignOut(method, path)
             ? AlphaAgentService.signalWipeReceipt(handle.session) : null;
         // A streaming head cannot be retracted once the UI has seen a successful status.
@@ -667,12 +689,34 @@ public final class AlphaAgentBrokerService extends Service {
             stream != null, turn.body(), requestHeaders, listener));
     }
 
+    private FailCode dispatchSignalSync(ActiveHandle handle, IAlphaRequestCallback callback,
+                                         SignalDeviceSync.Request request, long started) {
+        BooleanSupplier active = () -> !handle.ended && !Thread.currentThread().isInterrupted()
+            && System.nanoTime() - started < SignalDeviceSync.TIMEOUT_NS && handle.current();
+        if (!active.getAsBoolean()) return FailCode.NOT_READY;
+        var result = request.dispatch(active);
+        if (result == SignalDeviceSync.Result.STALE || !active.getAsBoolean()) return FailCode.NOT_READY;
+        if (!handle.finish(false)) return null;
+        if (!handle.current()) {
+            notifyRequestError(callback, handle.id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");
+            return null;
+        }
+        try {
+            callback.onResponse(handle.id, result.status, result.body().toString().getBytes(StandardCharsets.UTF_8), null);
+        } catch (RemoteException ignored) {
+        }
+        return null;
+    }
+
     static boolean isSignalSignOut(String method, String path) {
-        if (!"POST".equals(method)) return false;
+        return "POST".equals(method) && signalRoute(path, "/api/signal/account/sign-out");
+    }
+
+    private static boolean signalRoute(String path, String expected) {
         String route = AlphaSuitePolicy.normalizePath(path);
         if (route == null) return false;
         for (int i = 0; i < 3 && route.indexOf('%') >= 0; i++) route = android.net.Uri.decode(route);
-        return "/api/signal/account/sign-out".equals(route) || "/api/signal/account/sign-out/".equals(route);
+        return expected.equals(route) || (expected + "/").equals(route);
     }
 
     // The account plugin can report SignedOut even when its loopback disconnect failed.
@@ -859,10 +903,14 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     static Map<String, Object> parseHeaders(String headersJson, AlphaAgentService.Session session) {
+        return parseHeaders(headersJson, session, false);
+    }
+
+    private static Map<String, Object> parseHeaders(String headersJson, AlphaAgentService.Session session, boolean required) {
         boolean scope = false;
         boolean epoch = false;
         Map<String, Object> headers = new LinkedHashMap<>();
-        if (headersJson == null || headersJson.isBlank()) return headers;
+        if (headersJson == null || headersJson.isBlank()) return required ? null : headers;
         try {
             JSONObject obj = new JSONObject(headersJson);
             for (Iterator<String> keys = obj.keys(); keys.hasNext(); ) {
@@ -890,7 +938,7 @@ public final class AlphaAgentBrokerService extends Service {
         } catch (JSONException ignored) {
             if (session != null) return null;
         }
-        return scope == epoch ? headers : null;
+        return scope == epoch && (!required || scope) ? headers : null;
     }
 
     public static Map<String, Object> alignClientIdHeader(

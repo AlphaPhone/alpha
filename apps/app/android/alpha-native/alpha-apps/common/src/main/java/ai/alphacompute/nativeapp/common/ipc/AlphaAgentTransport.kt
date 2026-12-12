@@ -15,11 +15,17 @@ import android.os.RemoteException
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -130,6 +136,63 @@ data class BrokerRequestFrame(
     val expectsBinary: Boolean = false,
 ) {
     fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+}
+
+internal suspend fun BrokerRequestFrame.exchangeAgentFrame(
+    timeoutMs: Long,
+    sessions: StateFlow<ResidentSession?>,
+    expected: ResidentSession?,
+    bindingCurrent: () -> Boolean,
+    abort: (String) -> Unit,
+    dispatch: (PfdStreams.Payload, IAlphaRequestCallback) -> Unit,
+): BrokerResponseFrame? {
+    fun current() = bindingCurrent() && (expected == null || sessions.value === expected)
+    if (!current()) return null
+    val reply = CompletableDeferred<BrokerResponseFrame?>()
+    val settled = AtomicBoolean(false)
+    val callback = object : IAlphaRequestCallback.Stub() {
+        override fun onResponse(callId: String?, status: Int, inlineBody: ByteArray?, bodyFd: ParcelFileDescriptor?) {
+            if (callId == this@exchangeAgentFrame.callId) settled.set(true)
+            if (!current() || !reply.isActive) {
+                PfdStreams.closeQuietly(bodyFd)
+                reply.complete(null)
+                return
+            }
+            if (bodyFd != null) reply.invokeOnCompletion { PfdStreams.closeQuietly(bodyFd) }
+            reply.complete(decodeResponse(callId, status, inlineBody, bodyFd))
+        }
+
+        override fun onError(callId: String?, failCode: String?, message: String?) {
+            if (callId == this@exchangeAgentFrame.callId) settled.set(true)
+            val failure = if (current() && callId == this@exchangeAgentFrame.callId) {
+                BrokerResponseFrame(this@exchangeAgentFrame.callId, 500, "", failCode.orEmpty(), message.orEmpty())
+            } else null
+            reply.complete(failure)
+        }
+    }
+    return withTimeoutOrNull(timeoutMs) {
+        withContext(Dispatchers.IO) {
+            val watch = if (expected == null) null else launch(start = CoroutineStart.UNDISPATCHED) {
+                sessions.first { it !== expected }
+                reply.complete(null)
+            }
+            var dispatched = false
+            try {
+                val bytes = inlineBodyBytes().takeUnless { it.isEmpty() }
+                PfdStreams.pack(bytes, AlphaBinderContract.MAX_PFD_BODY_BYTES).use { payload ->
+                    ensureActive()
+                    if (!current()) return@withContext null
+                    dispatch(payload, callback)
+                    dispatched = true
+                }
+                reply.await()
+            } finally {
+                watch?.cancel()
+                reply.cancel()
+                if (dispatched && !settled.get()) runCatching { abort(callId) }
+            }
+        }
+    }?.takeIf { current() }
 }
 
 /** Consumes the callback's descriptor, retaining only the selected representation of its payload. */
@@ -1157,53 +1220,22 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
             return null
         }
 
-        val deferred = CompletableDeferred<BrokerResponseFrame?>()
-        fun isCurrent() = session == null || (remoteBinder === binder && ownerSession.value === session)
-
-        val callback = object : IAlphaRequestCallback.Stub() {
-            override fun onResponse(
-                callId: String?,
-                status: Int,
-                inlineBody: ByteArray?,
-                bodyFd: ParcelFileDescriptor?,
-            ) {
-                if (!deferred.isActive || !isCurrent()) {
-                    PfdStreams.closeQuietly(bodyFd)
-                    deferred.complete(null)
-                    return
+        val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return null
+        return try {
+            frame.exchangeAgentFrame(
+                timeoutMs, ownerSession, session,
+                bindingCurrent = { session == null || remoteBinder === binder },
+                abort = { broker.abort(it) },
+            ) { payload, callback ->
+                if (AlphaBinderContract.requiresInteractiveScreen(frame.path) && !AlphaCrossAppIntents.isUnlocked(context)) {
+                    throw IOException("Screen locked")
                 }
-                deferred.complete(frame.decodeResponse(callId, status, inlineBody, bodyFd))
-            }
-
-            override fun onError(callId: String?, failCode: String?, message: String?) {
-                deferred.complete(
-                    if (callId == frame.callId && isCurrent()) {
-                        BrokerResponseFrame(frame.callId, 500, "", failCode.orEmpty(), message.orEmpty())
-                    } else {
-                        null
-                    },
+                broker.request(
+                    frame.callId, frame.method, frame.path, payload.inlineBody(),
+                    payload.bodyFd(), frame.headersJson, callback,
                 )
             }
-        }
-
-        return try {
-            val dispatched = withContext(Dispatchers.IO) {
-                if (!isCurrent()) return@withContext false
-                val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return@withContext false
-                val bytes = frame.inlineBodyBytes().takeUnless { it.isEmpty() }
-                PfdStreams.pack(bytes, AlphaBinderContract.MAX_PFD_BODY_BYTES).use { payload ->
-                    if (!isCurrent() || (AlphaBinderContract.requiresInteractiveScreen(frame.path) &&
-                        !AlphaCrossAppIntents.isUnlocked(context))
-                    ) return@withContext false
-                    broker.request(
-                        frame.callId, frame.method, frame.path, payload.inlineBody(),
-                        payload.bodyFd(), frame.headersJson, callback,
-                    )
-                    true
-                }
-            }
-            if (dispatched) withTimeoutOrNull(timeoutMs) { deferred.await() }?.takeIf { isCurrent() } else null
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: DeadObjectException) {
             recoverDeadBinder(binder)
@@ -1214,8 +1246,6 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
             null
         } catch (_: IOException) {
             null
-        } finally {
-            deferred.cancel()
         }
     }
 

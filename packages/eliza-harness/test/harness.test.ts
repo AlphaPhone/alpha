@@ -296,6 +296,26 @@ describe("the eliza harness", () => {
         expect((await ask(`${local.origin}/operator/model`, key, {})).status).toBe(403);
         expect((await ask(url, key, request)).text).toContain(called.function.name);
         expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
+
+        const title = { type: "string", maxLength: 240 };
+        const note = { type: "string", minLength: 1, default: "hello" };
+        const parameters = {
+          type: "object", required: ["content"], additionalProperties: false,
+          examples: [{ content: "hi", maxLength: 20_000 }],
+        };
+        const notes = { name: "NOTES_CREATE", strict: true, description: "Create a note" };
+        const tool = (properties: object) => ({ type: "function", function: { ...notes, parameters: { ...parameters, properties } } });
+        const longText = question("caller-alias", [strictTool, tool({
+          title,
+          content: { type: "string", description: "Note body", maxLength: 20_241 },
+          note: { anyOf: [{ ...note, maxLength: 20_000 }, { type: "null" }] },
+        })], false, "calculate");
+        expect((await ask(url, key, longText)).status).toBe(200);
+        expect(upstream.heard.at(-1)?.body).toEqual({ ...longText, model, tools: [strictTool, tool({
+          title,
+          content: { type: "string", description: expect.stringMatching(/Note body.*20241/u) },
+          note: { anyOf: [{ ...note, description: expect.stringContaining("20000") }, { type: "null" }] },
+        })] });
       } finally {
         await local.stop();
       }

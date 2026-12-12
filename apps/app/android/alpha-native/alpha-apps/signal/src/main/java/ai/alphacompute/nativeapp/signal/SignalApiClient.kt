@@ -172,10 +172,16 @@ class SignalApiClient(
     }
 
     suspend fun requestSync(): SignalApiResult<Unit> =
-        when (val res = agent.post("$ROOT/sync", "{}")) {
+        when (val res = agent.post("$ROOT/sync", "{}", timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
-                if (res.json?.boolOrNull("ok") == true) SignalApiResult.Ok(Unit)
-                else SignalApiResult.Error("Signal did not confirm the sync request.")
+                val receipt = res.json
+                val requested = receipt?.boolOrNull("requested")
+                when {
+                    receipt?.boolOrNull("ok") != true -> SignalApiResult.Error("Signal did not confirm the sync request.")
+                    requested == true -> SignalApiResult.Ok(Unit)
+                    requested == false && receipt.stringOrNull("reason") == "primary_device" -> SignalApiResult.NotOffered
+                    else -> SignalApiResult.Error("Signal did not confirm the sync request.")
+                }
             }
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404 || res.status == 405 || res.status == 501) {

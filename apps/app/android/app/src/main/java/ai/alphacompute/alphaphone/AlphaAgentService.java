@@ -7,6 +7,7 @@ import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
+import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
 import ai.alphacompute.ipc.ScheduledMessagesWire;
@@ -232,6 +233,14 @@ public final class AlphaAgentService extends AgentService {
         && bridge.current().getAsBoolean() ? bridge.session() : null;
     describeSuiteSession(result, serving, loopback);
     return result;
+  }
+
+  public static SignalDeviceSync.Request prepareSignalSync(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null) return null;
+    if (!launch.session().equals(serving)) return active -> SignalDeviceSync.Result.STALE;
+    var request = AlphaSignalBridge.prepareSync(launch.current());
+    return active -> request.dispatch(() -> signalLaunch.get() == launch && active.getAsBoolean());
   }
 
   /** Only the launched Android provider needs a local wipe receipt. Remote providers own their own result. */

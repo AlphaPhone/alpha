@@ -1,11 +1,13 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.IAlphaCloudCallback
+import ai.alphacompute.ipc.IAlphaRequestCallback
 import android.os.ParcelFileDescriptor
 import java.io.RandomAccessFile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -87,6 +89,59 @@ class BrokerPayloadTest {
     }
 
     private val request = BrokerRequestFrame("cloud", "POST", "/test", bodyJson = "{}")
+
+    @Test
+    fun completedAgentCallsDoNotAbortAndRetiredCallsNeverDispatch() = runBlocking {
+        val sessions = MutableStateFlow<ResidentSession?>(null)
+        val aborted = mutableListOf<String>()
+        val success = request.exchangeAgentFrame(5_000, sessions, null, { true }, { aborted.add(it) }) { body, reply ->
+            assertArrayEquals("{}".toByteArray(), body.inlineBody())
+            reply.onResponse(request.callId, 202, "ok".toByteArray(), null)
+        }
+        assertEquals("ok", success?.bodyJson)
+        val rejected = request.exchangeAgentFrame(5_000, sessions, null, { true }, { aborted.add(it) }) { _, reply ->
+            reply.onError(request.callId, "denied", "Denied")
+        }
+        assertEquals("denied", rejected?.errorCode)
+        assertNull(request.exchangeAgentFrame(5_000, sessions, null, { false }, { aborted.add(it) }) { _, _ ->
+            throw AssertionError("retired send")
+        })
+        assertTrue(aborted.isEmpty())
+    }
+
+    @Test
+    fun agentCancellationTimeoutAndResidentReplacementAbortOnlyThePendingCall() = runBlocking {
+        val owner = requireNotNull(ResidentSession.read(
+            """{"state":"running","epoch":7,"ownerScope":"${"a".repeat(64)}"}""",
+        ))
+        for (reason in listOf("cancel", "timeout", "switch")) {
+            val sessions = MutableStateFlow<ResidentSession?>(owner)
+            val sent = CompletableDeferred<IAlphaRequestCallback>()
+            val aborted = mutableListOf<String>()
+            val pending = async {
+                request.exchangeAgentFrame(
+                    if (reason == "timeout") 500 else 5_000, sessions, owner, { true }, { aborted.add(it) },
+                ) { _, reply -> sent.complete(reply) }
+            }
+            val reply = withTimeout(3_000) { sent.await() }
+            when (reason) {
+                "cancel" -> pending.cancelAndJoin()
+                "switch" -> {
+                    sessions.value = ResidentSession.read(
+                        """{"state":"running","epoch":8,"ownerScope":"${"b".repeat(64)}"}""",
+                    )
+                    assertNull(withTimeout(3_000) { pending.await() })
+                }
+                else -> assertNull(withTimeout(3_000) { pending.await() })
+            }
+            assertEquals(reason, listOf(request.callId), aborted)
+            val late = descriptor(4)
+            val fd = late.fileDescriptor
+            reply.onResponse(request.callId, 200, null, late)
+            assertFalse(fd.valid())
+            assertEquals(1, aborted.size)
+        }
+    }
 
     @Test
     fun platformCloudMatchesIdsAndDoesNotConfuseErrorsWithSuccess() = runBlocking {

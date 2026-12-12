@@ -58,7 +58,7 @@ class SignalUiDeSlopTest {
                     )
                     "/api/signal/account/sync" -> {
                         synced = true
-                        BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                        BrokerResponseFrame(frame.callId, 202, """{"ok":true,"requested":true}""")
                     }
                     "/api/signal/account/chats" -> {
                         val chats = if (synced) {

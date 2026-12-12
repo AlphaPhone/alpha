@@ -293,7 +293,7 @@ pure def lawSignalAlphaContextNeverLeaksSensitiveSurface(authenticated: bool, se
 
 With See screen on, Ask Alpha describes the mounted chat list or the current
 ordinary conversation on the signed phone. It can fill **Search Signal**,
-press **Refresh** or **Search in chat**, and fill **Search messages in chat**
+press **Search in chat** and fill **Search messages in chat**
 when the search is open. It can clear a visible search and switch to a
 visible inactive chat filter without sharing counts. Typing and filling
 use the same search request. After the owner reviews the exact request, it can
@@ -305,15 +305,27 @@ offer. Descriptions keep queries, conversation details, draft text and
 attachments on the phone. During setup,
 an unavailable view, a photo preview, a pending send review, or while the
 conversation's history loads or shows a verification thread, no controls are offered.
-Sending, approving a proposal, unlinking, choosing attachments and AI reply
-generation use Signal's own owner controls.
+Syncing from the phone, sending, approving a proposal, unlinking, choosing
+attachments and AI reply generation use Signal's own owner controls.
+
+**Sync from phone** is a manual request on a linked device. The broker
+requires the same active owner, session and connection. It limits requests
+to one attempt every 15 seconds. An accepted request confirms dispatch,
+not arrival of the contacts, groups, configuration or blocked list.
+On a primary device or when the host lacks this route, Signal refreshes
+local chats and explains that phone sync is unavailable. A response from
+a retired account or chat visit cannot change the current view.
 
 ```quint
 pure def signalScreenAvailable(authenticated: bool, withheld: bool, signedCurrent: bool): bool =
   authenticated and not(withheld) and signedCurrent
 pure def signalScreenControlAllowed(available: bool, kind: str, reviewed: bool): bool =
-  available and (kind == "search" or kind == "refresh" or (reviewed and (kind == "draft" or kind == "back")))
+  available and (kind == "search" or kind == "filter"
+    or (reviewed and (kind == "draft" or kind == "back")))
 pure def lawSignalScreenActionsPreserveOwnerReview(available: bool, kind: str, reviewed: bool): bool =
   signalScreenControlAllowed(available, kind, reviewed) implies
-    (available and (kind == "search" or kind == "refresh" or reviewed) and kind != "send")
+    (available and (kind == "search" or kind == "filter" or reviewed)
+      and kind != "send" and kind != "sync")
+pure def lawSignalWithheldViewsHaveNoControls(kind: str, reviewed: bool, authenticated: bool, signedCurrent: bool): bool =
+  not(signalScreenControlAllowed(signalScreenAvailable(authenticated, true, signedCurrent), kind, reviewed))
 ```

@@ -61,6 +61,9 @@ public final class AlphaSignalBridge {
     /** Immutable snapshot of a started Signal loopback bridge session. */
     public record Session(int port, String baseUrl, String bearerToken) {}
 
+    /** In-process HTTP-equivalent reply for direct Core broker interception. */
+    public record DirectReply(int status, byte[] body) {}
+
     private record Reply(int status, String reason, JSONObject body) {
         static Reply ok(JSONObject payload) {
             return new Reply(200, "OK", payload);
@@ -123,6 +126,19 @@ public final class AlphaSignalBridge {
                 return false;
             }
         }
+    }
+
+    public static SignalDeviceSync.Request prepareSync(BooleanSupplier launch) {
+        AlphaSignalBridge bridge = sharedInstance;
+        if (bridge == null || bridge.current != launch || !bridge.active) return active -> SignalDeviceSync.Result.STALE;
+        var request = bridge.backend.prepareSync();
+        return active -> {
+            BooleanSupplier current = () -> sharedInstance == bridge && bridge.active
+                && active.getAsBoolean() && launch.getAsBoolean();
+            if (!current.getAsBoolean()) return SignalDeviceSync.Result.STALE;
+            SignalDeviceSync.Result result = request.dispatch(current);
+            return current.getAsBoolean() ? result : SignalDeviceSync.Result.STALE;
+        };
     }
 
     /** Observe only a new, completed local wipe on this exact listener. Nothing is sent over Binder. */
@@ -228,6 +244,23 @@ public final class AlphaSignalBridge {
             workersToStop.shutdownNow();
         }
         backend.close();
+    }
+
+    /** Invokes rate-limited Signal on-demand sync directly in-process for Core broker interception. */
+    public DirectReply requestSyncDirect() {
+        Reply reply = executeRateLimitedSync();
+        byte[] payload = reply.body().toString().getBytes(StandardCharsets.UTF_8);
+        return new DirectReply(reply.status(), payload);
+    }
+
+    private Reply executeRateLimitedSync() {
+        long start = System.nanoTime();
+        BooleanSupplier eligible = () -> active && current.getAsBoolean() && !Thread.currentThread().isInterrupted()
+            && System.nanoTime() - start < SignalDeviceSync.TIMEOUT_NS;
+        if (!eligible.getAsBoolean()) return retired();
+        var result = backend.prepareSync().dispatch(eligible);
+        if (!eligible.getAsBoolean()) return retired();
+        return new Reply(result.status, result.status == 200 ? "OK" : "Sync unavailable", result.body());
     }
 
     /** True while the loopback socket is bound and serving requests. */
@@ -806,6 +839,15 @@ public final class AlphaSignalBridge {
                     lastConfirmedWipe = new Object();
                 }
                 return Reply.ok(result);
+            }
+            if ("/sync".equals(path) || "/api/signal/account/sync".equals(path) || "/api/alpha/signal/sync".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                if (parseOptionalJson(body).length() != 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Expected an empty sync request");
+                }
+                return executeRateLimitedSync();
             }
             return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
         } catch (SignalClientEngine.BridgeException bridgeError) {
