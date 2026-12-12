@@ -83,9 +83,14 @@ async function openMaps(world: ReturnType<typeof scene>, ready: boolean | ((s: S
   return { ...running, runtime };
 }
 
-async function openGoogleMaps(world: ReturnType<typeof scene>, savedCount?: number) {
+async function openGoogleMaps(world: ReturnType<typeof scene>, { tiles, savedCount }: { tiles: boolean; savedCount?: number }) {
   if (!world.maps.coverage.available) throw new Error("expected available coverage");
-  world.maps.coverage = { ...world.maps.coverage, providerId: "eliza-cloud-google" };
+  world.maps.coverage = {
+    ...world.maps.coverage,
+    providerId: "eliza-cloud-google",
+    capabilities: { ...world.maps.coverage.capabilities, map: tiles },
+    ...(tiles ? { tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" } } : {}),
+  };
   return openMaps(world, (s) => s.link.google && (savedCount === undefined || s.saved.length === savedCount));
 }
 
@@ -695,7 +700,7 @@ describe("Maps in a browser", () => {
     await first.close();
 
     // spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"
-    const second = await openGoogleMaps(world, 2);
+    const second = await openGoogleMaps(world, { tiles: true, savedCount: 2 });
     const again = second.runtime;
     expect([Boolean(button("Quay")), Boolean(button("Office"))]).toEqual([true, true]);
 
@@ -724,8 +729,10 @@ describe("Maps in a browser", () => {
     expect([Boolean(button("Directions")), Boolean(button("Save")), Boolean(button("Share")), Boolean(button("Email")), Boolean(button("Copy link"))]).toEqual([true, false, false, false, false]);
 
     // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface": Back closes it first (this page has no WebGL, so the drawn surface is told as the map tells it)
-    const plane = (await again.runPromise(Effect.flatMap(Credits, (c) => c.get()))).plane;
-    await act(async () => { await again.runPromise(Effect.ignore(Effect.flatMap(Credits, (c) => c.send({ type: "planeDrawn", plane })))); });
+    expect(button("Google Maps")).toBeUndefined();
+    const { plane } = (await again.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link;
+    await drawn(() => again.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "reportMap", plane, ok: true }))));
+    await until(second.alpha, again, Credits, (s) => s.plane === plane && s.drawn);
     await press("Google Maps");
     await until(second.alpha, again, Credits, (s) => s.infoOpen);
     await hardware("back");
@@ -962,7 +969,7 @@ describe("Maps in a browser", () => {
     await first.close();
     localStorage.clear();
 
-    const second = await openGoogleMaps(world);
+    const second = await openGoogleMaps(world, { tiles: false });
     const secondStore = await second.runtime.runPromise(Atlas);
     expect(secondStore).not.toBe(store);
     expect(secondStore.spot(place)).toBeUndefined();
@@ -1018,9 +1025,8 @@ describe("Maps in a browser", () => {
     await first.close();
 
     const googleWorld = scene();
-    googleWorld.maps.coverage = { ...googleWorld.maps.coverage, providerId: "eliza-cloud-google" } as typeof googleWorld.maps.coverage;
-    const second = await openMaps(googleWorld, false);
-    await until(second.alpha, second.runtime, Screen, (s) => s.link.google);
+    const second = await openGoogleMaps(googleWorld, { tiles: false });
+    expect(button("Google Maps")).toBeUndefined();
     expect(document.body.textContent).toContain("Map unavailable");
     expect(document.querySelector("[role=application]")).toBeNull();
 
@@ -1302,14 +1308,7 @@ describe("Maps in a browser", () => {
 
     // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": a place Google served is read too, with Google's credit
     const googleWorld = scene();
-    if (!googleWorld.maps.coverage.available) throw new Error("expected available coverage");
-    googleWorld.maps.coverage = {
-      ...googleWorld.maps.coverage,
-      providerId: "eliza-cloud-google",
-      capabilities: { ...googleWorld.maps.coverage.capabilities, map: true },
-      tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" },
-    };
-    const google = await openGoogleMaps(googleWorld);
+    const google = await openGoogleMaps(googleWorld, { tiles: true });
     await typeMapSearch("gallery");
     await enter("Search Maps");
     await until(google.alpha, google.runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 1);

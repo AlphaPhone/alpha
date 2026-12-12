@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.camera
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -21,7 +22,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
@@ -124,7 +124,6 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private var appliedFlash: Pair<PreviewView, FlashMode>? = null
     private var appliedZoom: Pair<PreviewView, Float>? = null
     private var countdownJob: Job? = null
-    private var permissionRequestLaunchedInCreate = false
 
     private var latestMediaJob: Job? = null
 
@@ -148,10 +147,12 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         )
     }
 
+    private val requests by lazy { getSharedPreferences("permission_requests", MODE_PRIVATE) }
+
     private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
+        ActivityResultContracts.RequestPermission(),
     ) {
-        syncPermissions(afterRequest = true)
+        syncPermissions()
         if (store.uiState.value.hasCameraPermission) {
             refreshLatestMedia()
         }
@@ -168,13 +169,9 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         cameraController = CameraXController(applicationContext)
         val restored = scans.take()
         store = restored ?: CameraStore()
-        syncPermissions(afterRequest = false)
+        syncPermissions()
         if (restored == null) handleIncomingIntent(intent)
         if (isFinishing) return
-
-        if (!store.uiState.value.hasCameraPermission && !permissionRequestLaunchedInCreate) {
-            requestCameraPermissions()
-        }
 
         setContent {
             AlphaAppTheme(themeMode = AlphaThemeMode.InkDark) {
@@ -286,6 +283,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 }
 
                 CompositionLocalProvider(LocalCameraControlMounts provides mounts) {
+                    val shownAccess = uiState.access
                     CameraScreen(
                         uiState = uiState,
                         lastThumbnail = lastThumbnailBitmap,
@@ -310,8 +308,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                         onSaveScannedPdf = { saveScannedPdf() },
                         onOpenSavedPdf = { uriStr -> openSavedPdfInFiles(uriStr) },
                         onOpenGallery = { openPhotosGallery() },
-                        onRequestPermissions = { requestCameraPermissions() },
-                        onOpenAppSettings = { openAppSettings() },
+                        onManageAccess = { manageAccess(shownAccess) },
                         onCancelExternalCapture = {
                             clearAllScannedPages()
                             setResult(Activity.RESULT_CANCELED)
@@ -356,7 +353,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         super.onResume()
         visit = CameraPreviewVisit()
         isActivityResumed = true
-        syncPermissions(afterRequest = false)
+        syncPermissions()
         publishPreview()
         if (store.uiState.value.hasCameraPermission && !store.uiState.value.launchMode.isSecure) {
             refreshLatestMedia()
@@ -502,7 +499,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         store.applyLaunchIntent(parsed)
     }
 
-    private fun syncPermissions(afterRequest: Boolean) {
+    private fun syncPermissions() {
         val hasCamera = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA,
@@ -511,32 +508,26 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        val permanentlyDenied = afterRequest && !hasCamera &&
-            !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
         store.updatePermissions(
             hasCamera = hasCamera,
             hasAudio = hasAudio,
-            permanentlyDenied = permanentlyDenied,
+            askedCamera = requests.getBoolean(Manifest.permission.CAMERA, false),
+            askedMicrophone = requests.getBoolean(Manifest.permission.RECORD_AUDIO, false),
         )
     }
 
-    private fun requestCameraPermissions() {
-        permissionRequestLaunchedInCreate = true
-        val requested = buildList {
-            add(Manifest.permission.CAMERA)
-            add(Manifest.permission.RECORD_AUDIO)
-            val mode = store.uiState.value.launchMode
-            if (!mode.isSecure && !mode.isExternalCapture) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    add(Manifest.permission.READ_MEDIA_IMAGES)
-                    add(Manifest.permission.READ_MEDIA_VIDEO)
-                    if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                } else {
-                    add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                }
-            }
+    private fun manageAccess(shown: CameraAccess?) {
+        if (!isActivityResumed || !hasWindowFocus() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        syncPermissions()
+        if (shown != store.uiState.value.access) return
+        val permission = when (shown) {
+            CameraAccess.ASK_CAMERA -> Manifest.permission.CAMERA
+            CameraAccess.ASK_MICROPHONE -> Manifest.permission.RECORD_AUDIO
+            CameraAccess.CAMERA_SETTINGS, CameraAccess.MICROPHONE_SETTINGS -> return openAppSettings()
+            null -> return
         }
-        permissionLauncher.launch(requested.toTypedArray())
+        requests.edit().putBoolean(permission, true).apply()
+        permissionLauncher.launch(permission)
     }
 
     private fun openAppSettings() {
@@ -732,7 +723,6 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasCamera) {
             verified.reply(false, null, "PermissionDenied")
-            requestCameraPermissions()
             return
         }
         pendingAgentCapture?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)

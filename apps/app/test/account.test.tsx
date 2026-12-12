@@ -596,6 +596,23 @@ describe("Account", () => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
   };
 
+  it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
+    const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await reviewAndChoosePro(runtime, signIn);
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_1"]));
+    const open = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.notice === (confirmCheckoutStatus === "completed" ? "PlanActive" : "CheckoutExpired"));
+    const settled = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    expect(settled.visit.open).toBe(false);
+    expect(settled.pending).toBe(false);
+    expect(Billing.canReturned(settled, open.visit.number, signIn, open.checkout.session, untimed)).toBe(false);
+    expect(scene.openedExternalUrls).toHaveLength(1);
+  });
+
   it('keeps the second sign-in’s checkout usable when the first confirmation arrives late (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const held = Promise.withResolvers<void>();
     const { scene, runtime } = await bootFreeAccount({ checkoutStatus: "embedded", confirmCheckoutStatus: "completed", holdConfirmation: held.promise });
@@ -1157,6 +1174,63 @@ describe("Account", () => {
       const afterBack = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
       expect([afterBack.step, afterBack.prefill, afterBack.address]).toEqual(["Choose", true, "owner@alpha.test"]);
     });
+  });
+
+  // spec/app/account/provider.md, "Story: See where my requests go"
+  it("blocks incompatible model activation and resume while keeping cancel, unload and delete available", async () => {
+    let loaded = true;
+    let installed = true;
+    let downloading = true;
+    let firstCancel = true;
+    const { alpha } = await bootFreeAccount({
+      localLlm: () => ({
+        status: () => Promise.resolve({
+          deviceRamMb: 4096,
+          freeDiskMb: 12288,
+          activeModelId: DEFAULT_LOCAL_MODEL_ID,
+          loaded,
+          models: [
+            { id: DEFAULT_LOCAL_MODEL_ID, installed, active: loaded, fit: "fits" },
+            { id: "qwen3.5-4b-q4", installPhase: "cancelled" },
+            { id: "gemma-4-e4b-it-q2xl", installPhase: downloading ? "downloading" : "failed" },
+          ],
+        }),
+        cancelDownload: () => {
+          const modelId = "gemma-4-e4b-it-q2xl";
+          if (firstCancel) {
+            firstCancel = false;
+            return Promise.resolve({ ok: false, modelId });
+          }
+          downloading = false;
+          return Promise.resolve({ ok: true, modelId });
+        },
+        unload: () => {
+          loaded = false;
+          return Promise.resolve({ ok: true });
+        },
+        delete: ({ modelId }: { readonly modelId: string }) => {
+          installed = false;
+          return Promise.resolve({ ok: true, deletedModelId: modelId });
+        },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await vi.waitFor(() => expect(button("Unload")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain("Needs more RAM");
+    expect(button("On-Device (Gemma 4)")?.disabled).toBe(true);
+    expect(button("Resume download")?.disabled).toBe(true);
+    await press("Cancel download");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm cancellation"));
+    await press("Cancel download");
+    await vi.waitFor(() => expect(button("Cancel download")).toBeUndefined());
+    expect(document.body.textContent).not.toContain("Couldn’t confirm cancellation");
+    expect(button("Download")?.disabled).toBe(true);
+    await press("Unload");
+    await vi.waitFor(() => expect(button("Activate")?.disabled).toBe(true));
+    await press("Delete");
+    await pressOnTop("Delete model");
+    await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
+    expect([downloading, loaded, installed]).toEqual([false, false, false]);
   });
 
   it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {

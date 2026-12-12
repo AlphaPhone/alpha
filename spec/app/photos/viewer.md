@@ -343,7 +343,8 @@ pure def toggleChrome(s: Viewer, by: Actor): Viewer = { ...s, chrome: not(s.chro
 ### A video plays and pauses, and its position stays within it, or within the part kept while it is trimmed
 
 The owner moves the position anywhere from the start to the end; the phone
-reports it as the video plays, and playing stops at the end. The viewer
+reports it as the video plays. Seeking or playing to the end of the
+video or the kept part stops playback. The viewer
 shows the elapsed time and total length. The owner can mute or unmute the
 video without changing its playback position.
 
@@ -404,7 +405,8 @@ pure def canSeek(s: Viewer, position: int, by: Actor): bool =
   by == Owner and shown(s) and s.kind == Clip and position <= upTo(s)
     and position >= (if (s.editing) s.edit.start else 0)
 
-pure def seek(s: Viewer, position: int, by: Actor): Viewer = { ...s, position: position }
+pure def seek(s: Viewer, position: int, by: Actor): Viewer =
+  { ...s, position: position, playing: s.playing and position < upTo(s) }
 
 pure def canPlayed(s: Viewer, position: int, by: Actor): bool =
   by == Phone and s.playing and position >= s.position and position <= upTo(s)
@@ -441,7 +443,7 @@ pure def alwaysViewWithinBounds(s: Viewer): bool =
   s.zoom >= 1 and s.zoom <= maxZoom and validPan(s.pan) and (s.zoom == 1 implies s.pan == centered)
     and s.position >= 0 and s.position <= s.duration and (s.muted implies s.kind == Clip)
     and ((s.playing or s.info or s.editing) implies shown(s))
-    and (s.playing implies s.kind == Clip) and not(s.info and s.editing)
+    and (s.playing implies (s.kind == Clip and s.position < upTo(s))) and not(s.info and s.editing)
     and ((s.editing and s.kind == Clip) implies (s.edit.start <= s.position and s.position <= s.edit.end))
     and (s.kind == Still implies (s.duration == 0 and s.position == 0))
 ```

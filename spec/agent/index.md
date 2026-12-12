@@ -31,7 +31,9 @@ then `check`).
 > it. When the mailbox is unavailable, the widget offers to open Inbox
 > without showing an old sender, subject or count. My Day, Brief and
 > Comms widgets tell me when they can check only some sources. They
-> remove old summaries when access disappears.
+> remove old summaries when access disappears. In Settings I can see
+> when the agent needs me to sign in, when it is connected and when
+> it has verified my session. Losing that session clears the old status.
 
 ### An unreadable credential store pauses startup and preserves the current account
 
@@ -53,6 +55,33 @@ pure def lawResidentRetryBounded(previous: int): bool =
   residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
 pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
+
+### Settings verifies the current resident session
+
+Binding to Core only opens the channel. The Settings hub shows a
+connection for a running session with an owner scope and a positive
+epoch. A signed-out cloud account needs sign-in. Local use and a
+personal provider key can work without a cloud account.
+
+Account checks identity against that session. A status response can
+confirm a connection but cannot verify an owner. Replacing the binding,
+owner or epoch invalidates the result, even when the next binding has
+the same epoch. Before publishing the owner and billing results, Settings
+checks the account, organization and credential again. It retries a
+changed account once. A disconnect clears the old identity immediately.
+
+```quint
+pure def settingsConnected(running: bool, scoped: bool, epoch: int, needsSignIn: bool): bool =
+  running and scoped and epoch > 0 and not(needsSignIn)
+pure def settingsVerified(connected: bool, identity: bool, visit: int, replyVisit: int, sameAccount: bool): bool =
+  connected and identity and visit > 0 and visit == replyVisit and sameAccount
+pure def lawSettingsRequiresServingOwner(running: bool, scoped: bool, epoch: int, needsSignIn: bool): bool =
+  settingsConnected(running, scoped, epoch, needsSignIn) implies
+    (running and scoped and epoch > 0 and not(needsSignIn))
+pure def lawSettingsRejectsOldIdentity(connected: bool, identity: bool, visit: int, replyVisit: int, sameAccount: bool): bool =
+  (visit != replyVisit or not(sameAccount) or not(identity) or not(connected)) implies
+    not(settingsVerified(connected, identity, visit, replyVisit, sameAccount))
 ```
 
 ### Retired overlay bindings cannot reconnect or complete work for a later visit
@@ -1859,20 +1888,29 @@ pure def packedFor(e: Environment): bool = e != Local
 
 ### In local mode the phone fetches the chosen on-device model over an unmetered network
 
-The phone keeps the chosen model's file itself, so local mode works only once
-that file is on the device. While local mode is chosen and the file is not
-there, the phone starts fetching it, resuming any part already fetched,
-whenever the agent starts, the owner chooses local mode or another model, or
-a local reply cannot open the model, and the network is not metered. On a metered network,
-or without room for the file beside what other fetches still have to write, it waits for
-the owner to start the download in Account. Once the owner cancels the model's download or
-deletes it, the phone leaves that model to the owner until they download it again or choose
-another. Cloud and the owner's own key never fetch it.
+The phone keeps the chosen model's file. In local mode, it checks the
+selection on startup, after a change of mode or model, and when a reply
+cannot open the file. It can resume a missing model automatically on an
+unmetered network. Android checks both the catalog's minimum device
+memory and the storage still needed, counting space reserved for other
+downloads and crediting the part already saved. The owner can approve
+cellular data. That approval never overrides a memory or storage limit.
+
+Cancelling or deleting a model stops automatic downloads for that model
+across process restarts. A refused download leaves the stop in place.
+An explicit download that passes the checks restores automatic recovery.
+A second writer cannot start while a cancelled transfer is still stopping.
+A model that needs more memory stays available for removal. The phone
+does not activate it or open a new inference session with it.
 
 ```quint
 type Network = Unmetered | Metered
-pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, ownerStopped: bool): bool =
-  localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room and fitsRam and not(ownerStopped)
+
+pure def lawLocalFetchHonorsDeviceAndOwner(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =
+  (ownerStopped or not(fitsRam) or not(room) or network == Metered)
+    implies not(fetchesLocalModel(localMode, onDevice, network, room, fitsRam, ownerStopped))
 ```
 
 ### In local mode a text turn is answered on the phone or not at all

@@ -1,3 +1,4 @@
+// spec/app/voice/index.md, "Story: Go where the conversation takes me"
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import { execFile } from "node:child_process";
@@ -8,7 +9,7 @@ import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../run
 import { promisify } from "node:util";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -82,12 +83,43 @@ const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 const APP_BAR_CLEARANCE_DP = 64;
 
-/** The frame of window `title` while it is on screen, from `dumpsys window windows`. */
-export function windowFrame(dump: string, title: string): Frame | undefined {
-  const blocks = dump.split(/\n(?=\s*Window #\d+ )/);
-  const block = blocks.find((one) => new RegExp(`Window\\{\\S+ \\S+ ${title}\\}:`).test(one.split("\n")[0] ?? ""));
-  if (block === undefined || !/isOnScreen=true/.test(block) || !/isVisible=true/.test(block) || !/mViewVisibility=0x0\b/.test(block)) return undefined;
-  return frameNamed(block, "frame");
+interface NativeWindow {
+  readonly title: string;
+  readonly visibility: "visible" | "hidden" | "unknown";
+  readonly frame: Frame | undefined;
+}
+
+function windowBlocks(dump: string): readonly NativeWindow[] {
+  return dump.split(/\r?\n(?=[ \t]*Window #\d+ )/).flatMap<NativeWindow>((block) => {
+    const title = /^[ \t]*Window #\d+ Window\{\S+ \S+ ([^}\s]+)/.exec(block)?.[1];
+    if (!title) return [];
+    const shown = /\bisOnScreen=true\b/.test(block) && /\bisVisible=true\b/.test(block) && /\bmViewVisibility=0x0\b/.test(block);
+    const hidden = /\bisOnScreen=false\b/.test(block) && /\bisVisible=false\b/.test(block);
+    const visibility = shown && !/\b(?:isOnScreen|isVisible)=false\b/.test(block) ? "visible"
+      : hidden && !/\b(?:isOnScreen|isVisible)=true\b/.test(block) ? "hidden" : "unknown";
+    const frame = visibility === "visible" ? frameNamed(block, "frame") : undefined;
+    return [{ title, visibility, frame }];
+  });
+}
+
+function visibleFrame(blocks: readonly NativeWindow[], name: string): Frame | undefined {
+  return blocks.find(({ title, frame }) => title === name && frame && frame.right > frame.left && frame.bottom > frame.top)?.frame;
+}
+
+function overlayNotHidden({ title, visibility }: NativeWindow): boolean {
+  return (title === DOCK_WINDOW || title === SHEET_WINDOW) && visibility !== "hidden";
+}
+
+function restingDock(blocks: readonly NativeWindow[]): Frame | undefined {
+  if (blocks.some(({ title, visibility }) => title === SHEET_WINDOW && visibility !== "hidden")) return undefined;
+  return visibleFrame(blocks, DOCK_WINDOW);
+}
+
+export function nativeHostAtRest(dump: string, pkg: string): boolean {
+  const blocks = windowBlocks(dump);
+  if (!blocks.some(({ title, visibility }) => visibility === "visible" && title.startsWith(pkg + "/"))) return false;
+  if (!HIDDEN_AT_REST.includes(pkg)) return restingDock(blocks) !== undefined;
+  return !blocks.some(overlayNotHidden);
 }
 
 /** The rectangle printed as `name=[left,top][right,bottom]` in `text`. */
@@ -98,23 +130,28 @@ function frameNamed(text: string, name: string): Frame | undefined {
   return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
 }
 
+const windowText = (value = "") => value.replaceAll("&quot;", '"').replaceAll("&apos;", "'")
+  .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&#10;", "\n")
+  .replaceAll("&#13;", "\r").replaceAll("&#9;", "\t").replaceAll("&amp;", "&");
+
 function* windowNodes(xml: string) {
-  const ancestors: string[] = [];
-  for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
+  const ancestors: { attrs: string; index: number }[] = [];
+  for (const { 0: attrs, index } of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
     if (attrs === "</node>") {
       ancestors.pop();
       continue;
     }
     const parent = ancestors.at(-1);
-    if (!attrs.endsWith("/>")) ancestors.push(attrs);
+    if (!attrs.endsWith("/>")) ancestors.push({ attrs, index });
     const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
     const pkg = /\bpackage="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
+    const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
+    const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
+    const label = text || description;
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs,
+      index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
 
@@ -127,11 +164,11 @@ async function windows(phone: NativePhone): Promise<string> {
 }
 
 async function dock(phone: NativePhone): Promise<Frame | undefined> {
-  return windowFrame(await windows(phone), DOCK_WINDOW);
+  return visibleFrame(windowBlocks(await windows(phone)), DOCK_WINDOW);
 }
 
 async function sheet(phone: NativePhone): Promise<Frame | undefined> {
-  return windowFrame(await windows(phone), SHEET_WINDOW);
+  return visibleFrame(windowBlocks(await windows(phone)), SHEET_WINDOW);
 }
 
 async function shot(phone: NativePhone, name: string): Promise<string> {
@@ -156,11 +193,29 @@ async function home(phone: NativePhone): Promise<void> {
   await sleepMs(1500);
 }
 
-async function launch(phone: NativePhone, pkg: string): Promise<boolean> {
-  await enterTouchMode(phone);
+const launcherIntent = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+const pickerIntent = "-a android.intent.action.OPEN_DOCUMENT -c android.intent.category.OPENABLE -t '*/*'";
+
+async function externalRoute(phone: NativePhone, pkg: string) {
+  const intents = FILES_HOSTS.some(host => host === pkg) ? [launcherIntent, pickerIntent] : [launcherIntent];
+  for (const intent of intents) {
+    const result = await phone.adb.shell(`cmd package resolve-activity --brief --user current ${intent} -p ${pkg}`).catch(() => "");
+    const component = result.split(/\r?\n/).map(line => line.trim()).find(line =>
+      line.startsWith(pkg + "/") && /^[\w.]+\/[\w.$]+$/.test(line));
+    if (component) return { args: intent + " -n " + shellWord(component), picker: intent === pickerIntent };
+  }
+  return undefined;
+}
+
+async function launch(phone: NativePhone, pkg: string, route?: string, beforeInput?: () => Promise<void>): Promise<boolean> {
   const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
-  if (entry) await phone.adb.shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/${entry}`);
-  else await phone.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  const args = route ?? (entry ? `${launcherIntent} -n ${pkg}/${entry}` : (await externalRoute(phone, pkg))?.args);
+  if (!args) return false;
+  await beforeInput?.();
+  await enterTouchMode(phone);
+  await beforeInput?.();
+  const started = await phone.adb.shell("am start -W " + args).catch(() => undefined);
+  if (started === undefined || /(?:^|\n)\s*(?:Error|Exception|Status:\s*(?!ok\b)\w)/.test(started)) return false;
   return (await waitFor(async () => ((await focusedWindow(phone.adb)).startsWith(`${pkg}/`) ? true : undefined), 8000)) === true;
 }
 
@@ -206,6 +261,8 @@ export interface OverlayState {
   readonly sheetDetent: string;
   readonly turnInFlight: boolean | undefined;
   readonly voiceListening: boolean;
+  readonly identity: ReturnType<typeof voiceIdentity>;
+  readonly idle: boolean;
   readonly recording: boolean;
   readonly released: boolean;
   readonly talk?: Frame;
@@ -230,6 +287,9 @@ export function overlayState(dump: string): OverlayState | undefined {
     mode, placement: field("placement") ?? "", stowed: field("stowed") === "true", windowType: Number(field("windowType") ?? "0"),
     sheetDetent: field("sheetDetent") ?? "", turnInFlight: turn === "true" ? true : turn === "false" ? false : undefined,
     voiceListening: field("voiceListening") === "true",
+    identity: voiceIdentity(field),
+    idle: field("composerBusy") === "false" && turn === "false" && field("controlActive") === "false"
+      && field("voicePaused") === "false" && field("attachments") === "0",
     recording: field("voiceListening") === "true" && field("recorderStarted") === "true" && field("recorderReleased") === "false",
     released: field("voiceListening") === "false" && field("voiceSpeaking") === "false"
       && field("recorderStarted") === "false" && field("recorderReleased") === "true",
@@ -320,14 +380,15 @@ export function voiceControl(overlay: OverlayState, host: Frame, key: "talk" | "
   return point.x >= host.left && point.x < host.right && point.y >= host.top && point.y < host.bottom ? point : undefined;
 }
 
-async function stopRecording(phone: NativePhone) {
-  const overlay = await state(phone);
-  if (overlay?.released) return false;
-  const host = overlay?.mode === "SHEET" ? await sheet(phone) : await dock(phone);
-  const stop = overlay && host && voiceControl(overlay, host, "stop");
+async function stopRecording(phone: NativePhone, current: () => Promise<OverlayState>) {
+  const overlay = await current();
+  if (overlay.released) return false;
+  const host = overlay.mode === "SHEET" ? await sheet(phone) : await dock(phone);
+  const fresh = await current();
+  const stop = fresh.voiceListening && fresh.mode === overlay.mode && host && voiceControl(fresh, host, "stop");
   if (!stop) throw new Error("Cannot confirm Stop. Check the phone and stop recording manually.");
   await tapAt(phone, stop);
-  const released = await waitFor(async () => (await state(phone))?.released ? true : undefined, 6000);
+  const released = await waitFor(async () => (await current()).released ? true : undefined, 6000);
   if (!released) throw new Error("Microphone release unconfirmed. Check the phone.");
   return true;
 }
@@ -339,15 +400,10 @@ const setup = (evidence: string): NativeOutcome => ({ verdict: "needs-setup", ev
 /** Check the keyguard and both overlay surfaces in the same window manager snapshot. */
 export function lockedOverlayResult(dump: string): NativeOutcome {
   if (!/\bisKeyguardShowing=true\b/.test(dump)) return setup("The phone did not show a lock screen");
-  const windows = dump.split(/\n(?=\s*Window #\d+ )/).filter(block => /^\s*Window #\d+ Window\{/.test(block));
-  if (windows.length === 0) return fail("No window inventory while locked");
-  for (const block of windows) {
-    const title = /Window\{\S+ \S+ ([^}]+)\}:/.exec(block)?.[1];
-    if (title !== DOCK_WINDOW && title !== SHEET_WINDOW) continue;
-    if (!/\bisOnScreen=false\b|\bisVisible=false\b|\bmViewVisibility=0x[48]\b/.test(block)) {
-      return fail(title + " was not confirmed hidden on the lock screen");
-    }
-  }
+  const blocks = windowBlocks(dump);
+  if (blocks.length === 0) return fail("No window inventory while locked");
+  const overlay = blocks.find(overlayNotHidden);
+  if (overlay) return fail(overlay.title + " was not confirmed hidden on the lock screen");
   return pass("Both the sheet and dock were hidden on the lock screen");
 }
 
@@ -386,11 +442,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         }
         await sleepMs(1200);
         const hidden = HIDDEN_AT_REST.includes(pkg);
-        const observed = await waitFor(async () => {
-          const dump = await windows(phone);
-          if (!/Window #\d+ Window\{/.test(dump) || windowFrame(dump, SHEET_WINDOW)) return undefined;
-          return (windowFrame(dump, DOCK_WINDOW) === undefined) === hidden ? true : undefined;
-        }, 6000);
+        const observed = await waitFor(async () => nativeHostAtRest(await windows(phone), pkg) ? true : undefined, 6000);
         if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
         else if (!observed) problems.push(`expected ${hidden ? "no dock" : "a dock"} over ${pkg}`);
         file = await shot(phone, `floats-native-${pkg.split(".").at(-1)}`);
@@ -401,16 +453,19 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
   {
     id: "floats-other-apps",
-    criterion: "Ask Alpha floats over apps that are not Alpha's (Firefox, Files)",
+    criterion: "Ask Alpha floats over the installed external browser and Files hosts",
     needsAgent: false,
     run: async (phone) => {
       const problems: string[] = [];
       let file: string | undefined;
-      let seen = 0;
+      const seen: string[] = [];
+      const unavailable: string[] = [];
       for (const pkg of OTHER_APPS) {
         if (!(await installed(phone, pkg))) continue;
-        seen += 1;
-        if (!(await launch(phone, pkg))) {
+        const route = await externalRoute(phone, pkg);
+        if (!route) { unavailable.push(pkg); continue; }
+        seen.push(pkg + (route.picker ? " (file picker)" : " (launcher)"));
+        if (!(await launch(phone, pkg, route.args))) {
           problems.push(`${pkg} did not open`);
           continue;
         }
@@ -420,8 +475,10 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         else if (at === undefined) problems.push(`missing over ${pkg}`);
       }
       await home(phone);
-      if (seen === 0) return setup(`none of ${OTHER_APPS.join(", ")} is installed`);
-      return problems.length === 0 ? pass(`over ${String(seen)} other apps`, file) : fail(problems.join("; "), file);
+      const summary = seen.length ? "Checked " + seen.join(", ") : "No external host opened";
+      const evidence = unavailable.length ? summary + ". No launch route for " + unavailable.join(", ") : summary;
+      if (problems.length) return fail(evidence + ". " + problems.join("; "), file);
+      return seen.length ? pass(evidence, file) : setup(evidence);
     },
   },
   {
@@ -509,10 +566,10 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const pill = await dock(phone);
       if (!stowed(phone, pill) || pill === undefined) return setup("Ask Alpha was not stowed");
       await tapAt(phone, centre(pill));
-      const at = await dock(phone);
+      const at = restingDock(windowBlocks(await windows(phone)));
       const file = await shot(phone, "tap-unstows");
-      const opened = (await sheet(phone)) !== undefined;
-      return at !== undefined && !stowed(phone, at) && !opened ? pass(describe(phone, at), file) : fail(`${describe(phone, at)}${opened ? ", and the sheet opened" : ""}`, file);
+      if (!at) return fail("No visible dock with the sheet closed", file);
+      return stowed(phone, at) ? fail(describe(phone, at), file) : pass(describe(phone, at), file);
     },
   },
   {
@@ -552,11 +609,15 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const backShot = await shot(phone, "sheet-back-from-full");
       await pressKey(phone.adb, "BACK");
       await sleepMs(900);
-      const closed = await state(phone);
+      const closed = await waitFor(async () => {
+        const status = await state(phone);
+        if (status?.mode !== "PILL" || status.sheet !== undefined) return undefined;
+        return restingDock(windowBlocks(await windows(phone)));
+      }, 4000);
       const problems = [
         ...(full?.sheetDetent === "FULL" ? [] : [`Expand chat left the sheet ${full?.sheetDetent ?? "gone"}`]),
         ...(afterBack?.mode === "SHEET" && afterBack.sheetDetent === "HALF" ? [] : [`Back from the full screen left ${afterBack?.mode ?? "nothing"} ${afterBack?.sheetDetent ?? ""}`]),
-        ...(closed?.mode !== "SHEET" ? [] : ["a second Back left the sheet open"]),
+        ...(closed ? [] : ["a second Back did not restore a visible dock with the sheet gone"]),
       ];
       return problems.length === 0 ? pass(`half ${half}, full ${fullShot}`, backShot) : fail(problems.join("; "), backShot);
     },
@@ -587,7 +648,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         await sleepMs(600);
       }
       const restored = await waitFor(async () => {
-        if ((await state(phone))?.mode !== "PILL" || await sheet(phone) || !await dock(phone)) return undefined;
+        if ((await state(phone))?.mode !== "PILL" || !nativeHostAtRest(await windows(phone), pkg)) return undefined;
         return await inFront(phone.adb, "Calendar") && (await focusedWindow(phone.adb)).startsWith(pkg + "/") ? true : undefined;
       }, 5000);
       return restored ? pass("Core opened over Calendar and Back restored its dock", file) : fail("Back did not restore Calendar and its dock", file);
@@ -618,8 +679,16 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "Asked what is on screen over another app, Alpha describes that app",
     needsAgent: true,
     run: async (phone) => {
-      const pkg = await installed(phone, FILES_HOSTS[0]) ? FILES_HOSTS[0] : FILES_HOSTS[1];
-      if (!await installed(phone, pkg) || !await launch(phone, pkg)) return setup("Files did not open");
+      let opened = false;
+      for (const pkg of FILES_HOSTS) {
+        if (!await installed(phone, pkg)) continue;
+        const route = await externalRoute(phone, pkg);
+        if (!route) continue;
+        if (!await launch(phone, pkg, route.args)) return fail("Files did not take focus in " + pkg);
+        opened = true;
+        break;
+      }
+      if (!opened) return setup("No Files launcher or document picker");
       await sleepMs(1500);
       if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Files");
       const reply = await ask(phone, "What is on my screen?");
@@ -654,36 +723,51 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const second = await installed(phone, "org.mozilla.firefox") ? "org.mozilla.firefox" : "ai.alphacompute.native.notes";
       const apps = ["ai.alphacompute.native.files", second];
       for (const pkg of apps) if (!await installed(phone, pkg)) return setup(`Missing ${pkg}`);
-      if (!(await state(phone))?.released) return setup("Start with an idle microphone on a debug Core build");
+      const initial = await state(phone);
+      if (!initial?.identity || !initial.released || !initial.idle) return setup("Start with an idle composer and microphone on a debug Core with voice generation diagnostics");
+      const observe = followVoice(initial.identity);
       const bar = await unstowOnHome(phone);
       const launcher = await focusedWindow(phone.adb);
       const ready = await state(phone);
-      const talk = ready?.mode === "PILL" && ready.released && bar && voiceControl(ready, bar, "talk");
-      if (!launcher || !talk) return fail("No idle Ask Alpha Talk control on Home");
+      const talk = ready?.mode === "PILL" && ready.released && ready.idle && bar && voiceControl(ready, bar, "talk");
+      if (!launcher || !talk || observe(ready?.identity) !== "waiting") return fail("No unchanged idle Ask Alpha Talk control on Home");
+      const current = async () => {
+        const now = await state(phone);
+        const phase = observe(now?.identity);
+        if (!now || phase === "lost" || (phase === "waiting" && !now.released)) {
+          observe(undefined);
+          throw new Error("Voice session changed or unavailable. No further input sent. Check the microphone.");
+        }
+        return now;
+      };
+      const stillRecording = async () => {
+        if (!(await current()).recording) throw new Error("Recording ended before switching apps");
+      };
       const problems: string[] = [];
       let file: string | undefined;
       let stopped: boolean;
       try {
         await tapAt(phone, talk);
-        if (!await waitFor(async () => (await state(phone))?.recording ? true : undefined, 6000)) {
+        if (!await waitFor(async () => (await current()).recording ? true : undefined, 6000)) {
           return fail("Talk did not acquire the microphone", await shot(phone, "voice-start"));
         }
         for (const pkg of apps) {
-          if (!await launch(phone, pkg)) { problems.push(`${pkg} did not open`); break; }
+          if (!await launch(phone, pkg, undefined, stillRecording)) { problems.push(`${pkg} did not open`); break; }
           await sleepMs(1500);
           if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
-          if (!(await state(phone))?.recording) { problems.push(`recording stopped over ${pkg}`); break; }
+          if (!(await current()).recording) { problems.push(`recording stopped over ${pkg}`); break; }
         }
+        await stillRecording();
         await pressKey(phone.adb, "HOME");
         await sleepMs(1500);
         if (await focusedWindow(phone.adb) !== launcher) problems.push("Home did not regain focus");
-        if (!(await state(phone))?.recording) problems.push("recording stopped on Home");
+        if (!(await current()).recording) problems.push("recording stopped on Home");
         file = await shot(phone, "voice-after-switches");
       } finally {
-        stopped = await stopRecording(phone);
+        stopped = await stopRecording(phone, current);
       }
       if (!stopped) problems.push("recording ended before Stop");
-      return hostResult(`Recorded over ${apps.join(", ")} and Home. Stop released the microphone.`, [], problems, file);
+      return hostResult(`The same recorder was active over ${apps.join(", ")} and Home. Stop released the microphone.`, [], problems, file);
     },
   },
 ];
@@ -719,13 +803,14 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  return parseLiveWindow(xml, pkg, expected);
+  const bar = pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
+  return parseLiveWindow(xml, pkg, expected, bar);
 }
 
 const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
-export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, bar?: Frame) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
@@ -765,25 +850,33 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.description === description);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
-    if (target.attrs.includes('selected="true"')) return true;
-    return target.attrs.includes('selected="false"') ? false : undefined;
+    const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
+    if (!control?.includes(`package="${pkg}"`) || !control.includes('enabled="true"')
+      || !control.includes('clickable="true"') || !control.includes('checkable="true"')) return undefined;
+    if (control.includes('checked="true"')) return true;
+    return control.includes('checked="false"') ? false : undefined;
   };
-  const disabled = (label: string) => {
+  const buttonEnabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);
     const match = matches[0];
-    if (matches.length !== 1 || !match) return false;
-    const buttonCaption = match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"');
-    if (buttonCaption) {
-      const parent = match.parent;
-      return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
-        && parent.includes('enabled="false"');
-    }
-    return match.attrs.includes('enabled="false"') && (match.attrs.includes('clickable="true"')
-      || match.attrs.includes('class="android.widget.Button"'));
+    if (matches.length !== 1 || !match) return undefined;
+    const caption = match.attrs.includes('clickable="false"') && (match.attrs.includes('class="android.widget.TextView"')
+      || (match.attrs.includes('class="android.view.View"') && match.description === label && !match.text));
+    const owner = caption ? controls.find((node) => node.index === match.parentIndex) : match;
+    if (!owner) return undefined;
+    if (caption && (owner.label || !owner.attrs.includes('clickable="true"')
+      || nodes.some((node) => node.parentIndex === owner.index && node !== match && node.label))) return undefined;
+    if (!owner.attrs.includes('clickable="true"') && !owner.attrs.includes('class="android.widget.Button"')) return undefined;
+    return owner.attrs.includes('enabled="true"') ? true : owner.attrs.includes('enabled="false"') ? false : undefined;
+  };
+  const disabled = (label: string) => buttonEnabled(label) === false;
+  const dialReadout = (expected: string) => {
+    const displays = controls.filter(({ attrs }) => attrs.includes('class="android.widget.HorizontalScrollView"'));
+    return displays.length === 1 && displays[0]?.text === expected;
   };
   const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
-  const button = (label: "Send" | "Minimize chat") => {
-    const id = label === "Send" ? "alpha_overlay_send" : "alpha_overlay_minimize";
+  const button = (label: "Send" | "Minimize chat" | "Expand chat") => {
+    const id = { Send: "alpha_overlay_send", "Minimize chat": "alpha_overlay_minimize", "Expand chat": "alpha_overlay_expand" }[label];
     const matches = nodes.filter((node) => node.description === label && node.attrs.includes('class="android.widget.ImageButton"')
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
@@ -798,14 +891,40 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
-  return { labels, has, selected, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
+  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent }) => {
+    const row = /^Row (\d{2})$/u.exec(text);
+    if (!row || !parent?.includes('clickable="true"')) return [];
+    const bounds = frameNamed(parent.replace('bounds="', 'bounds='), "bounds");
+    if (!bounds || bounds.left >= bar.right || bounds.right <= bar.left) return [];
+    return [{ position: Number(row[1]), top: bounds.top, bottom: bounds.bottom }];
+  }) : [];
+  const lastClear = bar && folderRows.findLast((row) => row.bottom <= bar.top);
+  const covered = bar && folderRows.some(({ top, bottom }) => top <= centre(bar).y && bottom > centre(bar).y);
+  const lastVisibleFolder = lastClear && covered && folderRows.every((row, index) => row.position === index + 1)
+    ? lastClear.position : undefined;
+  return { lastVisibleFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+    selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const repeatDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
-  && has("Weekdays") && has("Every day") && selected("Repeat on Monday") === on
-  && ["Sunday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].every((day) => selected("Repeat on " + day) === false);
+  && has("Weekdays") && has("Every day")
+  && repeatDays.every((day) => selected("Repeat on " + day) === (day === "Monday" && on));
+const readRepeat = (prompt: string, monday: boolean): LiveStep => ({
+  prompt, after: repeatMonday(monday),
+  reply: new RegExp("^New alarm\\s+Visible controls include " + repeatDays.map((day) =>
+    "(?=.*Repeat on " + day + " \\(" + (monday && day === "Monday" ? "on" : "off") + "\\))").join(""), "u"),
+});
+const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches => ({ has, selected, fields }) =>
+  has("Cancel") && has("One-time") && has("Snooze duration") && has(duration) && !has("Close snooze duration")
+  && fields.length === 1 && fields[0]?.text === "" && selected("Vibrate") === vibrate
+  && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
+const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
+  && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
+const deepFolders: Matches = ({ has, fields }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
+  && has("Row 61") && has("Row 62") && has("Row 63") && !has("Row 01") && !has("Empty folder");
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
@@ -833,6 +952,14 @@ const clockSteps = [
 ] as const;
 
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
+  if (app === "Phone" && ui.has("Keypad") && !ui.has("Place call") && !ui.has("No recent calls")) {
+    if (ui.has("Allow Call Log access to show recent calls") && (ui.has("Allow") || ui.has("Open Settings"))) {
+      return "Phone needs Call Log access. Start from verified empty Recents on the disposable phone.";
+    }
+    if (ui.has("Couldn’t load calls") && ui.has("Retry call history")) {
+      return "Phone could not read call history. Check the provider and retry before verifying empty Recents.";
+    }
+  }
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
     return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
   }
@@ -875,9 +1002,12 @@ const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description 
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
   let previous: string | undefined;
+  let clipped = false;
   return {
     get waiting() { return phase === "waiting"; },
+    get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
+      clipped = false;
       const last = previous;
       previous = undefined;
       if (privateDraft && ui?.exposes(privateDraft)) throw new Error("Core echoed the private draft.");
@@ -894,10 +1024,13 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const end = ui.labels.lastIndexOf("Add attachment");
       if (start < 0 || end <= start + 1) return undefined;
       const ownerText = shownPrompt ?? (privateDraft || review ? undefined : prompt);
-      if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) return undefined;
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
       if (!text || !reply.test(text) || !minimize) return undefined;
+      if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
+        clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
+        return undefined;
+      }
       if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       previous = text;
       return last === text ? minimize : undefined;
@@ -976,11 +1109,17 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     }
     await tap(adb, send);
     const answer = stableReply(step);
+    let expanded = false;
     const minimize = await waitFor(async () => {
       if (!await inFront(adb, app)) throw new Error(app + " lost the foreground during the turn.");
       const ui = await liveWindow(adb, ALPHA_PACKAGE, step.review);
       const waiting = answer.waiting;
       const button = answer.observe(ui, await state(phone));
+      const expand = !expanded && answer.needsSpace && ui?.button("Expand chat");
+      if (expand && await inFront(adb, app)) {
+        expanded = true;
+        await tap(adb, expand);
+      }
       if (!waiting && answer.waiting && !ctx.json) ctx.io.writeErr(`Waiting for your decision on the emulator for ${app}. The driver will leave the review untouched.\n`);
       return button;
     }, phone.replyMs);
@@ -988,11 +1127,8 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!minimize || !await inFront(adb, app)) return fail("No stable matching Core response for " + id);
     await tap(adb, minimize);
     await confirmWindow(phone, app, step.after, "after " + stage(step));
-    if (app === "Assistant") {
-      const dump = await windows(phone);
-      if (!dump.includes(nativePackage(app)) || windowFrame(dump, DOCK_WINDOW) || windowFrame(dump, SHEET_WINDOW)) {
-        return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
-      }
+    if (app === "Assistant" && !nativeHostAtRest(await windows(phone), nativePackage(app))) {
+      return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
     }
     before = step.after;
   }
@@ -1058,6 +1194,10 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
       }
       if (!disabled("Continue") || has("Start")) return false;
+      const names = new Set(fields.map((field) => field.description));
+      if (![label, "Phone number", "Message (optional)"].every((name) => names.has(name))) return false;
+      return fields.every((field) => field.text === (field.description === label ? expected : "")
+        && field.attrs.includes('enabled="true"'));
     }
     return fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
       && (!fields[0]?.description || fields[0].description === label);
@@ -1089,7 +1229,7 @@ const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local 
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
 const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("Done")
-  && ui.has("Refresh workflows") && !ui.disabled("Refresh workflows");
+  && ui.buttonEnabled("Refresh workflows") === true;
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
@@ -1097,6 +1237,15 @@ const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has(
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
   && ((has("Wallet unavailable on this phone") && has("Check again")) || (has("Sign in to open your wallet") && has("Try again")));
+const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards")
+  && has("No passes yet") && has("Add pass") && !has("Add to Passes");
+const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
+  && fields.length > 0 && fields.every(({ text }) => text === "");
+const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
+const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled, dialReadout }) =>
+  buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
+  && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
+  && labels.filter((label) => label === "2").length === (two ? 2 : 1);
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
@@ -1137,9 +1286,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     steps: [{ prompt: "What controls are visible", reply: /^Sign in to Alpha$/u, after: signedOutInbox }],
   },
   {
-    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha reports only the two Wallet tabs with Crypto selected",
+    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha identifies the two tabs, visits a blank manual pass and returns to Crypto without creating a pass",
     initial: emptyWallet,
-    steps: [{ prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet }],
+    steps: [
+      { prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet },
+      { prompt: "Press Passes & Cards", reply: /^Done\.$/u, after: emptyPasses },
+      { prompt: "Press Add pass", reply: /^Done\.$/u, after: manualPass },
+      { prompt: "What controls are available", reply: /^Add to Passes\s+Visible controls include (?=.*Close add pass)(?=.*Pass title)(?!.*Save)/u, after: manualPass },
+      { prompt: "Press Close add pass", reply: /^Done\.$/u, after: emptyPasses },
+      { prompt: "Press Crypto", reply: /^Done\.$/u, after: emptyWallet },
+    ],
   },
   {
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
@@ -1179,6 +1335,33 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-files-clearance", app: "Files",
+    initial: ({ has, lastVisibleFolder }) => has("Parent folder") && lastVisibleFolder !== undefined,
+    criterion: "Ask Alpha lists the last unobstructed folder and excludes folder rows overlapping the resting bar",
+    steps: [({ lastVisibleFolder }) => {
+      if (lastVisibleFolder === undefined) throw new LivePrerequisite("Open AlphaRows5594 at the start of the list with the full Ask Alpha bar visible.");
+      const visible = Array.from({ length: lastVisibleFolder }, (_, index) => "Open folder in position " + (index + 1));
+      return {
+        prompt: "What controls are visible right now",
+        after: (ui) => ui.lastVisibleFolder === lastVisibleFolder && ui.has("Parent folder"),
+        reply: new RegExp("^Files\\s+Visible controls include "
+          + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + visible.join(", ") + "\\.$", "u"),
+      };
+    }],
+  },
+  {
+    id: "live-files-scroll", app: "Files", initial: deepFolders,
+    criterion: "Ask Alpha identifies visible folders past position 60 without their names and opens the right empty folder",
+    steps: [
+      { prompt: "What controls are visible", after: deepFolders,
+        reply: /^Files\s+Visible controls include (?=.*Open folder in position 61\b)(?!.*(?:AlphaRows5594|Row |position 1\b))/u },
+      { prompt: "Press Open folder in position 61", reply: /^Done\.$/u,
+        after: ({ has }) => has("Row 61") && has("Parent folder") && has("Empty folder") && !has("Row 62") },
+      { prompt: "Press Parent folder", reply: /^Done\.$/u,
+        after: ({ has }) => has("AlphaRows5594") && has("Parent folder") && !has("Empty folder") && (has("Row 01") || has("Row 61")) },
+    ],
+  },
+  {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
     initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
     steps: [
@@ -1207,10 +1390,15 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha opens the keypad from empty Recents without dialing",
-    initial: ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call"),
-    steps: [{ prompt: "Press Keypad", reply: /^Done\.$/, after: ({ has, fields }) =>
-      has("Place call") && has("*") && has("#") && !has("No recent calls") && fields.every(({ text }) => text === "") }],
+    id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha reads the empty keypad, enters and erases a single digit and returns to Recents without calling",
+    initial: emptyRecents,
+    steps: [
+      { prompt: "Press Keypad", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "What controls are visible", reply: /^Keypad\s+Visible controls include (?=.*\b2\b)(?=.*Recents)(?!.*(?:Backspace|Place call))/u, after: keypad(false) },
+      { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
+      { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+    ],
   },
   {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
@@ -1242,9 +1430,25 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha identifies Monday in a new alarm, toggles only Monday and restores the empty repeat schedule without saving",
     steps: [
       { prompt: "Press New alarm", reply: /^Done\.$/u, after: repeatMonday(false) },
-      { prompt: "What controls are visible", reply: /^New alarm\s+Visible controls include (?=.*Repeat on Monday)(?=.*Repeat on Sunday)/u, after: repeatMonday(false) },
+      readRepeat("What controls are visible", false),
       { prompt: "Press Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(true) },
+      readRepeat("What controls are available", true),
       { prompt: "Tap Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(false) },
+      readRepeat("What controls are visible right now", false),
+    ],
+  },
+  {
+    id: "live-clock-snooze", app: "Clock", initial: lowerAlarm("10m", true),
+    criterion: "Ask Alpha changes the snooze duration, vibration and sound in one unsaved alarm without scheduling it",
+    steps: [
+      { prompt: "Press Snooze duration", reply: /^Done\.$/u, after: snoozePicker },
+      { prompt: "What controls are visible", after: snoozePicker,
+        reply: /^Snooze duration\s+Visible controls include (?=.*Close snooze duration)(?=.*\b5m\b)(?=.*10m \(selected\))(?=.*15m)(?=.*20m)(?=.*30m)(?!.*(?:Vibrate|Alarm label|Cancel))/u },
+      { prompt: "Press 15m", reply: /^Done\.$/u, after: lowerAlarm("15m", true) },
+      { prompt: "Press Vibrate", reply: /^Done\.$/u, after: lowerAlarm("15m", false) },
+      { prompt: "What controls are available", after: lowerAlarm("15m", false),
+        reply: /^New alarm\s+Visible controls include (?=.*Snooze duration)(?=.*Vibrate \(off\))(?=.*Mute alarm sound)(?!.*(?:Save|Close snooze duration|Increase hour))/u },
+      { prompt: "Press Mute alarm sound", reply: /^Done\.$/u, after: lowerAlarm("15m", false, true) },
     ],
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
@@ -1429,7 +1633,8 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   fs.mkdirSync(outDir, { recursive: true });
   const adb = adbFor(serial);
   if (live) {
-    if ((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
+    if (((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" && (await adb.shell("getprop ro.boot.qemu")).trim() !== "1")
+      || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
       || !await installed({ adb }, nativePackage(live.app))) {
       return { ok: false, message: "This journey needs a disposable API 36 emulator with native " + live.app + " installed." };
     }
@@ -1449,7 +1654,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     results.push(result);
     if (!ctx.json) ctx.io.writeErr(`[${result.verdict.toUpperCase()}] ${result.id}: ${result.evidence}${result.screenshot === undefined ? "" : ` (${result.screenshot})`}\n`);
   }
-  if (!live) await home(phone);
+  if (!live && picked.at(-1)?.id !== "voice-survives-app-switch") await home(phone);
   const counts = Object.fromEntries(VERDICTS.map((verdict) => [verdict, results.filter((result) => result.verdict === verdict).length])) as Record<NativeOutcome["verdict"], number>;
   const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);

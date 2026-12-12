@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.photos
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -99,12 +100,13 @@ internal class PhotoPlacements(private val changed: () -> Unit) {
         changed()
     }
 
-    fun visible(): Map<PhotoTarget, PhotoMount> = buildMap {
+    fun visible(rowBottom: Float): Map<PhotoTarget, PhotoMount> = buildMap {
         for ((target, placement) in placed) {
             val (mount, coordinates, bottomInset) = placement
             if (!coordinates.isAttached) continue
             val bounds = coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height) continue
+            if ((target is PhotoTarget.Item || target is PhotoTarget.Album) && bounds.bottom > rowBottom) continue
             if (bottomInset > 0) {
                 if (bounds.bottom > coordinates.findRootCoordinates().boundsInWindow().bottom - bottomInset) continue
             }
@@ -127,7 +129,7 @@ internal class PhotosScreenFrames {
     fun capture(state: PhotosUiState?, mounted: Map<PhotoTarget, PhotoMount>): PhotosScreenFrame? {
         current = when {
             state == null || state.isPickMode || state.externalViewItem != null ||
-                state.permissionState == PhotosPermissionState.DENIED || state.isLoadingLibrary -> null
+                !state.permissionState.readable || state.libraryLoad != PhotosLibraryLoad.READY -> null
             !state.toolsOpen && (PhotoTarget.Button("Search") in mounted || PhotoTarget.Button("Hide search") in mounted) -> null
             !state.isInfoSheetOpen && PhotoTarget.Button(PHOTOS_CLOSE_INFO_LABEL) in mounted -> null
             else -> current?.takeIf { it.state === state && it.mounted == mounted } ?: PhotosScreenFrame(state, mounted)
@@ -231,7 +233,7 @@ internal fun PhotosStore.photosScreenSurface(
             if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
                 val albums = state.albums
                 for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Album>().sortedBy { it.position }.take(16 - controls.size)) {
-                    if (row.position !in 1..60 || albums.getOrNull(row.position - 1)?.bucketId != row.id) continue
+                    if (row.position !in screenRowPositions || albums.getOrNull(row.position - 1)?.bucketId != row.id) continue
                     controls.add(ScreenControl.Button("Open album in position ${row.position}") {
                         openAlbum(row.id)
                         confirm(uiState.value) { it.shows(PHOTOS_BACK_ALBUM_LABEL) && it.state.selectedAlbumId == row.id }
@@ -240,7 +242,7 @@ internal fun PhotosStore.photosScreenSurface(
             } else {
                 val items = state.visibleItems
                 for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Item>().sortedBy { it.position }.take(16 - controls.size)) {
-                    if (row.position !in 1..60 || items.getOrNull(row.position - 1)?.uriString != row.uri) continue
+                    if (row.position !in screenRowPositions || items.getOrNull(row.position - 1)?.uriString != row.uri) continue
                     controls.add(ScreenControl.Button("Open item in position ${row.position}") {
                         openViewer(row.uri)
                         confirm(uiState.value) { viewer(it) && it.state.activeViewerUri == row.uri }

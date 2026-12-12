@@ -1942,7 +1942,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly signed?: boolean;
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
-            readonly view?: "home" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
+            readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive";
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
@@ -2184,6 +2184,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        const homeMenu = { view: "launcher", displayed: [{ role: "button", label: "Apps list" }],
+          reading: { layer: "launcher-home-menu", text: "Home menu" } } as const;
+        expect(await ask("Which menu is open?", homeMenu))
+          .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
+        for (const reading of [
+          { layer: "launcher-apps", text: "Apps list" },
+          { layer: "launcher-home-menu", text: "Home menu\nPrivate launcher label" },
+        ]) {
+          expect(await ask("Which menu is open?", { ...homeMenu, reading }))
+            .toMatchObject({ text: "[answer] The current view is Launcher. The menu title is unavailable.", toolCalls: [] });
+        }
         const nativeInbox = { ...messageList, signed: true, reading: { layer: "inbox-list", text: "Inbox" } };
         expect(await ask("What is on this screen", nativeInbox)).toMatchObject({
           text: "[answer] Inbox is open.", toolCalls: [],
@@ -2257,6 +2270,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] In Workflows, I can see Close Clock, Alarm time, Alarm label, Repeat on Mon, Repeat on Tue, Repeat on Wed, and Repeat on Someday.",
           toolCalls: [], finishReason: "stop",
         });
+        const nativeAlarm = { view: "clock", reading: { layer: "clock-new-alarm", text: "New alarm" }, displayed: [
+          { role: "toggle", label: "Repeat on Monday", value: "on" },
+          { role: "toggle", label: "Vibrate", value: "off" },
+          { role: "toggle", label: "Repeat on Mon", value: "off" },
+          { role: "field", label: "Alarm label", value: "Private label" },
+        ] } as const;
+        expect(await ask(readClock, nativeAlarm)).toMatchObject({
+          text: "[answer] New alarm is open in Clock. I can see Repeat on Monday (on), Vibrate (off), Repeat on Mon, and Alarm label.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const snooze = { view: "clock", reading: { layer: "clock-snooze", text: "Snooze duration" }, displayed: [
+          { role: "option", label: "10m", value: "selected" }, { role: "option", label: "15m" },
+          { role: "button", label: "Close snooze duration" },
+        ] } as const;
+        expect(await ask(readClock, snooze)).toMatchObject({
+          text: "[answer] Snooze duration is open in Clock. I can see 10m (selected), 15m, and Close snooze duration.",
+          toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press 15m", snooze)).toMatchObject(proposal({ type: "screen_press", label: "15m" }));
         const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",

@@ -31,6 +31,8 @@ class AssistantOgParityTest {
     private class FakeSpeechOutput : AssistantSpeechOutput {
         val spoken = mutableListOf<Pair<String, String>>()
         var stopCalls = 0
+        var onDispatch: () -> Unit = {}
+        var confirmStop: () -> Boolean = { true }
         var releaseCalls = 0
         var lastOnDone: (() -> Unit)? = null
         var lastOnError: (() -> Unit)? = null
@@ -44,10 +46,12 @@ class AssistantOgParityTest {
             spoken += utteranceId to text
             lastOnDone = onDone
             lastOnError = onError
+            onDispatch()
         }
 
-        override fun stop() {
+        override fun stop(): Boolean {
             stopCalls += 1
+            return confirmStop()
         }
 
         override fun release() {
@@ -294,6 +298,10 @@ class AssistantOgParityTest {
         assertTrue(speech.stopCalls >= 1)
         assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
         assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceMode)
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        speech.lastOnDone?.invoke()
+        assertNull(store.uiState.value.readingAloudTurnId)
         assertEquals(3, voice.beginCalls)
 
         store.submitPrompt(explicitPrompt = "Second voice turn", fromVoice = true)
@@ -348,6 +356,151 @@ class AssistantOgParityTest {
         assertEquals(2, voice.beginCalls)
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    @Test
+    fun unconfirmedReadAloudStopPreventsCaptureAndReplayEvenAfterALateCompletion() = runTest {
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+        store.submitPrompt("Read this")
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        speech.confirmStop = { false }
+        store.openVoiceSheet()
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertNotNull(store.uiState.value.lastError)
+        speech.lastOnDone?.invoke()
+        speech.confirmStop = { true }
+        store.toggleReadAloud(turn)
+        store.openVoiceSheet()
+        assertNull(store.handOffVoice { error("Retired reading opened the microphone") })
+        assertEquals(1, speech.spoken.size)
+        assertEquals(0, voice.beginCalls)
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun aThrowingStopCannotResumeTalkThroughAnInlineOrDelayedCallback() = runTest {
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+        store.openVoiceSheet()
+        store.submitPrompt("Hello", fromVoice = true)
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        speech.confirmStop = {
+            speech.lastOnDone?.invoke()
+            error("Audio service unavailable")
+        }
+        store.toggleSpeakerMuted()
+        speech.lastOnError?.invoke()
+        store.toggleVoiceMicMuted()
+        store.openVoiceSheet()
+        store.toggleReadAloud(turn)
+        assertEquals(1, speech.stopCalls)
+        assertEquals(1, speech.spoken.size)
+        assertEquals(1, voice.beginCalls)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertNotNull(store.uiState.value.lastError)
+        assertNull(store.handOffVoice { error("Unconfirmed stop handed off Talk") })
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun losingVoiceAccessDiscardsLateRecognitionAndBlocksAHandedOffReplyRestart() = runTest {
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        var allowed = true
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech, voiceAllowed = { allowed })
+        store.openVoiceSheet { _, _ -> error("Retired capture submitted words") }
+        allowed = false
+        requireNotNull(voice.finalCallback)("Private words")
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        allowed = true
+        store.openVoiceSheet()
+        store.submitPrompt("Hello", fromVoice = true)
+        assertNotNull(store.handOffVoice { error("Wrong owner resumed the microphone") })
+        allowed = false
+        requireNotNull(speech.lastOnDone)()
+        store.openVoiceSheet()
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals(2, voice.beginCalls)
+    }
+
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun aFailedReadingRetiresBeforeAnInlineCallbackAndCanReplayOnlyAfterConfirmedStop() = runTest {
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), speechOutput = speech)
+        store.submitPrompt("Read this")
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        val failed = requireNotNull(speech.lastOnError)
+        val done = requireNotNull(speech.lastOnDone)
+        speech.confirmStop = { done(); failed(); true }
+        failed()
+        assertEquals(1, speech.stopCalls)
+        assertNull(store.uiState.value.readingAloudTurnId)
+        assertNotNull(store.uiState.value.lastError)
+        store.toggleReadAloud(turn)
+        failed()
+        done()
+        assertEquals(turn, store.uiState.value.readingAloudTurnId)
+        assertEquals(1, speech.stopCalls)
+        requireNotNull(speech.lastOnDone)()
+        assertEquals(2, speech.stopCalls)
+        assertNull(store.uiState.value.readingAloudTurnId)
+    }
+
+    @Test
+    fun terminalCallbacksCannotReleaseTheMicrophoneOrHandoffWhenStopIsUnconfirmed() = runTest {
+        for (success in listOf(true, false)) {
+            val speech = FakeSpeechOutput()
+            val voice = LevelFakeVoiceBridge()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet()
+            store.submitPrompt("Hello", fromVoice = true)
+            var handedOver = 0
+            assertNotNull(store.handOffVoice { handedOver++ })
+            speech.confirmStop = {
+                speech.lastOnDone?.invoke()
+                if (success) false else error("Audio service unavailable")
+            }
+            requireNotNull(if (success) speech.lastOnDone else speech.lastOnError)()
+            speech.lastOnDone?.invoke()
+            speech.lastOnError?.invoke()
+            store.openVoiceSheet()
+            assertEquals(0, handedOver)
+            assertEquals(1, voice.beginCalls)
+            assertEquals(1, speech.stopCalls)
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertEquals("Speech could not be stopped. Restart Alpha.", store.uiState.value.lastError)
+        }
+    }
+
+    @Test
+    fun inlineFailureOrThrowAfterDoneRequiresANewOwnerRequestEvenAfterConfirmedStop() = runTest {
+        for (throwAfterDone in listOf(true, false)) {
+            val speech = FakeSpeechOutput()
+            val voice = LevelFakeVoiceBridge()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet()
+            speech.onDispatch = {
+                if (throwAfterDone) {
+                    requireNotNull(speech.lastOnDone)()
+                    error("Audio dispatch failed")
+                }
+                requireNotNull(speech.lastOnError)()
+            }
+            store.submitPrompt("Hello", fromVoice = true)
+            assertEquals(1, speech.stopCalls)
+            assertEquals(1, voice.beginCalls)
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertNotNull(store.uiState.value.lastError)
+            store.openVoiceSheet()
+            assertEquals(2, voice.beginCalls)
+        }
+    }
+
     @Test
     fun aFailedVoiceTurnRemainsMutedUntilTheOwnerResumes() = runTest {
         val voice = LevelFakeVoiceBridge()
@@ -390,11 +543,17 @@ class AssistantOgParityTest {
         store.toggleReadAloud(firstAssistantTurn.id)
         assertEquals(firstAssistantTurn.id, store.uiState.value.readingAloudTurnId)
         assertEquals(1, speech.spoken.size)
+        val firstDone = requireNotNull(speech.lastOnDone)
+        val firstError = requireNotNull(speech.lastOnError)
         store.toggleReadAloud(firstAssistantTurn.id)
         assertNull(store.uiState.value.readingAloudTurnId)
         assertTrue(speech.stopCalls >= 1)
 
         store.toggleReadAloud(firstAssistantTurn.id)
+        assertNotEquals(speech.spoken.first().first, speech.spoken.last().first)
+        firstDone()
+        firstError()
+        assertEquals(firstAssistantTurn.id, store.uiState.value.readingAloudTurnId)
         speech.lastOnDone?.invoke()
         assertNull(store.uiState.value.readingAloudTurnId)
 

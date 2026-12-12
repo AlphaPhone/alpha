@@ -477,6 +477,7 @@ const MAX_LOCAL_TOOL_DESC_CHARS = 80;
 /** Maximum serialized tool-schema characters sent over the local UDS GGUF socket. */
 export const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
+const LOCAL_PLANNER_CUE = "Start every complete reply with [answer], even one word or after tool results. The tag is hidden. Write no prose beside tool calls. Use [promise] only in the first call's cue field for brief future intent. Leave it empty if already acknowledged or asked for silence. Claim success only from this turn's tool results.";
 const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
 const HOST_CONTACT_KINDS = "\n\nCurrent contact reference kinds: ";
@@ -494,12 +495,42 @@ const LOCAL_CONTROL_OPERATION = "Use current expectedPackage and snapshotId. ui_
 
 /** Compacts an oversized prompt for local CPU GGUF prefill while keeping the persona header and latest turn/format tail. */
 export function compactLocalPromptText(text: string, maxChars = MAX_LOCAL_PROMPT_CHARS): string {
+  if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
   const joinerLen = COMPACT_JOINER.length;
-  if (maxChars <= joinerLen + 2) return text.slice(-Math.max(0, maxChars));
+  if (maxChars <= joinerLen + 2) return text.slice(-maxChars);
   const headChars = Math.min(LOCAL_PROMPT_HEAD_CHARS, Math.floor((maxChars - joinerLen) * 0.25));
   const tailChars = maxChars - headChars - joinerLen;
   return `${text.slice(0, headChars)}${COMPACT_JOINER}${text.slice(-tailChars)}`;
+}
+
+/** Keep the planner instruction and the runtime's trailing contact protection in their system role. */
+function compactLocalSystem(text: string, budget: number, maxTotalChars: number): string {
+  if (text.length <= budget) return text;
+  const marker = "Begin all text with one tag the person never sees: [promise]";
+  const split = text.lastIndexOf("\n\n" + marker);
+  if (split < 0 && !text.startsWith(marker)) return compactLocalPromptText(text, budget);
+  const start = split < 0 ? 0 : split + 2;
+  const end = text.indexOf("\n\n", start);
+  const rule = text.slice(start, end < 0 ? undefined : end);
+  const guidance = end < 0 ? "" : text.slice(end);
+  if (!rule.includes("or [answer] for your complete reply")
+    || (guidance && !guidance.startsWith("\n\nContact references beginning __ELIZA_CONTACT_"))) {
+    return compactLocalPromptText(text, budget);
+  }
+  const suffix = LOCAL_PLANNER_CUE + guidance;
+  const room = guidance ? Math.max(budget, Math.min(maxTotalChars - LOCAL_PROMPT_HEAD_CHARS, suffix.length + 160)) : budget;
+  if (suffix.length > room) return compactLocalPromptText(text, budget);
+  const persona = start === 0 ? "" : compactLocalPromptText(text.slice(0, start - 2), room - suffix.length - 2);
+  return persona === "" ? suffix : `${persona}\n\n${suffix}`;
+}
+
+/** During clarification, keep the request and the host boundary together before the assistant's draft. */
+function fitOwnerMessage(message: Record<string, unknown>, text: string, room: number): string {
+  const owner = ownerPrefix(message);
+  const prefix = owner + HOST_NOTE_SEPARATOR;
+  if (!owner || text.length <= room || prefix.length + COMPACT_JOINER.length >= room) return compactLocalPromptText(text, room);
+  return prefix + compactLocalPromptText(text.slice(prefix.length), room - prefix.length);
 }
 
 /** Compacts local UDS chat messages to stay within {@code maxTotalChars}, preserving system persona and latest turn tail. */
@@ -523,14 +554,14 @@ export function compactLocalUdsMessages(
     ? {
         ...messages[0],
         content: typeof messages[0].content === "string"
-          ? compactLocalPromptText(messages[0].content, systemBudget)
+          ? compactLocalSystem(messages[0].content, systemBudget, maxTotalChars)
           : messages[0].content,
       }
     : undefined;
   const usedBySystem = compactedSystem !== undefined && typeof compactedSystem.content === "string"
     ? compactedSystem.content.length
     : 0;
-  const remaining = Math.max(200, maxTotalChars - usedBySystem);
+  const remaining = Math.max(0, maxTotalChars - usedBySystem);
   const rest = hasLeadingSystem ? messages.slice(1) : messages;
   const keptReversed: Record<string, unknown>[] = [];
   let tailUsed = 0;
@@ -538,7 +569,7 @@ export function compactLocalUdsMessages(
     const msg = rest[i];
     const text = typeof msg.content === "string" ? msg.content : "";
     if (keptReversed.length === 0) {
-      const fitted = compactLocalPromptText(text, remaining);
+      const fitted = fitOwnerMessage(msg, text, remaining);
       keptReversed.push({ ...msg, content: fitted });
       tailUsed += fitted.length;
       continue;
@@ -547,6 +578,13 @@ export function compactLocalUdsMessages(
       keptReversed.push(msg);
       tailUsed += text.length;
     } else {
+      const [note, draft] = keptReversed;
+      const room = remaining - tailUsed;
+      if (keptReversed.length === 2 && note.role === "user" && typeof note.content === "string"
+        && note.content.startsWith(HOST_CUE_PREFIX) && draft.role === "assistant" && !draft.tool_calls
+        && msg.role === "user" && ownerPrefix(msg) && room > 0) {
+        keptReversed.push({ ...msg, content: fitOwnerMessage(msg, text, room) });
+      }
       break;
     }
   }
@@ -1040,6 +1078,7 @@ const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?
 const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
 const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:(?:do|can) you see|am i looking at)\??$/iu;
+const nativeAlarmSwitch = /^(?:Vibrate|Repeat on (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))$/u;
 const clockRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
@@ -1174,6 +1213,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
 ]);
 
 const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["launcher", new Map([["launcher-home-menu", "Home menu"], ["launcher-apps", "Apps list"]])],
   ["browser", new Map([
     ["browser-bookmarks", "Bookmarks"],
     ["browser-history", "History"],
@@ -1199,6 +1239,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-edit-alarm", "Edit alarm"],
     ["clock-new-alarm", "New alarm"],
     ["clock-new-timer", "New timer"],
+    ["clock-snooze", "Snooze duration"],
     ["clock-stopwatch", "Stopwatch"],
     ["clock-timer", "Timers"],
     ["clock-world", "World Clock"],
@@ -1328,7 +1369,7 @@ function screenTitles(screen: ScreenDescription) {
 }
 
 const menuTitles = new Set([
-  "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
+  "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
   "Mail options", "Note options", "Telegram options", "Slack options", "City options",
 ]);
 
@@ -1338,8 +1379,10 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (role !== "toggle" || (value !== "on" && value !== "off")) return undefined;
   if ((panel === "Notifications" && screen.layer === "settings-os-notifications")
     || (panel === "Phone Use" && screen.layer === "settings-os-phone-use")) return value;
-  return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms"
-    && !disabled && consequence === undefined && clockRepeatDay.test(label) ? value : undefined;
+  if (disabled || consequence !== undefined) return undefined;
+  if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
+    || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;
+  return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms" && clockRepeatDay.test(label) ? value : undefined;
 }
 
 function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {
@@ -1594,6 +1637,7 @@ function localUdsMessagesFor(
     return compactLocalUdsMessages(messages);
   }
   const reminder = `\n\nThe host note gives examples. Answer this owner's actual request. For a requested press or fill of a listed control, propose it with ${PROPOSE_DEVICE_ACTION}.\nCurrent owner request:\n${request}`;
+  if (reminder.length > LOCAL_PROMPT_HEAD_CHARS) return compactLocalUdsMessages(messages);
   const compacted = compactLocalUdsMessages(messages, MAX_LOCAL_PROMPT_CHARS - reminder.length);
   const latestCompacted = compacted.at(-1);
   if (typeof latestCompacted?.content !== "string") return compacted;

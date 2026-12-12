@@ -8,6 +8,7 @@ import {
   LLM_MODE_KEY,
   VOICE_MODE_KEY,
   VoiceBridge,
+  cancelLocalModelDownload,
   phoneVoiceBridge,
   readStoredLlmMode,
   readStoredVoiceMode,
@@ -74,6 +75,27 @@ function installPhonePlugins(options: {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   localStorage.clear();
+});
+
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+it("confirms a model download cancellation only when the phone accepts that exact request", async () => {
+  const modelId = "gemma-4-e2b-it-q4";
+  let response: unknown;
+  cleanups.push(plugIn({
+    AlphaLocalLlm: () => ({
+      cancelDownload: ({ modelId: requested }: { readonly modelId: string }) => {
+        expect(requested).toBe(modelId);
+        return Promise.resolve(response);
+      },
+    }),
+  }));
+  for (response of [undefined, { ok: false, modelId }, { ok: "true", modelId }, { ok: true }, { ok: true, modelId: "other" },
+    { ok: true, modelId, cancelled: false }, { ok: true, modelId, cancelled: "true" }]) {
+    expect(await Effect.runPromise(cancelLocalModelDownload(modelId))).toBe(false);
+  }
+  for (response of [{ ok: true, modelId }, { ok: true, modelId, cancelled: true }]) {
+    expect(await Effect.runPromise(cancelLocalModelDownload(modelId))).toBe(true);
+  }
 });
 
 const readVoiceAccount = Effect.flatMap(VoiceBridge, (v) => v.account());

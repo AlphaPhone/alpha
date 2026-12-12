@@ -195,6 +195,18 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
   </Dialog>;
 }
 
+function PhotosAccessButton({ label, talk, ...link }: {
+  readonly label: string;
+  readonly talk: (event: Event) => void;
+  readonly "data-story": string;
+  readonly "data-quint": "askAccess" | "pickItems" | "openSettings";
+}) {
+  return <Button variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4"
+    {...link} onClick={() => talk({ type: link["data-quint"] })}>
+    <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
+  </Button>;
+}
+
 function PhotosSectionTabs({
   activeTab,
   memoryOpen,
@@ -673,7 +685,9 @@ function PhotosDialogs({ state, bin, agent, content, album, dialog, albumOutcome
                 {owner({ type: "newAlbum" }) && <Button variant="secondary" data-screen-withheld={standalone ? "" : undefined}
                   onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}</>}>
               {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
-              {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
+              {state.cameraAlbumStatus === "Loading" ? <p role="status">Loading albums…</p>
+                : state.cameraAlbumStatus === "Failed" ? <Alert variant="destructive">Couldn’t load albums. Close and try again.</Alert>
+                : customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
             </SheetContent>}
       </Sheet>
       <ConfirmDialog screen="asks" open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
@@ -991,7 +1005,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const state = library.state;
   const bin = trash.state;
   const inTrash = bin?.open === true;
-  const listed = inTrash ? bin.rows : state?.rows;
+  const checkingAccess = state?.access.grant === "Limited" && !state.paging && state.library.status === "Loading";
+  const listed = inTrash ? bin.rows : checkingAccess ? noPhotos : state?.rows;
   const ids = useMemo(() => [...(listed ?? noPhotos)].sort((a, b) => b - a), [listed]);
   const rows = useMemo(() => ids.flatMap((number) => {
     const row = content.rows.get(number);
@@ -1013,8 +1028,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     return open(photo, guard);
   }, [albumNumber, open, tab]);
   if (library.cause || viewer.cause || trash.cause) return <Alert variant="destructive" className="m-4">Photos unavailable</Alert>;
-  if (!state || !bin) return <section aria-label="Photos" aria-busy className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
+  if (!state || !bin || state.locked) return <section aria-label="Photos" aria-busy={!state || !bin} className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
+    {state?.locked && <EmptyState className="m-4" icon={<Image className="size-7" />} title="Unlock the phone, then reopen Photos" />}
   </section>;
   return <PhotosReady runtime={runtime} alpha={alpha} standalone={standalone} library={library} trash={trash} viewer={viewer}
     fromCamera={fromCamera} agent={agent} scan={scan} photoGraph={photoGraph} gridRef={gridRef} origin={origin}
@@ -1110,15 +1126,21 @@ function PhotosReady({
   }
   const scanFromMenu = !browser && !selection && !inTrash && opened === 0 && state.visible && !secure && canScan;
   const status = inTrash ? bin.read.status : state.library.status;
+  const emptyTitle = inTrash ? "Trash empty"
+    : state.filter !== "Everything" ? "No matches"
+    : state.access.grant === "Limited" ? "Only selected items are visible"
+    : state.access.grant === "Granted" ? "No photos" : "Photos access needed";
   const dialog = state.shelf.dialog;
   const albumOutcome = albumOutcomeOf(state.shelf);
-  const accessPrompts: Array<{ readonly label: string; readonly event: Event }> = [];
+  const accessPrompts: ReactNode[] = [];
   if (!isIOS()) {
-    if (owner({ type: "askAccess" })) accessPrompts.push({ label: "Allow access", event: { type: "askAccess" } });
-    if (owner({ type: "pickItems" })) accessPrompts.push({ label: "Choose items or allow all", event: { type: "pickItems" } });
-    if (owner({ type: "openSettings" })) {
-      accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
-    }
+    if (owner({ type: "askAccess" })) accessPrompts.push(<PhotosAccessButton key="ask" label="Allow access" talk={talk}
+      data-story='spec/app/photos/index.md, "Story: Give Photos access"' data-quint="askAccess" />);
+    if (owner({ type: "pickItems" })) accessPrompts.push(<PhotosAccessButton key="pick" label="Choose items or allow all" talk={talk}
+      data-story='spec/app/photos/index.md, "Story: Give Photos access"' data-quint="pickItems" />);
+    if (owner({ type: "openSettings" })) accessPrompts.push(<PhotosAccessButton key="settings" talk={talk}
+      label={state.access.grant === "Limited" ? "Allow all photos" : "Open settings"}
+      data-story='spec/app/photos/index.md, "Story: Give Photos access"' data-quint="openSettings" />);
   }
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
     ? [<ListRow key={number} title={card.title} leading={<Folder />} data-consequence="outward" data-screen-withheld={standalone ? "" : undefined}
@@ -1213,28 +1235,29 @@ function PhotosReady({
         {header}
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
-        {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
-          <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
-            <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
-          </Button>
-        ))}
+        {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts}
         {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
           <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" clearConsequence="none" onClear={() => talk(clearFilter)}
             clearButtonProps={offersClearFilter ? { ref: bindClearFilter, "data-alpha-thin-control": photosGridLayer, "data-consequence": "none" } : undefined}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
-        {albumList && <PhotosAlbumsList state={state} content={content} owner={owner} binOwner={binOwner} openBin={openBin} talk={talk} binTalk={binTalk}
+        {albumList && status === "Loaded" && <PhotosAlbumsList state={state} content={content} owner={owner} binOwner={binOwner} openBin={openBin} talk={talk} binTalk={binTalk}
           albumOpen={offersBuiltInAlbum ? openBuiltInAlbum : undefined} />}
         {!albumList && (rows.length > 0 || canMore) &&
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
             day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openAlbumGrid.press} screen={offersMedia ? openAlbumGrid.screen : undefined}
             start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
-        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
+        {status === "Loaded" && !secure && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
           data-alpha-photos-empty={(clearFilterSurface && state.filter === "Everything") || (albumVisit !== undefined && albumLayer !== undefined) ? "" : undefined}
-          icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
-        {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
-          {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
+          icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={emptyTitle} />}
+        {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title="Couldn’t load">
+          {inTrash ? binOwner({ type: "retry" }) && <Button variant="secondary"
+            data-story='spec/app/photos/trash.md, "Story: See what I deleted"' data-quint="retry"
+            onClick={() => binTalk({ type: "retry" })}>Try again</Button>
+            : owner({ type: "retry" }) && <Button variant="secondary"
+              data-story='spec/app/photos/index.md, "Story: Browse the library"' data-quint="retry"
+              onClick={() => talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}
         {secure && status === "Loaded" && <p className={cn("shrink-0 px-4 pt-2 text-center text-meta text-muted-foreground", dockClearance)}>Unlock to continue</p>}
         {actions.length > 0 && <ToolBar tools={actions} albumChoice={offersAlbumChoice ? (button) => bindAlbumChooser(button, false) : undefined} />}

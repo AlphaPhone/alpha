@@ -416,19 +416,40 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
 
+const alarmSwitches = new Set(["Vibrate", "Repeat on Sunday", "Repeat on Monday", "Repeat on Tuesday",
+  "Repeat on Wednesday", "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday"])
+const publicNativeChoices: readonly {
+  view: string
+  layer: string
+  role: "option" | "toggle" | "tab"
+  labels?: ReadonlySet<string>
+}[] = [
+  { view: "clock", layer: "clock-new-alarm", role: "toggle", labels: alarmSwitches },
+  { view: "clock", layer: "clock-edit-alarm", role: "toggle", labels: alarmSwitches },
+  { view: "clock", layer: "clock-snooze", role: "option", labels: new Set(["5m", "10m", "15m", "20m", "30m"]) },
+  { view: "contacts", layer: "contacts-new", role: "option",
+    labels: new Set(["Phone Mobile", "Phone Home", "Phone Work", "Phone Other", "Email Personal", "Email Work", "Email Other"]) },
+  { view: "phone", layer: "phone-recents", role: "option", labels: new Set(["All calls", "Missed"]) },
+  { view: "settings", layer: "settings-os-themes", role: "option" },
+  { view: "settings", layer: "settings-os-notifications", role: "option" },
+  { view: "settings", layer: "settings-os-notifications", role: "toggle" },
+  { view: "settings", layer: "settings-os-phone-use", role: "option" },
+  { view: "settings", layer: "settings-os-phone-use", role: "toggle" },
+  { view: "workflows", layer: "workflows-filters", role: "option" },
+  { view: "reminders", layer: "reminders-filters", role: "option" },
+  { view: "reminders", layer: "reminders-sort-filter", role: "option" },
+  { view: "wallet", layer: walletSectionsLayer, role: "tab" },
+]
+
 /** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
 export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view, offer.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const choices = publicNativeChoices.filter((choice) => choice.view === view && choice.layer === offer.layer)
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
-    const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
-    const filters = (view === "workflows" && offer.layer === "workflows-filters")
-      || (view === "reminders" && (offer.layer === "reminders-filters" || offer.layer === "reminders-sort-filter"))
-    const selected = (offer.layer === "settings-os-themes" || switches || filters) && control.role === "option" && value === "selected"
-    const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
-    const walletTab = offer.layer === walletSectionsLayer && control.role === "tab" && value === "selected"
-    const repeat = workflowRepeatValue(view, offer.layer, seen)
-    return selected || checked || walletTab || repeat !== undefined ? { ...control, value } : control
+    const choice = choices.some(({ role, labels }) => role === control.role && (labels === undefined || labels.has(control.label)))
+    const state = control.role === "toggle" ? value === "on" || value === "off" : value === "selected"
+    return (choice && state) || workflowRepeatValue(view, offer.layer, seen) !== undefined ? seen : control
   })
   return {
     description: { view, revision, layer: offer.layer, controls, text: offer.text ?? "", truncated: false },

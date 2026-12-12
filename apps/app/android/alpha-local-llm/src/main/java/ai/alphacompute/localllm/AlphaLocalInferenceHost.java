@@ -836,6 +836,10 @@ public final class AlphaLocalInferenceHost {
     }
 
     private String memoryRefusalMessage(AlphaLocalLlmCatalog.ModelEntry entry, String modelId, boolean embeddingRole) {
+        if (entry != null) {
+            String refusal = modelManager.ramRefusal(entry);
+            if (refusal != null) return refusal;
+        }
         long requiredMb = embeddingRole ? MIN_EMBEDDING_AVAILABLE_RAM_MB : requiredAvailableRamMb(entry);
         boolean lowMemory = modelManager.isLowMemory();
         long availableMb = modelManager.availableRamMb();

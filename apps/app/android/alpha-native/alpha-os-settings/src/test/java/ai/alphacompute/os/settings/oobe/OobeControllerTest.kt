@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.os.settings.account.AccountBillingUiState
@@ -12,8 +13,11 @@ import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import ai.alphacompute.os.settings.screens.deviceFitLabel
+import ai.alphacompute.os.settings.screens.recommendedForDevice
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import android.content.Intent
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -182,10 +186,10 @@ class OobeControllerTest {
     ) : SettingsPlatformBridge {
         val coreCalls = mutableListOf<Triple<String, String, String>>()
         override val isPlatformConnected: Boolean = true
-        override val isAgentConnected: Boolean = true
+        override val residentSession = MutableStateFlow<ResidentSession?>(null)
         override fun start() = Unit
         override fun close() = Unit
-        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+        override suspend fun agentRequest(session: ResidentSession, method: String, path: String, bodyJson: String?, timeoutMs: Long) =
             SettingsBrokerReply(status = 200, body = "{}")
         override suspend fun cloudRequest(
             method: String,
@@ -383,6 +387,7 @@ class OobeControllerTest {
         assertEquals(1, system.homeLaunchedCount)
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
     fun localModelSelectionPrefersGemma4E2bAndProviderMatchesStatusPath() {
         val other = LocalAiModelItem(
@@ -423,6 +428,17 @@ class OobeControllerTest {
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(brokerConnected = false)))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(activeStatus = "idle")))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(activeModelId = gemma.id)))
+        // spec/app/account/provider.md, "Story: See where my requests go"
+        val underMinimum = installed.copy(recommended = true, fit = LocalAiModelFit(fitsDisk = true))
+        assertEquals("Needs more RAM", underMinimum.deviceFitLabel)
+        assertFalse(underMinimum.recommendedForDevice)
+        assertEquals("Fits device", gemma.deviceFitLabel)
+        assertTrue(gemma.recommendedForDevice)
+        val diskLimited = gemma.copy(fit = LocalAiModelFit(fitsRam = true))
+        assertEquals("Hardware limit", diskLimited.deviceFitLabel)
+        assertFalse(diskLimited.recommendedForDevice)
+        assertNull(selectRecommendedLocalModel(listOf(underMinimum)))
+        assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(models = listOf(underMinimum))))
         assertEquals(installed.displayName, summary(OobeAiOption.LOCAL_AI, local))
         assertTrue(AlphaOobeStatusProvider.matchesStatusPath("/status"))
         assertTrue(AlphaOobeStatusProvider.matchesStatusPath("status"))

@@ -102,7 +102,7 @@ class AssistantRichTextTest {
             override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
                 spokenTexts += text
             }
-            override fun stop() = Unit
+            override fun stop() = true
             override fun release() = Unit
         }
         val sentPrompts = mutableListOf<String>()

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -14,8 +15,16 @@ sealed class ScreenControl(val label: String, val role: String) {
     class Heading(label: String) : ScreenControl(label, "heading")
     class SelectedOption(label: String) : ScreenControl(label, "selected")
     class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
+    class Toggle(label: String, checked: Boolean, val press: suspend () -> Boolean?) :
+        ScreenControl(label, if (checked) "toggle-on" else "toggle-off")
     class Field(label: String, val multiline: Boolean = false, val fill: suspend (String) -> Boolean?) : ScreenControl(label, "field")
 }
+
+val screenRowPositions = 1..999_999_999
+
+fun Rect.containsScreenRow(row: Rect, rowBottom: Float): Boolean =
+    !row.isEmpty && row.left >= left && row.top >= top &&
+        row.right <= right && row.bottom <= minOf(bottom, rowBottom)
 
 data class ScreenSurface(val view: String, val layer: String, val controls: List<ScreenControl>)
 
@@ -66,6 +75,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         if (current.caller !== caller || current.state !== state) return false
         val run: (suspend () -> Boolean?) = when (val control = current.controlsById[actionId]) {
             is ScreenControl.Button -> control.press.takeIf { input == ScreenInput.Press }
+            is ScreenControl.Toggle -> control.press.takeIf { input == ScreenInput.Press }
             is ScreenControl.Field -> {
                 val value = (input as? ScreenInput.Fill)?.value ?: return false
                 if (value.length > 4000 || value.any {
@@ -98,7 +108,7 @@ class ScreenPlacements<Group : Any>(private val main: Group, private val changed
         changed()
     }
 
-    fun visible(group: Group): Set<String> {
+    fun visible(group: Group, include: (String, Rect) -> Boolean = { _, _ -> true }): Set<String> {
         val targets = mutableSetOf<String>()
         for (item in mounted.values) {
             if (!item.coordinates.isAttached) continue
@@ -108,7 +118,7 @@ class ScreenPlacements<Group : Any>(private val main: Group, private val changed
             }
             val bounds = item.coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < item.coordinates.size.width ||
-                bounds.height + 1 < item.coordinates.size.height
+                bounds.height + 1 < item.coordinates.size.height || !include(item.label, bounds)
             ) continue
             if (!targets.add(item.label)) return emptySet()
         }

@@ -267,6 +267,7 @@ class AssistantStore(
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
     private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
+    private val voiceAllowed: () -> Boolean = { true },
 ) {
     private val _uiState: MutableStateFlow<AssistantUiState>
     val uiState: StateFlow<AssistantUiState>
@@ -277,6 +278,14 @@ class AssistantStore(
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
     private var handedOffReply: (() -> Unit)? = null
     private var captureAttempt = 0L
+
+    private sealed interface Playback {
+        data object Idle : Playback
+        class Playing(val id: String = UUID.randomUUID().toString()) : Playback
+        data object StopUnconfirmed : Playback
+    }
+
+    private var playback: Playback = Playback.Idle
 
     private fun selectedThreadId(loaded: List<AssistantThread>): String {
         val selected = persistence.selectedThreadId
@@ -313,7 +322,7 @@ class AssistantStore(
             attachmentRead = if (keepDraft) previous.attachmentRead else null,
         )
         voiceBridge.endCapture()
-        speechOutput.stop()
+        stopSpeech()
         persistence = next
         val loaded = next.loadThreads()
         _uiState.update { it.copy(threads = loaded, activeThreadId = selectedThreadId(loaded)) }
@@ -513,40 +522,81 @@ class AssistantStore(
         return newThreadId
     }
 
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
+    private fun speak(text: String, finished: () -> Unit = {}) {
+        val request = Playback.Playing()
+        playback = request
+        var dispatching = true
+        var inlineResult: Boolean? = null
+        fun settle(played: Boolean) {
+            if (playback !== request) return
+            if (dispatching) {
+                if (inlineResult == null) inlineResult = played
+                return
+            }
+            if (!stopSpeech()) return
+            when {
+                !voiceAllowed() -> retireVoice()
+                played -> finished()
+                else -> {
+                    retireVoice()
+                    _uiState.update { it.copy(lastError = "Alpha couldn’t read the reply aloud.") }
+                }
+            }
+        }
+        try {
+            speechOutput.speak(request.id, text, { settle(true) }, { settle(false) })
+        } catch (_: Exception) {
+            inlineResult = false
+        } finally {
+            dispatching = false
+        }
+        inlineResult?.let(::settle)
+    }
+
+    /** Retire callbacks before stopping the engine. An uncertain stop keeps the microphone closed. */
+    private fun stopSpeech(): Boolean {
+        if (playback === Playback.Idle) return true
+        if (playback is Playback.Playing) {
+            playback = Playback.StopUnconfirmed
+            if (runCatching { speechOutput.stop() }.getOrDefault(false)) {
+                playback = Playback.Idle
+                _uiState.update { it.copy(readingAloudTurnId = null) }
+                return true
+            }
+        }
+        handedOffReply = null
+        voiceAutoSubmitCallback = null
+        _uiState.update {
+            it.copy(
+                voiceInput = null,
+                voicePhase = VoiceUiPhase.IDLE,
+                voiceRmsLevel = 0f,
+                readingAloudTurnId = null,
+                lastError = "Speech could not be stopped. Restart Alpha.",
+            )
+        }
+        return false
+    }
+
     fun toggleReadAloud(turnId: String) {
         val state = _uiState.value
         if (state.readingAloudTurnId == turnId) {
             stopReadAloud()
             return
         }
+        if (state.isVoiceSheetOpen || handedOffReply != null || activeSession !== transport.ownerSession.value || !voiceAllowed()) return
         val turn = state.activeThread?.turns?.firstOrNull {
             it.id == turnId && it.author == TurnAuthor.ASSISTANT && it.text.isNotBlank()
         } ?: return
         val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
-        if (spoken.isEmpty()) return
-        speechOutput.stop()
+        if (spoken.isEmpty() || !stopSpeech()) return
         _uiState.update { it.copy(readingAloudTurnId = turnId) }
-        speechOutput.speak(
-            utteranceId = turnId,
-            text = spoken,
-            onDone = {
-                _uiState.update { current ->
-                    if (current.readingAloudTurnId == turnId) current.copy(readingAloudTurnId = null) else current
-                }
-            },
-            onError = {
-                _uiState.update { current ->
-                    if (current.readingAloudTurnId == turnId) current.copy(readingAloudTurnId = null) else current
-                }
-            },
-        )
+        speak(spoken)
     }
 
     fun stopReadAloud() {
-        if (_uiState.value.readingAloudTurnId != null) {
-            speechOutput.stop()
-            _uiState.update { it.copy(readingAloudTurnId = null) }
-        }
+        if (_uiState.value.readingAloudTurnId != null) stopSpeech()
     }
 
     fun selectThread(threadId: String) {
@@ -610,8 +660,9 @@ class AssistantStore(
     }
 
     fun openVoiceSheet(onAutoSubmitFinal: ((Long, String) -> Unit)? = null) {
-        if (_uiState.value.attachmentRead != null || _uiState.value.isSending) return
-        stopReadAloud()
+        val current = currentScreenState() ?: return
+        if (current.attachmentRead != null || current.isSending || current.isVoiceSheetOpen || handedOffReply != null) return
+        if (!voiceAllowed() || !stopSpeech()) return
         voiceAutoSubmitCallback = onAutoSubmitFinal
         val visit = _uiState.getAndUpdate {
             it.copy(
@@ -670,9 +721,7 @@ class AssistantStore(
         val previous = _uiState.value
         val wasSpeaking = previous.voicePhase == VoiceUiPhase.SPEAKING
         val nextMuted = !previous.isSpeakerMuted
-        if (nextMuted) {
-            speechOutput.stop()
-        }
+        if (nextMuted && !stopSpeech()) return
         _uiState.update { state ->
             val nextPhase = if (nextMuted && state.voicePhase == VoiceUiPhase.SPEAKING) {
                 if (state.isVoiceMicMuted) VoiceUiPhase.MUTED else VoiceUiPhase.LISTENING
@@ -708,9 +757,7 @@ class AssistantStore(
         if (!before.current()) return false
         voiceAutoSubmitCallback = null
         voiceBridge.endCapture()
-        if (before.voicePhase == VoiceUiPhase.SPEAKING) {
-            speechOutput.stop()
-        }
+        if (before.voicePhase == VoiceUiPhase.SPEAKING) stopSpeech()
         return true
     }
 
@@ -720,7 +767,7 @@ class AssistantStore(
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
         if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         handedOffReply = if (replyPending) onReplySpoken else null
@@ -750,13 +797,18 @@ class AssistantStore(
     }
 
     internal fun retireVoice() {
+        captureAttempt++
         handedOffReply = null
         closeVoiceSheet()
         _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
-        speechOutput.stop()
+        stopSpeech()
     }
 
     private fun settleVoiceReply() {
+        if (!voiceAllowed()) {
+            retireVoice()
+            return
+        }
         val handedOff = handedOffReply
         handedOffReply = null
         if (handedOff != null) {
@@ -1052,19 +1104,13 @@ class AssistantStore(
 
         if (shouldSpeakVoiceReply) {
             val spokenReply = AssistantRichTextParser.toSpokenText(reply.text).ifBlank { reply.text.trim() }
-            fun finishSpokenReply() {
+            speak(spokenReply) {
                 val current = _uiState.value
                 if (isCurrent() && current.voiceVisit == currentState.voiceVisit &&
                     current.activeThread?.turns?.lastOrNull()?.id == assistantTurn.id &&
                     (current.voicePhase == VoiceUiPhase.SPEAKING || handedOffReply != null)
                 ) settleVoiceReply()
             }
-            speechOutput.speak(
-                utteranceId = assistantTurn.id,
-                text = spokenReply,
-                onDone = ::finishSpokenReply,
-                onError = ::finishSpokenReply,
-            )
         } else if (keepVoiceOpen && voiceStillHere) {
             settleVoiceReply()
         }
@@ -1086,10 +1132,20 @@ class AssistantStore(
     }
 
     private fun startVoiceListeningInternal(visit: Long, onAutoSubmitFinal: ((Long, String) -> Unit)?): VoiceCaptureMode {
+        if (!voiceAllowed() || playback !== Playback.Idle) {
+            retireVoice()
+            return VoiceCaptureMode.IDLE
+        }
         val attempt = ++captureAttempt
+        fun admitted(): Boolean {
+            if (attempt != captureAttempt) return false
+            if (voiceAllowed()) return true
+            retireVoice()
+            return false
+        }
         return voiceBridge.beginCaptureWithLevel(
             onPartial = partial@{ partial ->
-                if (attempt != captureAttempt) return@partial
+                if (!admitted()) return@partial
                 changeRecognizingInput(
                     visit,
                     { it.copy(transcript = partial) },
@@ -1097,7 +1153,7 @@ class AssistantStore(
                 )
             },
             onFinal = received@{ finalText ->
-                if (attempt != captureAttempt) return@received
+                if (!admitted()) return@received
                 val accepted = changeRecognizingInput(
                     visit,
                     { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) },
@@ -1113,7 +1169,7 @@ class AssistantStore(
                 }
             },
             onEnded = ended@{
-                if (attempt != captureAttempt) return@ended
+                if (!admitted()) return@ended
                 changeRecognizingInput(
                     visit,
                     { it.copy(mode = VoiceCaptureMode.MANUAL_FALLBACK) },
@@ -1141,8 +1197,8 @@ class AssistantStore(
     }
 
     private fun resumeVoiceListeningIfActive() {
-        val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isSending) return
+        val state = currentScreenState() ?: return
+        if (!state.isVoiceSheetOpen || state.isSending || playback !== Playback.Idle) return
         if (state.isVoiceMicMuted) {
             _uiState.update { it.copy(voicePhase = VoiceUiPhase.MUTED) }
             return
@@ -1176,6 +1232,7 @@ class AssistantStore(
         _uiState.update { it.copy(voiceInput = null) }
         voiceAutoSubmitCallback = null
         handedOffReply = null
+        playback = Playback.Idle
         voiceBridge.release()
         speechOutput.release()
     }

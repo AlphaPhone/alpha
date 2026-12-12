@@ -1003,12 +1003,29 @@ row out of sight retires its offer. The visible Day button in Schedule returns
 to the selected day's timeline.
 
 In a new or edited alarm draft, native Clock names the seven repeat buttons
-by full day, such as **Repeat on Monday**. A press changes that one day in
-the same unsaved draft and confirms the redrawn choice. It never schedules
-an alarm. Native Contacts distinguishes the visible phone and email type
+by full day, such as **Repeat on Monday**, and reports whether each visible
+day and **Vibrate** are on or off. A press changes that one setting and
+confirms the redrawn choice. With **Snooze duration** open, only its visible
+minute choices and close button are available. The selection returns to
+the same unsaved draft. None of these presses schedules an alarm.
+
+Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group
-in that draft. The owner saves the contact.
+in that draft. The owner saves the contact. While Ask Alpha has focus,
+the alarm and contact forms keep the space their own keyboard occupied
+when the owner left the form. Typing a request cannot push another row
+out of view or uncover a row the owner's keyboard had hidden. Each
+request still reads the controls from the current drawing.
+
+In Contacts, Phone, Messages, Files, Maps and Photos, the number in a row
+control counts from the start of the current ordered list, even after the
+owner scrolls past position 60. Only fully visible rows may be offered.
+Rows behind the resting Ask Alpha bar or the owner's keyboard are
+unavailable. The limit on controls in a single offer still applies. The
+owner app checks the same row and position again before acting. Core can describe public
+selections such as the active Recents filter while keeping personal row
+contents and field values private.
 
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
@@ -1254,6 +1271,13 @@ If the turn cannot carry visible text or labeled controls, the current
 conversation shows the phone's unavailable answer and Talk can read it aloud.
 An attachment, quote, or readable document open in Files still travels with an
 ordinary chat request.
+
+Once the native overlay hands a request to the agent with screen context,
+it does not post the request a second time as ordinary chat if the reply
+fails. A failed reply follows the [same recovery rules](./reply.md) as
+other assistant replies. A missing answer alone does not mean the screen
+was hidden.
+
 If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is
@@ -1390,9 +1414,10 @@ which no other control is. A turn sent while a review card waits in Ask
 Alpha for the owner's yes, the cards that turn carries for the agent to
 decide, describes no answer: the question's buttons are then described as
 any consequential control is, so a yes decides the card it names and never
-also the question behind it. A control the native Notes list offers is
-never an answer, since that offer carries no consequence. The model below
-takes whether a control answers the question in front as the phone's
+also the question behind it. The native Notes list asks no question, so
+none of its controls is an answer. New note still needs review when it
+carries a consequence. The model below takes whether a control answers
+the question in front as the phone's
 reading of the view gives it, and states only what a waiting card does to
 it.
 

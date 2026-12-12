@@ -412,10 +412,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         var menu = AlphaNativeScreen.Offer.parse(launcher, List.of(appsList), 1);
         assertNotNull(menu);
         assertEquals("launcher-home-menu", menu.layer());
+        assertEquals("Home menu", menu.text());
         assertEquals(1, menu.actions().size());
         var drawer = AlphaNativeScreen.Offer.parse(launcher, List.of(searchApps), 2);
         assertNotNull(drawer);
         assertEquals("launcher-apps", drawer.layer());
+        assertEquals("Apps list", drawer.text());
         assertEquals(1, drawer.actions().size());
         assertNull(AlphaNativeScreen.Offer.parse(launcher, List.of(appsList, searchApps), 3));
         assertNull(AlphaNativeScreen.Offer.parse(launcher,
@@ -1395,8 +1397,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             prefix.complete("Let me check");
             ShadowLooper.shadowMainLooper().idle();
             assertTrue(client.handoffConfirmed());
+            long recording = client.voiceGeneration();
             client.toggleVoiceInput(listener.transcripts::add);
             client.carrySheetVoiceCapture(listener.transcripts::add);
+            assertEquals(recording, client.voiceGeneration());
             assertTrue(client.finishAmbientRecording());
             ShadowLooper.shadowMainLooper().idle();
             assertEquals(List.of("Let me check my calendar"), listener.drafts);
@@ -1612,10 +1616,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
         try {
             client.continueHandedOffVoice("", "first", listener.transcripts::add);
+            long recording = client.voiceGeneration();
             client.pauseVoiceCapture();
             client.resumeVoiceCapture();
             client.resumeVoiceCapture();
             assertEquals(2, starts.get());
+            assertEquals(BuildConfig.DEBUG ? recording + 1 : 0, client.voiceGeneration());
             assertTrue(client.finishAmbientRecording());
             client.continueHandedOffVoice("", "stale", listener.transcripts::add);
             client.pauseVoiceCapture();

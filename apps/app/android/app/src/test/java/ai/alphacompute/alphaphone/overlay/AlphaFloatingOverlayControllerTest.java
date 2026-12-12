@@ -94,6 +94,50 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/shell/index.md, "Story: Move between Home and the apps"
+    @Test public void fallbackRechecksDeviceStateWhenTheOwnerUnlocksDuringServiceStartup() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(false);
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        var handler = shadowOf(Looper.getMainLooper());
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            android.content.BroadcastReceiver receiver = getField(overlay, "screenReceiver");
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            users.setUserUnlocked(true);
+            assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNotNull(getField(overlay, "rootView"));
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            setField(overlay, "keyguardHidden", true);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNotNull(getField(overlay, "rootView"));
+            assertFalse(overlay.isSheetExpanded());
+        } finally {
+            users.setUserUnlocked(true);
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -173,6 +217,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -192,6 +237,7 @@ public final class AlphaFloatingOverlayControllerTest {
             handler.idleFor(java.time.Duration.ofMillis(32));
             assertTrue(overlay.isSheetExpanded());
             EditText original = getField(overlay, "inputField");
+            View previousSend = getField(overlay, "sendButton");
             String text = "  review this exact draft  ";
             original.setText(text);
             original.setSelection(2, 8);
@@ -206,6 +252,9 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertEquals(2, replacement.getSelectionStart());
             assertEquals(8, replacement.getSelectionEnd());
+            original.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            previousSend.performClick();
+            assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
             assertNull(getField(overlay, "capturedScreen"));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
@@ -750,6 +799,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(BuildConfig.DEBUG, output.toString().contains("screenMatched=true screenWindow=true screenRestricted=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("voiceGeneration="));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -1146,6 +1196,22 @@ public final class AlphaFloatingOverlayControllerTest {
         var draft = "phone-new-contact";
         var add = nativeAction("phone", keypad, "button", "Add to contacts");
         var save = nativeAction("phone", recents, "button", "Save");
+        var allCalls = nativeAction("phone", recents, "selected", "All calls");
+        var missed = nativeAction("phone", recents, "button", "Missed");
+        var selectedMissed = nativeAction("phone", recents, "selected", "Missed");
+        var allButton = nativeAction("phone", recents, "button", "All calls");
+        var openKeypad = nativeAction("phone", recents, "button", "Keypad");
+        var filtered = AlphaNativeScreen.Offer.parse(phone, List.of(openKeypad, allCalls, missed), 1);
+        assertNotNull(filtered);
+        assertTrue(filtered.summary().contains("Keypad, All calls (selected), Missed"));
+        assertTrue(AlphaNativeScreen.Offer.parse(phone, List.of(allButton, selectedMissed), 1)
+            .summary().contains("All calls, Missed (selected)"));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allCalls, selectedMissed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allButton, missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(allCalls, missed, missed), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", keypad, "selected", "All calls")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(allCalls, missed), 1));
         var tabs = List.of("Recents", "Contacts", "Keypad", "Voicemail");
         for (String layer : List.of(recents, "phone-contacts", keypad, "phone-voicemail")) {
             var navigation = tabs.stream().map(label -> nativeAction("phone", layer, "button", label)).toList();
@@ -1170,12 +1236,13 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("Recent calls\n\nVisible controls include Save.", recentsOffer.summary());
         var expand = nativeAction("phone", recents, "button", "Expand recent call in position 1");
         var collapse = nativeAction("phone", recents, "button", "Collapse recent call in position 60");
+        assertNotNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "button", "Expand recent call in position 61")), 1));
         var positions = AlphaNativeScreen.Offer.parse(phone, List.of(save, expand, collapse), 1);
         assertEquals(3, positions.actions().size());
         assertTrue(positions.summary().contains("Expand recent call in position 1"));
         assertTrue(positions.summary().contains("Collapse recent call in position 60"));
         for (String label : List.of("Expand recent call in position 0", "Expand recent call in position 01",
-            "Expand recent call in position 61", "Collapse recent call in position 60 private", "Expand recent call in position 1 ")) {
+            "Expand recent call in position 1000000000", "Collapse recent call in position 60 private", "Expand recent call in position 1 ")) {
             assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "button", label)), 1));
         }
         assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(expand, nativeAction("phone", recents, "button", "Collapse recent call in position 1")), 1));
@@ -1190,8 +1257,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var contactPositions = AlphaNativeScreen.Offer.parse(phone, List.of(contact, favorite), 1);
         assertEquals(2, contactPositions.actions().size());
         assertTrue(contactPositions.summary().contains("Open favorite contact in position 1"));
-        assertNotNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", "phone-contacts", "button", "Open favorite contact in position 60")), 1));
-        for (String label : List.of("Open contact in position 0", "Open contact in position 01", "Open favorite contact in position 61",
+        assertNotNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", "phone-contacts", "button", "Open favorite contact in position 999999999")), 1));
+        for (String label : List.of("Open contact in position 0", "Open contact in position 01", "Open favorite contact in position 1000000000",
             "Open favorite contact in position 1 private", "Open contact in position 1 ")) {
             assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", "phone-contacts", "button", label)), 1));
         }
@@ -1240,7 +1307,7 @@ public final class AlphaFloatingOverlayControllerTest {
         var opener = nativeAction("messages", list, "button", position);
         var offer = AlphaNativeScreen.Offer.parse(messages, List.of(
             nativeAction("messages", list, "field", "Search messages"), opener,
-            nativeAction("messages", list, "button", "Open conversation in position 60")), 1);
+            nativeAction("messages", list, "button", "Open conversation in position 61")), 1);
         assertNotNull(offer);
         JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
         var control = observation.getJSONObject("screen").getJSONArray("controls").getJSONObject(1);
@@ -1249,7 +1316,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(control.has("value"));
         assertFalse(control.has("consequence"));
         for (String label : List.of("Open conversation in position 0", "Open conversation in position 01",
-            "Open conversation in position 61", "Open conversation in position 1 ", "Open conversation in position 1 private")) {
+            "Open conversation in position 1000000000", "Open conversation in position 1 ", "Open conversation in position 1 private")) {
             assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", list, "button", label)), 1));
         }
         assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(opener, opener), 1));
@@ -1529,17 +1596,57 @@ public final class AlphaFloatingOverlayControllerTest {
             var mounted = new ArrayList<DirectAction>();
             mounted.add(nativeAction("clock", layer, "field", "Alarm label"));
             for (String alarmControl : List.of("Cancel", "Increase hour", "Decrease hour", "Increase minute", "Decrease minute",
-                "PM", "Vibrate", "Weekdays", "Weekends", "Every day", "One-time", "Repeat on Monday", "Repeat on Tuesday",
+                "PM", "Vibrate", "Snooze duration", "Mute alarm sound", "Weekdays", "Weekends", "Every day", "One-time", "Repeat on Monday", "Repeat on Tuesday",
                 "Repeat on Wednesday", "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday", "Repeat on Sunday")) {
                 mounted.add(nativeAction("clock", layer, "button", alarmControl));
             }
             var fullDraft = AlphaNativeScreen.Offer.parse(clock, mounted, 3);
             assertNotNull(fullDraft);
             assertTrue(fullDraft.summary().contains("Repeat on Sunday"));
+            var monday = nativeAction("clock", layer, "toggle-on", "Repeat on Monday");
+            var sunday = nativeAction("clock", layer, "toggle-off", "Repeat on Sunday");
+            var vibrate = nativeAction("clock", layer, "toggle-off", "Vibrate");
+            var repeat = AlphaNativeScreen.Offer.parse(clock, List.of(monday, sunday, vibrate), 4);
+            assertNotNull(repeat);
+            assertTrue(repeat.summary().contains("Repeat on Monday (on)"));
+            assertTrue(repeat.summary().contains("Repeat on Sunday (off)"));
+            assertTrue(repeat.summary().contains("Vibrate (off)"));
+            JSONObject drawing = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, repeat));
+            var toggle = drawing.getJSONObject("screen").getJSONArray("controls").getJSONObject(0);
+            assertEquals("toggle", toggle.getString("role"));
+            assertEquals("on", toggle.getString("value"));
+            var press = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+                .put("role", "button").put("label", "Repeat on Monday");
+            assertNotNull(repeat.measured(AlphaNativeScreen.Operation.parse(press)));
+            assertNull(repeat.measured(AlphaNativeScreen.Operation.parse(press.put("role", "field").put("value", "off"))));
+            var duplicate = nativeAction("clock", layer, "button", "Repeat on Tuesday");
+            duplicate.getExtras().putString("label", "Repeat on Monday");
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(monday, duplicate), 4));
+            for (String invalid : List.of("Cancel", "Repeat on Holiday", "Weekdays")) {
+                assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", layer, "toggle-on", invalid)), 4));
+            }
+            monday.getExtras().putInt("mask", 127);
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(monday), 4));
             assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(mounted.get(6),
                 nativeAction("clock", layer, "button", "AM")), 4));
         }
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-alarms", "button", "Repeat on Monday")), 4));
+        var close = nativeAction("clock", "clock-snooze", "button", "Close snooze duration");
+        var selected = nativeAction("clock", "clock-snooze", "selected", "10m");
+        var fifteen = nativeAction("clock", "clock-snooze", "button", "15m");
+        var snoozePicker = AlphaNativeScreen.Offer.parse(clock, List.of(close, selected, fifteen), 5);
+        assertNotNull(snoozePicker);
+        assertEquals("Snooze duration", snoozePicker.text());
+        assertTrue(snoozePicker.summary().contains("10m (selected)"));
+        assertTrue(snoozePicker.summary().contains("15m"));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(fifteen), 5));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(close, selected,
+            nativeAction("clock", "clock-snooze", "selected", "15m")), 5));
+        for (String invalid : List.of("12m", "Vibrate", "Alarm label", "Snooze", "Save alarm")) {
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(close,
+                nativeAction("clock", "clock-snooze", "button", invalid)), 5));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(cancel, fifteen), 5));
     }
 
     // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
@@ -1547,7 +1654,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var contacts = new ComponentName("ai.alphacompute.native.contacts", "ai.alphacompute.nativeapp.contacts.ContactsActivity");
         var row = nativeAction("contacts", "contacts-list", "button", "Open contact in position 3");
         assertNotNull(AlphaNativeScreen.Offer.parse(contacts, List.of(row), 1));
-        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-list", "button", "Open contact in position 61")), 1));
+        assertNotNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-list", "button", "Open contact in position 61")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-list", "button", "Open contact in position 1000000000")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-detail", "button", "Open contact in position 3")), 1));
         String contactDraft = "contacts-new";
         var cancelContact = nativeAction("contacts", contactDraft, "button", "Cancel");
@@ -1701,14 +1809,14 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void readsMountedMapResultsByPositionWithoutAcceptingAnAddressOrStartingNavigation() {
         var maps = new ComponentName("ai.alphacompute.native.maps", "ai.alphacompute.nativeapp.maps.MapsActivity");
         var search = nativeAction("maps", "maps-results", "field", "Search");
-        var result = nativeAction("maps", "maps-results", "button", "Open result in position 2");
+        var result = nativeAction("maps", "maps-results", "button", "Open result in position 61");
         assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, result), 1));
         result.getExtras().putString("address", "private address");
         assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, result), 1));
-        for (String label : List.of("Open result in position 0", "Open result in position 61", "Start navigation")) {
+        for (String label : List.of("Open result in position 0", "Open result in position 1000000000", "Start navigation")) {
             assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, nativeAction("maps", "maps-results", "button", label)), 2));
         }
-        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-main", "button", "Open result in position 2")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-main", "button", "Open result in position 61")), 3));
         assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-place-detail", "button", "Close place detail")), 4));
     }
 
@@ -1734,11 +1842,11 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(rename, nativeAction("files", "files-preview-actions", "button", "Share")), 6));
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-delete", "button", "Delete")), 7));
         for (String layer : List.of("files-library", "files-filter")) {
-            var row = nativeAction("files", layer, "button", "Open folder in position 2");
+            var row = nativeAction("files", layer, "button", "Open folder in position 61");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
             row.getExtras().putString("path", "private");
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
-            for (String invalid : List.of("0", "01", "61", "private")) {
+            for (String invalid : List.of("0", "01", "1000000000", "private")) {
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
                     nativeAction("files", layer, "button", "Open folder in position " + invalid)), 8));
             }
@@ -1792,12 +1900,12 @@ public final class AlphaFloatingOverlayControllerTest {
         var photos = new ComponentName("ai.alphacompute.native.photos", "ai.alphacompute.nativeapp.photos.PhotosActivity");
         var album = nativeAction("photos", "photos-albums", "button", "Open album in position 1");
         assertNotNull(AlphaNativeScreen.Offer.parse(photos, List.of(album), 1));
-        var item = nativeAction("photos", "photos-album", "button", "Open item in position 3");
+        var item = nativeAction("photos", "photos-album", "button", "Open item in position 83");
         var opened = AlphaNativeScreen.Offer.parse(photos, List.of(item), 2);
         assertNotNull(opened);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, opened));
         assertEquals("outward", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
-        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-albums", "button", "Open item in position 3")), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-albums", "button", "Open item in position 83")), 2));
         item.getExtras().putString("uri", "private");
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(item), 3));
         assertNotNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-info", "button", "Close info")), 4));

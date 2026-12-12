@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -140,17 +141,15 @@ fun CameraScreen(
     onSaveScannedPdf: () -> Unit,
     onOpenSavedPdf: (String) -> Unit,
     onOpenGallery: () -> Unit,
-    onRequestPermissions: () -> Unit,
-    onOpenAppSettings: () -> Unit,
+    onManageAccess: () -> Unit,
     onCancelExternalCapture: () -> Unit,
     onDismissStatus: () -> Unit,
     onClearFocus: () -> Unit,
 ) {
     if (!uiState.hasCameraPermission) {
         CameraPermissionScreen(
-            permanentlyDenied = uiState.permissionPermanentlyDenied,
-            onRequestPermissions = onRequestPermissions,
-            onOpenAppSettings = onOpenAppSettings,
+            access = uiState.access,
+            onManageAccess = onManageAccess,
             showCancel = uiState.launchMode.isExternalCapture,
             onCancel = onCancelExternalCapture,
         )
@@ -187,6 +186,7 @@ fun CameraScreen(
     ) {
         CameraTopChromeBar(
             uiState = uiState,
+            onManageAccess = onManageAccess,
             onSwitchLens = onSwitchLens,
             onCycleFlash = onCycleFlash,
             onCycleTimer = onCycleTimer,
@@ -371,6 +371,7 @@ fun CameraScreen(
 @Composable
 private fun CameraTopChromeBar(
     uiState: CameraUiState,
+    onManageAccess: () -> Unit,
     onSwitchLens: () -> Unit,
     onCycleFlash: () -> Unit,
     onCycleTimer: () -> Unit,
@@ -479,6 +480,16 @@ private fun CameraTopChromeBar(
                         modifier = Modifier.size(21.dp),
                     )
                 }
+            }
+        }
+
+        if (uiState.access == CameraAccess.ASK_MICROPHONE || uiState.access == CameraAccess.MICROPHONE_SETTINGS) {
+            IconButton(onClick = onManageAccess, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.MicOff,
+                    contentDescription = if (uiState.askedMicrophone) "Open microphone settings" else "Enable video sound",
+                    tint = CameraForeground,
+                )
             }
         }
 
@@ -1139,9 +1150,8 @@ private fun ScannedPageChip(
 
 @Composable
 private fun CameraPermissionScreen(
-    permanentlyDenied: Boolean,
-    onRequestPermissions: () -> Unit,
-    onOpenAppSettings: () -> Unit,
+    access: CameraAccess?,
+    onManageAccess: () -> Unit,
     showCancel: Boolean,
     onCancel: () -> Unit,
 ) {
@@ -1184,15 +1194,15 @@ private fun CameraPermissionScreen(
             )
             var titleFits by remember { mutableStateOf(false) }
             Text(
-                text = CAMERA_PERMISSION_HEADING,
+                text = if (access == null) "Unlock and open Camera" else CAMERA_PERMISSION_HEADING,
                 onTextLayout = { titleFits = !it.hasVisualOverflow },
                 modifier = if (titleFits) Modifier.cameraControl(CAMERA_PERMISSION_HEADING) else Modifier,
                 color = CameraMuted,
                 fontSize = 16.sp,
                 textAlign = TextAlign.Center,
             )
-            Button(
-                onClick = onRequestPermissions,
+            if (access != null) Button(
+                onClick = onManageAccess,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = CameraAlphaBlue,
                     contentColor = CameraForeground,
@@ -1202,19 +1212,10 @@ private fun CameraPermissionScreen(
                 modifier = Modifier.height(48.dp),
             ) {
                 Text(
-                    text = CAMERA_GRANT_ACCESS_LABEL,
+                    text = if (access == CameraAccess.CAMERA_SETTINGS) "Open settings" else CAMERA_GRANT_ACCESS_LABEL,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-            }
-            if (permanentlyDenied) {
-                TextButton(onClick = onOpenAppSettings) {
-                    Text(
-                        text = "Open settings",
-                        color = CameraMuted,
-                        fontSize = 14.sp,
-                    )
-                }
             }
         }
     }

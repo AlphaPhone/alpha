@@ -384,6 +384,7 @@ public final class AlphaHeadlessBridgeTest {
     }
 
     // spec/app/inbox/access.md, "Story: Do only what the grant allows"
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
     public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() {
         var accounts = new AtomicReference<>("""
@@ -416,8 +417,30 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals(0, prefs.getInt("mail_unread_count", -1));
         assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
 
+        for (String flag : List.of("\"state\":\"partial\"", "\"truncated\":true", "\"nextCursor\":\"later\"")) {
+            search.set(new AlphaHeadlessWidgetSync.HttpReply(200, """
+                {"messages":[{"id":"m1","subject":"Partial","labels":["UNREAD"]}],%s}
+                """.formatted(flag)));
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertEquals("Partial", prefs.getString("mail_summary_subject", ""));
+            assertEquals(1, prefs.getInt("mail_unread_count", 0));
+            assertEquals("More results", prefs.getString("mail_summary_status", ""));
+
+            search.set(new AlphaHeadlessWidgetSync.HttpReply(200, "{\"messages\":[]," + flag + "}"));
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertFalse(prefs.contains("mail_summary_subject"));
+            assertEquals(0, prefs.getInt("mail_unread_count", -1));
+            assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+        }
+
         for (String body : List.of(
             "{\"messages\":[],\"nextPageToken\":\"later\"}",
+            "{\"messages\":[],\"state\":\"failed\"}",
+            "{\"messages\":[],\"truncated\":\"false\"}",
+            "{\"messages\":[],\"cursor\":4}",
+            "{\"messages\":[{\"id\":\"m2\",\"labels\":[null]}]}",
+            "{\"messages\":[{\"id\":\"m2\",\"labels\":[\"UNREAD\",{}]}]}",
+            "{\"messages\":[{\"id\":\"m2\",\"labels\":[],\"isUnread\":\"false\"}]}",
             "{\"messages\":[{}]}",
             "{\"messages\":[{\"id\":\"m2\",\"subject\":\"Unknown read state\"}]}"
         )) {

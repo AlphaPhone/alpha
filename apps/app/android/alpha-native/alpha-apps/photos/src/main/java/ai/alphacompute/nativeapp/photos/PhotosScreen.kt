@@ -236,6 +236,7 @@ fun PhotosScreen(
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRetryLibrary: () -> Unit,
     onDismissStatus: () -> Unit,
 ) {
     val palette = rememberPhotosPalette()
@@ -281,6 +282,7 @@ fun PhotosScreen(
             onOpenCamera = onOpenCamera,
             onRequestPermissions = onRequestPermissions,
             onOpenAppSettings = onOpenAppSettings,
+            onRetryLibrary = onRetryLibrary,
         )
     }
 
@@ -331,6 +333,7 @@ private fun PhotosGallerySurface(
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRetryLibrary: () -> Unit,
 ) {
     val showSearchField = uiState.showSearchField
     val isDenied = uiState.permissionState == PhotosPermissionState.DENIED
@@ -350,6 +353,10 @@ private fun PhotosGallerySurface(
             .background(palette.bg)
             .statusBarsPadding(),
     ) {
+        if (uiState.permissionState == PhotosPermissionState.LOCKED) {
+            PhotosOgEmptyState(Icons.Rounded.Image, "Unlock the phone, then reopen Photos", palette)
+            return
+        }
         val showInlineTabsInTopRow = !isDenied && !uiState.isPickMode && !isDetail
         Row(
             modifier = Modifier
@@ -467,7 +474,7 @@ private fun PhotosGallerySurface(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Open settings",
+                                        text = if (uiState.permissionState == PhotosPermissionState.PARTIAL) "Allow all photos" else "Open settings",
                                         color = palette.fg,
                                         fontSize = 15.sp,
                                     )
@@ -506,42 +513,45 @@ private fun PhotosGallerySurface(
         }
 
         if (isDenied) {
+            val settings = uiState.access == PhotosAccess.SETTINGS
             PhotosAccessPromptRow(
-                label = if (uiState.permissionPermanentlyDenied) "Open settings" else "Allow access",
-                contentDesc = if (uiState.permissionPermanentlyDenied) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
+                label = if (settings) "Open settings" else "Allow access",
+                contentDesc = if (settings) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
                 palette = palette,
-                onClick = if (uiState.permissionPermanentlyDenied) onOpenAppSettings else onRequestPermissions,
+                onClick = if (settings) onOpenAppSettings else onRequestPermissions,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp, bottom = 8.dp),
             )
-            if (uiState.permissionPermanentlyDenied) {
-                PhotosAccessPromptRow(
-                    label = "Allow access",
-                    contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
-                    palette = palette,
-                    onClick = onRequestPermissions,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                )
-            }
             PhotosOgEmptyState(
                 icon = Icons.Rounded.Image,
-                title = "No photos",
+                title = "Photos access needed",
                 palette = palette,
             )
             return
         }
 
-        if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+        if (uiState.libraryLoad == PhotosLibraryLoad.FAILED) {
             PhotosAccessPromptRow(
-                label = "Choose items or allow all",
-                contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
+                label = "Try again",
+                contentDesc = "Try again",
                 palette = palette,
-                onClick = onRequestPermissions,
+                onClick = onRetryLibrary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+            PhotosOgEmptyState(Icons.Rounded.Image, "Couldn’t load", palette)
+            return
+        }
+
+        if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+            val reselect = uiState.access == PhotosAccess.RESELECT
+            val label = if (reselect) "Choose items or allow all" else "Allow all photos"
+            PhotosAccessPromptRow(
+                label = label,
+                contentDesc = label,
+                palette = palette,
+                onClick = if (reselect) onRequestPermissions else onOpenAppSettings,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -567,8 +577,16 @@ private fun PhotosGallerySurface(
             }
         }
 
+        val emptyTitle = when (uiState.emptyReason) {
+            PhotosEmptyReason.SEARCH -> "No matches"
+            PhotosEmptyReason.LIMITED -> "Only selected items are visible"
+            PhotosEmptyReason.ALBUMS -> "No albums"
+            PhotosEmptyReason.VIDEOS -> "No videos"
+            PhotosEmptyReason.LIBRARY -> "No photos"
+            null -> "Loading…"
+        }
         when {
-            uiState.isLoadingLibrary && uiState.items.isEmpty() -> {
+            uiState.libraryLoad == PhotosLibraryLoad.PENDING && uiState.items.isEmpty() -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -586,6 +604,7 @@ private fun PhotosGallerySurface(
             uiState.selectedTab == PhotosTab.ALBUMS && !isDetail -> {
                 AlbumsGrid(
                     albums = uiState.albums,
+                    emptyTitle = emptyTitle,
                     palette = palette,
                     thumbnailCache = thumbnailCache,
                     onOpenAlbum = onOpenAlbum,
@@ -598,11 +617,7 @@ private fun PhotosGallerySurface(
                     palette = palette,
                     thumbnailCache = thumbnailCache,
                     onSelectItem = onSelectItem,
-                    emptyTitle = when {
-                        uiState.searchQuery.isNotBlank() -> "No matches"
-                        uiState.selectedTab == PhotosTab.VIDEOS -> "No videos"
-                        else -> "No photos"
-                    },
+                    emptyTitle = emptyTitle,
                     emptyIcon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Search else Icons.Rounded.Image,
                 )
             }
@@ -927,7 +942,7 @@ private fun PhotoGridTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(palette.secondary)
-            .then(if (bitmap != null && position <= 60) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
+            .then(if (bitmap != null) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = item.displayName },
     ) {
@@ -978,6 +993,7 @@ private fun PhotoGridTile(
 @Composable
 private fun AlbumsGrid(
     albums: List<PhotoAlbum>,
+    emptyTitle: String,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onOpenAlbum: (String) -> Unit,
@@ -985,7 +1001,7 @@ private fun AlbumsGrid(
     if (albums.isEmpty()) {
         PhotosOgEmptyState(
             icon = Icons.Rounded.FolderOpen,
-            title = "No albums",
+            title = emptyTitle,
             palette = palette,
         )
         return
@@ -1040,7 +1056,7 @@ private fun AlbumTile(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .then(if (position <= 60) Modifier.photoTarget(PhotoTarget.Album(position, album.bucketId)) else Modifier)
+            .photoTarget(PhotoTarget.Album(position, album.bucketId))
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

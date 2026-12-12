@@ -35,8 +35,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
@@ -105,7 +103,6 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private data class PlacedEventRow(val owner: CalendarUiState, val event: CalendarEvent, val coordinates: LayoutCoordinates)
     private val placedEventRows = mutableMapOf<Int, PlacedEventRow>()
     private var placedEventDetail: Pair<CalendarUiState, LayoutCoordinates>? = null
-    private var keyboardBeforeFocusLoss = 0
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -333,17 +330,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        if (!topResumed) keyboardBeforeFocusLoss = 0
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         currentScreen()
     }
 
-    private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
-        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        keyboardBeforeFocusLoss = if (hasFocus || foregroundVisit.value == null) 0 else keyboardInset()
         currentScreen()
     }
 
@@ -366,10 +358,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val controls = if (state.draft == null && state.selectedEvent == null) {
                 navigation.visible(state.panel)
             } else emptySet()
-            val windowHeight = window.decorView.height
-            val availableBottom = windowHeight - maxOf(keyboardBeforeFocusLoss, keyboardInset())
-            val dockHeight = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE.value * resources.displayMetrics.density
-            val rowBottom = minOf(availableBottom.toFloat(), windowHeight - dockHeight)
+            val availableBottom = keyboardViewportBottom()
+            val rowBottom = rowViewportBottom()
             fun fullyVisible(coordinates: LayoutCoordinates, bounds: Rect, bottom: Float): Boolean =
                 !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                     bounds.height + 1 >= coordinates.size.height && bounds.bottom <= bottom

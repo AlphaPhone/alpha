@@ -16,6 +16,10 @@ import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
+import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
@@ -1500,70 +1504,61 @@ private fun SignalNewChatDialog(
 ) {
     var isGroup by remember { mutableStateOf(false) }
     var recipient by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var groupName by remember { mutableStateOf("") }
     var membersRaw by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        title = { Text(if (isGroup) "New group" else "New chat") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !isGroup, onClick = { isGroup = false }, label = { Text("Direct") })
-                    FilterChip(selected = isGroup, onClick = { isGroup = true }, label = { Text("Group") })
-                }
-                if (isGroup) {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Group name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = membersRaw,
-                        onValueChange = { membersRaw = it },
-                        label = { Text("Members (comma-separated)") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = recipient,
-                        onValueChange = { recipient = it },
-                        label = { Text("Phone number or username") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Name (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (isGroup) {
-                        val members = membersRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                        onCreateGroup(title, members)
-                    } else {
-                        onCreateDirect(recipient, title.takeIf { it.isNotBlank() })
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AlphaBrandBlue, contentColor = Color.White),
+    AlphaEntrySheet(onDismiss = onDismiss, secure = true) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AlphaEntryHeader(title = if (isGroup) "New group" else "New chat", onCancel = onDismiss)
+            AlphaSegmentedFilterRail(
+                items = listOf(false, true),
+                selected = isGroup,
+                labelOf = { if (it) "Group" else "Direct" },
+                onSelect = { isGroup = it },
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Text(if (isGroup) "Create" else "Start")
+                Column(Modifier.fillMaxWidth()) {
+                    if (isGroup) {
+                        AlphaEntryField(value = groupName, onValueChange = { groupName = it }, label = "Group name")
+                        HorizontalDivider()
+                        AlphaEntryField(
+                            value = membersRaw,
+                            onValueChange = { membersRaw = it },
+                            label = "Members (comma-separated)",
+                            multiline = true,
+                        )
+                    } else {
+                        AlphaEntryField(
+                            value = recipient,
+                            onValueChange = { recipient = it },
+                            label = "Phone number or username",
+                        )
+                        HorizontalDivider()
+                        AlphaEntryField(value = name, onValueChange = { name = it }, label = "Name (optional)")
+                    }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+            AlphaEntryAction(
+                label = if (isGroup) "Create" else "Start",
+                enabled = if (isGroup) groupName.isNotBlank() else recipient.isNotBlank(),
+            ) {
+                if (isGroup) {
+                    val members = membersRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    onCreateGroup(groupName, members)
+                } else {
+                    onCreateDirect(recipient, name.takeIf { it.isNotBlank() })
+                }
+            }
+        }
+    }
 }
 
 @Composable

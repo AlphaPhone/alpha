@@ -9,9 +9,11 @@ Before switching providers, the phone waits for the assistant to finish
 any reply in progress. It stops the [agent](./index.md) for the change and
 then lets it restart.
 
-The phone's own model, local mode, is the agent's choice and not this
-page's: it needs no sign-in, and while it is chosen no text turn reaches
-Cloud ([agent](../../agent/index.md), "In local mode a text turn is answered
+On a phone with local inference, Account also lets the owner choose
+On-Device. The agent keeps that choice separately from the Cloud and
+personal key settings described below. Local text needs no sign-in.
+While it is selected, no text turn reaches Cloud
+([agent](../../agent/index.md), "In local mode a text turn is answered
 on the phone or not at all"). Signing in to an account whose plan allows AI
 moves a local mode the owner never chose to Cloud and keeps one they chose
 ([session](./session.md), "Signed in to an account whose plan allows AI, a
@@ -27,6 +29,11 @@ beside the sign-in, which mail, Calendar and Slack need whatever the model.
 > As the owner, I want to know where Alpha sends what I ask, and what it
 > sends, before I choose. If I select my own key and it becomes unavailable,
 > I want Alpha to stop the request and leave me in control of where to send it.
+
+On Android, a downloaded model that requires more RAM than this phone
+has says **Needs more RAM**. The owner can remove the file. Download
+and Activate stay unavailable until the phone meets the minimum. A
+failure to run locally never sends the request to a paid provider.
 
 ### The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice
 

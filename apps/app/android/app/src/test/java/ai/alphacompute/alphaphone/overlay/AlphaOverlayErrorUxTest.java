@@ -1,11 +1,13 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
@@ -38,6 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assume;
@@ -64,21 +67,22 @@ public final class AlphaOverlayErrorUxTest {
         Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     @Test
-    public void errorNoticeUsesCalmSecondaryColorWithTryAgainRecoveryAndZeroDangerRed() throws Exception {
+    public void tryAgainKeepsTheCalmNoticeAndRestoresAnEditableDraftUntilSend() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
+        var controller = new AlphaFloatingOverlayController(app, () -> new AlphaAgentService.Session(1L, "owner"));
         AtomicInteger streamCalls = new AtomicInteger();
         List<String> receivedPrompts = new CopyOnWriteArrayList<>();
-        CountDownLatch failedAttemptDone = new CountDownLatch(2);
+        CountDownLatch failedAttemptDone = new CountDownLatch(1);
         CountDownLatch retryAttemptDone = new CountDownLatch(1);
         AgentChannel channel = newControlledChannel(prompt -> {
             receivedPrompts.add(prompt);
             int call = streamCalls.incrementAndGet();
-            if (call <= 2) {
+            if (call == 1) {
                 failedAttemptDone.countDown();
                 return new TurnResponse(
                     200,
@@ -124,11 +128,26 @@ public final class AlphaOverlayErrorUxTest {
             assertNotNull(tryAgainPill);
             assertNull(findByContentDescription(root, "Open Settings"));
 
+            var failedRoute = controller.chatClientForTest().draftRoute();
+            input.setText("Tomorrow please");
+            assertTrue(tryAgainPill.performClick());
             tryAgainPill.performClick();
+            drainFrame();
+            assertEquals("Tomorrow please\nSet an alarm for 7am", input.getText().toString());
+            assertEquals(input.length(), input.getSelectionStart());
+            assertEquals("Send", send.getContentDescription());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals(failedRoute, controller.chatClientForTest().draftRoute());
+            assertEquals(1, streamCalls.get());
+            assertNotNull(findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR));
+            assertNull(findByContentDescription(root, "Try again"));
+
+            input.setText("Set an alarm for 7am tomorrow");
+            assertTrue(send.performClick());
             waitForMainCondition(() -> retryAttemptDone.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, "Alarm set for 7:00 AM.") != null);
 
-            assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am", "Set an alarm for 7am"), receivedPrompts);
+            assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am tomorrow"), receivedPrompts);
             assertNull(findByContentDescription(root, "Try again"));
             assertNotNull(findTextView(root, "Alarm set for 7:00 AM."));
         } finally {
@@ -148,7 +167,7 @@ public final class AlphaOverlayErrorUxTest {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
+        var controller = new AlphaFloatingOverlayController(app, () -> new AlphaAgentService.Session(1L, "owner"));
         AtomicInteger turnNum = new AtomicInteger();
         CountDownLatch firstSettled = new CountDownLatch(1);
         CountDownLatch secondSettled = new CountDownLatch(1);
@@ -198,7 +217,8 @@ public final class AlphaOverlayErrorUxTest {
             assertNotNull(authNotice);
             assertEquals(controller.activeSecondaryColorForTest(), authNotice.getCurrentTextColor());
             assertNotEquals(controller.activeDangerColorForTest(), authNotice.getCurrentTextColor());
-            assertNotNull(findByContentDescription(root, "Try again"));
+            View oldRetry = findByContentDescription(root, "Try again");
+            assertNotNull(oldRetry);
             assertNotNull(findByContentDescription(root, "Open Settings"));
 
             input.setText("Try something else");
@@ -209,6 +229,9 @@ public final class AlphaOverlayErrorUxTest {
             assertNull(findByContentDescription(root, "Try again"));
             assertNull(findByContentDescription(root, "Open Settings"));
             assertNotNull(findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR));
+            oldRetry.performClick();
+            assertEquals("", input.getText().toString());
+            assertFalse(controller.isTurnInFlight());
         } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();
@@ -266,6 +289,198 @@ public final class AlphaOverlayErrorUxTest {
         } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
+    @Test
+    public void failedDraftKeepsQuoteAndAttachmentTogetherAndRequiresSameResidentAndChat() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        var serving = new AtomicReference<>(owner);
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        try {
+            var client = controller.chatClientForTest();
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            controller.onVoiceTranscript("Earlier message");
+            drainFrame();
+            assertTrue(controller.isTurnInFlight());
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantError(AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
+            drainFrame();
+            View spokenRetry = findByContentDescription(root, "Try again");
+            assertNotNull(spokenRetry);
+            controller.onVoiceState(true, "Listening");
+            spokenRetry.performClick();
+            assertEquals("", input.getText().toString());
+            controller.onVoiceState(false, "");
+            assertTrue(spokenRetry.performClick());
+            assertEquals("Earlier message", input.getText().toString());
+            assertFalse(controller.isTurnInFlight());
+            assertFalse(client.isVoiceActivityActive());
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            assertTrue(send.performClick());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("Earlier message", input.getText().toString());
+            serving.set(owner);
+            assertTrue(send.performClick());
+            assertTrue(controller.isTurnInFlight());
+            assertFalse(client.isSpokenTurnPending());
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantDone("Earlier reply", false);
+            drainFrame();
+            assertTrue(findTextView(root, "Earlier reply").performClick());
+            assertTrue(findByContentDescription(root, "Reply").performClick());
+            assertEquals("Earlier reply", controller.currentQuotedText());
+            controller.addPendingAttachmentForTest(
+                new AlphaOverlayAttachments.AttachmentItem("one", "note.txt", "text/plain", "eA==", false));
+            assertTrue(send.performClick()); // Attachment only, no typed prompt.
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantError(AlphaOverlayChatClient.AUTH_REQUIRED_ERROR);
+            drainFrame();
+            View retry = findByContentDescription(root, "Try again");
+            assertNotNull(retry);
+            var failed = client.draftRoute();
+
+            input.setText("Keep my newer text");
+            retry.performClick();
+            assertEquals("Keep my newer text", input.getText().toString());
+            input.setText("");
+            for (var stale : List.of(new AlphaAgentService.Session(1L, "other"), new AlphaAgentService.Session(2L, "owner"))) {
+                serving.set(stale);
+                retry.performClick();
+                assertEquals("", controller.currentQuotedText());
+                assertEquals(0, controller.pendingAttachmentCount());
+            }
+            serving.set(owner);
+            assertTrue(retry.performClick());
+            assertEquals("Earlier reply", controller.currentQuotedText());
+            assertEquals(1, controller.pendingAttachmentCount());
+            assertEquals("Send", send.getContentDescription());
+            assertNotNull(findByContentDescription(root, "Open Settings"));
+            assertEquals(failed, client.draftRoute());
+            assertFalse(controller.isTurnInFlight());
+
+            input.setText("Added and then removed");
+            input.setText("");
+            serving.set(new AlphaAgentService.Session(2L, "owner"));
+            assertTrue(send.performClick());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("Earlier reply", controller.currentQuotedText());
+            assertEquals(1, controller.pendingAttachmentCount());
+            serving.set(owner);
+            assertTrue(send.performClick());
+            assertTrue(controller.isTurnInFlight());
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantError(AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
+            drainFrame();
+            retry = findByContentDescription(root, "Try again");
+            assertNotNull(retry);
+            client.adoptConversation("another-chat");
+            retry.performClick();
+            assertEquals("", controller.currentQuotedText());
+            assertEquals(0, controller.pendingAttachmentCount());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void queuedSpeechStaysWithItsChatAndAChoiceNeverTakesTheOwnersDraft() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        var serving = new AtomicReference<>(owner);
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        try {
+            var client = controller.chatClientForTest();
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+
+            controller.onVoiceTranscript("Old speech");
+            controller.onVoiceDraft("Old draft");
+            client.adoptConversation("replacement");
+            drainFrame();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+
+            controller.onVoiceTranscript("Other owner's speech");
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            drainFrame();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+            serving.set(owner);
+
+            input.setText("Find coffee");
+            assertTrue(send.performClick());
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantDone("Choose\n[CHOICE:maps-share id=coffee]\nShare=Share once\nNo thanks=Decline\n[/CHOICE]", false);
+            drainFrame();
+            View choice = findByContentDescription(root, "Decline");
+            assertNotNull(choice);
+            input.setText("My newer words");
+            choice.performClick();
+            assertEquals("My newer words", input.getText().toString());
+            input.setText("");
+            controller.addPendingAttachmentForTest(
+                new AlphaOverlayAttachments.AttachmentItem("one", "private.txt", "text/plain", "eA==", false));
+            choice.performClick();
+            assertEquals(1, controller.pendingAttachmentCount());
+            assertFalse(controller.isTurnInFlight());
+            assertTrue(findByContentDescription(root, "Remove private.txt").performClick());
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            choice.performClick();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+
+            serving.set(owner);
+            assertTrue(choice.performClick());
+            assertTrue(controller.isTurnInFlight());
+            assertNotNull(findTextView(root, "No thanks"));
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantDone("Done", false);
+            drainFrame();
+            choice.performClick();
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.collapseToPill();
             controller.detachFallbackService(app);
             drainFrame();
             controller.chatClientForTest().close();

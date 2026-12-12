@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaAppAsk
 import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import android.os.SystemClock
 import android.Manifest
@@ -73,7 +74,10 @@ internal class ReadAloudPlayback {
     var current: Request? = null
         private set
 
-    fun begin(turn: Int, text: String) = Request(turn, text, "read-${++sequence}").also { current = it }
+    fun begin(turn: Int, text: String): Request {
+        check(!latched && current == null)
+        return Request(turn, text, "read-${++sequence}").also { current = it }
+    }
 
     fun retire() {
         current = null
@@ -82,14 +86,16 @@ internal class ReadAloudPlayback {
     fun interruptAudio(stop: () -> Boolean): Boolean {
         if (current == null) return !latched
         retire()
-        latched = !runCatching(stop).getOrDefault(false)
+        latched = true
+        if (runCatching(stop).getOrDefault(false)) latched = false
         return !latched
     }
 
-    fun finish(id: String?): Boolean {
-        if (id == null || current?.id != id) return false
-        retire()
-        return true
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
+    /** Null means stale. A matching callback must still confirm that its audio has stopped. */
+    fun finish(id: String?, stop: () -> Boolean): Boolean? {
+        if (id == null || current?.id != id) return null
+        return interruptAudio(stop)
     }
 }
 
@@ -107,6 +113,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var resumed = false
     private var requestingMic by mutableStateOf(false)
     private var screenOff: AutoCloseable? = null
+    private lateinit var voiceAccess: NativeVoiceAccess
     private var receiptStore: OverlayReceiptStore? = null
     private lateinit var agentClient: AlphaOverlayAgentClient
     private lateinit var voiceController: OverlayVoiceController
@@ -133,7 +140,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     ) { granted ->
         if (!requestingMic || !isCurrentOwner()) return@registerForActivityResult
         requestingMic = false
-        if (granted && AlphaCrossAppIntents.isUnlocked(this)) {
+        if (granted && voiceAccess.allowed()) {
             voiceEntry.request(SystemClock.elapsedRealtime(), true)
             takeVoiceEntry()
         } else {
@@ -222,7 +229,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = updated
             },
             onFinalTranscript = { words ->
-                if (isCurrentOwner() && AlphaCrossAppIntents.isUnlocked(this)) {
+                if (voiceAccess.allowed()) {
                     when (val submission = ownerComposer.submitVoice(sheetState, words, ::isLocalComposerForeground)) {
                         OwnerComposerVisit.Submission.Send -> submitAndPersist(words)
                         is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
@@ -237,15 +244,17 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         )
 
         lifecycleScope.launch { agentClient.ownerSession.collect(::switchOwner) }
+        voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
+            voiceEntry.retire()
+            requestingMic = false
+            voiceController.stop()
+            stopReadAloud()
+        }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
-            voiceEntry.retire()
-            requestingMic = false
             keepLaunchDraft()
             ownerComposer.retire()
-            voiceController.stop()
-            stopReadAloud()
         }
         if (savedInstanceState == null) applyIncomingIntent(intent)
 
@@ -467,7 +476,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         attachmentDecodeJobs.clear()
         val heard = voiceController.handoffTranscript()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
-            isVoiceListening = heard != null && AlphaCrossAppIntents.isUnlocked(this),
+            isVoiceListening = heard != null && voiceAccess.allowed(),
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
@@ -505,7 +514,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun handoffVoiceToPersistentOverlay(source: String, heard: String) {
         val session = owner
-        if (session == null || !isCurrentOwner() || !voiceController.hasRecordAudioPermission()) {
+        if (session == null || !voiceAccess.allowed() || !voiceController.hasRecordAudioPermission()) {
             voiceController.stop()
             return
         }
@@ -546,6 +555,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (::voiceAccess.isInitialized) voiceAccess.close()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         activeChatJob?.cancel()
@@ -744,7 +754,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             return
         }
         if (isDestroyed || isFinishing || requestingMic || !sheetState.canReadAloud ||
-            !isCurrentOwner() || !AlphaCrossAppIntents.isUnlocked(this)
+            !voiceAccess.allowed()
         ) return
         val turn = sheetState.turns.firstOrNull { it.id == turnId } ?: return
         val answer = OverlayRichTextParser.toSpokenText(turn.answer).ifBlank { turn.answer.trim() }
@@ -779,21 +789,19 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                             object : UtteranceProgressListener() {
                                 override fun onStart(utteranceId: String?) = Unit
 
-                                override fun onDone(utteranceId: String?) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onDone(utteranceId: String?) = ended(utteranceId, false)
 
-                                override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onStop(utteranceId: String?, interrupted: Boolean) = ended(utteranceId, false)
 
                                 @Suppress("OVERRIDE_DEPRECATION")
-                                override fun onError(utteranceId: String?) {
-                                    clearReadAloudIfMatching(utteranceId)
-                                }
+                                override fun onError(utteranceId: String?) = ended(utteranceId, true)
 
-                                override fun onError(utteranceId: String?, errorCode: Int) {
-                                    clearReadAloudIfMatching(utteranceId)
+                                override fun onError(utteranceId: String?, errorCode: Int) = ended(utteranceId, true)
+
+                                private fun ended(id: String?, failed: Boolean) {
+                                    mainHandler.post {
+                                        if (!isDestroyed && !isFinishing && ttsEngine === activeEngine) finishReading(id, failed)
+                                    }
                                 }
                             },
                         )
@@ -812,8 +820,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun speakWithEngine(engine: TextToSpeech) {
         val request = playback.current ?: return
-        if (isDestroyed || isFinishing || ttsEngine !== engine || !isCurrentOwner() ||
-            !AlphaCrossAppIntents.isUnlocked(this) || !sheetState.canReadAloud || sheetState.readingAloudTurnId != request.turn
+        if (isDestroyed || isFinishing || ttsEngine !== engine || !voiceAccess.allowed() ||
+            !sheetState.canReadAloud || sheetState.readingAloudTurnId != request.turn
         ) {
             stopReadAloud()
             return
@@ -821,29 +829,34 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val result = runCatching {
             engine.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.id)
         }.getOrDefault(TextToSpeech.ERROR)
-        if (result == TextToSpeech.ERROR && playback.current === request) stopReadAloud()
+        if (result != TextToSpeech.SUCCESS) finishReading(request.id, failed = true)
     }
 
-    private fun clearReadAloudIfMatching(utteranceId: String?) {
-        runOnUiThread {
-            if (isDestroyed || isFinishing) return@runOnUiThread
-            if (playback.finish(utteranceId)) {
-                sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
-            }
-        }
+    private fun stopReader(): Boolean = !ttsReady || ttsEngine?.stop() == TextToSpeech.SUCCESS
+
+    private fun finishReading(id: String?, failed: Boolean) {
+        val confirmed = playback.finish(id, ::stopReader) ?: return
+        reportReadingEnd(confirmed, failed)
     }
 
     private fun stopReadAloud(): Boolean {
-        val stopped = playback.interruptAudio { !ttsReady || ttsEngine?.stop() == TextToSpeech.SUCCESS }
+        val confirmed = playback.interruptAudio(::stopReader)
+        reportReadingEnd(confirmed, failed = false)
+        return confirmed
+    }
+
+    private fun reportReadingEnd(confirmed: Boolean, failed: Boolean) {
         sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
-        if (!stopped) {
-            sheetState = sheetState.copy(statusMessage = "Speech could not be stopped. Restart Alpha.")
+        val issue = when {
+            !confirmed -> "Speech could not be stopped. Restart Alpha."
+            failed -> "Alpha couldn’t read the reply aloud."
+            else -> return
         }
-        return stopped
+        sheetState = sheetState.copy(statusMessage = issue)
     }
 
     private fun handleInterruptSpeakingAndListen() {
-        if (sheetState.readingAloudTurnId == null || !isCurrentOwner() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        if (sheetState.readingAloudTurnId == null || !voiceAccess.allowed()) return
         if (!stopReadAloud()) return
         val outcome = resolveBargeInOutcome(
             state = sheetState,
@@ -861,7 +874,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun takeVoiceEntry() {
         if (resumed && isCurrentOwner() &&
-            voiceEntry.take(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) &&
+            voiceEntry.take(SystemClock.elapsedRealtime(), voiceAccess.allowed()) &&
             !sheetState.isVoiceSessionActive && !sheetState.isSending
         ) handleVoiceToggle()
     }
@@ -884,7 +897,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun handleVoiceToggle() {
-        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        if (!requireOwner() || !voiceAccess.allowed()) return
         ownerComposer.retire()
         if (!stopReadAloud()) return
         if (sheetState.isVoiceListening) {
