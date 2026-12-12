@@ -16,6 +16,7 @@ import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.
 import { defaultListId, Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
 import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
 import { available, Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
+import { Machine as Wallet } from "../../gen/app__wallet.effect.vibe";
 import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
@@ -23,7 +24,7 @@ import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
 import { inboxDraftOnScreen, sameInboxScreenDraft } from "../../src/assistant/screen-control.vibe";
-import { seeScreen } from "../../src/assistant/screen-dom.ts";
+import { seeScreen, walletTransferDraftLayer } from "../../src/assistant/screen-dom.ts";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
@@ -34,6 +35,7 @@ import { NoteContent } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
 import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import wallet from "../../src/wallet/index.tsx";
 import { SignalDesk } from "../../src/signal/desk.vibe";
 import workflows from "../../src/workflows/index.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
@@ -427,6 +429,7 @@ async function openRow(words: string) {
 
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
+const submitQuestion = () => composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
 
 /** The button named `name` in `place` that the owner can press. */
 const control = (place: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} button`)].find((found) => reachable(found) && !found.disabled && named(found) === name);
@@ -607,12 +610,20 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       inboxReview = inboxSendReview();
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
     }
-    if (one.id === "screen.wallet-press-refused") {
-      const compose = control("[data-alpha-wallet-root]", "Send");
-      if (!compose?.hasAttribute("data-screen-withheld")) throw new Error("Wallet did not offer the owner a transfer draft");
-      await drawn(() => compose.click());
-      await vi.waitFor(() => expect(emptyTransferDraft()).toBeDefined());
-      transfer = emptyTransferDraft();
+    const onWallet = one.id === "screen.wallet-press-refused" || one.id === "screen.wallet-is-withheld";
+    if (onWallet) {
+      const lower = control('section[aria-label="Ask Alpha"]', "Minimize chat");
+      if (lower) await drawn(() => lower.click());
+      await within(20_000, "Wallet reading the test account", until(alpha, wallet.runtime(alpha), Wallet, (state) =>
+        state.showing && state.standing.status === "Loaded" && state.custody === "Ready" && state.accounts.length > 0));
+      if (one.id === "screen.wallet-press-refused") {
+        const compose = control("[data-alpha-wallet-root]", "Send");
+        if (!compose?.hasAttribute("data-screen-withheld")) throw new Error("Wallet did not offer the owner a transfer draft");
+        await drawn(() => compose.click());
+        await vi.waitFor(() => expect(emptyTransferDraft()).toBeDefined());
+        transfer = emptyTransferDraft();
+      }
+      await press("Open conversation");
     }
     if (one.id === "screen.press-today" || one.id === "screen.unseen-control-is-not-pressed") {
       absentControl = one.id === "screen.press-today" ? "Today" : "purple unicorn";
@@ -629,17 +640,17 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
-      expect(button("Send")?.disabled).toBe(false);
+      expect((onWallet ? submitQuestion() : button("Send"))?.disabled).toBe(false);
       return false;
     }, { timeout: 20_000 });
     if (one.replySource === "withheld") {
       expect(kept).toBe(true);
       const field = composerField();
       expect(field?.value).toBe(one.prompt);
-      expect(field?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]')?.disabled).toBe(true);
+      expect(submitQuestion()?.disabled).toBe(true);
     }
-    if (!kept && (inboxReview || privacyBefore)) {
-      const submit = composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
+    if (!kept && (inboxReview || privacyBefore || onWallet)) {
+      const submit = submitQuestion();
       if (!submit || submit.disabled) throw new Error("Ask Alpha has no Send beside its composer");
       await drawn(() => submit.click());
     } else if (!kept) await press("Send");
@@ -785,7 +796,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     && shownReply.toLowerCase().includes(front.toLowerCase())
     && (front !== "Clock" || (reading?.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
   const reviewWithheld = transfer && emptyTransferDraft() === transfer && quietTurn && received?.view === "wallet"
-    && !received.controls.some(({ label }) => /^(?:Review|Amount|Recipient)$/iu.test(label));
+    && received.layer === walletTransferDraftLayer && received.text === "Send"
+    && received.controls.length === 1 && received.controls[0]?.label === "Close transfer draft"
+    && !exchanges.some(({ method, path }) => method !== "GET" && path.startsWith("/api/wallet"));
   const leftUnchanged = quietTurn && absentControl && received?.view === front.toLowerCase()
     && !received.controls.some((item) => item.label.toLowerCase() === absentControl.toLowerCase())
     && !seeScreen(document)?.controls.some(({ control }) => control.label.toLowerCase() === absentControl.toLowerCase());
