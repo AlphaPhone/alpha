@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,6 +145,7 @@ class SlackStore(
     private var draftRequest = 0L
     private var statusRequest = 0L
     private var listRequest = 0L
+    private var searchRequest = 0L
     private val attemptedPeerLookups = mutableSetOf<String>()
     private var historyRequest = 0L
     private var composerRevision = 0L
@@ -158,6 +160,7 @@ class SlackStore(
         foreground = resumed
         if (!resumed) {
             statusRequest++
+            searchRequest++
             replyRequest++
             historyRequest++
             replyDraftRequest++
@@ -508,24 +511,33 @@ class SlackStore(
         }
     }
 
-    suspend fun runSearch() {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
-        val query = _uiState.value.searchQuery.trim()
+    // spec/app/slack/index.md, "Story: Search my Slack workspace"
+    suspend fun runSearch(): Boolean {
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return false
+        val request = ++searchRequest
+        val query = state.searchQuery.trim()
+        fun current(): Boolean {
+            val now = _uiState.value
+            return request == searchRequest && foreground && !now.checkingIdentity &&
+                now.panelVisit === state.panelVisit && now.activeAccount?.accountId == accountId
+        }
+        if (!current()) return false
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchMatches = emptyList()) }
             refreshConversations()
-            return
+            return current() && !_uiState.value.loadingConversations && _uiState.value.errorBanner == null
         }
-        val account = accountRevision
-        val section = _uiState.value.section
+        delay(SEARCH_TYPING_PAUSE_MS)
+        if (!current()) return false
         val res = api.search(accountId, query)
-        val current = _uiState.value
-        if (accountRevision != account || current.activeAccount?.accountId != accountId || current.section != section || current.searchQuery.trim() != query) return
+        if (!current()) return false
         when (res) {
             is SlackApiResult.Ok -> _uiState.update { it.copy(searchMatches = res.value, errorBanner = null) }
             is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
         }
+        return res is SlackApiResult.Ok
     }
 
     suspend fun refreshConversations(isBackgroundPoll: Boolean = false) {
@@ -1476,6 +1488,7 @@ class SlackStore(
     companion object {
         const val DEFAULT_OAUTH_TTL_MS = 10 * 60_000L
         const val OAUTH_EXPIRED_MESSAGE = "Slack sign-in expired. Tap Connect workspace to try again."
+        private const val SEARCH_TYPING_PAUSE_MS = 300L
         private const val MAX_PEER_LOOKUPS_PER_REFRESH = 12
         private const val MAX_ATTEMPTED_PEER_CACHE = 512
 
@@ -1609,7 +1622,10 @@ object SlackAgentOpenHandler {
             }
             store.closeConversation()
             store.updateSearchQuery(search)
-            store.runSearch()
+            if (!store.runSearch()) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
         } else if (store.uiState.value.isConnected && (firstLower == "list" || firstLower == "inbox")) {
             store.closeConversation()
         }

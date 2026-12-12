@@ -1364,6 +1364,7 @@ private fun SlackConversationScreen(
                 }
                 ChatComposerBar(
                     value = uiState.composerText,
+                    fieldModifier = Modifier.screenPlacement(mounts.controls, panel, SLACK_MESSAGE_FIELD_LABEL),
                     placeholder = when {
                         uiState.editingMessage != null -> "Edit message"
                         uiState.pendingUpload != null -> "Add a comment (optional)"

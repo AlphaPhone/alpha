@@ -423,6 +423,7 @@ fun ChatComposerBar(
     isSending: Boolean = false,
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
     aiDraftLabel: String = "Draft Reply",
+    fieldModifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
@@ -479,7 +480,7 @@ fun ChatComposerBar(
                                     if (sendEnabled) onSend()
                                 },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = fieldModifier.fillMaxWidth(),
                         )
                     }
                 }

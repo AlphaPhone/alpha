@@ -34,6 +34,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -214,7 +215,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
                 onSectionChange = { section -> accountScope.launch { store.setSection(section) } },
                 onSearchChange = store::updateSearchQuery,
-                onRunSearch = { accountScope.launch { store.runSearch() } },
+                onRunSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runSearch() } },
                 onOpenConversation = { ch -> accountScope.launch { store.openConversation(ch) } },
                 onCloseConversation = { accountScope.launch { store.closeConversation() } },
                 onOpenThread = { ts -> accountScope.launch { store.openThread(ts) } },

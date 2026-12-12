@@ -164,9 +164,10 @@ internal fun SlackStore.slackScreenSurface(
     val conversation = state.activeConversation
     if (conversation != null) {
         val thread = state.activeThreadTs
+        val back = if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL
         val controls = buildList {
-            if (state.composerText.isEmpty()) {
-                add(ScreenControl.Button(if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {
+            if (state.composerText.isEmpty() && back in frame.visible) {
+                add(ScreenControl.Button(back) {
                     if (thread != null) {
                         closeThread()
                         drawn(SLACK_BACK_LABEL) { it.activeChannelId == conversation.id && it.activeThreadTs == null && it.historyLoaded }
@@ -190,11 +191,16 @@ internal fun SlackStore.slackScreenSurface(
                     })
                 }
             }
-            add(ScreenControl.Field(SLACK_MESSAGE_FIELD_LABEL, multiline = true) { value ->
-                updateComposer(value)
-                drawn { it.activeChannelId == conversation.id && it.activeThreadTs == thread && it.composerText == value }
-            })
+            if (SLACK_MESSAGE_FIELD_LABEL in frame.visible) {
+                add(ScreenControl.Field(SLACK_MESSAGE_FIELD_LABEL, multiline = true) { value ->
+                    updateComposer(value)
+                    drawn(SLACK_MESSAGE_FIELD_LABEL) {
+                        it.activeChannelId == conversation.id && it.activeThreadTs == thread && it.composerText == value
+                    }
+                })
+            }
         }
+        if (controls.isEmpty()) return null
         return ScreenSurface("slack", if (thread != null) "slack-thread" else "slack-conversation", controls)
     }
     if (state.menuOpen) {
@@ -208,7 +214,7 @@ internal fun SlackStore.slackScreenSurface(
     suspend fun search(value: String): Boolean? {
         updateSearchQuery(value)
         val visit = uiState.value.panelVisit
-        runSearch()
+        if (!runSearch()) return null
         return drawn(SLACK_SEARCH_LABEL, visit) {
             it.activeChannelId == null && !it.newDmDialogOpen && !it.menuOpen && it.searchQuery == value &&
                 (value.isNotEmpty() || !it.loadingConversations)

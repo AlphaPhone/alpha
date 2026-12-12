@@ -48,6 +48,7 @@ class SlackAppTest {
         var connectedWorkspace = false
         var secondWorkspace = false
         var historyPage: String? = null
+        var searchPage: suspend () -> String? = { null }
         var userId = "U1"
         var sent = "sent"
         var markAccepted = true
@@ -168,7 +169,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/search" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """{"matches":[{"channel":"C1","channelName":"design","ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?"}],"total":1}""",
+                    searchPage() ?: """{"matches":[{"channel":"C1","channelName":"design","ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?"}],"total":1}""",
                 )
                 "/api/slack/accounts/T1/users" -> BrokerResponseFrame(
                     frame.callId,
@@ -619,6 +620,44 @@ class SlackAppTest {
         assertFalse(store.uiState.value.isConnected)
     }
 
+    // spec/app/slack/index.md, "Story: Search my Slack workspace"
+    @Test
+    fun typingWaitsForTheLastKeyAndAnOlderIdenticalQueryCannotReplaceItsAnswer() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "search")))
+        store.refreshAll()
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.searchPage = {
+            first.complete(Unit)
+            release.await()
+            """{"matches":[]}"""
+        }
+        fun type(query: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            store.updateSearchQuery(query)
+            store.runSearch()
+        }
+        val initial = type("d")
+        kotlinx.coroutines.delay(250)
+        val older = type("design")
+        kotlinx.coroutines.delay(250)
+        assertFalse(first.isCompleted)
+        assertFalse(initial.await())
+        first.await()
+        probe.searchPage = { null }
+        val changed = type("other")
+        assertTrue(type("design").await())
+        assertFalse(changed.await())
+        release.complete(Unit)
+        assertFalse(older.await())
+        assertEquals(2, probe.requestTimeouts.count { it.first.endsWith("/search") })
+        assertEquals("design", store.uiState.value.searchMatches.single().channelName)
+        val interrupted = type("away")
+        store.setResumed(false)
+        assertFalse(interrupted.await())
+        assertEquals(2, probe.requestTimeouts.count { it.first.endsWith("/search") })
+    }
+
     @Test
     fun screenActionsAndAgentOpenWorkWithoutAutoSending() = runTest {
         val probe = FakeSlackProbe().apply { connectedWorkspace = true }
@@ -643,8 +682,8 @@ class SlackAppTest {
             val controls = when {
                 state.newDmDialogOpen -> setOf(SLACK_PERSON_LABEL, "Close")
                 state.menuOpen -> setOf(SLACK_REFRESH_LABEL)
-                state.activeThreadTs != null -> setOf(SLACK_BACK_CHANNEL_LABEL)
-                state.activeChannelId != null -> setOf(SLACK_BACK_LABEL) +
+                state.activeThreadTs != null -> setOf(SLACK_BACK_CHANNEL_LABEL, SLACK_MESSAGE_FIELD_LABEL)
+                state.activeChannelId != null -> setOf(SLACK_BACK_LABEL, SLACK_MESSAGE_FIELD_LABEL) +
                     state.messages.filter { it.replyCount > 0 }.map { it.threadAnchor }
                 else -> SlackSection.entries.map { it.label }.toSet() + setOf(SLACK_NEW_DM_LABEL, SLACK_MENU_LABEL)
             }
@@ -692,6 +731,10 @@ class SlackAppTest {
         assertEquals("design", store.uiState.value.searchQuery)
         assertNull(offer())
         store.setWorkspaceSwitcherOpen(false)
+        probe.searchPage = { "{}" }
+        assertNull(act(SLACK_SEARCH_LABEL, ScreenInput.Fill("failed")))
+        assertNotNull(store.uiState.value.errorBanner)
+        probe.searchPage = { null }
         assertEquals(true, act("Clear search"))
         assertEquals(true, act("Channels"))
         assertEquals(SlackSection.CHANNELS, store.uiState.value.section)
@@ -734,6 +777,12 @@ class SlackAppTest {
         assertFalse(ctx.sensitive)
         assertEquals("C1", ctx.focusedEntityId)
         assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
+        val mountedDraft = requireNotNull(offer()).targets.single()
+        clipped = setOf(SLACK_MESSAGE_FIELD_LABEL)
+        assertEquals(false, actions.perform(assistant, frame(), mountedDraft.id, ScreenInput.Fill("Hidden")))
+        assertNull(offer())
+        assertEquals("Reviewing now", store.uiState.value.composerText)
+        clipped = emptySet()
         assertEquals(true, act("Message", ScreenInput.Fill("Unsent")))
         assertEquals("Unsent", store.uiState.value.composerText)
         val draft = requireNotNull(offer()).targets.single()
@@ -814,6 +863,7 @@ class SlackAppTest {
         assertTrue(store.uiState.value.repliesLoaded)
         frame()
         assertFalse(opening.isCompleted)
+        assertEquals(listOf(SLACK_MESSAGE_FIELD_LABEL), offer()?.targets?.map { it.label })
         clipped = setOf(own.threadAnchor)
         frame()
         assertEquals(true, opening.await())

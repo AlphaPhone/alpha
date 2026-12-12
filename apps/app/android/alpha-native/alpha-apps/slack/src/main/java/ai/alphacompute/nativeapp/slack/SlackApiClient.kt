@@ -292,8 +292,15 @@ class SlackApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed Slack search response.")
-                val matches = json.arrayOrNull("matches")?.objects()?.mapNotNull(::parseSearchMatch).orEmpty()
+                val malformed = SlackApiResult.Error("Malformed Slack search response.")
+                val rows = res.json?.arrayOrNull("matches")?.items ?: return malformed
+                val seen = mutableSetOf<Pair<String, String>>()
+                val matches = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val match = parseSearchMatch(row) ?: return malformed
+                    if (!seen.add(match.channel to match.ts)) return malformed
+                    match
+                }
                 SlackApiResult.Ok(matches)
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
