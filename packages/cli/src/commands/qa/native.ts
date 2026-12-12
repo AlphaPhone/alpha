@@ -804,7 +804,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  const window = density && pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
+  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes"))
+    ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
   return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
 
@@ -893,6 +894,10 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
   const bar = dock && { ...dock.window, top: dock.window.top + Math.round(PILL_SHADOW_INSET_TOP_DP * dock.density) };
+  const aboveDock = (label: string) => {
+    const matches = controls.filter((node) => node.label === label || node.description === label);
+    return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
+  };
   const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
     const row = /^Row (\d{2})$/u.exec(text);
     if (!row || !parent?.includes('clickable="true"')) return [];
@@ -911,7 +916,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1280,7 +1285,8 @@ const emptyNotes: Matches = ({ has }) => has("No notes") && has("Notes options")
 const notesOptions: LiveStep = {
   prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create"),
 };
-const emptyTrash: Matches = ({ has }) => has("Close recently deleted") && has("No recently deleted notes.") && !has("Empty");
+const emptyTrash: Matches = ({ aboveDock, has }) =>
+  aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");

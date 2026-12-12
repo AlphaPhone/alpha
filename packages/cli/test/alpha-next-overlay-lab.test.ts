@@ -839,7 +839,16 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
   expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
   const closeTrash = liveStep("notes-trash", 2);
-  expect(closeTrash.after(liveUi("ai.alphacompute.native.notes", liveNode("Close recently deleted") + liveNode("No recently deleted notes.")))).toBe(true);
+  const trashSheet = (top: number) => {
+    const content = liveNode("Close recently deleted") + liveNode("No recently deleted notes.").replace("[2,4][12,16]", "[20,55][175,78]");
+    const tree = "<hierarchy>" + content.replaceAll("<node ", '<node package="ai.alphacompute.native.notes" ') + "</hierarchy>";
+    const view = parseLiveWindow(tree, "ai.alphacompute.native.notes", undefined,
+      { window: { top, bottom: top + 78, left: 0, right: 190 }, density: 1.375 });
+    if (!view) throw new Error("Missing recently deleted sheet");
+    return view;
+  };
+  expect(closeTrash.after(trashSheet(90))).toBe(true);
+  expect(closeTrash.after(trashSheet(55))).toBe(false);
   expect(closeTrash.reply.test("Recently deleted\nVisible controls include Close recently deleted, New note.")).toBe(false);
   const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
     + liveNode("Willow practice") + liveNode("All day"));
