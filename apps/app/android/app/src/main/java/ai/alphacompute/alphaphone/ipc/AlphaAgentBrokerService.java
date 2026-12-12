@@ -704,9 +704,10 @@ public final class AlphaAgentBrokerService extends Service {
         if (!AlphaAgentService.verifyInference(handle.session.epoch(), method, path)) return FailCode.NOT_READY;
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
         if (!handle.attach(openMapsNavigationRelay(handle, method, path, requestHeaders))) return FailCode.BROKEN;
+        String turnPrompt = turn.clientId() != null ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(body) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), signalWipe)
-            : streamListener(handle, stream, turn.clientId());
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe)
+            : streamListener(handle, stream, turn.clientId(), turnPrompt);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
             method, path, FailCode.NOT_READY, () -> handle.channel.ask(handle.owner, handle.id, method, path,
@@ -755,7 +756,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
-                                                  BooleanSupplier signalWipe) {
+                                                  String turnPrompt, BooleanSupplier signalWipe) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -779,7 +780,7 @@ public final class AlphaAgentBrokerService extends Service {
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (clientId != null && outcome.status() >= 200 && outcome.status() < 300) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                                    AlphaAgentBrokerService.this, handle.viewOrigin(), replyBody, clientId);
+                                    AlphaAgentBrokerService.this, handle.viewOrigin(), replyBody, clientId, null, turnPrompt);
                             }
                             cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
                         } catch (IOException failed) {
@@ -797,14 +798,15 @@ public final class AlphaAgentBrokerService extends Service {
         };
     }
 
-    private AgentChannel.Listener streamListener(ActiveHandle handle, IAlphaStreamCallback cb, String clientId) {
+    private AgentChannel.Listener streamListener(ActiveHandle handle, IAlphaStreamCallback cb, String clientId,
+                                                 String turnPrompt) {
         return new AgentChannel.Listener() {
             private AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner;
 
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
                 if (handle.ended || !handle.current()) return;
                 viewScanner = clientId != null && status >= 200 && status < 300
-                    ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId) : null;
+                    ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, turnPrompt) : null;
                 try {
                     cb.onHead(id, index, status, encodeHeaders(headers));
                 } catch (RemoteException dead) {

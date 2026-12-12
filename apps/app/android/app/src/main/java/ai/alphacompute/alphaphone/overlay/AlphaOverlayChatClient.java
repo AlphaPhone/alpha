@@ -3378,7 +3378,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                     reply.viewOrigin,
                                     replyBody,
                                     headlessViewClientId,
-                                    listener::onProposalReview
+                                    listener::onProposalReview,
+                                    reply.prompt
                                 );
                             }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
@@ -3452,6 +3453,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         private static final Pattern QUIET = Pattern.compile("\\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\\b", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         private static final Set<String> VALID_STEP_STATUSES = Set.of("running", "done", "proposed", "not_done");
         private static final int MAX_PROGRESS_STEPS = 12;
+        final String prompt;
         final boolean quiet;
         final boolean calendarDraftAllowed;
         final StringBuilder words = new StringBuilder();
@@ -3496,8 +3498,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
 
         StreamedReply(String prompt, AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews) {
-            quiet = QUIET.matcher(prompt).find();
-            calendarDraftAllowed = AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(prompt);
+            this.prompt = prompt != null ? prompt : "";
+            quiet = QUIET.matcher(this.prompt).find();
+            calendarDraftAllowed = AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(this.prompt);
             this.preTurnReviews = preTurnReviews != null
                 ? preTurnReviews
                 : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
@@ -3669,7 +3672,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (reply.viewOrigin != null && reply.viewOrigin.current()) {
                 String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope);
                 AlphaHeadlessViewOpenHandler.PreparedView preparedView =
-                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey);
+                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey, reply.prompt);
                 if (preparedView != null) {
                     reply.dispatchedPreparedView = true;
                     AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewOrigin, preparedView);

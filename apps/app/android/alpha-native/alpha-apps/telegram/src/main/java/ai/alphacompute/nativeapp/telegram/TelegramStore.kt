@@ -455,7 +455,11 @@ class TelegramStore(
                 photoViewerOpen = false,
                 activeChatId = chatId,
                 openedFromChat = (existing ?: state.openedFromChat?.takeIf { it.chat == chatId })?.copy()
-                    ?: TelegramChat(chat = chatId, title = chatId, canPost = false),
+                    ?: if (state.isSignedIn && state.status?.user?.id?.let { it > 0L && chatId == "user:$it" } == true) {
+                        TelegramChat(chat = chatId, title = TELEGRAM_SAVED_LABEL, kind = "DirectMessage", canPost = true)
+                    } else {
+                        TelegramChat(chat = chatId, title = chatId, canPost = false)
+                    },
                 messages = emptyList(),
                 loadingMessages = false,
                 loadedChatId = null,
@@ -502,6 +506,12 @@ class TelegramStore(
         if (!search.isNullOrBlank() && !runSearch()) return false
         return current() && target == composerVisit() && canNavigateForAgent() &&
             uiState.value.activeChatId == null && uiState.value.searchQuery == search.orEmpty()
+    }
+
+    internal suspend fun openSavedMessagesForAgent(draft: String? = null, current: () -> Boolean = { true }): Boolean {
+        if (!current() || !canNavigateForAgent()) return false
+        val ownerId = uiState.value.status?.user?.id?.takeIf { it > 0L } ?: return false
+        return openForAgent("user:$ownerId", draft, current)
     }
 
     internal suspend fun openForAgent(chatId: String, draft: String? = null, current: () -> Boolean = { true }): Boolean {
@@ -1812,11 +1822,17 @@ object TelegramAgentOpenHandler {
             else verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return opened
         }
+        val draft = target.queryOrPayload("draft", "text", "body")
+        if (firstLower == "saved" || firstLower == "saved-messages" || firstLower == "saved_messages") {
+            if (!store.openSavedMessagesForAgent(draft, current)) return unavailable()
+            val ownerId = store.uiState.value.status?.user?.id?.takeIf { it > 0L } ?: return unavailable()
+            verified.reply(true, """{"view":"telegram","chat":"user:$ownerId"}""", null)
+            return true
+        }
         val chatId = when {
             firstLower == "chat" || firstLower == "chats" -> target.secondSegment()
             else -> target.queryOrPayload("chat", "chatId")
         }
-        val draft = target.queryOrPayload("draft", "text", "body")
         if (!chatId.isNullOrBlank()) {
             if (!store.openForAgent(chatId, draft, current)) return unavailable()
             verified.reply(true, """{"view":"telegram","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)

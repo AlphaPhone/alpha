@@ -67,6 +67,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String TAG = "AlphaHeadlessViewOpen";
     private static final String VIEW_DELIVERY_COMPLETED_ACTION = "completed-action";
     private static final String NOTES_EDITOR_PROTOCOL = "saved-note-v1";
+    private static final String TELEGRAM_SAVED_SUBVIEW = "telegram-saved-messages-v1";
     private static final String VIEW_TYPE_MAPS_HANDOFF = "maps-handoff";
     private static final String VIEW_TYPE_BROWSER_COMMAND = "browser-command";
     private static final String MAPS_HANDOFF_SUBVIEW_PREFIX = "maps-handoff:";
@@ -86,6 +87,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final long ACTION_CALLBACK_TIMEOUT_MS = 1_500L;
     private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
+    private static final long TELEGRAM_SAVED_CALLBACK_TIMEOUT_MS = 4_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
     private static final long BACK_TRANSITION_TIMEOUT_MS = 1_000L;
 
@@ -122,6 +124,16 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final Pattern LOCAL_DAY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final Pattern CONVERSATION_MESSAGES_PATH =
         Pattern.compile("^/api/conversations/[^/?#]+/messages(?:/stream)?$");
+    private static final Pattern TELEGRAM_SAVED_PROMPT_PREFIX = Pattern.compile(
+        "^(?:(?:hey|ok|okay)\\s+)?(?:alpha[,:]?\\s+)?(?:(?:please|can you|could you|would you|will you)\\s+)*",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern TELEGRAM_SAVED_OPEN_PROMPT = Pattern.compile(
+        "^(?:(?:open|show|go to|take me to|view|launch|pull up|bring up)\\s+(?:(?:my|the)\\s+)?"
+            + "(?:telegram(?:['\\u2019]s)?\\s+saved\\s+messages|saved\\s+messages\\s+(?:in|on|from)\\s+telegram|saved\\s+messages)"
+            + "|(?:open|show|launch)\\s+telegram\\s+(?:and\\s+|to\\s+)?(?:open|show|go to|view)\\s+(?:(?:my|the)\\s+)?saved\\s+messages)$",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     /** Canonical route mapping for an Alpha logical view or subview. */
     public record ViewTarget(
@@ -161,6 +173,10 @@ public final class AlphaHeadlessViewOpenHandler {
     ) {
         public boolean isSavedNote() {
             return NOTES_EDITOR_PROTOCOL.equals(subview);
+        }
+
+        public boolean isTelegramSavedMessages() {
+            return "telegram".equals(viewId) && TELEGRAM_SAVED_SUBVIEW.equals(subview);
         }
 
         public boolean isMapsHandoff() {
@@ -417,6 +433,7 @@ public final class AlphaHeadlessViewOpenHandler {
     /** Incremental line-buffered SSE scanner extracting {@code VIEWS}, {@code BROWSER_OPEN}, and Maps handoffs. */
     public static final class SseViewScanner {
         private final String expectedClientId;
+        private final String turnPrompt;
         private final String streamScope = UUID.randomUUID().toString();
         private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream();
         private boolean lineOverflow;
@@ -425,7 +442,12 @@ public final class AlphaHeadlessViewOpenHandler {
         private PreparedMapsHandoff latestMapsHandoff;
 
         public SseViewScanner(String expectedClientId) {
+            this(expectedClientId, null);
+        }
+
+        public SseViewScanner(String expectedClientId, String turnPrompt) {
             this.expectedClientId = expectedClientId;
+            this.turnPrompt = turnPrompt;
         }
 
         public PreparedView acceptChunk(byte[] data) {
@@ -497,7 +519,7 @@ public final class AlphaHeadlessViewOpenHandler {
             if (mapsHandoff != null) {
                 latestMapsHandoff = mapsHandoff;
             }
-            return extractPreparedView(actionResults, expectedClientId, turnKey);
+            return extractPreparedView(actionResults, expectedClientId, turnKey, turnPrompt);
         }
     }
 
@@ -1833,9 +1855,47 @@ public final class AlphaHeadlessViewOpenHandler {
         );
     }
 
+    /** Extracts the owner's current turn text from a JSON conversation turn body, stripping history preamble if present. */
+    public static String extractTurnPrompt(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            String text = payload.optString("text", "");
+            if (text.isBlank()) return null;
+            if (text.startsWith("Earlier in this chat:\n")) {
+                int split = text.lastIndexOf("\n\n");
+                if (split >= 0 && split + 2 < text.length()) {
+                    text = text.substring(split + 2);
+                }
+            }
+            String trimmed = text.trim();
+            return trimmed.isEmpty() ? null : trimmed;
+        } catch (JSONException notJson) {
+            return null;
+        }
+    }
+
+    /** Returns true only for an explicit single-line request to open Telegram Saved Messages. */
+    static boolean isTelegramSavedMessagesOpenPrompt(String rawPrompt) {
+        if (rawPrompt == null) return false;
+        String trimmed = rawPrompt.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 160) return false;
+        if (trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0) return false;
+        String stripped = TELEGRAM_SAVED_PROMPT_PREFIX.matcher(trimmed).replaceFirst("").trim();
+        while (!stripped.isEmpty()) {
+            char last = stripped.charAt(stripped.length() - 1);
+            if (last == '.' || last == '!' || last == '?') {
+                stripped = stripped.substring(0, stripped.length() - 1).trim();
+            } else {
+                break;
+            }
+        }
+        return !stripped.isEmpty() && TELEGRAM_SAVED_OPEN_PROMPT.matcher(stripped).matches();
+    }
+
     /** Extracts the final prepared {@code VIEWS} (or Maps / Browser command) handoff matching {@code expectedClientId}. */
     public static PreparedView extractPreparedView(JSONArray actionResults, String expectedClientId) {
-        return extractPreparedView(actionResults, expectedClientId, "");
+        return extractPreparedView(actionResults, expectedClientId, "", null);
     }
 
     /** Extracts the final prepared {@code VIEWS} (or Maps / Browser command) handoff scoped to {@code turnKey}. */
@@ -1843,6 +1903,16 @@ public final class AlphaHeadlessViewOpenHandler {
         JSONArray actionResults,
         String expectedClientId,
         String turnKey
+    ) {
+        return extractPreparedView(actionResults, expectedClientId, turnKey, null);
+    }
+
+    /** Extracts the final prepared {@code VIEWS} (or Maps / Browser command) handoff scoped to {@code turnKey} and prompt. */
+    public static PreparedView extractPreparedView(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey,
+        String turnPrompt
     ) {
         if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
         PreparedView matched = null;
@@ -1868,6 +1938,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             String subview = values.optString("subview", "").trim();
             if ("maps".equals(viewId) && subview.startsWith(MAPS_HANDOFF_SUBVIEW_PREFIX)) subview = "";
+            if ("telegram".equals(viewId) && TELEGRAM_SAVED_SUBVIEW.equals(subview)) subview = "";
             if (drive && (!"drive".equals(viewId) || !"drive".equals(values.opt("viewId"))
                 || !Boolean.TRUE.equals(values.opt("navigationPrepared")) || values.has("subview")
                 || !requestId.equals(values.opt("completedActionHandoffId")))) continue;
@@ -1899,6 +1970,18 @@ public final class AlphaHeadlessViewOpenHandler {
                         );
                     }
                 }
+            }
+            if ("telegram".equals(matched.viewId())
+                && (matched.subview() == null || matched.subview().isEmpty())
+                && isTelegramSavedMessagesOpenPrompt(turnPrompt)) {
+                return new PreparedView(
+                    matched.requestId(),
+                    matched.clientId(),
+                    matched.viewId(),
+                    matched.viewType(),
+                    matched.installationId(),
+                    TELEGRAM_SAVED_SUBVIEW
+                );
             }
             return matched;
         }
@@ -2684,7 +2767,7 @@ public final class AlphaHeadlessViewOpenHandler {
         byte[] replyBody,
         String expectedClientId
     ) {
-        handleUnaryReplyBytesAsync(context, origin, replyBody, expectedClientId, null);
+        handleUnaryReplyBytesAsync(context, origin, replyBody, expectedClientId, null, null);
     }
 
     /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
@@ -2695,6 +2778,18 @@ public final class AlphaHeadlessViewOpenHandler {
         String expectedClientId,
         BrowserOpenReviewer reviewer
     ) {
+        handleUnaryReplyBytesAsync(context, origin, replyBody, expectedClientId, reviewer, null);
+    }
+
+    /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
+    public static void handleUnaryReplyBytesAsync(
+        Context context,
+        ViewOrigin origin,
+        byte[] replyBody,
+        String expectedClientId,
+        BrowserOpenReviewer reviewer,
+        String turnPrompt
+    ) {
         if (context == null || origin == null || replyBody == null || replyBody.length == 0
             || expectedClientId == null || expectedClientId.isBlank()) {
             return;
@@ -2703,7 +2798,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject root = new JSONObject(new String(replyBody, StandardCharsets.UTF_8));
             JSONArray actionResults = root.optJSONArray("actionResults");
             String turnKey = extractTurnKey(root, UUID.randomUUID().toString());
-            PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey);
+            PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey, turnPrompt);
             if (prepared != null) {
                 dispatchPreparedAsync(context, origin, prepared);
             }
@@ -2903,6 +2998,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 switched = handoff != null
                     ? launchMapsHandoff(policy, executor, handoff, claimId)
                     : launchView(policy, executor, prepared.viewId(), claimId, false, savedTarget);
+            } else if (prepared.isTelegramSavedMessages()) {
+                switched = launchTelegramSavedMessages(policy, executor, claimId);
             } else {
                 switched = launchView(policy, executor, prepared.viewId(), claimId, prepared.isSavedNote(), savedTarget);
             }
@@ -2930,6 +3027,51 @@ public final class AlphaHeadlessViewOpenHandler {
             warnQuietly("View handoff failed for " + prepared.viewId() + ": " + failed.getMessage());
             return false;
         }
+    }
+
+    /** Opens Telegram directly to the signed-in owner's Saved Messages thread via {@code alpha://telegram/saved}. */
+    static boolean launchTelegramSavedMessages(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String claimId
+    ) {
+        if (policy == null || executor == null || !executor.isCurrent()) return false;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "telegram");
+        if (candidates.isEmpty()) return false;
+        String deepUri = AlphaIpcContract.SCHEME_ALPHA + "://telegram/saved";
+        String payloadJson;
+        try {
+            payloadJson = new JSONObject()
+                .put("view", "Telegram")
+                .put("target", "saved-messages")
+                .toString();
+        } catch (JSONException ignored) {
+            payloadJson = "";
+        }
+        boolean awaitCallback = claimId != null && !claimId.isEmpty();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<Boolean> callbackResult = awaitCallback ? new CompletableFuture<>() : null;
+            if (executor.launchAgentOpen(
+                pkg,
+                deepUri,
+                claimId,
+                payloadJson,
+                callbackResult == null ? null : callbackResult::complete
+            )) {
+                if (!executor.isCurrent()) return false;
+                recordLaunchedView("telegram", executor.origin());
+                executor.collapseOverlay();
+                if (!awaitCallback) return true;
+                Boolean confirmed = confirmation(callbackResult, executor, TELEGRAM_SAVED_CALLBACK_TIMEOUT_MS);
+                if (Boolean.TRUE.equals(confirmed)) return true;
+                if (!executor.isCurrent()) return false;
+                clearLastLaunchedView();
+                return false;
+            }
+        }
+        return false;
     }
 
     /** Launches an Alpha view or subview (or Home) via pure-native APK first, collapsing the floating sheet on success. */
