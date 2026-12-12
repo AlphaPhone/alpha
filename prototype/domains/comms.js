@@ -1877,6 +1877,10 @@ P.registerDomain("comms", {
   },
 
   scenarios: {
+    "phone-roles": (S) => {
+      S.view = "Settings";
+      S.sys.page = "Phone";
+    },
     "incoming-call": (S) => {
       S.comms.call = {
         id: `call-in-${Date.now()}`,
@@ -1899,7 +1903,9 @@ P.registerDomain("comms", {
       S.comms.contactRequest = null;
       S.comms.phoneNumber = "911";
     },
-    "*": (S) => {
+    "*": (S, scenario) => {
+      S.comms.phoneDetails.phoneAlpha = scenario !== "phone-roles";
+      S.comms.phoneDetails.smsAlpha = scenario !== "phone-roles";
       S.comms.call = null;
       S.comms.contactRequest = null;
       S.comms.phoneDialBanner = null;

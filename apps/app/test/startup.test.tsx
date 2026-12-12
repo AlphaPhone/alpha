@@ -147,6 +147,7 @@ describe("startup", () => {
     await launcher.close();
 
     // spec/app/startup/index.md, "Home is told its surface, and the walkthrough begun, once, when Alpha first knows where it runs, and the walkthrough never on the assistant-only surface"
+    // spec/app/startup/call.md, "Story: Listen only when I just asked for it"
     world.launcher.assistant = true;
     const assistant = await open(world, [...startupMounts(), ...only("assistant")]);
     await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => s.known && s.assistant);

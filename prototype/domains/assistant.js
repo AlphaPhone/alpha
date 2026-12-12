@@ -271,7 +271,7 @@ function renderAttachedPhoto(S) {
     attrs: { "data-story": previewStory, "data-quint": "closePreview" },
   });
   return `<div class="attach-preview-overlay" data-screen-withheld role="dialog" aria-modal="true" aria-label="${esc(photo.label)}">
-    <div class="attach-preview-head"><strong>${esc(photo.label)}</strong>${close}</div>
+    <div class="attach-preview-head"><div class="attach-preview-meta"><strong>${esc(photo.label)}</strong></div>${close}</div>
     <div class="attach-preview-stage">${photoThumbSvg(photo)}</div>
   </div>`;
 }
@@ -1180,6 +1180,7 @@ function renderAssistantSlot(S, ctx) {
             icon: "x",
             ariaLabel: entry.dedicated ? "Close" : "Close Ask Alpha",
             act: "asst-leave",
+            id: entry.dedicated ? "asst-close-entry" : "asst-close-text-ask",
             attrs: entry.dedicated
               ? { "data-story": 'spec/app/startup/index.md, "Story: Be called up as the assistant"', "data-quint": "leave" }
               : { "data-story": 'spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"', "data-quint": "closeTextAsk" },

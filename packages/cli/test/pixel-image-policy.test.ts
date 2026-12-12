@@ -1,7 +1,7 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,9 +38,18 @@ function ext4(root: string, file: string, files: Record<string, string>, links: 
   execFileSync(e2fsTool("mke2fs"), ["-q", "-t", "ext4", "-b", "1024", "-d", root, file, "4096"]);
 }
 
-function e2fsTool(tool: string) {
-  return ["/usr/sbin", "/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"]
-    .map((base) => path.join(base, tool)).find((candidate) => existsSync(candidate)) ?? tool;
+function e2fsTool(tool: "mke2fs" | "debugfs") {
+  const search = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const base of ["/usr/sbin", "/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin", ...search]) {
+    const candidate = path.resolve(base, tool);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  throw new Error(`Missing ${tool}. Install e2fsprogs and add its sbin directory to PATH.`);
 }
 
 describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Story: Publish a signed OS update")', () => {

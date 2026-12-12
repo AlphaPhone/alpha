@@ -72,7 +72,7 @@ describe("the shell", () => {
     await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit" && !state.textAsk.closing);
     expect(visit.returned).toEqual([]);
     visit.canReturn = true;
-    await press("Close Ask Alpha");
+    await press("Close Ask Alpha", "closeTextAsk");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar" && state.trail.at(-1) === "Notes");
     expect(visit.returned).toEqual([10]);
 
