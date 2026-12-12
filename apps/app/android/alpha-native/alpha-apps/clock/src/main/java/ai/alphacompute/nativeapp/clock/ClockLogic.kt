@@ -681,6 +681,7 @@ class ClockStore(
     private val alarmRevisions = LinkedHashMap<String, Int>()
     private val timerRevisions = LinkedHashMap<String, Int>()
     private var dirtyWorld = false
+    private var worldSyncBlocked = false // Under syncMutex. Retry on the next snapshot.
     private var dirtyStopwatch = false
     private var stopwatchRevision = 0
     private var stopwatchUpdatedAtMs = 0L
@@ -1786,7 +1787,7 @@ class ClockStore(
                     version = version,
                     alarms = mergedState.alarms,
                     timers = mergedState.timers,
-                    worldCities = mergedState.worldCities,
+                    worldCities = mergedState.worldCities.takeUnless { worldSyncBlocked },
                     deletedAlarmIds = delAlarms,
                     deletedTimerIds = delTimers,
                     alarmRevisions = almRevs,
@@ -1800,7 +1801,7 @@ class ClockStore(
                 }
             }
             _uiState.update { it.copy(isSyncing = false, agentLive = true) }
-            true
+            !worldSyncBlocked
         }
     }
 
@@ -1855,13 +1856,15 @@ class ClockStore(
                     }
                 }
             }
-            if (snapshot != null) {
+            if (snapshot == null) return@withLock false
+            val worldEvent = event is ClockSyncEvent.AddWorldCity || event is ClockSyncEvent.RemoveWorldCity
+            if (!worldEvent) clearEventDirtyFlagsLocked(event)
+            applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false)
+            if (worldEvent) {
+                if (worldSyncBlocked) return@withLock false
                 clearEventDirtyFlagsLocked(event)
-                applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false)
-                true
-            } else {
-                false
             }
+            true
         }
     }
 
@@ -1885,8 +1888,7 @@ class ClockStore(
                 dirtyTimerIds.isNotEmpty() ||
                 pendingDeletedAlarmIds.isNotEmpty() ||
                 pendingDeletedTimerIds.isNotEmpty() ||
-                pendingDeletedWorldIds.isNotEmpty() ||
-                dirtyWorld ||
+                (!worldSyncBlocked && (pendingDeletedWorldIds.isNotEmpty() || dirtyWorld)) ||
                 dirtyStopwatch ||
                 state.alarms.any { it.id !in remoteAlarmIds && it.id !in remoteDeletedAlarms && it.id !in syncedAlarmIds } ||
                 state.timers.any { it.id !in remoteTimerIds && it.id !in remoteDeletedTimers && it.id !in syncedTimerIds }
@@ -1941,6 +1943,29 @@ class ClockStore(
         }
     }
 
+    // spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
+    private fun mergeWorldCities(
+        remote: List<ClockRemoteWorldCity>,
+        local: List<WorldCityRecord>,
+        meta: SyncMetaView,
+    ): List<WorldCityRecord>? {
+        if (remote.size > MAX_WORLD_CITIES) return null
+        val cities = LinkedHashMap<String, WorldCityRecord>()
+        for (city in remote.sortedBy { it.order }) {
+            if (city.id in meta.pendingDelWorld) continue
+            val zone = runCatching { ZoneId.of(city.timeZone) }.getOrNull() ?: return null
+            if (cities.values.containsCity(city.city, zone.id)) return null
+            cities[city.id] = WorldCityRecord(city.id, city.city, city.region, zone.id, cities.size)
+        }
+        for (city in local.sortedBy { it.sortOrder }) {
+            if (city.id in cities || (city.id in meta.knownWorld && !meta.isWorldDirty)) continue
+            if (cities.values.containsCity(city.city, city.timeZoneId)) continue
+            if (cities.size == MAX_WORLD_CITIES) return null
+            cities[city.id] = city.copy(sortOrder = cities.size)
+        }
+        return cities.values.toList()
+    }
+
     private fun applyRemoteSnapshotLocked(
         remote: ClockRemoteSnapshot,
         clearLocalDirty: Boolean,
@@ -1951,7 +1976,7 @@ class ClockStore(
         val currentState = _uiState.value
         val existingAlarmsById = currentState.alarms.associateBy { it.id }
         val existingTimersById = currentState.timers.associateBy { it.id }
-        val existingCitiesById = currentState.worldCities.associateBy { it.id }
+        val clearWorldDirty = clearLocalDirty && !worldSyncBlocked
         val remoteDeletedAlarms = remote.deletedAlarmIds.toSet()
         val remoteDeletedTimers = remote.deletedTimerIds.toSet()
 
@@ -1964,8 +1989,8 @@ class ClockStore(
                 dirtyTimers = if (clearLocalDirty) emptySet() else dirtyTimerIds.toSet(),
                 pendingDelTimers = if (clearLocalDirty) emptySet() else pendingDeletedTimerIds.toSet(),
                 knownWorld = syncedWorldCityIds.toSet(),
-                pendingDelWorld = if (clearLocalDirty) emptySet() else pendingDeletedWorldIds.toSet(),
-                isWorldDirty = !clearLocalDirty && dirtyWorld,
+                pendingDelWorld = if (clearWorldDirty) emptySet() else pendingDeletedWorldIds.toSet(),
+                isWorldDirty = !clearWorldDirty && dirtyWorld,
                 isStopwatchDirty = !clearLocalDirty && dirtyStopwatch,
                 localStopwatchRev = stopwatchRevision,
                 localStopwatchUpdatedAtMs = stopwatchUpdatedAtMs,
@@ -1979,8 +2004,6 @@ class ClockStore(
         val dirtyTimers = metaView.dirtyTimers
         val pendingDelTimers = metaView.pendingDelTimers
         val knownWorld = metaView.knownWorld
-        val pendingDelWorld = metaView.pendingDelWorld
-        val isWorldDirty = metaView.isWorldDirty
         val isStopwatchDirty = metaView.isStopwatchDirty
 
         val mergedAlarms = LinkedHashMap<String, AlarmRecord>()
@@ -2057,36 +2080,17 @@ class ClockStore(
             }
         }
 
-        val mergedCities = LinkedHashMap<String, WorldCityRecord>()
-        for (remoteCity in remote.world.sortedBy { it.order }) {
-            if (remoteCity.id in pendingDelWorld) continue
-            val validZone = runCatching { ZoneId.of(remoteCity.timeZone) }.getOrNull() ?: continue
-            val record = WorldCityRecord(
-                id = remoteCity.id,
-                city = remoteCity.city,
-                region = remoteCity.region,
-                timeZoneId = validZone.id,
-                sortOrder = mergedCities.size,
-            )
-            mergedCities[record.id] = record
-            persistence.upsertWorldCity(record)
-        }
-        for (localCity in existingCitiesById.values.sortedBy { it.sortOrder }) {
-            if (localCity.id in mergedCities) continue
-            val alreadyMatchZone = mergedCities.values.containsCity(localCity.city, localCity.timeZoneId)
-            val keepLocal = !alreadyMatchZone && (localCity.id !in knownWorld || isWorldDirty)
-            if (keepLocal) {
-                val kept = localCity.copy(sortOrder = mergedCities.size)
-                mergedCities[kept.id] = kept
-                persistence.upsertWorldCity(kept)
-            } else {
-                persistence.deleteWorldCity(localCity.id)
-            }
+        val mergedCities = mergeWorldCities(remote.world, currentState.worldCities, metaView)
+        val reportConflict = mergedCities == null && !worldSyncBlocked
+        worldSyncBlocked = mergedCities == null
+        if (mergedCities != null && mergedCities != currentState.worldCities) {
+            val retained = mergedCities.mapTo(mutableSetOf()) { it.id }
+            currentState.worldCities.filterNot { it.id in retained }.forEach { persistence.deleteWorldCity(it.id) }
+            mergedCities.forEach(persistence::upsertWorldCity)
         }
 
         val sortedAlarms = mergedAlarms.values.sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
         val sortedTimers = mergedTimers.values.sortedByDescending { it.createdAtMs }
-        val sortedCities = mergedCities.values.sortedBy { it.sortOrder }
         val remoteStopwatch = remote.stopwatch
         val shouldApplyRemoteStopwatch = remoteStopwatch != null && !isStopwatchDirty && (
             clearLocalDirty ||
@@ -2116,8 +2120,10 @@ class ClockStore(
             syncedAlarmIds.addAll(remote.alarms.map { it.id })
             syncedTimerIds.clear()
             syncedTimerIds.addAll(remote.timers.map { it.id })
-            syncedWorldCityIds.clear()
-            syncedWorldCityIds.addAll(remote.world.map { it.id })
+            if (mergedCities != null) {
+                syncedWorldCityIds.clear()
+                syncedWorldCityIds.addAll(remote.world.map { it.id })
+            }
             remote.alarms.forEach { remoteAlarm ->
                 if (!clearLocalDirty && remoteAlarm.id in dirtyAlarmIds) {
                     val localRev = alarmRevisions[remoteAlarm.id] ?: 0
@@ -2152,9 +2158,11 @@ class ClockStore(
                 dirtyTimerIds.clear()
                 pendingDeletedAlarmIds.clear()
                 pendingDeletedTimerIds.clear()
+                dirtyStopwatch = false
+            }
+            if (clearWorldDirty && mergedCities != null) {
                 pendingDeletedWorldIds.clear()
                 dirtyWorld = false
-                dirtyStopwatch = false
             }
             if (changed || clearLocalDirty) persistSyncMetaLocked()
         }
@@ -2164,8 +2172,11 @@ class ClockStore(
                 alarms = sortedAlarms,
                 timers = sortedTimers,
                 stopwatch = mergedStopwatch,
-                worldCities = sortedCities,
-                screenRevision = state.revisionWithCities(sortedCities),
+                worldCities = mergedCities ?: state.worldCities,
+                screenRevision = state.revisionWithCities(mergedCities ?: state.worldCities),
+                statusBanner = if (reportConflict) {
+                    "World Clock couldn't sync. Check for duplicate cities, invalid time zones or more than $MAX_WORLD_CITIES cities."
+                } else state.statusBanner,
                 nowEpochMs = now,
             )
         }

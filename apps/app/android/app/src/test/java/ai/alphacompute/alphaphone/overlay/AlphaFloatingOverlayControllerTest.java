@@ -1349,7 +1349,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find, previous, next, close), 3));
     }
 
-    // spec/app/calendar/editor.md, "Story: Write an event"
+    // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
     @Test public void restrictsNativeCalendarToItsVisibleDraftAndNavigation() throws Exception {
         var calendar = new ComponentName("ai.alphacompute.native.calendar", "ai.alphacompute.nativeapp.calendar.CalendarActivity");
         var searchButton = nativeAction("calendar", "calendar-month", "button", "Search events");
@@ -1365,6 +1365,20 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Choose day 1")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "field", "Choose day 1")), 1));
+        var first = nativeAction("calendar", "calendar-day", "button", "Choose date 2026-12-31");
+        var second = nativeAction("calendar", "calendar-day", "button", "Choose date 2027-01-01");
+        var retry = nativeAction("calendar", "calendar-day", "button", "Retry");
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first, second, retry), 1));
+        for (String date : List.of("2027-01-04", "2027-02-29", "2027-1-1", "0000-01-01", "2027-01-01, has events")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first,
+                nativeAction("calendar", "calendar-day", "button", "Choose date " + date)), 1));
+        }
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "button", "Refresh")), 1));
+        for (String layer : List.of("calendar-month", "calendar-agenda", "calendar-search")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", "Choose date 2027-01-01")), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", "Retry")), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Refresh")), 1));
         var searchField = nativeAction("calendar", "calendar-search", "field", "Search events");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField), 2));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton, searchField), 2));
@@ -1487,6 +1501,28 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,
             nativeAction("reminders", "reminders-list", "button", "Add")), 2));
+        String filters = "reminders-filters";
+        var due = nativeAction("reminders", filters, "selected", "Due date");
+        var allPriorities = nativeAction("reminders", filters, "selected", "All priorities");
+        var show = nativeAction("reminders", filters, "button", "Show completed");
+        var hide = nativeAction("reminders", filters, "button", "Hide completed");
+        var menu = AlphaNativeScreen.Offer.parse(reminders, List.of(due, show, allPriorities,
+            nativeAction("reminders", filters, "button", "High priority")), 3);
+        assertTrue(menu.summary().contains("Due date (selected)"));
+        assertTrue(menu.summary().contains("All priorities (selected)"));
+        JSONObject menuInfo = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, menu));
+        var choices = menuInfo.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("selected", choices.getJSONObject(0).getString("value"));
+        assertEquals("button", choices.getJSONObject(1).getString("role"));
+        assertEquals("option", choices.getJSONObject(3).getString("role"));
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(hide), 4));
+        for (var invalid : List.of(hide, nativeAction("reminders", filters, "selected", "Title"),
+            nativeAction("reminders", filters, "selected", "Low priority"),
+            nativeAction("reminders", filters, "button", "Clear completed"),
+            nativeAction("reminders", filters, "selected", "Hide completed"))) {
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(due, allPriorities, show, invalid), 4));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", "reminders-list", "button", "Show completed")), 4));
         for (String label : List.of("Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM")) {
             for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
                 assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", label)), 3));

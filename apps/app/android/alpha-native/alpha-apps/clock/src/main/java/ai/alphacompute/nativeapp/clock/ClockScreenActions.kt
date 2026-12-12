@@ -91,7 +91,12 @@ internal sealed interface ClockScreenPage {
         override val layer: String = "clock-new-timer"
     }
 
-    data class CityPicker(val visit: Long, val query: String, val pinned: List<WorldCityRecord>) : ClockScreenPage {
+    data class CityPicker(
+        val visit: Long,
+        val revision: Long,
+        val query: String,
+        val pinned: List<WorldCityRecord>,
+    ) : ClockScreenPage {
         override val layer: String = "clock-add-city"
 
         fun results(): List<CityResult> = WorldClockCatalog.search(query).mapIndexed { index, city ->
@@ -118,7 +123,7 @@ internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
 
 internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
     get() = cityPickerVisit?.takeIf { selectedTab == ClockTab.WORLD }?.let {
-        ClockScreenPage.CityPicker(it, citySearchQuery, worldCities)
+        ClockScreenPage.CityPicker(it, screenRevision, citySearchQuery, worldCities)
     }
 
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {

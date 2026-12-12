@@ -2578,9 +2578,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
+        // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+        const busyPicker = {
+          ...city, displayed: [
+            ...Array.from({ length: 14 }, (_, i) => ({ role: "button" as const, label: `Add city in result position ${i + 1}` })),
+            ...city.displayed,
+          ],
+        };
         const before = emitted.length;
         selection = () => ({ text: "1,2" });
-        expect(await ask(fields, { ...city, maxTokens: 12 })).toMatchObject({
+        expect(await ask(fields, { ...busyPicker, maxTokens: 12 })).toMatchObject({
           text: "[answer] Add city is open in Clock. Field “Search cities”.", toolCalls: [], finishReason: "stop",
         });
         expect(selections[0]).toMatchObject({ op: "generate", maxTokens: 12 });
@@ -2590,17 +2597,43 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const prompt = JSON.stringify(selections[0].messages);
         expect(prompt).toContain(fields);
         expect(prompt).toContain("Search cities");
-        expect(prompt).not.toMatch(/London|Unlisted|PROPOSE_DEVICE_ACTION/u);
-        selection = () => ({ text: "3,4" });
+        expect(prompt).not.toMatch(/London|Unlisted|PROPOSE_DEVICE_ACTION|result position|Close add city/u);
+        selection = () => ({ text: "2,3" });
         expect(await ask("List the visible fields", { ...clockDraft, maxTokens: 4096 })).toMatchObject({
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
         });
         expect(selections[1]).toMatchObject({ maxTokens: 32 });
-        expect(JSON.stringify(selections[1].messages)).not.toMatch(/08:25|Private Clock label/u);
+        expect(JSON.stringify(selections[1].messages)).not.toMatch(/08:25|Private Clock label|Close Clock|Repeat on/u);
         expect(await ask(fields, { ...city, signed: false })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
+        selection = () => ({ text: "3,4" });
+        expect(await ask("Which fields and buttons are visible?", clockDraft)).toMatchObject({
+          text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
+        });
+        expect(JSON.stringify(selections.at(-1)?.messages)).toContain("Close Clock");
+        const enabled = await ask("Which fields are available?", {
+          ...picker, displayed: [...city.displayed, { role: "field", label: "Region", disabled: true }],
+          hostScreen: 'view: clock\n- field "Search cities"\n- field "Region" (disabled)\n- button "Close add city"',
+        });
+        expect(enabled).toMatchObject({ tools: [], toolChoice: "none" });
+        expect(JSON.stringify(enabled)).toContain("Search cities");
+        expect(JSON.stringify(enabled)).not.toMatch(/Region|Close add city|London|description is partial/u);
+        selection = () => ({ text: "2" });
+        for (const askForNames of ["List the field names", cityQuestion]) {
+          expect(await ask(askForNames, busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
+          expect(JSON.stringify(selections.at(-1)?.messages)).not.toMatch(/result position|Close add city|London/u);
+        }
+        const unshared = await ask(fields, { ...picker, hostScreen: 'view: clock\n- button "Close add city"' });
+        expect(JSON.stringify(unshared)).toContain("The screen description is partial.");
+        expect(JSON.stringify(unshared)).not.toMatch(/Search cities|Close add city|London/u);
+        selection = () => ({ text: "3" });
+        expect(await ask(fields, busyPicker)).toMatchObject(unavailable);
+        selection = () => ({ text: "1,2" });
+        expect(await ask(fields, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject({
+          text: "[answer] Add city is open in Clock. Field “Search cities”. The screen description is partial.", toolCalls: [],
+        });
         selection = () => ({ text: "1" });
         expect(await ask("Which panel is open?", {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
@@ -2635,6 +2668,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           selection = () => rejected;
           expect(await ask(fields, city)).toMatchObject(unavailable);
         }
+        const action = { role: "button" as const, label: "Add city in result position 1" };
+        selection = () => {
+          action.label = "Add city in result position 2";
+          return { text: "1,2" };
+        };
+        expect(await ask(fields, { ...city, displayed: [action, ...city.displayed] })).toMatchObject(unavailable);
         selection = () => {
           stored.clear();
           return { text: "1,2" };

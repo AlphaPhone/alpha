@@ -715,7 +715,8 @@ const draftEditors = {
   "Start chat": { app: "Messages", receipt: /^Done\.$/ },
 } as const;
 type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
-type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
+type UnlinkedApp = "Signal" | "Slack" | "Telegram";
+type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
 
@@ -739,6 +740,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   return parseLiveWindow(xml, pkg, expected);
 }
+
+const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
 export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
@@ -797,13 +800,17 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  const selectedDates = controls.flatMap(({ attrs, description, parent }) => {
-    const day = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([A-Za-z]+) (\d{1,2}), (\d{4})(, today)?$/u.exec(description);
+  const dates = pkg === nativePackage("Calendar") ? controls.flatMap(({ attrs, description, parent }) => {
+    const day = /^(\w+, \w+ \d{1,2}, \d{4})(, today)?(?:, has events)?$/u.exec(description);
     const node = attrs.includes('clickable="true"') ? attrs : parent;
-    return day && node?.includes('checked="true"') && node.includes('clickable="true"') && node.includes('package="' + pkg + '"')
-      ? [{ month: day[1], day: Number(day[2]), year: day[3], today: !!day[4] }] : [];
-  });
-  return { labels, has, disabled, exposes, button, field, fields, review, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
+    if (!day || !node?.includes('clickable="true"') || !node.includes('package="' + pkg + '"') || node.includes('enabled="false"')) return [];
+    const instant = Date.parse(day[1] + " UTC");
+    if (!Number.isFinite(instant) || fullDate.format(instant) !== day[1]) return [];
+    const iso = new Date(instant).toISOString().slice(0, 10);
+    return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
+  }) : [];
+  const selectedDates = dates.filter((date) => date.selected);
+  return { labels, has, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -985,6 +992,10 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
   return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
 };
 
+const returnToToday: LiveStep = {
+  prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
+};
+
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
@@ -1043,14 +1054,14 @@ const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera"
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
-const unlinked = {
+const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
   Slack: ({ has, fields }) => fields.length === 0 && has("Connect Slack") && has("Connect workspace"),
   Telegram: ({ has, fields }) => has("Sign in to Telegram") && has("Telegram sign-in is not set up on this phone.")
     && has("Phone number") && fields.length === 1 && fields[0]?.text === "",
-} satisfies Record<string, Matches>;
+};
 
-function withheldSetup(app: keyof typeof unlinked): LiveJourney {
+function withheldSetup(app: UnlinkedApp): LiveJourney {
   const initial = unlinked[app];
   return {
     id: "live-" + app.toLowerCase() + "-unlinked", app, initial,
@@ -1189,10 +1200,10 @@ export const liveJourneys: readonly LiveJourney[] = [
         return {
           prompt: "Press Choose day " + target, reply: /^Done\.$/,
           after: ({ has, selectedDate }) => has("Open month picker") && has("Today") && has("New event") && !has("Close month picker")
-            && selectedDate?.day === target && selectedDate.month === current.month && selectedDate.year === current.year && !selectedDate.today,
+            && selectedDate?.day === target && selectedDate.month === current.month && !selectedDate.today,
         };
       },
-      { prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true },
+      returnToToday,
     ],
   },
   {
@@ -1203,6 +1214,22 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
+    ],
+  },
+  {
+    id: "live-calendar-week", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha chooses a visible week date and returns to Today without opening an event",
+    steps: [
+      ({ dates, selectedDate }) => {
+        const target = dates.find((date) => !date.selected && !date.today && date.month === selectedDate?.month);
+        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another day of this month in the week strip.");
+        return {
+          prompt: "Press Choose date " + target.iso, reply: /^Done\.$/,
+          after: ({ has, selectedDate: current }) => has("Open month picker") && has("Today") && has("New event")
+            && current?.iso === target.iso && !current.today,
+        };
+      },
+      returnToToday,
     ],
   },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),

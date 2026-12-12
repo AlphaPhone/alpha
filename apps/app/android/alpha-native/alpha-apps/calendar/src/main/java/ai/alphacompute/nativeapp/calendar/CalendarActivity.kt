@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -26,6 +27,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,9 +38,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -92,7 +96,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
     private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
     private val foregroundVisit = MutableStateFlow<Any?>(null)
-    private val monthDays = ScreenPlacements<CalendarPanel>(CalendarPanel.Closed) { currentScreen() }
+    private val navigation = ScreenPlacements<CalendarPanel>(CalendarPanel.Closed) { currentScreen() }
     private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
     private var draftViewport: Pair<Long, LayoutCoordinates>? = null
 
@@ -131,7 +135,16 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
                 val uiState = store.uiState.collectAsState().value
-                val today = store.today()
+                val today = uiState.today
+                var nowMinutes by remember { mutableIntStateOf(LocalTime.now().toSecondOfDay() / 60) }
+                LaunchedEffect(isActivityResumed) {
+                    while (isActivityResumed) {
+                        val month = store.uiState.value.visibleMonth
+                        if (store.refreshDate() && store.uiState.value.visibleMonth == month) refreshRemote()
+                        nowMinutes = LocalTime.now().toSecondOfDay() / 60
+                        delay(30_000L - System.currentTimeMillis() % 30_000L)
+                    }
+                }
                 val contextSnapshot = remember(uiState) {
                     uiState.takeUnless { it.pendingDeletion != null || it.draft?.approvalPending == true }
                         ?.let { CalendarContextBuilder.fromState(it) }
@@ -156,7 +169,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
                 CalendarScreen(
                     uiState = uiState,
-                    today = today,
+                    nowMinutes = nowMinutes,
                     onSelectViewMode = store::selectViewMode,
                     onSelectDate = store::selectDate,
                     onJumpToToday = store::jumpToToday,
@@ -165,11 +178,16 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     onOpenSearch = store::openCalendarSearch,
                     onEditSearch = store::updateCalendarSearch,
                     onChooseMonthDay = store::chooseMonthDay,
-                    monthDays = monthDays,
+                    navigation = navigation,
                     onShiftMonth = store::shiftMonthPicker,
                     onSyncNow = {
-                        store.refreshLocalCalendar()
-                        refreshRemote()
+                        if (cloudProbe?.isConnected == false) {
+                            store.refreshLocalCalendar()
+                            refreshRemote()
+                        } else {
+                            feedRead?.cancel()
+                            feedRead = lifecycleScope.launch { store.refreshCalendar() }
+                        }
                     },
                     onOpenEvent = { store.openEvent(it) },
                     onCloseEventDetail = store::closeEventDetail,
@@ -261,7 +279,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        store.refreshLocalCalendar()
+        store.refreshDate(forceRead = true)
     }
 
     private fun refreshRemote() {
@@ -319,27 +337,34 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     bounds.left >= viewport.left && bounds.top >= viewport.top &&
                     bounds.right <= viewport.right && bounds.bottom <= viewport.bottom
             }.keys
-            val days = if (state.panel == CalendarPanel.Month && state.draft == null && state.selectedEvent == null) {
-                monthDays.visible(CalendarPanel.Month).mapTo(mutableSetOf()) { LocalDate.parse(it) }
+            val controls = if (state.draft == null && state.selectedEvent == null) {
+                navigation.visible(state.panel)
             } else emptySet()
             val last = renderedCalendar.value
             if (last != null && last.state === state && last.today == today && last.visibleDraftControls == visible &&
-                last.visibleMonthDays == days
-            ) last else CalendarScreenFrame(state, today, visible, days)
+                last.visibleNavigation == controls
+            ) last else CalendarScreenFrame(state, today, visible, controls)
         }
         screenRendered(frame)
         renderedCalendar.value = frame
         return frame
     }
 
-    override fun describeScreen(state: CalendarScreenFrame) = store.calendarScreenSurface(state) { matches ->
-        val visit = foregroundVisit.value
-        val expected = store.uiState.value
-        fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === expected && matches(frame)
-        val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
-            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(frame) }
-        }.first { it != null }
-        true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
+    override fun describeScreen(state: CalendarScreenFrame): ScreenSurface? {
+        val visit = foregroundVisit.value ?: return null
+        return store.calendarScreenSurface(state) { matches ->
+            val expected = store.uiState.value
+            val pickingDay = state.state.selectedDate != expected.selectedDate && expected.panel == CalendarPanel.Closed &&
+                expected.viewMode == CalendarViewMode.DAY && expected.draft == null && expected.selectedEventId == null
+            fun current(live: CalendarUiState) = live === expected ||
+                (pickingDay && live.navigationRevision == expected.navigationRevision)
+            fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === store.uiState.value &&
+                current(frame.state) && matches(frame)
+            val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
+                if (active !== visit || !current(live)) false else true.takeIf { confirmed(frame) }
+            }.first { it != null }
+            true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
+        }
     }
 
     private fun saveDraft(visit: Long) {
