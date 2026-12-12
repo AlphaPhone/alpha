@@ -60,6 +60,7 @@ internal data class DrawnContactDraft(
 
 internal data class PhoneScreenAnchors(
     val recentRows: Map<Int, DrawnRecentRow> = emptyMap(),
+    val visibleFilters: Set<String> = emptySet(),
     val foreground: PhoneForegroundVisit? = null,
     val recentContact: MountedRecentContact? = null,
     val contactRows: Map<ContactRowPosition, MountedContactRow> = emptyMap(),
@@ -80,7 +81,12 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
     private var contactOrigin: PhoneContactOrigin? = null
     val searchPills = SearchPillFrames<PhoneUiState> { it.searchQuery }
 
-    fun frame(state: PhoneUiState?, allowsRecentRows: Boolean = false, allowsContactRows: Boolean = false): PhoneScreenFrame? {
+    fun frame(
+        state: PhoneUiState?,
+        allowsRecentRows: Boolean = false,
+        allowsContactRows: Boolean = false,
+        visibleFilters: Set<String> = emptySet(),
+    ): PhoneScreenFrame? {
         val search = searchPills.capture(state?.takeIf {
             it.showsPhoneSearch && it.activeCall == null && TelecomCallBridge.liveCall.value == null &&
                 it.contactDetail == null && it.newContactDraft == null
@@ -96,6 +102,7 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
                 placement.contactRows.filterValues { it.stillVisible() }
             } else emptyMap()
             val anchors = placement.copy(
+                visibleFilters = if (allowsRecentRows && placement.foreground != null) visibleFilters else emptySet(),
                 recentRows = rows, contactRows = contacts, contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search,
             )
             presented?.takeIf { it.state === current && it.anchors == anchors } ?: PhoneScreenFrame(current, anchors)
@@ -203,10 +210,18 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
             search.clearButton(uiState, ::replaceSearch)?.let(::add)
         }
         for (tab in PhoneTab.entries) {
+            if (tab == PhoneTab.VOICEMAIL && !state.voicemailReady) continue
             add(ScreenControl.Button(tab.label) {
                 selectTab(tab)
                 uiState.value.selectedTab == tab
             })
+        }
+        if (canUseRecentRows(state)) {
+            for (filter in RecentsFilter.entries) {
+                if (filter.label !in frame.anchors.visibleFilters) continue
+                if (state.recentsFilter == filter) add(ScreenControl.SelectedOption(filter.label))
+                else add(ScreenControl.Button(filter.label) { selectRecentsFilter(filter, state) })
+            }
         }
         frame.anchors.recentContact?.takeIf { state.expandedRecentContact(it.target) != null }?.let { mounted ->
             add(ScreenControl.Button(RECENT_CONTACT_LABEL) { openDrawnRecentContact(state, mounted, mounts) })

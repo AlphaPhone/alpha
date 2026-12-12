@@ -23,9 +23,9 @@ function fmtClock(sec) {
 
 function syncCommsBadges(S) {
   if (!S.badges) return;
-  const unheard = (S.comms.voicemails || []).filter((v) => !v.heard).length;
+  const unheard = S.comms.voicemailReady && S.comms.voicemails.some((v) => !v.heard);
   const unreadThreads = (S.comms.smsThreads || []).filter((t) => t.unread).length;
-  S.badges.Phone = unheard > 0 ? { dot: true } : null;
+  S.badges.Phone = unheard ? { dot: true } : null;
   S.badges.Messages = unreadThreads > 0 ? { count: unreadThreads } : null;
 }
 
@@ -36,7 +36,8 @@ function createCommsState() {
       phoneTab: "Recents", // "Recents" | "Keypad" | "Voicemail"
       phoneFilter: "AllCalls", // "AllCalls" | "MissedCalls"
       phoneQuery: "",
-      phoneLogAccess: "granted", // "granted" | "ask" | "settings"
+      phoneLogAccess: "granted",
+      phoneLogFailed: false,
       phoneCarrier: "ready", // "ready" | "emergency-only"
       phoneNumber: "",
       phoneDialBanner: null, // null | "failed" | "unconfirmed"
@@ -389,48 +390,63 @@ function renderPhone(S) {
   const C = S.comms;
   const isEmpty = S.scenario === "empty";
   const isLoading = S.scenario === "loading";
-  const isOffline = S.scenario === "offline";
+  const isOffline = S.scenario === "offline" || C.phoneLogFailed;
   const tab = C.phoneTab;
   const available = P.nativeSuite && !C.call && !C.contactRequest && !C.voicemailConfirmDelete;
-  const modal = available && nativePhoneModal(C);
+  const permission = tab === "Recents" && C.phoneLogAccess === "prompt";
+  const modal = permission ? ui.dialog({
+    id: "phone-log-dialog", title: "Allow Phone to access your phone call logs?", scrimAct: "phone-deny-log",
+    actions: ui.button({ label: "Don’t allow", variant: "outline", act: "phone-deny-log" }) +
+      ui.button({ label: "Allow", act: "phone-grant-log" }),
+  }) : available && nativePhoneModal(C);
   const offered = available && !modal;
   const title = { Recents: "Recent calls", Contacts: "Phone contacts", Keypad: "Keypad", Voicemail: "Voicemail" }[tab];
 
   let body = "";
   if (tab === "Recents") {
     const q = C.phoneQuery.trim().toLowerCase();
-    const list = isEmpty ? [] : C.recents.filter((r) => {
+    const list = isEmpty || isLoading || isOffline || C.phoneLogAccess !== "granted" ? [] : C.recents.filter((r) => {
       if (C.phoneFilter === "MissedCalls" && r.type !== "missed") return false;
       if (q && !r.name.toLowerCase().includes(q) && !r.number.toLowerCase().includes(q)) return false;
       return true;
     });
 
+    const filterChip = (label, value, id) => {
+      const active = C.phoneFilter === value;
+      return ui.chip({ label, active, act: "phone-filter", id,
+        attrs: { "data-filter": value, "aria-disabled": active ? "true" : undefined,
+          "data-story": 'spec/app/phone/index.md, "Story: See my recent calls"', "data-quint": "pickChip",
+          ...ui.native(offered && label) } });
+    };
     const filtersHtml = `<div class="chip-row" data-proto-id="phone-recents-filters">
-      ${ui.chip({ label: "All calls", active: C.phoneFilter === "AllCalls", act: "phone-filter", attrs: { "data-filter": "AllCalls" }, id: "phone-filter-all" })}
-      ${ui.chip({ label: "Missed", active: C.phoneFilter === "MissedCalls", act: "phone-filter", attrs: { "data-filter": "MissedCalls" }, id: "phone-filter-missed" })}
+      ${filterChip("All calls", "AllCalls", "phone-filter-all")}
+      ${filterChip("Missed", "MissedCalls", "phone-filter-missed")}
       ${q ? ui.chip({ label: `Filter: ${q}`, clearAct: "phone-clear-query", id: "phone-query-chip" }) : ""}
     </div>`;
 
     if (C.phoneLogAccess !== "granted") {
-      body = filtersHtml + ui.emptyState({
+      const ask = C.phoneLogAccess === "ask";
+      body = ui.emptyState({
         icon: "history",
-        title: "Call log off",
-        detail: C.phoneLogAccess === "ask" ? "Allow Alpha to show your recent calls." : "Allow Call log access in Android Settings.",
-        action: ui.button({
-          label: C.phoneLogAccess === "ask" ? "Allow" : "Open Settings",
-          variant: C.phoneLogAccess === "ask" ? "solid" : "outline",
-          act: "phone-allow-log",
+        title: "Allow Call Log access to show recent calls",
+        action: permission ? "" : ui.button({
+          label: ask ? "Allow" : "Open Settings",
+          variant: ask ? "solid" : "outline",
+          act: ask ? "phone-allow-log" : "nav",
+          attrs: { "data-story": 'spec/app/phone/index.md, "Story: Give Alpha the call log"',
+            "data-quint": ask ? "allow" : "goToSettings", ...(!ask && { "data-view": "Settings" }) },
           id: "phone-allow-log-btn",
         }),
         id: "phone-log-permission",
       });
     } else if (isLoading) {
-      body = filtersHtml + ui.loadingSkeleton({ rows: 4, id: "phone-recents-loading" });
+      body = ui.loadingSkeleton({ rows: 4, id: "phone-recents-loading" });
     } else if (isOffline) {
-      body = filtersHtml + ui.emptyState({
+      body = ui.emptyState({
         icon: "history",
         title: "Couldn’t load calls",
-        action: ui.button({ label: "Retry call history", variant: "outline", act: "set-scenario", attrs: { "data-scenario": "happy" }, id: "phone-retry-btn" }),
+        action: ui.button({ label: "Retry call history", variant: "outline", act: "phone-retry-log",
+          attrs: { "data-story": 'spec/app/phone/index.md, "Story: See my recent calls"', "data-quint": "retry" }, id: "phone-retry-btn" }),
         id: "phone-recents-failed",
       });
     } else if (list.length === 0) {
@@ -1249,8 +1265,8 @@ function renderContactReview(S, placement) {
 function renderPhoneHomeCard(S) {
   if (S.scenario === "empty") return "";
   const C = S.comms;
-  const missed = C.recents.filter((r) => r.type === "missed");
-  const unheard = C.voicemails.filter((v) => !v.heard);
+  const missed = C.phoneLogAccess === "granted" && !C.phoneLogFailed ? C.recents.filter((r) => r.type === "missed") : [];
+  const unheard = C.voicemailReady ? C.voicemails.filter((v) => !v.heard) : [];
   const count = unheard.length + missed.length;
   if (count === 0) return "";
   const rows = [
@@ -1311,7 +1327,7 @@ P.registerDomain("comms", {
 
   actions: {
     "home-open-phone": (S, el, ctx) => {
-      S.comms.phoneTab = S.comms.voicemails.some((v) => !v.heard) ? "Voicemail" : "Recents";
+      S.comms.phoneTab = S.comms.voicemailReady && S.comms.voicemails.some((v) => !v.heard) ? "Voicemail" : "Recents";
       ctx.navTo("Phone");
       return false;
     },
@@ -1346,6 +1362,7 @@ P.registerDomain("comms", {
       }
     },
     "phone-filter": (S, el) => {
+      if (S.comms.phoneFilter === el.dataset.filter || S.comms.phoneLogAccess !== "granted") return;
       S.comms.phoneFilter = el.dataset.filter;
       if (P.nativeSuite) S.comms.phoneExpanded = null;
     },
@@ -1393,9 +1410,18 @@ P.registerDomain("comms", {
       S.comms.phoneAsk = "";
       S.assistantDetent = "Sheet";
     },
-    "phone-allow-log": (S, el, ctx) => {
-      S.comms.phoneLogAccess = "granted";
-      ctx.showToast("Call log access allowed");
+    "phone-allow-log": (S) => {
+      if (S.comms.phoneLogAccess === "ask") S.comms.phoneLogAccess = "prompt";
+    },
+    "phone-deny-log": (S) => {
+      if (S.comms.phoneLogAccess === "prompt") S.comms.phoneLogAccess = "settings";
+    },
+    "phone-grant-log": (S) => {
+      if (S.comms.phoneLogAccess === "prompt") S.comms.phoneLogAccess = "granted";
+    },
+    "phone-retry-log": (S) => {
+      S.comms.phoneLogFailed = false;
+      if (S.scenario === "offline") S.scenario = "happy";
     },
     "phone-digit": (S, el) => {
       if (S.comms.phoneNumber.length < (P.nativeSuite ? 16 : 40)) S.comms.phoneNumber += el.dataset.digit || "";
@@ -1904,6 +1930,16 @@ P.registerDomain("comms", {
       S.comms.phoneNumber = "911";
     },
     "*": (S, scenario) => {
+      S.comms.phoneLogAccess = scenario === "phone-log" ? "ask" : scenario === "phone-denied" ? "settings" : "granted";
+      S.comms.phoneLogFailed = scenario === "phone-error";
+      S.comms.voicemailReady = scenario !== "phone-no-voicemail";
+      if (["phone-log", "phone-denied", "phone-error", "phone-no-voicemail"].includes(scenario)) {
+        S.view = "Phone";
+        S.comms.phoneTab = "Recents";
+        S.comms.phoneExpanded = null;
+        S.comms.phoneQuery = "";
+        S.comms.phoneFilter = "AllCalls";
+      }
       S.comms.phoneDetails.phoneAlpha = scenario !== "phone-roles";
       S.comms.phoneDetails.smsAlpha = scenario !== "phone-roles";
       S.comms.call = null;
@@ -1946,6 +1982,10 @@ P.registerDomain("comms", {
   },
 
   onBack: (S) => {
+    if (S.view === "Phone" && S.comms.phoneLogAccess === "prompt") {
+      S.comms.phoneLogAccess = "settings";
+      return true;
+    }
     if (S.comms.contactRequest) { S.comms.contactRequest = null; return true; }
     if (S.view === "Contacts") {
       if (S.comms.contactsEditor) { S.comms.contactsEditor = null; return true; }

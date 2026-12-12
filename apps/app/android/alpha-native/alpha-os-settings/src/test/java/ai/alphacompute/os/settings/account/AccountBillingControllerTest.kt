@@ -32,7 +32,7 @@ class AccountBillingControllerTest {
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
             SettingsBrokerReply(status = 404, body = "{}")
         }
-        var cloudHandler: (String, String, String, String, String?) -> SettingsBrokerReply = { _, _, _, _, _ ->
+        var cloudHandler: suspend (String, String, String, String, String?) -> SettingsBrokerReply = { _, _, _, _, _ ->
             SettingsBrokerReply(status = 404, body = "{}")
         }
         var corePluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
@@ -906,6 +906,10 @@ class AccountBillingControllerTest {
             controller.signOut()
             advanceUntilIdle()
             assertEquals("second", user)
+            assertEquals("cred-second", controller.state.value.signIn.credentialId)
+            assertNull(controller.state.value.profile)
+            assertNull(controller.state.value.residentOwner)
+            assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
             assertEquals(listOf("stop"), bridge.recordedLifecycleCalls)
             assertEquals(if (replaceDuringStop) 0 else 1, bridge.recordedSignInCalls.count { it.first == "signOut" })
             assertTrue(bridge.recordedConsentCalls.isEmpty())
@@ -1316,6 +1320,78 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun resumeDuringAnActionRechecksTheAccountAfterTheActionSettles() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val finish = CompletableDeferred<Unit>()
+        bridge.cloudHandler = { _, _, _, _, _ ->
+            finish.await()
+            SettingsBrokerReply(status = 503)
+        }
+        controller.openBillingPortal()
+        runCurrent()
+        assertNotNull(controller.state.value.busyAction)
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":false}}""" }
+        controller.onActivityResumed()
+        runCurrent()
+        finish.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertTrue(controller.state.value.invoices.isEmpty())
+        assertNull(controller.state.value.errorMessage)
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun invoiceRequiresTheReviewedAccountForBothBrowserPaths() = runTest {
+        val invoice = "https://invoice.stripe.com/i/acct_alpha/live_101"
+        for (throughPortal in listOf(true, false)) {
+            val bridge = populatedAccountBridge()
+            val cloud = bridge.cloudHandler
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                when (path) {
+                    "/api/v1/billing/invoices" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"invoices":[{"id":"inv-1","hostedInvoiceUrl":"$invoice"}]}""",
+                    )
+                    "/api/v1/subscriptions/portal" -> SettingsBrokerReply(errorCode = "not-listed")
+                    else -> cloud(method, path, query, headers, body)
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            advanceUntilIdle()
+            val reviewed = controller.state.value
+            assertEquals(invoice, reviewed.invoices.single().hostedInvoiceUrl)
+            fun open() {
+                if (throughPortal) controller.openBillingPortal(reviewed) else controller.openInvoice(invoice, reviewed)
+            }
+            open()
+            advanceUntilIdle()
+            assertEquals(listOf(invoice), bridge.openedUrls)
+            bridge.openedUrls.clear()
+            bridge.corePluginHandler = { _, _, _ ->
+                bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+                CorePluginReply(ok = false)
+            }
+            open()
+            advanceUntilIdle()
+            assertTrue(bridge.openedUrls.isEmpty())
+            assertEquals("replacement", controller.state.value.signIn.credentialId)
+            assertTrue(controller.state.value.invoices.isEmpty())
+            open()
+            advanceUntilIdle()
+            assertTrue(bridge.openedUrls.isEmpty())
+            controller.close()
+        }
+    }
+
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
     fun policyDeniedBillingPortalCancelAndKeepFallBackToVerifiedStripeInvoiceAndSupportGuidance() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1387,6 +1463,10 @@ class AccountBillingControllerTest {
             """{"invoices":[{"id":"inv-2","number":"INV-102","date":1700000001000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://untrusted.example/inv/2"}]}"""
         controller.refresh(force = true)
         advanceUntilIdle()
+        assertNull(controller.state.value.invoices.single().hostedInvoiceUrl)
+        controller.openInvoice("https://untrusted.example/inv/2", controller.state.value)
+        advanceUntilIdle()
+        assertTrue(bridge.openedUrls.isEmpty())
 
         controller.openBillingPortal()
         advanceUntilIdle()
@@ -1536,6 +1616,7 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
     fun billingReturnConfirmsCheckoutSessionExactlyOnceAndFallsBackOnResume() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1599,6 +1680,11 @@ class AccountBillingControllerTest {
 
         controller.startPlanCheckout("plus_monthly")
         advanceUntilIdle()
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_other_visit"}""")
+        bridge.emitPlatformEvent("billingReturned", """{"session":null}""")
+        advanceUntilIdle()
+        assertTrue(confirmBodies.isEmpty())
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
         advanceUntilIdle()
         controller.onActivityResumed()
@@ -1616,7 +1702,29 @@ class AccountBillingControllerTest {
         assertEquals(2, confirmBodies.size)
         assertTrue(confirmBodies[1].contains("cs_test_resume_456"))
         assertEquals("pro_monthly", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_resume_456"}""")
+        advanceUntilIdle()
+        assertEquals(2, confirmBodies.size)
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertNull(controller.state.value.statusMessage)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
         controller.close()
+        val restarted = AccountBillingController(bridge, dispatcher, retryDelayMs = 0L)
+        restarted.start()
+        advanceUntilIdle()
+        assertEquals("pro_monthly", restarted.state.value.plan?.planKey)
+        activePlan = "plus_monthly"
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_resume_456"}""")
+        advanceUntilIdle()
+        assertEquals(2, confirmBodies.size)
+        assertEquals("plus_monthly", restarted.state.value.plan?.planKey)
+        restarted.close()
     }
 
     @Test

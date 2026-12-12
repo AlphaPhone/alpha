@@ -904,6 +904,14 @@ const clockSteps = [
 ] as const;
 
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
+  if (app === "Phone" && ui.has("Keypad") && !ui.has("Place call") && !ui.has("No recent calls")) {
+    if (ui.has("Allow Call Log access to show recent calls") && (ui.has("Allow") || ui.has("Open Settings"))) {
+      return "Phone needs Call Log access. Start from verified empty Recents on the disposable phone.";
+    }
+    if (ui.has("Couldn’t load calls") && ui.has("Retry call history")) {
+      return "Phone could not read call history. Check the provider and retry before verifying empty Recents.";
+    }
+  }
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
     return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
   }
