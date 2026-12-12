@@ -117,6 +117,9 @@ data class MessagesUiState(
     val noticeAnchor: MessageNotice? = null,
     val noticeMissing: Boolean = false,
 ) {
+    internal val handlesBack: Boolean
+        get() = attachmentVisit == null && newChatDraft == null && (activeThreadId != null || searchQuery.isNotEmpty())
+
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
 }
@@ -543,6 +546,12 @@ class MessagesStore(
         val visit = ReadConversationVisit(current, before.searchQuery)
         val opened = before.enterThread(current.id).copy(readConversationVisit = visit)
         return visit.takeIf { _uiState.compareAndSet(before, opened) }
+    }
+
+    internal fun back(before: MessagesUiState): Boolean {
+        if (!before.handlesBack || _uiState.value !== before) return false
+        val after = if (before.activeThreadId != null) before.enterThread(null) else before.copy(searchQuery = "")
+        return _uiState.compareAndSet(before, after)
     }
 
     fun closeThread() {

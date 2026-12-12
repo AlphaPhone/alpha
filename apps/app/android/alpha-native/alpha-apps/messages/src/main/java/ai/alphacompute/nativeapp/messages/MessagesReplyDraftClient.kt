@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 sealed interface MessagesReplyDraftOutcome {
     data class Drafted(val draft: String) : MessagesReplyDraftOutcome
@@ -193,7 +194,7 @@ class BinderMessagesReplyDraftClient(
                 ),
                 timeoutMs = AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS,
             )
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null

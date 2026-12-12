@@ -90,6 +90,12 @@ object MessagesNotificationContract {
         return NOTIFICATION_ID_BASE + (key.hashCode() and NOTIFICATION_ID_MASK)
     }
 
+    fun countUnreadForAddress(unreadAddresses: Iterable<String>, targetAddress: String): Int {
+        val targetKey = canonicalAddressKey(targetAddress)
+        if (targetKey.isEmpty()) return 0
+        return unreadAddresses.count { canonicalAddressKey(it) == targetKey }
+    }
+
     fun formatAddressForDisplay(address: String): String {
         val trimmed = address.trim()
         if (trimmed.isEmpty()) return CHANNEL_NAME
@@ -127,7 +133,7 @@ class MessagesNotificationHelper(
     private val sink: MessagesNotificationSink,
     private val hasPostNotificationsPermission: () -> Boolean,
     private val resolveContactName: (String) -> String?,
-    private val queryUnreadSmsCount: () -> Int,
+    private val queryUnreadSmsCountForAddress: (String) -> Int,
 ) : MessagesNotificationController {
 
     override fun ensureChannel() {
@@ -147,7 +153,7 @@ class MessagesNotificationHelper(
                     ?.takeUnless { MessagesOrganizer.containsCredential(it) } ?: "New message",
                 body = "Multimedia message",
                 timestampMs = timestampMs,
-                badgeCount = queryUnreadSmsCount().coerceAtLeast(1),
+                badgeCount = queryUnreadSmsCountForAddress(address).coerceAtLeast(1),
                 notice = notice,
             ),
         )
@@ -158,19 +164,15 @@ class MessagesNotificationHelper(
         if (!hasPostNotificationsPermission()) return emptyList()
 
         val grouped = LinkedHashMap<String, MutableList<SmsPersistenceRecord>>()
-        var validRecordCount = 0
         for (record in records) {
             val cleanAddress = record.address.trim()
             if (cleanAddress.isEmpty()) continue
-            validRecordCount += 1
             val key = MessagesNotificationContract.canonicalAddressKey(cleanAddress)
             grouped.getOrPut(key) { mutableListOf() }.add(record)
         }
         if (grouped.isEmpty()) return emptyList()
 
         ensureChannel()
-        val queriedUnread = queryUnreadSmsCount().coerceAtLeast(0)
-        val badgeCount = queriedUnread.coerceAtLeast(validRecordCount)
         val posted = mutableListOf<IncomingSmsNotificationPayload>()
         for (bucket in grouped.values) {
             val latest = bucket.maxByOrNull { it.dateEpochMs } ?: bucket.last()
@@ -183,6 +185,9 @@ class MessagesNotificationHelper(
                 .filter { it.isNotEmpty() }
                 .joinToString(separator = "\n")
                 .ifEmpty { "New text message" }
+            val senderBadgeCount = queryUnreadSmsCountForAddress(address)
+                .coerceAtLeast(0)
+                .coerceAtLeast(bucket.size)
             val payload = IncomingSmsNotificationPayload(
                 notificationId = MessagesNotificationContract.notificationIdForAddress(address),
                 channelId = MessagesNotificationContract.CHANNEL_ID,
@@ -190,7 +195,7 @@ class MessagesNotificationHelper(
                 title = title,
                 body = body,
                 timestampMs = latest.dateEpochMs,
-                badgeCount = badgeCount,
+                badgeCount = senderBadgeCount,
                 notice = latest.notice,
             )
             sink.post(payload)
@@ -288,7 +293,7 @@ object AndroidMessagesNotifications {
             sink = AndroidMessagesNotificationSink(appContext),
             hasPostNotificationsPermission = { hasAndroidPostNotificationsPermission(appContext) },
             resolveContactName = smsProvider::resolveContactName,
-            queryUnreadSmsCount = smsProvider::queryUnreadSmsCount,
+            queryUnreadSmsCountForAddress = smsProvider::queryUnreadSmsCountForAddress,
         )
     }
 }

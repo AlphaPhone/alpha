@@ -190,6 +190,7 @@ interface SmsSystemProvider {
     fun permissionsSnapshot(): SmsPermissionsSnapshot
     fun resolveContactName(address: String): String? = null
     fun queryUnreadSmsCount(): Int = 0
+    fun queryUnreadSmsCountForAddress(address: String): Int = 0
     fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage?
     fun markShownRead(threadId: String, notice: MessageNotice): Boolean = false
     fun sendUserInitiatedSms(
@@ -420,6 +421,25 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms._ID), "read = 0", null, null,
         )).use { it.count }
     }.getOrDefault(-1)
+
+    override fun queryUnreadSmsCountForAddress(address: String): Int {
+        if (!isGranted(Manifest.permission.READ_SMS) || address.isBlank()) return 0
+        return runCatching {
+            appContext.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS),
+                "${Telephony.Sms.READ} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                val column = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+                val addresses = sequence {
+                    while (cursor.moveToNext()) cursor.getString(column)?.let { yield(it) }
+                }
+                MessagesNotificationContract.countUnreadForAddress(addresses.asIterable(), address)
+            } ?: 0
+        }.getOrDefault(0)
+    }
 
     override fun resolveContactName(address: String): String? {
         if (!isGranted(Manifest.permission.READ_CONTACTS) || address.isBlank()) return null

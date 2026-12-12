@@ -213,8 +213,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                         }
                     }
 
-                    BackHandler(enabled = ready && uiState.activeThreadId != null && uiState.attachmentVisit == null) {
-                        store.closeThread()
+                    BackHandler(enabled = ready && uiState.handlesBack) {
+                        if (current()) store.back(uiState)
                     }
 
                     Box(if (ready) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}) {

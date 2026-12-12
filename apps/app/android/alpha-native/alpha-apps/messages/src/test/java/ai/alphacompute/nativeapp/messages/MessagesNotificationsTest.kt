@@ -109,7 +109,9 @@ class MessagesNotificationsTest {
             resolveContactName = { address ->
                 if (address.filter(Char::isDigit).endsWith("4155550142")) "Maya Lin" else null
             },
-            queryUnreadSmsCount = { 5 },
+            queryUnreadSmsCountForAddress = { address ->
+                if (address.filter(Char::isDigit).endsWith("4155550142")) 3 else 2
+            },
         )
 
         val posted = helper.notifyIncomingMessages(
@@ -131,13 +133,31 @@ class MessagesNotificationsTest {
         assertEquals("Maya Lin", maya.title)
         assertEquals("Heading over now\nSee you in five", maya.body)
         assertEquals(1_764_750_005_000L, maya.timestampMs)
-        assertEquals(5, maya.badgeCount)
+        assertEquals(3, maya.badgeCount)
 
         val unknown = sink.posted[1]
         assertEquals(MessagesNotificationContract.notificationIdForAddress("+16505550199"), unknown.notificationId)
         assertEquals("+1 (650) 555-0199", unknown.title)
         assertEquals("Package delivered", unknown.body)
-        assertEquals(5, unknown.badgeCount)
+        assertEquals(2, unknown.badgeCount)
+        assertEquals(5, sink.posted.sumOf { it.badgeCount })
+    }
+
+    @Test
+    fun countUnreadForAddressMatchesCanonicalPhoneFormatsAndShortcodes() {
+        val unreadAddresses = listOf(
+            "+14155550142",
+            "(415) 555-0142",
+            "415-555-0142",
+            "+16505550199",
+            "88421",
+            "AlphaBank",
+        )
+        assertEquals(3, MessagesNotificationContract.countUnreadForAddress(unreadAddresses, "4155550142"))
+        assertEquals(1, MessagesNotificationContract.countUnreadForAddress(unreadAddresses, "(650) 555-0199"))
+        assertEquals(1, MessagesNotificationContract.countUnreadForAddress(unreadAddresses, "88421"))
+        assertEquals(1, MessagesNotificationContract.countUnreadForAddress(unreadAddresses, "alphabank"))
+        assertEquals(0, MessagesNotificationContract.countUnreadForAddress(unreadAddresses, "   "))
     }
 
     @Test
@@ -147,7 +167,7 @@ class MessagesNotificationsTest {
             sink = sink,
             hasPostNotificationsPermission = { true },
             resolveContactName = { null },
-            queryUnreadSmsCount = { 0 },
+            queryUnreadSmsCountForAddress = { 0 },
         )
 
         val posted = helper.notifyIncomingMessages(
@@ -226,7 +246,7 @@ class MessagesNotificationsTest {
             sink = sink,
             hasPostNotificationsPermission = { false },
             resolveContactName = { "Maya Lin" },
-            queryUnreadSmsCount = { 3 },
+            queryUnreadSmsCountForAddress = { 3 },
         )
 
         val posted = helper.notifyIncomingMessages(
@@ -368,5 +388,53 @@ class MessagesNotificationsTest {
         assertFalse(complete.earlier)
         assertFalse(complete.more)
         assertEquals(rows.size, complete.rows.size)
+    }
+
+    @Test
+    fun refreshMarksActiveOpenThreadReadAndCancelsNotificationWhenForeground() = runTest {
+        val sink = RecordingNotificationSink()
+        val helper = MessagesNotificationHelper(sink, { true }, { null }, { 1 })
+        val incoming = MessageNotice(false, 2, 1_764_750_200_000L)
+        val thread = unreadThread("sys-thread-30", "+14155550142", incoming)
+        val provider = NotificationTestSmsProvider(threads = listOf(thread.copy(unreadCount = 0, messages = emptyList())))
+        val store = MessagesStore(smsProvider = provider, notificationController = helper)
+        store.refreshFromSystemTelephony()
+        store.openThread(thread.id)
+        provider.threads = listOf(thread)
+
+        store.refreshFromSystemTelephony()
+        val background = store.uiState.value
+        store.acknowledgeShown(background, setOf(incoming.messageId), Dispatchers.Unconfined) { false }
+        assertEquals(1, store.uiState.value.activeThread?.unreadCount)
+        assertTrue(provider.markedRead.isEmpty())
+        assertTrue(sink.cancelled.isEmpty())
+
+        store.refreshFromSystemTelephony()
+        val foreground = store.uiState.value
+        store.acknowledgeShown(foreground, emptySet(), Dispatchers.Unconfined)
+        assertTrue(provider.markedRead.isEmpty())
+        store.acknowledgeShown(foreground, setOf(incoming.messageId), Dispatchers.Unconfined)
+        assertEquals(0, store.uiState.value.activeThread?.unreadCount)
+        assertEquals(listOf(thread.id), provider.markedRead)
+        assertEquals(listOf(incoming), sink.cancelled)
+    }
+
+    @Test
+    fun backReturnsToResultsThenClearsSearchAndRejectsStaleOrModalFrames() {
+        val thread = unreadThread("sys-thread-30", "+14155550142", MessageNotice(false, 2, 5_000))
+        val store = MessagesStore(NotificationTestSmsProvider(threads = listOf(thread)))
+        store.refreshFromSystemTelephony()
+        store.updateSearch("Maya")
+        val results = store.uiState.value
+        store.openThread(thread.id)
+        assertFalse(store.back(results))
+        assertTrue(store.back(store.uiState.value))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        store.setNewChatDialogOpen(true)
+        assertFalse(store.back(store.uiState.value))
+        store.setNewChatDialogOpen(false)
+        assertTrue(store.back(store.uiState.value))
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(store.back(store.uiState.value))
     }
 }
