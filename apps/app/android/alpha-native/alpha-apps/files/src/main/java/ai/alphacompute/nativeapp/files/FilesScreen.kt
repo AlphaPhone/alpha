@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -37,8 +38,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -185,8 +188,11 @@ internal val LocalFilesPlacements = staticCompositionLocalOf<ScreenPlacements<Fi
 }
 
 @Composable
-private fun Modifier.fileTarget(label: String, group: FilesControlGroup = FilesControlGroup.MAIN) =
-    screenPlacement(LocalFilesPlacements.current, group, label)
+private fun Modifier.fileTarget(
+    label: String,
+    group: FilesControlGroup = FilesControlGroup.MAIN,
+    current: () -> Boolean = { true },
+) = screenPlacement(LocalFilesPlacements.current, group, label, current)
 
 private data class SortFieldSpec(
     val field: FileSortField,
@@ -847,7 +853,9 @@ private fun FilesHomeContent(
     onClickRecent: (FileEntry) -> Unit,
     onOpenRecentInfo: (FileEntry) -> Unit,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
     ) {
@@ -855,6 +863,7 @@ private fun FilesHomeContent(
             FilesPlaceRow(
                 palette = palette,
                 name = FILES_ALL_LABEL,
+                current = { list.showsItem("place:all-files") },
                 icon = Icons.Outlined.Folder,
                 count = null,
                 onClick = onOpenAllFiles,
@@ -866,6 +875,7 @@ private fun FilesHomeContent(
             FilesPlaceRow(
                 palette = palette,
                 name = category.section.label,
+                current = { list.showsItem("cat:${category.section.wireId}") },
                 icon = category.icon,
                 count = count?.toString(),
                 onClick = { onSelectSection(category.section) },
@@ -881,6 +891,7 @@ private fun FilesHomeContent(
             FilesPlaceRow(
                 palette = palette,
                 name = FILES_INTERNAL_LABEL,
+                current = { list.showsItem("place:storage") },
                 icon = Icons.Outlined.Storage,
                 detail = summary?.let { FilesOrganizer.formatFreeSpace(it) },
                 progressFraction = summary?.usedFraction,
@@ -893,6 +904,7 @@ private fun FilesHomeContent(
             FilesPlaceRow(
                 palette = palette,
                 name = FilesSection.TRASH.label,
+                current = { list.showsItem("place:trash") },
                 icon = Icons.Outlined.Delete,
                 count = uiState.trashCount.takeIf { it > 0 }?.toString(),
                 onClick = { onSelectSection(FilesSection.TRASH) },
@@ -936,6 +948,7 @@ private fun FilesSectionHeading(
 private fun FilesPlaceRow(
     palette: FilesPalette,
     name: String,
+    current: () -> Boolean,
     icon: ImageVector,
     detail: String? = null,
     progressFraction: Float? = null,
@@ -944,7 +957,7 @@ private fun FilesPlaceRow(
 ) {
     Row(
         modifier = Modifier
-            .fileTarget(name)
+            .fileTarget(name, current = current)
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(18.dp))
@@ -1185,7 +1198,9 @@ private fun FilesDirectoryContent(
             )
         }
         uiState.layoutMode == FilesLayoutMode.GRID -> {
+            val grid = rememberLazyGridState()
             LazyVerticalGrid(
+                state = grid,
                 columns = GridCells.Fixed(3),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -1201,7 +1216,9 @@ private fun FilesDirectoryContent(
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
-                        modifier = entry.folderLabel(index)?.let { Modifier.fileTarget(it) } ?: Modifier,
+                        modifier = entry.folderLabel(index)?.let { label ->
+                            Modifier.fileTarget(label) { grid.showsItem(entry.id, index) }
+                        } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
                         onClick = { onClickEntry(entry) },
                         onLongClick = { onOpenInfo(entry) },
@@ -1210,7 +1227,9 @@ private fun FilesDirectoryContent(
             }
         }
         else -> {
+            val list = rememberLazyListState()
             LazyColumn(
+                state = list,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
             ) {
@@ -1218,7 +1237,9 @@ private fun FilesDirectoryContent(
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
-                        modifier = entry.folderLabel(index)?.let { Modifier.fileTarget(it) } ?: Modifier,
+                        modifier = entry.folderLabel(index)?.let { label ->
+                            Modifier.fileTarget(label) { list.showsItem(entry.id, index) }
+                        } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
                         placeProportions = false,
                         onClick = { onClickEntry(entry) },

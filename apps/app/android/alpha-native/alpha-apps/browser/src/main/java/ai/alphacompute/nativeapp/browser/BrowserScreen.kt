@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.graphics.Rect
@@ -41,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -1413,7 +1415,9 @@ private fun BrowserTabsOverlay(
             }
         }
 
+        val grid = rememberLazyGridState()
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Fixed(2),
             modifier = Modifier
                 .weight(1f)
@@ -1435,7 +1439,7 @@ private fun BrowserTabsOverlay(
 
                 Box(
                     modifier = Modifier
-                        .screenPlacement(tabCards, Unit, tab.id)
+                        .screenPlacement(tabCards, Unit, tab.id) { grid.showsItem(tab.id, index) }
                         .semantics { contentDescription = openTabLabel(index + 1) }
                         .clip(RoundedCornerShape(22.dp))
                         .background(palette.secondary)
