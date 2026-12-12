@@ -585,6 +585,19 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(reopened.after(menu("Hide completed", "Show completed"))).toBe(false);
   expect(reopened.after(menu("Hide completed"))).toBe(true);
   expect(liveStep("reminders-list").after(reminders("", liveNode("Hide completed")))).toBe(false);
+  const matches = liveStep("reminders-search", 1);
+  const found = "Search reminders\n\nVisible controls include Search reminders, Clear, Open reminder in position 2.";
+  expect(matches.reply.test(found)).toBe(true);
+  expect(matches.reply.test(found + " Scratch note 02")).toBe(false);
+  expect(matches.reply.test(found + " Open reminder in position 17.")).toBe(false);
+  const scrolled = liveStep("reminders-scroll", 0);
+  const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
+  expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
+  for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
+  const saved = (notes: string) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
+    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes));
+  expect(liveStep("reminders-search", 2).after(saved("Scratch note 01"))).toBe(false);
+  expect(liveStep("reminders-return").after(saved("Scratch note 02"))).toBe(true);
   const refresh = liveStep("workflows-filters");
   const filters = (enabled: boolean, query = "") => liveUi("ai.alphacompute.native.workflows",
     ["Close filters", "Filter workflows", "Type", "Status", "Done"].map((name) => liveNode(name)).join("")
