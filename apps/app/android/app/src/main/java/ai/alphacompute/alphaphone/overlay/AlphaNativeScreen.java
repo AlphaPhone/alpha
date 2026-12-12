@@ -492,23 +492,27 @@ final class AlphaNativeScreen {
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
                 new Control("field", "Instructions")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
-            "Settings", Map.of(
-                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
-                    new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
-                    new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
-                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title),
-                    new Control("button", NativeSettingsScreen.LINUX_TERMINAL_BUTTON)),
-                NativeSettingsScreen.LOCAL_AI_LAYER, Set.of(new Control("button", "Back"),
-                    new Control("button", NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS)),
-                NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)),
-                NativeSettingsScreen.LINUX_TERMINAL_LAYER, Set.of(new Control("button", "Back"),
-                    new Control("button", NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS)),
-                "settings-os-phone-use", Set.of(new Control("button", "Back")),
-                NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
-                NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
-                "settings-os-notifications", Set.of(new Control("button", "Back")),
-                "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
-                "settings-os-themes", Set.of(new Control("button", "Back")))));
+            "Settings", settingsLayers()));
+
+    private static Map<String, Set<Control>> settingsLayers() {
+        Set<Control> back = Set.of(new Control("button", "Back"));
+        var layers = new LinkedHashMap<String, Set<Control>>();
+        var links = new HashSet<>(NativeSettingsScreen.OWNER_PAGES.values());
+        links.addAll(List.of(NativeSettingsScreen.RESIDENT_AGENT, NativeSettingsScreen.LOCAL_AI_TITLE,
+            NativeSettingsScreen.Panel.PHONE_USE.title, NativeSettingsScreen.NOTIFICATION_SUMMARIES,
+            NativeSettingsScreen.PLAY_BUTTON, NativeSettingsScreen.Panel.THEMES.title,
+            NativeSettingsScreen.LINUX_TERMINAL_BUTTON));
+        layers.put(NativeSettingsScreen.HUB_LAYER, withButtons(Set.of(), links.toArray(String[]::new)));
+        layers.put(NativeSettingsScreen.LOCAL_AI_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS));
+        layers.put(NativeSettingsScreen.LINUX_TERMINAL_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS));
+        layers.put(NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)));
+        for (var page : NativeSettingsScreen.OWNER_PAGES.keySet()) layers.put(page, back);
+        for (var panel : NativeSettingsScreen.Panel.values()) layers.put(panel.layer, back);
+        for (var preview : NativeSettingsScreen.ProfilePreview.values()) {
+            layers.put(preview.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)));
+        }
+        return Map.copyOf(layers);
+    }
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
 
@@ -897,7 +901,7 @@ final class AlphaNativeScreen {
                 case HUD_COLLAPSED -> "Phone Use HUD";
                 case HUD_PHONE -> "Phone Use";
                 case HUD_DIGEST -> "Digest";
-                default -> "";
+                default -> NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, "");
             };
             return new Offer(app.view(), layer, revision, byControl, title);
         }

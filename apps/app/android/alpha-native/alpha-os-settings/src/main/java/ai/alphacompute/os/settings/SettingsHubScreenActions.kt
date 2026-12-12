@@ -22,19 +22,19 @@ import kotlinx.coroutines.flow.first
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal enum class SettingsHubSection(
     val route: String,
-    val label: String,
+    val label: String = NativeSettingsScreen.OWNER_PAGES.getValue("settings-os-$route"),
     val panel: NativeSettingsScreen.Panel? = null,
     val layer: String = panel?.layer ?: "settings-os-$route",
 ) {
-    ACCOUNT(AlphaSettingsRoute.ACCOUNT, "Account"),
-    PASSWORDS(AlphaSettingsRoute.PASSWORDS, "Passwords & autofill"),
-    UPDATES(AlphaSettingsRoute.UPDATES, "System updates"),
-    PROVIDER_KEYS(AlphaSettingsRoute.PROVIDER_KEYS, "AI engine & API keys"),
+    ACCOUNT(AlphaSettingsRoute.ACCOUNT),
+    PASSWORDS(AlphaSettingsRoute.PASSWORDS),
+    UPDATES(AlphaSettingsRoute.UPDATES),
+    PROVIDER_KEYS(AlphaSettingsRoute.PROVIDER_KEYS),
     LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, NativeSettingsScreen.LOCAL_AI_TITLE, layer = NativeSettingsScreen.LOCAL_AI_LAYER),
-    PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use", NativeSettingsScreen.Panel.PHONE_USE),
+    PHONE_USE(AlphaSettingsRoute.PHONE_USE, NativeSettingsScreen.Panel.PHONE_USE.title, NativeSettingsScreen.Panel.PHONE_USE),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
-    SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),
-    DEVICE_PRIVACY(DevicePrivacyRoute.ROUTE, "Device & privacy"),
+    SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, NativeSettingsScreen.PLAY_BUTTON, NativeSettingsScreen.Panel.SANDBOXED_PLAY),
+    DEVICE_PRIVACY(DevicePrivacyRoute.ROUTE),
     THEMES(AlphaSettingsRoute.THEMES, NativeSettingsScreen.Panel.THEMES.title, NativeSettingsScreen.Panel.THEMES),
     LINUX_TERMINAL(AlphaSettingsRoute.LINUX_TERMINAL, NativeSettingsScreen.LINUX_TERMINAL_BUTTON, layer = NativeSettingsScreen.LINUX_TERMINAL_LAYER),
 }

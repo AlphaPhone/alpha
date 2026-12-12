@@ -234,7 +234,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
         var initialHubControls = List.of(
             settingsAction("settings-os-hub", "Local AI"),
-            settingsAction("settings-os-hub", "Phone Use & APK Control"),
+            settingsAction("settings-os-hub", "Phone Use"),
             settingsAction("settings-os-hub", "Notification summaries"),
             settingsAction("settings-os-hub", "Sandboxed Google Play"),
             settingsAction("settings-os-hub", "Themes & navigation"),
@@ -250,9 +250,29 @@ public final class AlphaOverlayChatClientVoiceTest {
         resident.getExtras().remove("text");
         var hubControls = new ArrayList<>(initialHubControls);
         hubControls.add(0, resident);
+        var privatePages = java.util.Map.of(
+            "settings-os-account", "Account",
+            "settings-os-passwords", "Passwords & autofill",
+            "settings-os-updates", "System updates",
+            "settings-os-provider-keys", "AI engine & API keys",
+            "settings-os-device-privacy", "Device & privacy"
+        );
+        for (var entry : privatePages.entrySet()) {
+            hubControls.add(settingsAction("settings-os-hub", entry.getValue()));
+            String layer = entry.getKey();
+            var page = AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction(layer, "Back")), 2);
+            assertNotNull(layer, page);
+            assertEquals(entry.getValue(), page.text());
+            assertEquals(1, page.actions().size());
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction(layer, "Reveal")), 2));
+            var privateBack = settingsAction(layer, "Back");
+            privateBack.getExtras().putString("text", "Private field");
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(privateBack), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-hub", "Phone Use & APK Control")), 1));
         var residentHub = AlphaNativeScreen.Offer.parse(settings, hubControls, 1);
         assertNotNull(residentHub);
-        assertEquals(7, residentHub.actions().size());
+        assertEquals(12, residentHub.actions().size());
         assertTrue(residentHub.summary().contains("Resident Agent, Local AI"));
         assertFalse(residentHub.summary().contains("Private runtime status fixture"));
         assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(resident), 1));
