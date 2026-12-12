@@ -1041,7 +1041,7 @@ describe("Alpha Phone Google Drive app", () => {
       driveId: "sd-eng",
       summary: "Empty shared drive trash",
     }));
-    expect(refusedSharedEmpty).toBe(true);
+    expect(refusedSharedEmpty).toBe(false);
     await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeRefused");
 
     const trashProposal = await rt.runPromise(proposeDriveAgentAction({
@@ -1177,21 +1177,25 @@ describe("Alpha Phone Google Drive app", () => {
       role: "reader",
       summary: "Share without recipient",
     }));
-    expect(missingEmailShare).toBe(true);
-    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval" && !a.completeCard);
+    expect(missingEmailShare).toBe(false);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeRefused" && !a.card.showing);
     const incompleteAgent = await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.get()));
     expect(canApproveAction(incompleteAgent, "Owner")).toBe(false);
-    await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
-    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle");
     expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "collaborator@example.com")).toBe(false);
 
     for (const act of ["ActEditDoc", "ActEditSlide", "ActUpdatePermission", "ActMoveFile"] as const) {
-      expect(await rt.runPromise(proposeDriveAgentAction({ act, fileId: "doc-q4", summary: "Incomplete change" }))).toBe(true);
-      await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval" && !a.completeCard);
+      expect(await rt.runPromise(proposeDriveAgentAction({ act, fileId: "doc-q4", summary: "Incomplete change" }))).toBe(false);
+      await until(alpha, rt, AgentDrive, (a) => a.act === act && a.stage === "AgentIdle" && a.outcome === "OutcomeRefused" && !a.card.showing);
       expect(canApproveAction(await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.get())), "Owner")).toBe(false);
-      await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
-      await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle");
     }
+
+    expect(await rt.runPromise(proposeDriveAgentAction({
+      act: "ActShareFile", fileId: "doc-q4", email: "partner@external.org", role: "reader", summary: "Share Q4 Strategy Plan",
+    }))).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.card.showing && canApproveAction(a, "Owner"));
+    await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeDeclined");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "partner@external.org")).toBe(false);
 
     const emojiPayload = "🚀日本語".repeat(50);
     const framed = frameUntrustedDriveData("emoji-doc", emojiPayload, 120);
