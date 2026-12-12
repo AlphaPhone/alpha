@@ -402,7 +402,8 @@ class NotesStore(
     private var syncTokenCounter: Long = 0L
     private val metaLock = Any()
     private val syncedRemoteIds = LinkedHashSet<String>()
-    private val dirtyNoteIds = LinkedHashSet<String>()
+    private val dirtyFields = LinkedHashMap<String, Set<NoteField>>()
+    private val dirtyNoteIds get() = dirtyFields.keys
     private val pendingDeleteIds = LinkedHashSet<String>()
     private val retiredFolderIds = LinkedHashSet<String>()
     private var remoteRevision: Int? = null
@@ -422,7 +423,11 @@ class NotesStore(
         val retiredAtInit = LinkedHashSet<String>()
         synchronized(metaLock) {
             syncedRemoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_REMOTE_IDS))
-            dirtyNoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_IDS))
+            val changed = NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_FIELDS))
+            for (id in NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_IDS))) {
+                dirtyFields[id] = NoteField.entries.filterTo(mutableSetOf()) { "$id:$it" in changed }
+                    .ifEmpty { NoteField.entries.toSet() }
+            }
             pendingDeleteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_PENDING_DELETES))
             retiredFolderIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_RETIRED_FOLDER_IDS))
             retiredAtInit += retiredFolderIds
@@ -618,7 +623,7 @@ class NotesStore(
             persistence.upsertAll(affectedNotes)
             affectedNotes.forEach { note ->
                 if (note.hasContent) {
-                    markDirty(note.id, immediate = true)
+                    markDirty(note.id, immediate = true, fields = setOf(NoteField.FOLDER))
                 }
             }
         }
@@ -648,7 +653,7 @@ class NotesStore(
         updatedNote?.let { note ->
             persistence.upsert(note)
             if (note.hasContent) {
-                markDirty(note.id, immediate = true)
+                markDirty(note.id, immediate = true, fields = setOf(NoteField.FOLDER))
             }
         }
         return true
@@ -784,7 +789,7 @@ class NotesStore(
         }
         updatedNote?.let { note ->
             persistence.upsert(note)
-            if (note.hasContent) markDirty(note.id, immediate = true)
+            if (note.hasContent) markDirty(note.id, immediate = true, fields = setOf(NoteField.PIN))
         }
     }
 
@@ -804,7 +809,7 @@ class NotesStore(
         }
         updatedNote?.let { note ->
             persistence.upsert(note)
-            if (note.hasContent) markDirty(note.id, immediate = true)
+            if (note.hasContent) markDirty(note.id, immediate = true, fields = setOf(NoteField.ITEMS))
         }
     }
 
@@ -906,7 +911,7 @@ class NotesStore(
             val wasPendingDelete = pendingDeleteIds.remove(deleted.id)
             val knownRemote = deleted.id in syncedRemoteIds || wasPendingDelete || trashedEntry != null
             if (!knownRemote && deleted.hasContent) {
-                dirtyNoteIds.add(deleted.id)
+                dirtyFields[deleted.id] = NoteField.entries.toSet()
             }
             persistSyncMetaLocked()
             knownRemote
@@ -1167,11 +1172,20 @@ class NotesStore(
     private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
         epochClock += 1L
         var updatedNote: NoteEntry? = null
+        var fields = emptySet<NoteField>()
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.map { note ->
                     if (note.id == noteId) {
-                        transform(note).copy(updatedEpochSec = epochClock).also { updatedNote = it }
+                        transform(note).copy(updatedEpochSec = epochClock).also { edited ->
+                            fields = buildSet {
+                                if (edited.title != note.title) add(NoteField.TITLE)
+                                if (edited.body != note.body) add(NoteField.BODY)
+                                if (edited.tint != note.tint) add(NoteField.TINT)
+                                if (edited.checklist != note.checklist) add(NoteField.ITEMS)
+                            }
+                            updatedNote = edited
+                        }
                     } else {
                         note
                     }
@@ -1180,8 +1194,8 @@ class NotesStore(
         }
         updatedNote?.let { note ->
             persistence.upsert(note)
-            if (note.hasContent) {
-                markDirty(note.id, immediate = false)
+            if (note.hasContent && fields.isNotEmpty()) {
+                markDirty(note.id, immediate = false, fields = fields)
             }
         }
     }
@@ -1466,8 +1480,10 @@ class NotesStore(
         val sentEpoch = local.updatedEpochSec
         val isKnownRemote = synchronized(metaLock) { noteId in syncedRemoteIds }
         if (isKnownRemote) {
-            val rev = synchronized(metaLock) { remoteRevision }
-            var outcome = client.updateNote(local, expectedRevision = rev)
+            val (rev, fields) = synchronized(metaLock) {
+                remoteRevision to (dirtyFields[noteId] ?: return null)
+            }
+            var outcome = client.updateNote(local, rev, fields)
             if (outcome.conflict) {
                 val fresh = fetchCurrent(client)
                 if (fresh != null) {
@@ -1476,7 +1492,7 @@ class NotesStore(
                         persistSyncMetaLocked()
                     }
                     if (fresh.notes.any { it.id == noteId }) {
-                        outcome = client.updateNote(local, expectedRevision = fresh.revision)
+                        outcome = client.updateNote(local, fresh.revision, fields)
                     }
                 }
             }
@@ -1538,11 +1554,11 @@ class NotesStore(
             }
         }
         synchronized(metaLock) {
-            dirtyNoteIds.remove(local.id)
+            val fields = dirtyFields.remove(local.id)
             syncedRemoteIds.remove(local.id)
             syncedRemoteIds.add(remoteId)
             if (currentAfter == null) pendingDeleteIds.add(remoteId)
-            if (editedInFlight) dirtyNoteIds.add(remoteId)
+            if (editedInFlight) dirtyFields[remoteId] = fields ?: NoteField.entries.toSet()
             remoteRevision = committed.revision
             persistSyncMetaLocked()
         }
@@ -1714,9 +1730,9 @@ class NotesStore(
         }
     }
 
-    private fun markDirty(noteId: String, immediate: Boolean) {
+    private fun markDirty(noteId: String, immediate: Boolean, fields: Set<NoteField> = NoteField.entries.toSet()) {
         synchronized(metaLock) {
-            dirtyNoteIds.add(noteId)
+            dirtyFields[noteId] = dirtyFields[noteId].orEmpty() + fields
             pendingDeleteIds.remove(noteId)
             persistSyncMetaLocked()
         }
@@ -1725,6 +1741,8 @@ class NotesStore(
 
     private fun persistSyncMetaLocked() {
         persistence.putMeta(META_SYNC_REMOTE_IDS, NotesJsonCodec.encodeStringSet(syncedRemoteIds))
+        val changes = dirtyFields.flatMapTo(mutableSetOf()) { (id, fields) -> fields.map { "$id:$it" } }
+        persistence.putMeta(META_SYNC_DIRTY_FIELDS, NotesJsonCodec.encodeStringSet(changes))
         persistence.putMeta(META_SYNC_DIRTY_IDS, NotesJsonCodec.encodeStringSet(dirtyNoteIds))
         persistence.putMeta(META_SYNC_PENDING_DELETES, NotesJsonCodec.encodeStringSet(pendingDeleteIds))
         persistence.putMeta(META_RETIRED_FOLDER_IDS, NotesJsonCodec.encodeStringSet(retiredFolderIds))
@@ -1738,6 +1756,7 @@ class NotesStore(
         const val COLD_OPEN_SYNC_TIMEOUT_MS = 5_000L
         private const val META_SYNC_REMOTE_IDS = "sync_remote_ids"
         private const val META_SYNC_DIRTY_IDS = "sync_dirty_ids"
+        private const val META_SYNC_DIRTY_FIELDS = "sync_dirty_fields"
         private const val META_SYNC_PENDING_DELETES = "sync_pending_deletes"
         private const val META_RETIRED_FOLDER_IDS = "sync_retired_folder_ids"
         private const val META_SYNC_REVISION = "sync_remote_revision"
