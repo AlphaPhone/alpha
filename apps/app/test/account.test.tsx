@@ -597,12 +597,16 @@ describe("Account", () => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
   };
 
-  it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
-    const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
-    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+  const loadOffersAndChoosePro = async (runtime: ReturnType<typeof accountRuntime>, signIn: number) => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     await reviewAndChoosePro(runtime, signIn);
+  };
+
+  it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
+    const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await loadOffersAndChoosePro(runtime, signIn);
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_1"]));
     const open = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
@@ -673,14 +677,9 @@ describe("Account", () => {
     const { scene, runtime } = await bootFreeAccount({ checkoutStatus: "embedded", confirmCheckoutStatus: "completed", holdConfirmation: held.promise });
     const free = scene.snapshot;
     const owner = () => runtime.runPromise(Session.Machine.use((m) => m.get())).then(Session.currentSignIn);
-    const choose = async (signIn: number) => {
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
-      await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-      await reviewAndChoosePro(runtime, signIn);
-    };
     const former = await owner();
     const priorRead = (await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket;
-    await choose(former);
+    await loadOffersAndChoosePro(runtime, former);
     await vi.waitFor(() => expect(scene.holdConfirmation).toBeUndefined());
     scene.userId = "different-owner";
     scene.credentialId = "other-credential";
@@ -690,7 +689,7 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
     const current = await owner();
     await waitFor(runtime, Plan.Machine, (p) => p.check.ticket > priorRead && p.standing === "Unfunded");
-    await choose(current);
+    await loadOffersAndChoosePro(runtime, current);
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_2"]));
     held.resolve();
     await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
@@ -703,9 +702,7 @@ describe("Account", () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
-    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    await reviewAndChoosePro(runtime, signIn);
+    await loadOffersAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Subscribe");
     await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
 

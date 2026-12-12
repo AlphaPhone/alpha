@@ -500,6 +500,30 @@ lemma lockedOut_ensures(s: Photos, ticket: int, by_: app__photos__actor_Actor)
   assert d.out[0].Revoke? && d.out[0] in d.out;
 }
 
+lemma cameraAlbumsLocked_ensures(s: Photos, photo: int, ticket: int, by_: app__photos__actor_Actor)
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysVideosNeedTheirAccess(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysTheAlbumShowingIsListed(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysTheOwnersAlbumsAreListed(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysNothingShownWhileHidden(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysSelectionIsListed(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysRunsAreTheOwners(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> alwaysDialogNamesItsSubject(cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state, cameraAlbumsLocked(s, photo, ticket, by_).out))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepNothingChangesWithoutAccess(s, cameraAlbumsLocked(s, photo, ticket, by_).state, cameraAlbumsLocked(s, photo, ticket, by_).out))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepFailedReadClearsTheGrid(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepChangesAreTheOwners(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state, cameraAlbumsLocked(s, photo, ticket, by_).out))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepAFavouriteToggles(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state))
+  ensures (inv(s) ==> canCameraAlbumsLocked(s, photo, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "cameraAlbumsLocked", cameraAlbumsLocked(s, photo, ticket, by_).state, cameraAlbumsLocked(s, photo, ticket, by_).out))
+{
+  var d := cameraAlbumsLocked(s, photo, ticket, by_);
+  assert d.out == [Effect.Revoke];
+  assert Effect.Revoke in d.out;
+  assert d.out[0].Revoke? && d.out[0] in d.out;
+}
+
 lemma cameraAlbumsLoaded_ensures(s: Photos, photo: int, ticket: int, choices: seq<int>, made: seq<int>, by_: app__photos__actor_Actor)
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysVideosNeedTheirAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
   ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
