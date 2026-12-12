@@ -35,11 +35,13 @@ data class RawCalendarInstanceRow(
     val endMs: Long,
     val allDay: Boolean,
     val rrule: String?,
+    val accessLevel: Int,
     val repeating: Boolean = !rrule.isNullOrBlank(),
 )
 
 object CalendarProviderMappers {
-    const val ACCESS_CONTRIBUTOR = 500
+    const val ACCESS_CONTRIBUTOR = CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
+    internal const val VISIBLE_EVENT_LIMIT = 400
 
     fun deletionReview(
         event: CalendarEvent,
@@ -90,7 +92,7 @@ object CalendarProviderMappers {
     }
 
     fun mapCalendars(rows: List<RawCalendarRow>): List<CalendarAccount> {
-        return rows.map { row ->
+        return rows.filter { it.accessLevel >= CalendarContract.Calendars.CAL_ACCESS_FREEBUSY }.map { row ->
             CalendarAccount(
                 id = row.id.toString(),
                 displayName = row.displayName.trim().ifEmpty { row.accountName.trim().ifEmpty { "Device Calendar" } },
@@ -98,6 +100,7 @@ object CalendarProviderMappers {
                 source = CalendarSource.DEVICE,
                 writable = row.accessLevel >= ACCESS_CONTRIBUTOR,
                 isPrimary = row.isPrimary,
+                detailsVisible = row.accessLevel >= CalendarContract.Calendars.CAL_ACCESS_READ,
             )
         }
     }
@@ -107,8 +110,10 @@ object CalendarProviderMappers {
         calendars: List<CalendarAccount>,
     ): List<CalendarEvent> {
         val calById = calendars.associateBy { it.id }
-        return rows.map { row ->
-            val cal = calById[row.calendarId.toString()]
+        return rows.mapNotNull { row ->
+            val cal = calById[row.calendarId.toString()] ?: return@mapNotNull null
+            if (row.accessLevel < CalendarContract.Calendars.CAL_ACCESS_FREEBUSY) return@mapNotNull null
+            val detailsVisible = cal.detailsVisible && row.accessLevel >= CalendarContract.Calendars.CAL_ACCESS_READ
             val safeEnd = if (row.endMs > row.beginMs) {
                 row.endMs
             } else if (row.allDay) {
@@ -120,18 +125,18 @@ object CalendarProviderMappers {
                 id = "dev-${row.eventId}-${row.beginMs}",
                 eventId = row.eventId.toString(),
                 calendarId = row.calendarId.toString(),
-                calendarName = cal?.displayName ?: "Device Calendar",
+                calendarName = cal.displayName,
                 source = CalendarSource.DEVICE,
-                title = row.title.trim().ifEmpty { "(No title)" },
-                description = row.description.orEmpty(),
-                location = row.location.orEmpty(),
+                title = if (detailsVisible) row.title.trim().ifEmpty { "(No title)" } else "Busy",
+                description = if (detailsVisible) row.description.orEmpty() else "",
+                location = if (detailsVisible) row.location.orEmpty() else "",
                 startEpochMs = row.beginMs,
                 endEpochMs = safeEnd,
                 isAllDay = row.allDay,
-                recurrenceRule = row.rrule?.takeIf { it.isNotBlank() },
-                editable = cal?.writable == true,
-                providerTitle = row.title,
-                repeating = row.repeating,
+                recurrenceRule = row.rrule?.takeIf { detailsVisible && it.isNotBlank() },
+                editable = cal.writable && detailsVisible && row.accessLevel >= ACCESS_CONTRIBUTOR,
+                providerTitle = row.title.takeIf { detailsVisible },
+                repeating = detailsVisible && row.repeating,
             )
         }
     }
@@ -140,7 +145,7 @@ object CalendarProviderMappers {
 interface CalendarSystemProvider {
     fun permissionsSnapshot(): CalendarPermissionsSnapshot
     fun readCalendars(): List<CalendarAccount>?
-    fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
+    fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>?
     fun insertEvent(event: CalendarEvent, zone: ZoneId): String?
     suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean
     suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview?
@@ -150,7 +155,7 @@ interface CalendarSystemProvider {
 class NoOpCalendarSystemProvider : CalendarSystemProvider {
     override fun permissionsSnapshot(): CalendarPermissionsSnapshot = CalendarPermissionsSnapshot()
     override fun readCalendars(): List<CalendarAccount>? = null
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? = null
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? = null
     override fun insertEvent(event: CalendarEvent, zone: ZoneId): String? = null
     override suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId) = false
     override suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview? = null
@@ -188,22 +193,24 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
                 val acctIdx = cursor.getColumnIndex(CalendarContract.Calendars.ACCOUNT_NAME)
                 val accessIdx = cursor.getColumnIndex(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
                 val primaryIdx = cursor.getColumnIndex(CalendarContract.Calendars.IS_PRIMARY)
+                if (idIdx < 0 || accessIdx < 0) return null
                 while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                    val id = cursor.getLong(idIdx)
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                     val acct = if (acctIdx >= 0) cursor.getString(acctIdx).orEmpty() else ""
-                    val access = if (accessIdx >= 0) cursor.getInt(accessIdx) else 0
+                    val access = cursor.getInt(accessIdx)
                     val primary = primaryIdx >= 0 && cursor.getInt(primaryIdx) == 1
                     rows += RawCalendarRow(id, name, acct, access, primary)
                 }
-            }
-        }
+            } ?: return null
+        }.getOrElse { return null }
+        if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
         return CalendarProviderMappers.mapCalendars(rows)
     }
 
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? {
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
         if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
-        val calendars = readCalendars().orEmpty()
+        if (calendars.isEmpty()) return emptyList()
         val rows = mutableListOf<RawCalendarInstanceRow>()
         val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
         ContentUris.appendId(uriBuilder, windowStartMs)
@@ -212,6 +219,7 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
             CalendarContract.Instances._ID,
             CalendarContract.Instances.EVENT_ID,
             CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
             CalendarContract.Instances.TITLE,
             CalendarContract.Instances.DESCRIPTION,
             CalendarContract.Instances.EVENT_LOCATION,
@@ -227,13 +235,14 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
             appContext.contentResolver.query(
                 uriBuilder.build(),
                 projection,
-                null,
+                "${CalendarContract.Instances.VISIBLE} = 1",
                 null,
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { cursor ->
                 val instIdx = cursor.getColumnIndex(CalendarContract.Instances._ID)
                 val evIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID)
                 val calIdx = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ID)
+                val accessIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL)
                 val titleIdx = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
                 val descIdx = cursor.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
                 val locIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
@@ -249,11 +258,12 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
                 )
                 if (evIdx < 0 || calIdx < 0 || beginIdx < 0 || endIdx < 0) return null
                 var count = 0
-                while (cursor.moveToNext() && count < 400) {
+                while (count <= CalendarProviderMappers.VISIBLE_EVENT_LIMIT && cursor.moveToNext()) {
                     count++
                     rows += RawCalendarInstanceRow(
                         instanceId = if (instIdx >= 0) cursor.getLong(instIdx) else count.toLong(),
                         eventId = cursor.getLong(evIdx),
+                        accessLevel = cursor.getInt(accessIdx),
                         calendarId = cursor.getLong(calIdx),
                         title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else "",
                         description = if (descIdx >= 0) cursor.getString(descIdx) else null,
@@ -265,7 +275,7 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
                         repeating = recurrenceIndexes.any { it < 0 || !cursor.getString(it).isNullOrBlank() },
                     )
                 }
-            }
+            } ?: return null
         }.getOrElse { return null }
         if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
         return CalendarProviderMappers.mapInstances(rows, calendars)
@@ -369,7 +379,7 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         }
 
     private fun resolveWritableCalendarId(preferredId: String): Long? {
-        val calendars = readCalendars().orEmpty()
+        val calendars = readCalendars() ?: return null
         preferredId.toLongOrNull()?.let { parsed ->
             return parsed.takeIf { calendars.any { it.id == preferredId && it.writable } }
         }

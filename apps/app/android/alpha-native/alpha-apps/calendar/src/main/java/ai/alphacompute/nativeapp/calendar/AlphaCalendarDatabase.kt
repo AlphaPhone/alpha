@@ -6,8 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 interface LocalCalendarEventStore {
-    fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>
-    fun upsertEvent(event: CalendarEvent): CalendarEvent
+    fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
+    fun upsertEvent(event: CalendarEvent): CalendarEvent?
     fun deleteEvent(eventId: String): Boolean
 }
 
@@ -70,7 +70,7 @@ class AndroidLocalCalendarEventStore(
         onCreate(db)
     }
 
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent> {
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? {
         val result = mutableListOf<CalendarEvent>()
         runCatching {
             readableDatabase.query(
@@ -110,11 +110,11 @@ class AndroidLocalCalendarEventStore(
                     )
                 }
             }
-        }
+        }.getOrElse { return null }
         return result
     }
 
-    override fun upsertEvent(event: CalendarEvent): CalendarEvent {
+    override fun upsertEvent(event: CalendarEvent): CalendarEvent? {
         val values = ContentValues().apply {
             put("id", event.id)
             put("event_id", event.eventId)
@@ -129,15 +129,15 @@ class AndroidLocalCalendarEventStore(
             put("recurrence_rule", event.recurrenceRule)
             put("updated_at_ms", System.currentTimeMillis())
         }
-        runCatching {
+        val rowId = runCatching {
             writableDatabase.insertWithOnConflict(
                 TABLE_LOCAL_EVENTS,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
-        }
-        return event
+        }.getOrNull() ?: return null
+        return event.takeIf { rowId != -1L }
     }
 
     override fun deleteEvent(eventId: String): Boolean {

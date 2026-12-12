@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+private const val RELOAD_SAVED_EVENT = "Saved, but the event could not be reloaded. Refresh Calendar."
+
 enum class CalendarViewMode(val label: String) {
     MONTH("Month"),
     AGENDA("Schedule"),
@@ -50,6 +52,7 @@ data class CalendarAccount(
     val isPrimary: Boolean = false,
     val grantId: String? = null,
     val origin: CalendarOrigin? = null,
+    val detailsVisible: Boolean = true,
 )
 
 data class CalendarEvent(
@@ -159,11 +162,12 @@ data class CalendarSyncStatus(
     val isSyncing: Boolean = false,
     val lastSyncedLabel: String? = null,
     val incomplete: Boolean = false,
+    val deviceIncomplete: Boolean = false,
 ) {
     val readNotice: String?
         get() = when {
             isSyncing -> "Checking calendars…"
-            incomplete -> "Some events may be missing."
+            incomplete || deviceIncomplete -> "Some events may be missing."
             else -> null
         }
 }
@@ -676,40 +680,28 @@ class CalendarStore(
                 selectedEventId = state.selectedEventId?.takeIf { id -> deviceEventsCache.any { it.id == id } },
                 pendingDeletion = null,
                 statusBanner = null,
-                syncStatus = CalendarSyncStatus(),
+                syncStatus = CalendarSyncStatus(deviceIncomplete = state.syncStatus.deviceIncomplete),
             )
         }
     }
 
     fun refreshLocalCalendar() {
-        val zone = zoneProvider()
+        refreshLocalCalendar(_uiState.value.visibleMonth)
+    }
+
+    private fun refreshLocalCalendar(month: YearMonth) {
+        val (start, end) = CalendarDateMath.queryWindowForMonth(month, zoneProvider())
+        val local = localEventStore.readEvents(start, end)
+        val granted = systemProvider.permissionsSnapshot().readCalendar
+        val calendars = if (granted) systemProvider.readCalendars() else emptyList()
+        val provider = if (calendars.isNullOrEmpty()) emptyList() else systemProvider.readEvents(start, end, calendars)
         val perms = systemProvider.permissionsSnapshot()
-        val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-        val localStoredEvents = localEventStore.readEvents(windowStart, windowEnd)
-        if (!perms.readCalendar) {
-            deviceCalendarsCache = emptyList()
-            deviceEventsCache = localStoredEvents
-            val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-            _uiState.update { state ->
-                state.copy(
-                    permissions = perms,
-                    dataSource = if (combinedEvents.isNotEmpty()) CalendarDataSource.READY else CalendarDataSource.PERMISSION_REQUIRED,
-                    calendars = remoteCalendarsCache,
-                    selectedEventId = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } },
-                    pendingDeletion = state.pendingDeletion?.takeIf { it.event in combinedEvents },
-                    draft = state.draft?.takeUnless {
-                        val edited = it.editingEvent
-                        edited?.source == CalendarSource.DEVICE && !edited.id.startsWith("local-ev-")
-                    },
-                    events = combinedEvents,
-                )
-            }
-            return
-        }
-        deviceCalendarsCache = systemProvider.readCalendars().orEmpty()
-        val providerEvents = systemProvider.readEvents(windowStart, windowEnd).orEmpty()
-        deviceEventsCache = CalendarDateMath.mergeEvents(providerEvents, localStoredEvents)
-        val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
+        val limit = CalendarProviderMappers.VISIBLE_EVENT_LIMIT
+        val incomplete = local == null || (perms.readCalendar &&
+            (!granted || calendars == null || provider == null || provider.size > limit))
+        deviceCalendarsCache = if (perms.readCalendar) calendars.orEmpty() else emptyList()
+        val visible = if (perms.readCalendar) provider.orEmpty().take(limit) else emptyList()
+        deviceEventsCache = CalendarDateMath.mergeEvents(visible, local.orEmpty())
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         _uiState.update { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
@@ -717,11 +709,22 @@ class CalendarStore(
             }?.id
             state.copy(
                 permissions = perms,
-                dataSource = CalendarDataSource.READY,
-                calendars = combinedCalendars,
+                dataSource = if (perms.readCalendar || combinedEvents.isNotEmpty()) {
+                    CalendarDataSource.READY
+                } else {
+                    CalendarDataSource.PERMISSION_REQUIRED
+                },
+                calendars = deviceCalendarsCache + remoteCalendarsCache,
                 events = combinedEvents,
                 selectedEventId = keepSelected,
                 pendingDeletion = state.pendingDeletion?.takeIf { it.event in combinedEvents },
+                draft = state.draft?.takeUnless { draft ->
+                    val edited = draft.editingEvent
+                    edited?.fromProvider == true && (!perms.readCalendar || (calendars != null &&
+                        calendars.none { it.id == edited.calendarId && it.detailsVisible }))
+                },
+                syncStatus = state.syncStatus.copy(deviceIncomplete = incomplete),
+                statusBanner = state.statusBanner?.takeUnless { !incomplete && it == RELOAD_SAVED_EVENT },
             )
         }
     }
@@ -771,6 +774,7 @@ class CalendarStore(
                     cloudAccountEmail = result.cloudAccountEmail,
                     isSyncing = false,
                     incomplete = result.incomplete,
+                    deviceIncomplete = state.syncStatus.deviceIncomplete,
                     lastSyncedLabel = if (!result.incomplete && (result.agentConnected || result.cloudConnected)) "Synced" else null,
                 ),
             )
@@ -1171,8 +1175,6 @@ class CalendarStore(
 
         var finalEvent = persistedEvent ?: candidate
         if (!isRemoteBacked && current.targetSource == CalendarSource.DEVICE) {
-            val perms = systemProvider.permissionsSnapshot()
-            val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(YearMonth.from(current.startDate), zone)
             if (persistedEvent == null) {
                 val localOnly = editing?.id?.startsWith("local-ev-") ?: (current.targetCalendarId == null)
                 if (!localOnly) {
@@ -1183,28 +1185,22 @@ class CalendarStore(
                     }
                     return null
                 }
-                localEventStore.upsertEvent(finalEvent)
-            } else if (editing != null) {
-                localEventStore.deleteEvent(editing.id)
+                if (localEventStore.upsertEvent(finalEvent) == null) {
+                    _uiState.update { state ->
+                        if (state.draft !== current) state else state.copy(
+                            draft = current.copy(errorMessage = "Could not save on this device. Check storage and try again."),
+                        )
+                    }
+                    return null
+                }
             }
-            val localStored = localEventStore.readEvents(windowStart, windowEnd)
-            val providerEvents = if (perms.readCalendar) {
-                systemProvider.readEvents(windowStart, windowEnd).orEmpty()
-            } else {
-                emptyList()
-            }
+            refreshLocalCalendar(YearMonth.from(current.startDate))
             if (persistedEvent != null) {
-                val readback = providerEvents.singleOrNull {
-                    it.eventId == persistedEvent.eventId && it.startEpochMs == persistedEvent.startEpochMs &&
+                val readback = deviceEventsCache.singleOrNull {
+                    it.fromProvider && it.eventId == persistedEvent.eventId && it.startEpochMs == persistedEvent.startEpochMs &&
                         (current.targetCalendarId == null || it.calendarId == current.targetCalendarId)
                 }
                 if (readback != null) finalEvent = readback
-            }
-            val refreshed = CalendarDateMath.mergeEvents(providerEvents, localStored)
-            deviceEventsCache = if (refreshed.any { it.id == finalEvent.id || it.eventId == finalEvent.eventId }) {
-                refreshed
-            } else {
-                replaceOrAppend(refreshed, editing?.id, finalEvent)
             }
         }
 
@@ -1223,14 +1219,15 @@ class CalendarStore(
                     ) else draft,
                 )
             }
+            val visible = merged.any { it.id == finalEvent.id && it.sameProviderEvent(finalEvent) }
             state.copy(
                 events = merged,
                 selectedDate = current.startDate,
                 visibleMonth = YearMonth.from(current.startDate),
-                selectedEventId = finalEvent.id,
+                selectedEventId = finalEvent.id.takeIf { visible },
                 draft = null,
                 dataSource = CalendarDataSource.READY,
-                statusBanner = null,
+                statusBanner = if (visible) null else RELOAD_SAVED_EVENT,
             )
         }
         widgetBroadcaster.notifyDayChanged()
@@ -1353,18 +1350,6 @@ class CalendarStore(
     fun clearStatusBanner() {
         _uiState.update { it.copy(statusBanner = null) }
     }
-
-    private fun replaceOrAppend(
-        list: List<CalendarEvent>,
-        replaceId: String?,
-        item: CalendarEvent,
-    ): List<CalendarEvent> {
-        return if (replaceId != null) {
-            list.map { if (it.id == replaceId) item else it }
-        } else {
-            list + item
-        }
-    }
 }
 
 object CalendarContextBuilder {
@@ -1418,7 +1403,7 @@ object CalendarContextBuilder {
                     "dayEventCount" to dayEvents.size.toString(),
                     "agentSynced" to (state.syncStatus.agentConnected && state.syncStatus.readNotice == null).toString(),
                     "cloudSynced" to (state.syncStatus.cloudConnected && state.syncStatus.readNotice == null).toString(),
-                    "incomplete" to state.syncStatus.incomplete.toString(),
+                    "incomplete" to (state.syncStatus.incomplete || state.syncStatus.deviceIncomplete).toString(),
                 ),
             )
         }

@@ -47,7 +47,7 @@ class CalendarLogicTest {
 
         override fun permissionsSnapshot(): CalendarPermissionsSnapshot = perms
         override fun readCalendars(): List<CalendarAccount>? = if (perms.readCalendar) calendars.toList() else null
-        override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? {
+        override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
             return if (perms.readCalendar) events.toList() else null
         }
 
@@ -395,8 +395,8 @@ class CalendarLogicTest {
         val day2Start = LocalDate.of(2026, 12, 10).atTime(11, 0).atZone(utc).toInstant().toEpochMilli()
         val mapped = CalendarProviderMappers.mapInstances(
             rows = listOf(
-                RawCalendarInstanceRow(1L, 10L, 1L, "Sprint Kickoff", "Agenda", "Room A", day1Start, day1Start + 3_600_000L, false, null),
-                RawCalendarInstanceRow(2L, 11L, 2L, "", null, null, day2Start, day2Start, false, "FREQ=YEARLY"),
+                RawCalendarInstanceRow(1L, 10L, 1L, "Sprint Kickoff", "Agenda", "Room A", day1Start, day1Start + 3_600_000L, false, null, 500),
+                RawCalendarInstanceRow(2L, 11L, 2L, "", null, null, day2Start, day2Start, false, "FREQ=YEARLY", 200),
             ),
             calendars = calendars,
         )
@@ -410,6 +410,139 @@ class CalendarLogicTest {
         assertEquals(2, agenda.size)
         assertEquals(LocalDate.of(2026, 12, 8), agenda[0].first)
         assertEquals(LocalDate.of(2026, 12, 10), agenda[1].first)
+    }
+
+    @Test
+    fun hiddenAndRevokedCalendarsAreExcludedAndFreeBusyEventsDoNotExposeDetails() {
+        val calendars = CalendarProviderMappers.mapCalendars(listOf(
+            RawCalendarRow(1, "Work", "owner", 500, true),
+            RawCalendarRow(2, "Busy", "other", 100, false),
+            RawCalendarRow(3, "Revoked", "other", 0, false),
+        ))
+        assertEquals(listOf("1", "2"), calendars.map { it.id })
+        val raw = RawCalendarInstanceRow(1, 10, 1, "Private", "Agenda", "Conf A", 10, 20, false, "FREQ=DAILY", 500)
+        val events = CalendarProviderMappers.mapInstances(listOf(
+            raw.copy(accessLevel = 100),
+            raw.copy(calendarId = 2),
+            raw.copy(calendarId = 3),
+            raw.copy(calendarId = 99),
+            raw.copy(accessLevel = 0),
+        ), calendars)
+        assertEquals(listOf("1", "2"), events.map { it.calendarId })
+        for (event in events) {
+            assertEquals("Busy", event.title)
+            assertNull(event.providerTitle)
+            assertEquals("", event.location)
+            assertEquals("", event.description)
+            assertNull(event.recurrenceRule)
+            assertFalse(event.editable)
+        }
+    }
+
+    @Test
+    fun disappearingCalendarRemovesSelectedEventAndProviderEdit() = runTest {
+        val calendars = mutableListOf(CalendarAccount("1", "Work", "owner", CalendarSource.DEVICE, true))
+        val provider = FakeCalendarSystemProvider(calendars = calendars)
+        val store = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        val created = requireNotNull(store.saveDraft(store.openNewEventDraft(prefillTitle = "Private")))
+        val edit = requireNotNull(store.openEditEventDraft(created.id))
+        calendars.clear()
+        store.refreshLocalCalendar()
+        assertNull(store.uiState.value.selectedEvent)
+        assertNull(store.uiState.value.draft)
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertNull(store.saveDraft(edit))
+    }
+
+    @Test
+    fun failedOrTruncatedDeviceReadsStayIncompleteAcrossRemoteRefreshUntilRecovery() = runTest {
+        val raw = FakeCalendarSystemProvider()
+        var calendarsAvailable = false
+        var events: List<CalendarEvent>? = null
+        var instanceQueries = 0
+        val provider = object : CalendarSystemProvider by raw {
+            override fun readCalendars() = if (calendarsAvailable) raw.readCalendars() else null
+            override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
+                instanceQueries++
+                return events
+            }
+        }
+        val store = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        assertEquals(0, instanceQueries)
+        assertTrue(store.uiState.value.syncStatus.deviceIncomplete)
+        calendarsAvailable = true
+        store.refreshLocalCalendar()
+        assertEquals(1, instanceQueries)
+        assertNotNull(store.uiState.value.syncStatus.readNotice)
+        val limit = CalendarProviderMappers.VISIBLE_EVENT_LIMIT
+        events = (0..limit).map { index ->
+            CalendarEvent("dev-$index", "$index", "1", "Personal", CalendarSource.DEVICE, "Busy",
+                startEpochMs = 100, endEpochMs = 200)
+        }
+        store.refreshLocalCalendar()
+        store.syncRemoteSources()
+        assertEquals(limit, store.uiState.value.events.size)
+        assertNotNull(store.uiState.value.syncStatus.readNotice)
+        assertEquals("true", CalendarContextBuilder.fromState(store.uiState.value).metadata["incomplete"])
+        events = emptyList()
+        store.refreshLocalCalendar()
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertNull(store.uiState.value.syncStatus.readNotice)
+    }
+
+    @Test
+    fun failedLocalWritesRetainDraftAndOriginalUntilRetryCommits() = runTest {
+        val db = InMemoryLocalCalendarEventStore()
+        var fail = true
+        val local = object : LocalCalendarEventStore by db {
+            override fun upsertEvent(event: CalendarEvent) = if (fail) null else db.upsertEvent(event)
+        }
+        val widgets = CountingDayBroadcaster()
+        val store = CalendarStore(localEventStore = local, widgetBroadcaster = widgets,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        val create = store.openNewEventDraft(prefillTitle = "Private")
+        assertNull(store.saveDraft(create))
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertNotNull(store.uiState.value.draft?.errorMessage)
+        assertEquals(0, widgets.count)
+        fail = false
+        val saved = requireNotNull(store.saveDraft(create))
+        val edit = requireNotNull(store.openEditEventDraft(saved.id))
+        assertTrue(store.updateDraftField(edit, CalendarDraftField.TITLE, "Updated"))
+        fail = true
+        assertNull(store.saveDraft(edit))
+        assertEquals("Updated", store.uiState.value.draft?.title)
+        assertEquals("Private", store.uiState.value.events.single().title)
+        assertEquals(1, widgets.count)
+        fail = false
+        assertEquals("Updated", store.saveDraft(edit)?.title)
+        assertEquals("Updated", db.readEvents(0L, Long.MAX_VALUE).single().title)
+        assertEquals(2, widgets.count)
+    }
+
+    @Test
+    fun failedReadbackAfterLocalCommitDoesNotResubmitOrFabricateAnEvent() = runTest {
+        val db = InMemoryLocalCalendarEventStore()
+        var available = false
+        val local = object : LocalCalendarEventStore by db {
+            override fun readEvents(windowStartMs: Long, windowEndMs: Long) =
+                if (available) db.readEvents(windowStartMs, windowEndMs) else null
+        }
+        val store = CalendarStore(localEventStore = local, zoneProvider = { utc }, todayProvider = { fixedToday })
+        val create = store.openNewEventDraft(prefillTitle = "Saved")
+        assertNotNull(store.saveDraft(create))
+        assertNull(store.uiState.value.draft)
+        assertNull(store.saveDraft(create))
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertNotNull(store.uiState.value.statusBanner)
+        assertNotNull(store.uiState.value.syncStatus.readNotice)
+        available = true
+        store.refreshLocalCalendar()
+        assertEquals("Saved", store.uiState.value.events.single().title)
+        assertNull(store.uiState.value.syncStatus.readNotice)
+        assertNull(store.uiState.value.statusBanner)
     }
 
     @Test
@@ -864,8 +997,8 @@ class CalendarLogicTest {
     fun savesSelectTheExactReadbackWhenTheProviderInstanceIdChanges() = runTest {
         val raw = FakeCalendarSystemProvider()
         val provider = object : CalendarSystemProvider by raw {
-            override fun readEvents(windowStartMs: Long, windowEndMs: Long) =
-                raw.readEvents(windowStartMs, windowEndMs)?.map { it.copy(id = "dev-${it.eventId}-${it.startEpochMs}") }
+            override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>) =
+                raw.readEvents(windowStartMs, windowEndMs, calendars)?.map { it.copy(id = "dev-${it.eventId}-${it.startEpochMs}") }
         }
         val store = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
         store.refreshLocalCalendar()
