@@ -1432,6 +1432,26 @@ describe("qa disk index, branch detection, workspace imports, and evidence edge 
     expect(read()[0].fingerprint).not.toEqual(relaxed.fingerprint);
   });
 
+  it("reuses an app receipt only while the real Vitest harness and phone startup inputs match", () => {
+    const root = makeTwoStoryProject();
+    const config = "apps/app/vitest.config.ts";
+    const hooks = ["packages/eliza-harness/src/setup.ts", "apps/app/test/fakes/system-startup.ts"];
+    for (const file of [config, ...hooks]) {
+      writeFile(root, file, fs.readFileSync(path.resolve(import.meta.dirname, "../../..", file), "utf8"));
+    }
+    const active = cite("spec/index.md", "Story: Create item");
+    writeFile(root, "apps/app/test/settings.test.ts", `import { it } from "vitest"; it('create (${active})', () => {});`);
+    const read = () => planQa(root, { story: active }).stories[0];
+    for (const file of hooks) {
+      const current = read();
+      expect(current.trackedFiles).toEqual(expect.arrayContaining([config, ...hooks]));
+      recordQaReceipt(root, { storyId: active, fingerprint: current.fingerprint, status: "pass" });
+      expect(read().status).toBe("cached");
+      fs.appendFileSync(path.join(root, file), "\nexport const changed = true;\n");
+      expect(read().status).toBe("stale");
+    }
+  });
+
   it("reruns only stories with computed Vitest setup files, including after a warm cache read", () => {
     const root = makeTwoStoryProject();
     const active = cite("spec/index.md", "Story: Create item");
