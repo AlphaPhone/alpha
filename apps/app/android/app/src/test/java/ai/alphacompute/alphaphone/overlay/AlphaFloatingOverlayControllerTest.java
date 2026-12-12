@@ -94,82 +94,6 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
-    @Test public void resetFromSettingsIsSingleUseAndKeepsProtectedSettingsHidden() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
-        var app = org.robolectric.RuntimeEnvironment.getApplication();
-        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
-        users.setUserForeground(true);
-        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
-        var current = new AtomicReference<>(owner);
-        var overlay = new AlphaFloatingOverlayController(app, current::get);
-        var client = overlay.chatClientForTest();
-        try {
-            overlay.onForegroundWindowChanged("ai.alphacompute.os.settings", "AlphaSettingsHubActivity", true, true);
-            shadowOf(Looper.getMainLooper()).idle();
-            assertTrue(overlay.isSensitiveHidden());
-            String ticket = overlay.resetFromSettings(false, null).getString("token");
-            assertNotNull(ticket);
-            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
-            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
-            current.set(owner);
-            ticket = overlay.resetFromSettings(false, null).getString("token");
-            users.setUserForeground(false);
-            assertEquals("unavailable", overlay.resetFromSettings(true, ticket).getString("reason"));
-            users.setUserForeground(true);
-            ticket = overlay.resetFromSettings(false, null).getString("token");
-            client.startNewConversation();
-            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
-            setField(overlay, "turnInFlight", true);
-            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
-            setField(overlay, "turnInFlight", false);
-            var field = new EditText(app);
-            field.setText("draft");
-            setField(overlay, "inputField", field);
-            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
-            assertEquals("draft", field.getText().toString());
-            setField(overlay, "inputField", null);
-            ticket = overlay.resetFromSettings(false, null).getString("token");
-            java.util.ArrayDeque<Object> queue = getField(overlay, "queuedReviews");
-            queue.add(new Object());
-            assertEquals("busy", overlay.resetFromSettings(true, ticket).getString("reason"));
-            assertEquals(1, queue.size());
-            queue.clear();
-            assertNull(AlphaOverlayReset.read(app, owner));
-            client.adoptConversation("old-thread");
-            ticket = overlay.resetFromSettings(false, null).getString("token");
-            assertTrue(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
-            assertFalse(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
-            assertTrue(client.draftRoute().fresh());
-            assertTrue(client.draftRoute().handed().isEmpty());
-            assertTrue(AlphaOverlayReset.read(app, owner).fresh());
-            assertTrue(overlay.isSensitiveHidden());
-            assertNull(overlay.chatHeight());
-            assertNull(getField(overlay, "capturedScreen"));
-        } finally {
-            users.setUserForeground(true);
-            client.close();
-        }
-    }
-
-    @Test public void resetRoutePersistsAcrossEpochsButNotOwnersAndRejectsLateBindings() throws Exception {
-        var app = org.robolectric.RuntimeEnvironment.getApplication();
-        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7, "first");
-        var restarted = new ai.alphacompute.alphaphone.AlphaAgentService.Session(9, "first");
-        var other = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8, "second");
-        assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
-        var pending = AlphaOverlayReset.read(app, restarted);
-        assertTrue(pending.fresh());
-        assertNull(AlphaOverlayReset.read(app, other));
-        assertFalse(AlphaOverlayReset.bind(app, owner, pending, "obsolete", () -> false));
-        assertEquals(pending, AlphaOverlayReset.read(app, restarted));
-        assertTrue(AlphaOverlayReset.bind(app, restarted, pending, "fresh-thread", () -> true));
-        var saved = AlphaOverlayReset.read(app, owner);
-        assertEquals("fresh-thread", saved.conversation());
-        assertTrue(AlphaOverlayReset.begin(app, restarted, () -> true));
-        assertFalse(AlphaOverlayReset.bind(app, restarted, saved, "late", () -> true));
-        assertTrue(AlphaOverlayReset.read(app, restarted).fresh());
-    }
-
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -2193,6 +2117,82 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(target.isFocusable());
         assertTrue(target.getMinimumHeight() >= minimum);
         assertTrue(target.getFilterTouchesWhenObscured());
+    }
+
+    @Test public void resetFromSettingsIsSingleUseAndKeepsProtectedSettingsHidden() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var current = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, current::get);
+        var client = overlay.chatClientForTest();
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.os.settings", "AlphaSettingsHubActivity", true, true);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(overlay.isSensitiveHidden());
+            String ticket = overlay.resetFromSettings(false, null).getString("token");
+            assertNotNull(ticket);
+            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
+            current.set(owner);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            users.setUserForeground(false);
+            assertEquals("unavailable", overlay.resetFromSettings(true, ticket).getString("reason"));
+            users.setUserForeground(true);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            client.startNewConversation();
+            assertEquals("stale", overlay.resetFromSettings(true, ticket).getString("reason"));
+            setField(overlay, "turnInFlight", true);
+            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
+            setField(overlay, "turnInFlight", false);
+            var field = new EditText(app);
+            field.setText("draft");
+            setField(overlay, "inputField", field);
+            assertEquals("busy", overlay.resetFromSettings(false, null).getString("reason"));
+            assertEquals("draft", field.getText().toString());
+            setField(overlay, "inputField", null);
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            java.util.ArrayDeque<Object> queue = getField(overlay, "queuedReviews");
+            queue.add(new Object());
+            assertEquals("busy", overlay.resetFromSettings(true, ticket).getString("reason"));
+            assertEquals(1, queue.size());
+            queue.clear();
+            assertNull(AlphaOverlayReset.read(app, owner));
+            client.adoptConversation("old-thread");
+            ticket = overlay.resetFromSettings(false, null).getString("token");
+            assertTrue(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
+            assertFalse(overlay.resetFromSettings(true, ticket).getBoolean("ok"));
+            assertTrue(client.draftRoute().fresh());
+            assertTrue(client.draftRoute().handed().isEmpty());
+            assertTrue(AlphaOverlayReset.read(app, owner).fresh());
+            assertTrue(overlay.isSensitiveHidden());
+            assertNull(overlay.chatHeight());
+            assertNull(getField(overlay, "capturedScreen"));
+        } finally {
+            users.setUserForeground(true);
+            client.close();
+        }
+    }
+
+    @Test public void resetRoutePersistsAcrossEpochsButNotOwnersAndRejectsLateBindings() throws Exception {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7, "first");
+        var restarted = new ai.alphacompute.alphaphone.AlphaAgentService.Session(9, "first");
+        var other = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8, "second");
+        assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+        var pending = AlphaOverlayReset.read(app, restarted);
+        assertTrue(pending.fresh());
+        assertNull(AlphaOverlayReset.read(app, other));
+        assertFalse(AlphaOverlayReset.bind(app, owner, pending, "obsolete", () -> false));
+        assertEquals(pending, AlphaOverlayReset.read(app, restarted));
+        assertTrue(AlphaOverlayReset.bind(app, restarted, pending, "fresh-thread", () -> true));
+        var saved = AlphaOverlayReset.read(app, owner);
+        assertEquals("fresh-thread", saved.conversation());
+        assertTrue(AlphaOverlayReset.begin(app, restarted, () -> true));
+        assertFalse(AlphaOverlayReset.bind(app, restarted, saved, "late", () -> true));
+        assertTrue(AlphaOverlayReset.read(app, restarted).fresh());
     }
 
     @Test public void screenContextButtonRequiresACurrentOwnerAndPreservesUnsubmittedWords() {
