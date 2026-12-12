@@ -272,12 +272,16 @@ class AccountBillingController(
                             },
                         )
                     }
-                    if (session == null) return@collectLatest
+                    val snapshot = _state.value
+                    if (session == null || (!snapshot.loading && !snapshot.isSignedIn)) {
+                        revalidateIdleAccount(snapshot)
+                        return@collectLatest
+                    }
                     refreshJob?.join()
                     val current = _state.value
                     if (!current.isSignedIn || current.loading || current.agentRecoveryStatus != AgentRecoveryStatus.NEEDS_RETRY) return@collectLatest
                     val result = probeAgentIdentity()
-                    if (matchesReviewedAccount(current.signIn) && result.session === session && session === bridge.residentSession.value) {
+                    if (revalidateIdleAccount(current) && result.session === session && session === bridge.residentSession.value) {
                         _state.update { it.copy(agentConnected = true, residentOwner = result.owner, agentRecoveryStatus = result.status) }
                     }
                 }
@@ -310,7 +314,30 @@ class AccountBillingController(
         when {
             awaitingBillingReturn -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
             signInPending -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+            else -> scope.launch { revalidateIdleAccount(current) }
         }
+    }
+
+    private suspend fun revalidateIdleAccount(snapshot: AccountBillingUiState): Boolean {
+        if (!snapshot.loaded || snapshot.loading || snapshot.busyAction != null ||
+            _state.value !== snapshot || refreshJob?.isActive == true) return false
+        val raw = bridge.signInCall("status", PRODUCTION_ENV_JSON) ?: return false
+        val status = SettingsJson.parseObject(raw) ?: return false
+        if (_state.value !== snapshot || status.bool("ok") == false || !status.str("error").isNullOrBlank()) return false
+        val account = parseSignInStatus(status)
+        if (account.signedIn) {
+            if (account.credentialId.isNullOrBlank()) return false
+            if (snapshot.signIn.sameAccount(account)) return true
+        } else if (!snapshot.isSignedIn || !isSignOutConfirmed(status)) {
+            return false
+        }
+
+        awaitingBillingReturn = false
+        pendingCheckoutSessionId = null
+        lastConfirmedCheckoutSessionId = null
+        _state.value = AccountBillingUiState()
+        refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedStatus = raw)
+        return false
     }
 
     private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
@@ -368,7 +395,12 @@ class AccountBillingController(
     fun refresh(force: Boolean = false, triggerAgentRehandshake: Boolean = false) =
         refresh(force, triggerAgentRehandshake, retryAccountChange = true)
 
-    private fun refresh(force: Boolean, triggerAgentRehandshake: Boolean, retryAccountChange: Boolean) {
+    private fun refresh(
+        force: Boolean,
+        triggerAgentRehandshake: Boolean,
+        retryAccountChange: Boolean,
+        observedStatus: String? = null,
+    ) {
         if (!force && refreshJob?.isActive == true) return
         if (force) {
             refreshJob?.cancel()
@@ -380,7 +412,7 @@ class AccountBillingController(
             )
         }
         refreshJob = scope.launch {
-            val signInRaw = readSignIn()
+            val signInRaw = observedStatus ?: readSignIn()
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
             val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
@@ -1593,6 +1625,10 @@ class AccountBillingController(
 
         fun parseSignInStatus(raw: String?): SignInAccountInfo {
             val root = SettingsJson.parseObject(raw) ?: return SignInAccountInfo()
+            return parseSignInStatus(root)
+        }
+
+        private fun parseSignInStatus(root: SettingsJsonValue.Obj): SignInAccountInfo {
             val account = root.obj("account")
             val signedIn = root.bool("signedIn") == true || account?.bool("signedIn") == true
             return SignInAccountInfo(
