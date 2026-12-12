@@ -2476,12 +2476,7 @@ object ClockContextBuilder {
                 view = "clock",
                 route = "alpha://clock/ringing",
                 screen = "ringing_alert",
-                focusedEntityId = ringing.id,
-                summary = "Ringing: ${ringing.title} (${ringing.subtitle})",
-                sensitive = false,
-                metadata = mapOf(
-                    "kind" to ringing.kind.name.lowercase(Locale.ROOT),
-                ),
+                sensitive = true,
             )
             state.alarmDraft != null -> ForegroundContextSnapshot(
                 view = "clock",

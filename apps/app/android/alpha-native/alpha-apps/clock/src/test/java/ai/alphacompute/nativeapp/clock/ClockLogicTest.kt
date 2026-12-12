@@ -798,6 +798,22 @@ class ClockLogicTest {
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Test
+    fun ringingContextWithholdsAlarmAndTimerDetails() {
+        val alarm = AlarmRecord("alarm-id", 7, 0, label = "Private appointment", isRinging = true)
+        val timer = TimerRecord("timer-id", label = "Private reminder", durationMs = 90_000L,
+            remainingMs = 0L, status = TimerStatus.RINGING)
+        for (state in listOf(ClockUiState(alarms = listOf(alarm)), ClockUiState(timers = listOf(timer)))) {
+            val context = ClockContextBuilder.fromState(state)
+            assertEquals("ringing_alert", context.screen)
+            assertTrue(context.sensitive)
+            assertNull(context.focusedEntityId)
+            assertTrue(context.summary.isEmpty())
+            assertTrue(context.metadata.isEmpty())
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
     fun tappingASecondRingSelectsThatOccurrenceAndQueuesTheChosenTimerBehindAlarms() {
         val now = 1_800_000_000_000L
         val disk = InMemoryClockPersistence()

@@ -8,6 +8,7 @@ import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
+import { billingReauthStatus } from "../../gen/app__platform.effect.vibe"
 import { Cloud, Device, Refused, attemptedUsing, billReturned, isCloudInvoice, native, outcomeOf, stripePage, takeBillingReturn } from "../platform/index.vibe"
 import { Attempts, type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, authorityOf, readSignInStatus, type InvoiceEntry } from "./bridge.vibe"
@@ -316,9 +317,14 @@ effect function openPortalVisit(visit: number, signIn: number, preferredUrl?: st
         const cloud = try Cloud
         const request = HttpClientRequest.post("/api/v1/subscriptions/portal")
         const body = try (native() ? cloud.callBillingFor(request, buyer.credentialId) : cloud.call(request))
-        return try Schema.decodeUnknownEffect(PortalReply)(body)
-      } catch () => undefined
-      if (portal && stripePage(portal.url, "billing.stripe.com") && (try billingOwner(signIn))?.credentialId === buyer.credentialId) targetUrl = portal.url
+        const { url } = try Schema.decodeUnknownEffect(PortalReply)(body)
+        return { url, verify: false }
+      } catch (failure) => ({ url: undefined, verify: failure instanceof Refused && failure.status === billingReauthStatus })
+      if ((try billingOwner(signIn))?.credentialId === buyer.credentialId && Billing.canReturned(try billing.get(), visit, signIn, "", 0)) {
+        try (try AccountShelf).update((now) => now.identity && authorityOf(now.identity) === authorityOf(buyer)
+          ? { ...now, verifyOwnerRequested: portal.verify } : now)
+        if (portal.url && stripePage(portal.url, "billing.stripe.com")) targetUrl = portal.url
+      }
     } else if (state.goal === "Pay" && preferredUrl !== undefined && isCloudInvoice(preferredUrl) && (try (try AccountShelf).invoiceUrl()) === preferredUrl) {
       targetUrl = preferredUrl
     }
