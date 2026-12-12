@@ -523,7 +523,6 @@ const unreachable: readonly Unshown[] = [
   { story: 'spec/app/account/access.md, "Story: Decide what the agent may change in Google"', why: `The access switches of this story, read back per sign-in, off while loading, off while saved and unconfirmed, are drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155), by the access machine of src/account/google.vibe:199. ${machines} The Privacy page's Gmail changes and Calendar changes switches (captures/settings/ask-first) are the device preferences of spec/app/settings/preferences.md, saved by src/settings/preferences.vibe:113-125, not this machine.` },
   { story: 'spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"', why: `The switches kept to a sign-in are the access machine of src/account/google.vibe:199, drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155). ${machines} The Privacy page's switches are the device preferences of spec/app/settings/preferences.md, which do not follow a sign-in.` },
   { story: 'spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"', why: `The funding sheet and Add funds are only in src/account/BillingView.tsx, drawn at src/account/AccountPanel.tsx:148. ${panel} The assistant's out-of-funds card opens Settings (account/agent-cards), where no funding sheet exists.` },
-  { story: 'spec/app/account/plan.md, "Story: Be told on Home when AI is off"', why: `Home has no plan notice: HomeNoticeMessage (packages/ui/src/components/home/HomeNotice.tsx:12-18) holds only the launcher's notices, and the plan machine that decides NeedsPlan and KeptOffline (src/account/machines.vibe) is in accountMachines. ${machines}` },
   { story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"', why: `No component draws BindUnknown or an unconfirmed binding, and the binding machine (src/account/resident.vibe) is in accountMachines. ${machines}` },
 ];
 
@@ -1818,9 +1817,16 @@ export const account: AreaFlows = {
         'spec/app/account/outside.md, "Story: Visit the browser and come back"',
         'spec/app/account/plan.md, "Story: Keep my plan up to date"',
         'spec/app/account/plan.md, "Story: Know my plan"',
+        'spec/app/account/plan.md, "Story: Be told on Home when AI is off"',
       ],
       async run(capture) {
         const { page, shot, world } = capture;
+        const dismiss = page.getByRole("button", { name: "Dismiss plan notice" }).and(page.locator('[data-quint="dismissHomeNotice"]'));
+        await page.getByText("Cloud AI is off. Choose a plan or add funds in Account.").waitFor();
+        await shot("Home explains why Cloud AI is off");
+        await dismiss.click();
+        await dismiss.waitFor({ state: "hidden" });
+        await shot("Home after dismissing the plan notice");
         await accountSheet(capture);
         await page.getByLabel("Cloud plan").getByText("No plan").waitFor();
         await shot("no plan and no balance");

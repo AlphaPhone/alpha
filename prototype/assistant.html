@@ -17,6 +17,14 @@
   <div id="app">
     <input data-proto-id="asst-composer-input"
       data-story='spec/app/assistant/composer.md, "Story: Keep what I am writing"' data-quint="edit" />
+    <button type="button" data-act="asst-preview-attached"
+      data-story='spec/app/assistant/attachments.md, "Story: See what I sent"' data-quint="preview"></button>
+    <button type="button" data-act="asst-close-attached"
+      data-story='spec/app/assistant/attachments.md, "Story: See what I sent"' data-quint="closePreview"></button>
+    <button type="button" data-proto-id="asst-close-entry"
+      data-story='spec/app/startup/index.md, "Story: Be called up as the assistant"' data-quint="leave"></button>
+    <button type="button" data-proto-id="asst-close-text-ask"
+      data-story='spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"' data-quint="closeTextAsk"></button>
   </div>
   <script src="./icons.js"></script>
   <script src="./core/runtime.js"></script>

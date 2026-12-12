@@ -18,13 +18,51 @@ async function preview(file: string) {
   await page.goto(new URL(file + ".html", root).href);
   const phone = page.getByRole("main");
   const action = (name: string) => phone.locator(`[data-story][data-quint="${name}"]`);
-  return { action, phone, page };
+  const scenario = (name: string) => page.getByRole("combobox", { name: "State scenario" }).selectOption(name);
+  return { action, phone, page, scenario };
 }
 
 it('Opens Calendar from the agenda (spec/app/home/cards.md, "Story: Open my day from a card")', async () => {
   const { action, phone } = await preview("index");
   await action("openCard").click();
   await phone.locator('[data-alpha-view="Calendar"]').waitFor();
+});
+
+it('Dismisses the offline plan notice on uncovered Home (spec/app/account/plan.md, "Story: Be told on Home when AI is off")', async () => {
+  const { action, phone, scenario } = await preview("index");
+  await scenario("offline");
+  const notice = phone.getByText("You’re offline. Alpha is using your last verified plan.");
+  await notice.waitFor();
+  await action("dismissHomeNotice").and(phone.getByRole("button", { name: "Dismiss plan notice" })).click();
+  expect(await notice.count()).toBe(0);
+  expect(await action("dismissHomeNotice").count()).toBe(0);
+});
+
+it('Restores each default app separately (spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app")', async () => {
+  const { action, phone, scenario } = await preview("index");
+  await scenario("phone-roles");
+  const roles = phone.locator('[data-proto-id="phone-details-apps"]');
+  await roles.getByText("System Phone").waitFor();
+  await action("roleAsked").and(roles.getByRole("button", { name: "Set as default phone app" })).click();
+  expect(await roles.getByText("Alpha", { exact: true }).count()).toBe(1);
+  await roles.getByText("Google Messages").waitFor();
+  await action("roleAsked").and(roles.getByRole("button", { name: "Set as default SMS app" })).click();
+  expect(await roles.getByText("Alpha", { exact: true }).count()).toBe(2);
+  expect(await action("roleAsked").count()).toBe(0);
+});
+
+it('Keeps my draft when declining or answering a ring (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+  const { action, phone, scenario } = await preview("index");
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const ongoing = phone.getByRole("region", { name: "Ongoing call" });
+  for (const response of ["Decline", "Answer"]) {
+    await scenario("incoming-call");
+    await draft.fill("Remind me to call back");
+    await action("ringChosen").and(phone.getByRole("button", { name: response, exact: true })).click();
+    expect(await action("ringChosen").count()).toBe(0);
+    expect(await ongoing.count()).toBe(response === "Answer" ? 1 : 0);
+    expect(await draft.inputValue()).toBe("Remind me to call back");
+  }
 });
 
 it('Returns from the drawer preview and opens Notes from Home (spec/app/home/index.md, "Story: Open an app")', async () => {
@@ -34,10 +72,20 @@ it('Returns from the drawer preview and opens Notes from Home (spec/app/home/ind
   await phone.locator('[data-alpha-view="Notes"]').waitFor();
 });
 
-it('Reviews the newest missed morning digest and requests it once (spec/app/digests/schedules.md, "Story: Run a missed digest")', async () => {
-  const { action, phone } = await preview("index");
+it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
+  const { action, phone, page } = await preview("index");
+  await page.getByRole("link", { name: "Workflows" }).click();
+  await phone.getByRole("button", { name: /^Daily Morning Brief/ }).click();
+  await action("stopRun").and(phone.getByRole("button", { name: "Stop run" })).click();
+  await phone.getByText("Run stopped", { exact: true }).waitFor();
+  await phone.locator('[data-proto-id="wf-runs-list"]').getByText("Stopped", { exact: true }).waitFor();
+  expect(await action("stopRun").count()).toBe(0);
+});
+
+it.each(["index", "workflows"])('Reviews the newest missed morning digest and requests it once from %s (spec/app/digests/schedules.md, "Story: Run a missed digest")', async (entry) => {
+  const { action, phone } = await preview(entry);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
-  await button("Workflows").click();
+  if (entry === "index") await button("Workflows").click();
   await button("Add to Workflows").click();
   await phone.getByRole("button", { name: /^Scheduled digest/ }).click();
   const morning = phone.getByRole("button", { name: /^Morning digest/ });
@@ -86,6 +134,41 @@ it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story
   await field.fill("   ");
   await send.waitFor({ state: "hidden" });
   await composer.getByRole("button", { name: "Talk to Alpha" }).waitFor();
+});
+
+it('Previews the selected photo before and after sending (spec/app/assistant/attachments.md, "Story: See what I sent")', async () => {
+  const { action, phone } = await preview("assistant");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const previewPhoto = async (name: string) => {
+    await action("preview").and(button("Preview " + name)).click();
+    const dialog = phone.getByRole("dialog", { name });
+    await dialog.waitFor();
+    await action("closePreview").and(dialog.getByRole("button", { name: "Close" })).click();
+    expect(await dialog.count()).toBe(0);
+  };
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Sightglass_menu.jpg").click();
+  await button("Attach (2)").click();
+  await previewPhoto("Whiteboard_Q2.jpg");
+  const composer = phone.locator('[data-proto-id="asst-composer"]');
+  await action("edit").fill("Where did we meet?");
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  await phone.getByText("Where did we meet?", { exact: true }).waitFor();
+  expect(await composer.locator('[data-quint="preview"]').count()).toBe(0);
+  await previewPhoto("Sightglass_menu.jpg");
+});
+
+it('Closes each Android entry through its own action (spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/shell/index.md, "Story: Open text Ask Alpha from Android")', async () => {
+  const { action, phone, scenario } = await preview("assistant");
+  for (const [state, close, label] of [["assistant-only", "leave", "Close"], ["text-ask", "closeTextAsk", "Close Ask Alpha"]] as const) {
+    await scenario(state);
+    await action("edit").fill("Plan tomorrow");
+    await action(close).and(phone.getByRole("button", { name: label, exact: true })).click();
+    expect(await action("edit").count()).toBe(0);
+    await phone.getByRole("navigation", { name: "Apps on Home" }).waitFor();
+  }
 });
 
 it('Moves to the next request after each decision (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/approvals/index.md, "Story: One action at a time")', async () => {
