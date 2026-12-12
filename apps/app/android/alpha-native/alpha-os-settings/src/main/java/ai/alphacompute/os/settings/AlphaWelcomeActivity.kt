@@ -190,7 +190,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 themeMode = AlphaThemeMode.InkDark,
                 systemDarkTheme = true,
             ) {
-                val reviewed = accountState.signIn
+                val reviewed = accountState
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
                     accountState = accountState,
@@ -222,7 +222,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                         }
                     },
                     onChoosePlan = viewModel::chooseBillingPlan,
-                    onOpenBillingPortal = viewModel::openBillingPortal,
+                    onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onApplyReferralCode = viewModel::applyReferralCode,
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
@@ -244,7 +244,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = viewModel::activateLocalAiModel,
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
-                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed) },
+                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed.signIn) },
                     onRequestMicPermission = {
                         if (!viewModel.openOobeMicPermissionSettings()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

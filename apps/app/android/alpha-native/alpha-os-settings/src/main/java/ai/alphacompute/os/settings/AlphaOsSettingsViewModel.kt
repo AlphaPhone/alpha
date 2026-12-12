@@ -352,9 +352,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
 
-    fun openBillingPortal() = accountController.openBillingPortal()
+    fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
 
-    fun openBillingInvoice(url: String) = accountController.openInvoice(url)
+    fun openBillingInvoice(url: String, reviewed: AccountBillingUiState) = accountController.openInvoice(url, reviewed)
 
     fun cancelSubscription(reviewed: AccountBillingUiState) = accountController.cancelSubscription(reviewed)
 
