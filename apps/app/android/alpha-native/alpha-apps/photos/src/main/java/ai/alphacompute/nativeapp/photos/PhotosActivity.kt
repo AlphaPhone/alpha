@@ -272,15 +272,17 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         store.setPickMode(false)
         pendingRevision = store.navigationRevision
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
-            val needsLibraryLoad = segment in setOf("newest", "viewer", "item", "photo", "album") &&
-                store.uiState.value.permissionState.readable
-            if (needsLibraryLoad) {
+            val scope = libraryScope()
+            val changed = scope != activeScope
+            if (changed) syncPermissions(scope)
+            val readable = store.uiState.value.permissionState.readable
+            if (readable && (changed || !isActivityResumed)) store.beginLibraryRead()
+            if (readable && verified.parseTarget()?.let(PhotosAgentOpenHandler::requiresLibrary) == true) {
                 pendingOpen = verified
-                if (isActivityResumed) refreshLibrary()
             } else {
                 PhotosAgentOpenHandler.apply(store, verified)
             }
+            if (isActivityResumed && readable && (changed || pendingOpen != null)) refreshLibrary()
             return
         }
         when (val parsed = PhotosIntentParser.parse(intent.action, intent.dataString, intent.type)) {

@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -241,6 +242,7 @@ class AccountBillingController(
     private val idempotencyKeyProvider: () -> String = { UUID.randomUUID().toString() },
     private val onSignOutCompleted: () -> Unit = {},
     private val retryDelayMs: Long = 250L,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(AccountBillingUiState())
@@ -251,9 +253,21 @@ class AccountBillingController(
     private var unsubscribeEvents: (() -> Unit)? = null
     private var lastSyncedAccount: SignInAccountInfo? = null
     private var wasSignedOutBeforeLogin: Boolean = false
-    private var awaitingBillingReturn: Boolean = false
-    private var pendingCheckoutSessionId: String? = null
-    private var lastConfirmedCheckoutSessionId: String? = null
+    private sealed interface CheckoutAnswer {
+        val command: String
+        data class Open(
+            override val command: String,
+            val session: String,
+            val url: String,
+            val expiresAt: Long,
+        ) : CheckoutAnswer
+        data class Completed(override val command: String) : CheckoutAnswer
+        data class Expired(override val command: String) : CheckoutAnswer
+    }
+
+    private data class Checkout(val owner: SignInAccountInfo, val command: String, val session: String, val deadline: Long)
+    private var pendingCheckout: Checkout? = null
+    private var billingReturnJob: Job? = null
 
     fun start() {
         bridge.start()
@@ -287,12 +301,14 @@ class AccountBillingController(
                 }
             }
             unsubscribeEvents = bridge.observePlatformEvents { eventName, eventPayload ->
-                when (eventName) {
-                    "signInSettled" -> {
-                        _state.update { it.copy(awaitingSignInReturn = false) }
-                        refresh(force = true, triggerAgentRehandshake = true)
+                scope.launch {
+                    when (eventName) {
+                        "signInSettled" -> {
+                            _state.update { it.copy(awaitingSignInReturn = false) }
+                            refresh(force = true, triggerAgentRehandshake = true)
+                        }
+                        "billingReturned" -> handleBillingReturned(eventPayload)
                     }
-                    "billingReturned" -> handleBillingReturned(eventPayload)
                 }
             }
         }
@@ -312,66 +328,88 @@ class AccountBillingController(
             }
         }
         when {
-            awaitingBillingReturn -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
+            pendingCheckout != null -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
             signInPending -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
             else -> scope.launch { revalidateIdleAccount(current) }
         }
     }
 
+    private suspend fun confirmedAccount(): SignInAccountInfo? {
+        val status = SettingsJson.parseObject(bridge.signInCall("status", PRODUCTION_ENV_JSON)) ?: return null
+        if (status.bool("ok") == false || !status.str("error").isNullOrBlank()) return null
+        return parseSignInStatus(status).takeIf {
+            if (it.signedIn) !it.credentialId.isNullOrBlank() else isSignOutConfirmed(status)
+        }
+    }
+
     private suspend fun revalidateIdleAccount(snapshot: AccountBillingUiState): Boolean {
-        if (!snapshot.loaded || snapshot.loading || snapshot.busyAction != null ||
-            _state.value !== snapshot || refreshJob?.isActive == true) return false
-        val raw = bridge.signInCall("status", PRODUCTION_ENV_JSON) ?: return false
-        val status = SettingsJson.parseObject(raw) ?: return false
-        if (_state.value !== snapshot || status.bool("ok") == false || !status.str("error").isNullOrBlank()) return false
-        val account = parseSignInStatus(status)
-        if (account.signedIn) {
-            if (account.credentialId.isNullOrBlank()) return false
-            if (snapshot.signIn.sameAccount(account)) return true
-        } else if (!snapshot.isSignedIn || !isSignOutConfirmed(status)) {
+        val previousRefresh = refreshJob
+        if (!snapshot.loaded || snapshot.loading || previousRefresh?.isActive == true) return false
+        while (true) {
+            val idle = _state.first { it.busyAction == null }
+            if (previousRefresh !== refreshJob || idle.loading || idle.signIn != snapshot.signIn) return false
+            val action = actionJob
+            val account = confirmedAccount() ?: return false
+            if (previousRefresh !== refreshJob || _state.value.signIn != snapshot.signIn) return false
+            if (action !== actionJob || _state.value.busyAction != null) continue
+            if (snapshot.signIn.sameAccount(account)) return _state.value === snapshot
+            if (!snapshot.isSignedIn && !account.signedIn) return false
+            retireAccount(account)
+            refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedAccount = account)
             return false
         }
+    }
 
-        awaitingBillingReturn = false
-        pendingCheckoutSessionId = null
-        lastConfirmedCheckoutSessionId = null
-        _state.value = AccountBillingUiState()
-        refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedStatus = raw)
-        return false
+    private fun retireAccount(account: SignInAccountInfo) {
+        pendingCheckout = null
+        _state.value = AccountBillingUiState(
+            loaded = true,
+            busyAction = _state.value.busyAction,
+            platformConnected = true,
+            signIn = account,
+            agentRecoveryStatus = if (account.signedIn) AgentRecoveryStatus.NEEDS_RETRY else AgentRecoveryStatus.SIGNED_OUT,
+        )
     }
 
     private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
-        awaitingBillingReturn = false
-        val payloadSession = SettingsJson.parseObject(eventPayload)
-            ?.str("session")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        val fallbackSession = pendingCheckoutSessionId
-        pendingCheckoutSessionId = null
-        scope.launch {
-            val takenReply = bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
-            val takenSession = takenReply.result
-                ?.str("session")
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            val sessionId = payloadSession ?: takenSession ?: fallbackSession
-            if (!sessionId.isNullOrBlank() && sessionId != lastConfirmedCheckoutSessionId) {
-                lastConfirmedCheckoutSessionId = sessionId
-                val confirmReply = bridge.cloudRequest(
-                    method = "POST",
-                    path = PATH_SUBSCRIPTION_CHECKOUT_CONFIRM,
-                    bodyJson = SettingsJson.obj("sessionId" to SettingsJson.quote(sessionId)),
-                    expectedCredentialId = _state.value.signIn.credentialId,
-                )
-                if (confirmReply.isSuccess) {
-                    val status = SettingsJson.parseObject(confirmReply.body)?.str("status")?.trim().orEmpty()
-                    if (status == "paid" || status == "completed" || status == "complete" || status == "active") {
-                        _state.update { it.copy(statusMessage = "Subscription confirmed. Updating plan...") }
-                    }
+        if (billingReturnJob?.isActive == true) return
+        val checkout = pendingCheckout ?: return refresh()
+        if (eventPayload != null && SettingsJson.parseObject(eventPayload)?.str("session") != checkout.session) return
+        pendingCheckout = null
+        billingReturnJob = scope.launch {
+            bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
+            refreshJob?.join()
+            if (matchesReviewedAccount(checkout.owner)) confirmCheckout(checkout)
+            refresh(force = triggerAgentRehandshake, triggerAgentRehandshake = triggerAgentRehandshake)
+        }
+    }
+
+    private suspend fun confirmCheckout(checkout: Checkout) {
+        if (clockMs() >= checkout.deadline) {
+            _state.update { it.copy(statusMessage = CHECKOUT_EXPIRED) }
+            return
+        }
+        val reply = bridge.cloudRequest(
+            method = "POST",
+            path = PATH_SUBSCRIPTION_CHECKOUT_CONFIRM,
+            bodyJson = SettingsJson.obj("sessionId" to SettingsJson.quote(checkout.session)),
+            expectedCredentialId = checkout.owner.credentialId,
+        )
+        if (!matchesReviewedAccount(checkout.owner)) return
+        val answer = checkoutAnswer(reply)?.takeIf { it.command == checkout.command }
+        val message = when {
+            answer is CheckoutAnswer.Completed -> "Subscription confirmed. Updating plan..."
+            answer is CheckoutAnswer.Expired || clockMs() >= checkout.deadline -> CHECKOUT_EXPIRED
+            answer is CheckoutAnswer.Open && answer.session == checkout.session -> {
+                val deadline = minOf(checkout.deadline, answer.expiresAt)
+                if (clockMs() >= deadline) CHECKOUT_EXPIRED else {
+                    pendingCheckout = checkout.copy(deadline = deadline)
+                    "Payment is still pending."
                 }
             }
-            refresh(force = true, triggerAgentRehandshake = triggerAgentRehandshake)
+            else -> CHECKOUT_UNCONFIRMED
         }
+        _state.update { it.copy(statusMessage = message) }
     }
 
     fun close() {
@@ -399,7 +437,7 @@ class AccountBillingController(
         force: Boolean,
         triggerAgentRehandshake: Boolean,
         retryAccountChange: Boolean,
-        observedStatus: String? = null,
+        observedAccount: SignInAccountInfo? = null,
     ) {
         if (!force && refreshJob?.isActive == true) return
         if (force) {
@@ -412,9 +450,9 @@ class AccountBillingController(
             )
         }
         refreshJob = scope.launch {
-            val signInRaw = observedStatus ?: readSignIn()
-            val signInInfo = parseSignInStatus(signInRaw)
-            val platformReachable = signInRaw != null || bridge.isPlatformConnected
+            val signInRaw = if (observedAccount == null) readSignIn() else null
+            val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
+            val platformReachable = observedAccount != null || signInRaw != null || bridge.isPlatformConnected
             val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
                 parseAgentGoogleConsent(bridge.diagnosticsFactsJson())?.takeIf {
                     parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON)) == signInInfo
@@ -428,6 +466,7 @@ class AccountBillingController(
             val needsRehandshake = signInInfo.signedIn && (credentialChanged || triggerAgentRehandshake)
 
             if (credentialChanged || !signInInfo.signedIn) {
+                pendingCheckout = null
                 _state.update { current ->
                     current.copy(
                         profile = null,
@@ -437,6 +476,8 @@ class AccountBillingController(
                         referral = null,
                         googleAccounts = emptyList(),
                         signIn = signInInfo,
+                        billingManagementNotice = null,
+                        statusMessage = current.statusMessage.takeUnless { current.signIn.signedIn },
                         agentConnected = false,
                         residentOwner = null,
                         agentGmailChangesAllowed = false,
@@ -465,7 +506,7 @@ class AccountBillingController(
             var leaseUpgradeNeeded = false
             var cloudSignedOut = false
 
-            val shouldProbeUser = platformReachable && (signInInfo.signedIn || signInRaw == null)
+            val shouldProbeUser = platformReachable && (signInInfo.signedIn || (observedAccount == null && signInRaw == null))
             if (shouldProbeUser) {
                 val userReply = bridge.cloudRequest(
                     method = "GET",
@@ -597,6 +638,7 @@ class AccountBillingController(
                 lastSyncedAccount = resolvedSignIn
                 wasSignedOutBeforeLogin = false
             } else {
+                pendingCheckout = null
                 lastSyncedAccount = null
                 wasSignedOutBeforeLogin = true
             }
@@ -904,10 +946,13 @@ class AccountBillingController(
             userId == other.userId && organizationId == other.organizationId
 
     private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
-        if (_state.value.signIn != reviewed || _state.value.loading) return false
-        val current = parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON))
-        return _state.value.signIn == reviewed && !_state.value.loading &&
-            reviewed.sameAccount(current)
+        fun active() = _state.value.signIn == reviewed && !_state.value.loading
+        if (!active()) return false
+        val current = confirmedAccount() ?: return false
+        if (!active()) return false
+        if (reviewed.sameAccount(current)) return true
+        retireAccount(current)
+        return false
     }
 
     private suspend fun stopped(reply: SettingsBrokerReply): Boolean {
@@ -932,9 +977,9 @@ class AccountBillingController(
             }
             val stop = bridge.agentLifecycle("stop")
             val didStop = stopped(stop)
-            val sameOwner = stop.isSuccess && matchesReviewedAccount(reviewed)
+            val sameOwner = matchesReviewedAccount(reviewed)
             if (!didStop || !sameOwner) {
-                if (sameOwner) bridge.agentLifecycle("start")
+                if (stop.isSuccess && sameOwner) bridge.agentLifecycle("start")
                 _state.update { it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.") }
                 return@launchAction
             }
@@ -944,6 +989,7 @@ class AccountBillingController(
             )
             val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
+                pendingCheckout = null
                 bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
                 lastSyncedAccount = null
                 wasSignedOutBeforeLogin = true
@@ -1022,8 +1068,14 @@ class AccountBillingController(
         }
     }
 
-    fun startPlanCheckout(planKey: String) {
+    fun startPlanCheckout(planKey: String, reviewed: AccountBillingUiState = _state.value) {
+        if (!canOpenBilling(reviewed) || reviewed.plan == null || reviewed.plan != _state.value.plan ||
+            planKey !in setOf("plus_monthly", "pro_monthly") || billingReturnJob?.isActive == true) return
+        val startedAt = clockMs()
+        if (pendingCheckout?.let { startedAt < it.deadline } == true) return
+        pendingCheckout = null
         launchAction("checkout-$planKey") {
+            if (!matchesReviewedAccount(reviewed.signIn)) return@launchAction
             val key = idempotencyKeyProvider()
             val body = SettingsJson.obj(
                 "planKey" to SettingsJson.quote(planKey),
@@ -1036,54 +1088,52 @@ class AccountBillingController(
                 path = PATH_SUBSCRIPTION_CHECKOUT,
                 headersJson = headers,
                 bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = reviewed.signIn.credentialId,
             )
+            if (!matchesReviewedAccount(reviewed.signIn)) return@launchAction
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not start subscription checkout.")
                 return@launchAction
             }
-            val parsed = SettingsJson.parseObject(reply.body)
-            val status = parsed?.str("status").orEmpty()
-            val checkoutUrl = parsed?.str("checkoutUrl")
-            val checkoutSessionId = (parsed?.str("sessionId") ?: parsed?.str("id"))
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            when {
-                status == "completed" -> {
-                    _state.update { it.copy(statusMessage = "Subscription updated.") }
-                    refresh()
-                }
-                !checkoutUrl.isNullOrBlank() -> {
-                    if (openVerifiedUrl(checkoutUrl)) {
-                        awaitingBillingReturn = true
-                        pendingCheckoutSessionId = checkoutSessionId
-                        lastConfirmedCheckoutSessionId = null
-                        _state.update { it.copy(statusMessage = "Opened checkout in browser.") }
-                    } else {
-                        _state.update { it.copy(errorMessage = "Could not open checkout link.") }
+            val message = when (val answer = checkoutAnswer(reply)) {
+                is CheckoutAnswer.Completed -> null
+                is CheckoutAnswer.Expired -> CHECKOUT_EXPIRED
+                null -> CHECKOUT_UNCONFIRMED
+                is CheckoutAnswer.Open -> {
+                    val deadline = minOf(answer.expiresAt, startedAt + CHECKOUT_LIFE_MS)
+                    val opened = openVerifiedUrl(answer.url) {
+                        matchesReviewedAccount(reviewed.signIn) && clockMs() < deadline
                     }
-                }
-                else -> {
-                    _state.update { it.copy(errorMessage = "Checkout session did not return a browser URL.") }
+                    if (!canOpenBilling(reviewed)) return@launchAction
+                    if (opened) {
+                        pendingCheckout = Checkout(reviewed.signIn, answer.command, answer.session, deadline)
+                        _state.update { it.copy(statusMessage = "Opened checkout in browser.") }
+                        return@launchAction
+                    }
+                    if (clockMs() >= deadline) CHECKOUT_EXPIRED else "Could not open checkout link."
                 }
             }
+            _state.update { it.copy(statusMessage = message) }
+            refresh()
         }
     }
 
-    fun openBillingPortal() {
+    fun openBillingPortal(reviewed: AccountBillingUiState = _state.value) {
+        if (!canOpenBilling(reviewed)) return
         launchAction("portal") {
             val reply = bridge.cloudRequest(
                 method = "POST",
                 path = PATH_SUBSCRIPTION_PORTAL,
                 bodyJson = "{}",
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = reviewed.signIn.credentialId,
             )
+            if (!canOpenBilling(reviewed)) return@launchAction
             if (!reply.isSuccess) {
                 if (isFreshSessionBillingRefusal(reply)) {
-                    val latestInvoiceUrl = _state.value.invoices.firstNotNullOfOrNull {
-                        parseStripeBillingUrl(it.hostedInvoiceUrl)
-                    }
-                    if (latestInvoiceUrl != null && openVerifiedUrl(latestInvoiceUrl)) {
+                    val latestInvoiceUrl = reviewed.invoices.firstNotNullOfOrNull { it.hostedInvoiceUrl }
+                    val opened = latestInvoiceUrl != null && openReviewedInvoice(reviewed, latestInvoiceUrl)
+                    if (!canOpenBilling(reviewed)) return@launchAction
+                    if (opened) {
                         _state.update {
                             it.copy(
                                 statusMessage = "Opened your latest Stripe invoice.",
@@ -1106,7 +1156,9 @@ class AccountBillingController(
                 return@launchAction
             }
             val url = SettingsJson.parseObject(reply.body)?.str("url")
-            if (!url.isNullOrBlank() && openVerifiedUrl(url)) {
+            val opened = !url.isNullOrBlank() && openVerifiedUrl(url) { matchesReviewedAccount(reviewed.signIn) }
+            if (!canOpenBilling(reviewed)) return@launchAction
+            if (opened) {
                 _state.update {
                     it.copy(
                         billingManagementNotice = null,
@@ -1119,9 +1171,25 @@ class AccountBillingController(
         }
     }
 
-    fun openInvoice(url: String) {
+    private fun canOpenBilling(reviewed: AccountBillingUiState): Boolean {
+        val current = _state.value
+        return !reviewed.loading && !current.loading && reviewed.signIn.signedIn &&
+            !reviewed.signIn.credentialId.isNullOrBlank() && reviewed.signIn == current.signIn
+    }
+
+    private suspend fun openReviewedInvoice(reviewed: AccountBillingUiState, url: String): Boolean {
+        val invoice = reviewed.invoices.firstOrNull { it.hostedInvoiceUrl == url } ?: return false
+        return openVerifiedUrl(url) {
+            matchesReviewedAccount(reviewed.signIn) && invoice in _state.value.invoices
+        }
+    }
+
+    fun openInvoice(url: String, reviewed: AccountBillingUiState) {
+        if (!canOpenBilling(reviewed)) return
         launchAction("invoice") {
-            if (openVerifiedUrl(url)) {
+            val opened = openReviewedInvoice(reviewed, url)
+            if (!canOpenBilling(reviewed)) return@launchAction
+            if (opened) {
                 _state.update { it.copy(statusMessage = "Opened invoice in browser.") }
             } else {
                 _state.update { it.copy(errorMessage = "Could not open invoice link.") }
@@ -1531,9 +1599,9 @@ class AccountBillingController(
         return direct
     }
 
-    private suspend fun openVerifiedUrl(url: String): Boolean {
+    private suspend fun openVerifiedUrl(url: String, current: suspend () -> Boolean = { true }): Boolean {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        if (!trimmed.startsWith("https://", ignoreCase = true) || !current()) return false
         val coreOpened = bridge.corePluginCall(
             pluginName = "ElizaCloud",
             method = "openExternal",
@@ -1545,7 +1613,7 @@ class AccountBillingController(
         if (coreOpened.ok && coreOpened.result?.bool("opened") == true) {
             return true
         }
-        return bridge.openExternalUrl(trimmed)
+        return current() && bridge.openExternalUrl(trimmed)
     }
 
     private fun reportCloudFailure(reply: SettingsBrokerReply, fallback: String) {
@@ -1558,6 +1626,29 @@ class AccountBillingController(
     }
 
     companion object {
+        private const val CHECKOUT_LIFE_MS = 86_400_000L
+        private const val CHECKOUT_EXPIRED = "Checkout expired. Checking your plan."
+        private const val CHECKOUT_UNCONFIRMED = "Could not confirm checkout. Checking your plan."
+        private val SESSION_ID = Regex("cs_[A-Za-z0-9_]{1,125}")
+
+        private fun checkoutAnswer(reply: SettingsBrokerReply): CheckoutAnswer? {
+            if (!reply.isSuccess) return null
+            val body = SettingsJson.parseObject(reply.body) ?: return null
+            val command = body.str("commandId")?.takeIf { it.isNotBlank() && it.length <= 128 } ?: return null
+            return when (body.str("status")) {
+                "completed" -> CheckoutAnswer.Completed(command)
+                "expired", "stale_intent" -> CheckoutAnswer.Expired(command)
+                "open" -> {
+                    val session = body.str("sessionId")?.takeIf(SESSION_ID::matches) ?: return null
+                    val expiresAt = (body.entries["expiresAt"] as? SettingsJsonValue.Num)?.raw?.toLongOrNull() ?: return null
+                    val url = parseStripeBillingUrl(body.str("checkoutUrl")) ?: return null
+                    if ("uiMode" in body.entries || !URI(url).host.equals("checkout.stripe.com", ignoreCase = true)) return null
+                    CheckoutAnswer.Open(command, session, url, expiresAt)
+                }
+                else -> null
+            }
+        }
+
         const val PATH_AUTH_ME = "/api/auth/me"
         private const val RECONNECTED = "Alpha reconnected."
         private const val VERIFIED = "Alpha reconnected and verified."
@@ -1752,7 +1843,11 @@ class AccountBillingController(
                     amountDueCents = obj.int("amountDueCents") ?: 0,
                     amountPaidCents = obj.int("amountPaidCents") ?: 0,
                     currency = obj.str("currency") ?: "usd",
-                    hostedInvoiceUrl = obj.str("hostedInvoiceUrl")?.takeIf { it.startsWith("https://") },
+                    hostedInvoiceUrl = parseStripeBillingUrl(obj.str("hostedInvoiceUrl"))?.takeIf {
+                        val uri = URI(it)
+                        uri.host.equals("invoice.stripe.com", ignoreCase = true) &&
+                            uri.normalize().rawPath.startsWith("/i/")
+                    },
                 )
             }
         }

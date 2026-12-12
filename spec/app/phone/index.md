@@ -103,6 +103,11 @@ pure val weight_press = 3
 > and to be told plainly when there are none, when they could not be read
 > and when Alpha has no access to the call log.
 
+After a successful read, standalone Phone shows **All calls** and
+**Missed**. Ask Alpha can read the selected filter and press the other
+one while both are visible. The new read replaces the list and closes
+any open row actions. A call the owner declined is not a missed call.
+
 In standalone Phone, Ask Alpha can expand or collapse the actions on a
 fully visible Recents row by naming its position in the current filtered
 list. Positions count calls in their displayed order across date groups.

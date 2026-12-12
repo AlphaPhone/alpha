@@ -130,6 +130,10 @@ function frameNamed(text: string, name: string): Frame | undefined {
   return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
 }
 
+const windowText = (value = "") => value.replaceAll("&quot;", '"').replaceAll("&apos;", "'")
+  .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&#10;", "\n")
+  .replaceAll("&#13;", "\r").replaceAll("&#9;", "\t").replaceAll("&amp;", "&");
+
 function* windowNodes(xml: string) {
   const ancestors: string[] = [];
   for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
@@ -143,9 +147,9 @@ function* windowNodes(xml: string) {
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
     const pkg = /\bpackage="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
+    const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
+    const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
+    const label = text || description;
     yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
   }
 }
@@ -885,9 +889,15 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const repeatDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
-  && has("Weekdays") && has("Every day") && selected("Repeat on Monday") === on
-  && ["Sunday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].every((day) => selected("Repeat on " + day) === false);
+  && has("Weekdays") && has("Every day")
+  && repeatDays.every((day) => selected("Repeat on " + day) === (day === "Monday" && on));
+const readRepeat = (prompt: string, monday: boolean): LiveStep => ({
+  prompt, after: repeatMonday(monday),
+  reply: new RegExp("^New alarm\\s+Visible controls include " + repeatDays.map((day) =>
+    "(?=.*Repeat on " + day + " \\(" + (monday && day === "Monday" ? "on" : "off") + "\\))").join(""), "u"),
+});
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
@@ -915,6 +925,14 @@ const clockSteps = [
 ] as const;
 
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
+  if (app === "Phone" && ui.has("Keypad") && !ui.has("Place call") && !ui.has("No recent calls")) {
+    if (ui.has("Allow Call Log access to show recent calls") && (ui.has("Allow") || ui.has("Open Settings"))) {
+      return "Phone needs Call Log access. Start from verified empty Recents on the disposable phone.";
+    }
+    if (ui.has("Couldn’t load calls") && ui.has("Retry call history")) {
+      return "Phone could not read call history. Check the provider and retry before verifying empty Recents.";
+    }
+  }
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
     return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
   }
@@ -1188,6 +1206,14 @@ const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has(
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
   && ((has("Wallet unavailable on this phone") && has("Check again")) || (has("Sign in to open your wallet") && has("Try again")));
+const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards")
+  && has("No passes yet") && has("Add pass") && !has("Add to Passes");
+const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
+  && fields.length > 0 && fields.every(({ text }) => text === "");
+const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
+const keypad = (two: boolean): Matches => ({ has, fields, labels }) => has("Place call") && has("*") && has("#")
+  && !has("No recent calls") && fields.every(({ text }) => text === "") && has("Backspace") === two
+  && labels.filter((label) => label === "2").length === (two ? 2 : 1);
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
@@ -1228,9 +1254,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     steps: [{ prompt: "What controls are visible", reply: /^Sign in to Alpha$/u, after: signedOutInbox }],
   },
   {
-    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha reports only the two Wallet tabs with Crypto selected",
+    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha identifies the two tabs, visits a blank manual pass and returns to Crypto without creating a pass",
     initial: emptyWallet,
-    steps: [{ prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet }],
+    steps: [
+      { prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet },
+      { prompt: "Press Passes & Cards", reply: /^Done\.$/u, after: emptyPasses },
+      { prompt: "Press Add pass", reply: /^Done\.$/u, after: manualPass },
+      { prompt: "What controls are available", reply: /^Add to Passes\s+Visible controls include (?=.*Close add pass)(?=.*Pass title)(?!.*Save)/u, after: manualPass },
+      { prompt: "Press Close add pass", reply: /^Done\.$/u, after: emptyPasses },
+      { prompt: "Press Crypto", reply: /^Done\.$/u, after: emptyWallet },
+    ],
   },
   {
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
@@ -1298,10 +1331,15 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha opens the keypad from empty Recents without dialing",
-    initial: ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call"),
-    steps: [{ prompt: "Press Keypad", reply: /^Done\.$/, after: ({ has, fields }) =>
-      has("Place call") && has("*") && has("#") && !has("No recent calls") && fields.every(({ text }) => text === "") }],
+    id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha reads the empty keypad, enters and erases a single digit and returns to Recents without calling",
+    initial: emptyRecents,
+    steps: [
+      { prompt: "Press Keypad", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "What controls are visible", reply: /^Keypad\s+Visible controls include (?=.*\b2\b)(?=.*Recents)(?!.*(?:Backspace|Place call))/u, after: keypad(false) },
+      { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
+      { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+    ],
   },
   {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
@@ -1333,9 +1371,11 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha identifies Monday in a new alarm, toggles only Monday and restores the empty repeat schedule without saving",
     steps: [
       { prompt: "Press New alarm", reply: /^Done\.$/u, after: repeatMonday(false) },
-      { prompt: "What controls are visible", reply: /^New alarm\s+Visible controls include (?=.*Repeat on Monday)(?=.*Repeat on Sunday)/u, after: repeatMonday(false) },
+      readRepeat("What controls are visible", false),
       { prompt: "Press Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(true) },
+      readRepeat("What controls are available", true),
       { prompt: "Tap Repeat on Monday", reply: /^Done\.$/u, after: repeatMonday(false) },
+      readRepeat("What controls are visible right now", false),
     ],
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,

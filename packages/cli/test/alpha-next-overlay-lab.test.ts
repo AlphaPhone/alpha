@@ -773,6 +773,25 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(initialBlocker("Contacts", liveUi(contacts, access + liveNode("Allow")))).toContain("access");
 });
 
+test('Phone requires a successful read of empty Recents before testing the keypad (spec/app/phone/index.md, "Story: See my recent calls")', () => {
+  const phone = (...labels: string[]) => liveUi("ai.alphacompute.native.phone", labels.map((label) => liveNode(label)).join(""));
+  const access = "Allow Call Log access to show recent calls";
+  const keypad = liveJourneys.find(({ id }) => id === "live-phone-keypad");
+  for (const action of ["Allow", "Open Settings"]) {
+    const blocked = phone("Keypad", access, action);
+    expect(initialBlocker("Phone", blocked)).toContain("Call Log access");
+    expect(keypad?.initial(blocked)).toBe(false);
+  }
+  const failed = phone("Keypad", "Couldn’t load calls", "Retry call history");
+  expect(initialBlocker("Phone", failed)).toContain("could not read");
+  expect(keypad?.initial(failed)).toBe(false);
+  expect(initialBlocker("Phone", phone("Keypad", access))).toBeUndefined();
+  expect(initialBlocker("Phone", phone("Keypad", "Place call", access, "Allow"))).toBeUndefined();
+  const empty = phone("Keypad", "No recent calls");
+  expect(initialBlocker("Phone", empty)).toBeUndefined();
+  expect(keypad?.initial(empty)).toBe(true);
+});
+
 test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
   const access = liveNode("Choose what Files can open");
@@ -878,6 +897,26 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
     .selected("Repeat on Monday")).toBeUndefined();
   expect(liveStep("clock-weekday").after(repeat([]))).toBe(true);
+  const weekly = (mondayOn: boolean) => "New alarm\nVisible controls include "
+    + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => "Repeat on " + day + (day === "Monday" && mondayOn ? " (on)" : " (off)")).join(", ") + ".";
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(true))).toBe(true);
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(false))).toBe(false);
+  expect(liveStep("clock-weekday").reply.test(weekly(false))).toBe(true);
+  const dial = (extra: string[]) => liveUi("ai.alphacompute.native.phone",
+    ["Place call", "*", "#", "2", ...extra].map((label) => liveNode(label)).join(""));
+  expect(liveStep("phone-keypad", 2).after(dial(["Backspace"]))).toBe(false);
+  expect(liveStep("phone-keypad", 2).after(dial(["2", "Backspace"]))).toBe(true);
+  expect(liveStep("phone-keypad", 3).after(dial([]))).toBe(true);
+  const pass = (title: string) => liveUi("ai.alphacompute.native.wallet", liveNode("Add to Passes") + liveNode("Close add pass")
+    + liveNode("Pass title") + liveField("", title));
+  expect(liveStep("wallet-sections", 3).after(pass("Existing title"))).toBe(false);
+  expect(liveStep("wallet-sections", 3).after(pass(""))).toBe(true);
+  const passes = liveStep("wallet-sections", 1);
+  expect(liveUi(core, liveField("Message Alpha", "Press Passes &amp; Cards")).field?.text).toBe(passes.prompt);
+  expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
+  expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
+    + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
   const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)

@@ -446,8 +446,8 @@ function visiblePhotosFor(Ph) {
 
 function renderPhotosGrid(Ph, items, isTrash) {
   if (items.length === 0) {
-    const filtered = P.nativeSuite && Ph.searchOpen && Ph.search.trim();
-    const limited = Ph.permission === "limited";
+    const filtered = !isTrash && P.nativeSuite && Ph.searchOpen && Ph.search.trim();
+    const limited = !isTrash && Ph.permission === "limited";
     return ui.emptyState({
       icon: isTrash ? "trash" : "photos",
       title: filtered ? "No matches" : limited ? "Only selected items are visible" : isTrash ? "Trash empty" :
@@ -750,8 +750,10 @@ function renderPhotos(S, ctx) {
         return { id: a.id, name: a.name, count: a.photoIds.length, scene: cover ? cover.scene : "mountain" };
       }),
     ];
-    bodyHtml = `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
-      ${allCards.filter(a => !P.nativeSuite || !Ph.searchOpen || a.name.toLowerCase().includes(Ph.search.trim().toLowerCase())).map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing && i < 60 ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
+    const query = P.nativeSuite && Ph.searchOpen ? Ph.search.trim().toLowerCase() : "";
+    const matches = query ? allCards.filter(a => a.name.toLowerCase().includes(query)) : allCards;
+    bodyHtml = matches.length === 0 ? renderPhotosGrid(Ph, [], false) : `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
+      ${matches.map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing && i < 60 ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
         <span class="mw-album-cover">${renderPhotoScene(a.scene, "mw-scene")}</span>
         <span class="mw-album-title truncate">${esc(a.name)}</span>
         <span class="mw-album-meta">${a.count} ${a.count === 1 ? "item" : "items"}</span>
