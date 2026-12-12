@@ -1000,6 +1000,16 @@ const returnToToday: LiveStep = {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const reminderOverview: Matches = ({ field, has, labels }) => field?.text === "" && has("This device") && has("New reminder")
+  && has("Today") && has("Scheduled") && has("All") && has("Reminders") && labels.filter((label) => label === "17").length === 2;
+const reminderMatches: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear") && has("17 matches")
+  && has("Orchid bench 01") && has("Orchid bench 02") && has("Scratch note 02") && !has("Save");
+const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edit reminder") && has("Back") && has("Save")
+  && fields.length === 2 && fields[0]?.description === "Title" && fields[0].text === "Orchid bench " + number
+  && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
+const secondReminder = savedReminder("02");
+const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
+  && !has("Orchid bench 01") && has("Orchid bench 14") && has("Scratch note 14") && !has("Save");
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
   && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
 const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
@@ -1208,6 +1218,39 @@ export const liveJourneys: readonly LiveJourney[] = [
         };
       },
       returnToToday,
+    ],
+  },
+  {
+    id: "live-reminders-search", app: "Reminders", initial: reminderOverview,
+    criterion: "Ask Alpha searches the 17 local Orchid bench reminders, opens the second match and lists its fields without disclosing values",
+    steps: [
+      { prompt: "Fill Search reminders with Orchid", reply: /^Done\.$/, after: reminderMatches },
+      { prompt: "What controls are visible", after: reminderMatches,
+        reply: /^Search reminders\s+Visible controls include (?=.*Search reminders)(?=.*Open reminder in position 2\b)(?![\s\S]*(?:Orchid|Scratch note|position 17\b))/u },
+      { prompt: "Press Open reminder in position 2", reply: /^Done\.$/, after: secondReminder },
+      { prompt: "What controls are available", after: secondReminder,
+        reply: /^Edit reminder\s+Visible controls include (?=.*Title)(?=.*Notes)(?=.*Back)(?![\s\S]*(?:Orchid|Scratch note|Save|Delete))/u },
+    ],
+  },
+  {
+    id: "live-reminders-scroll", app: "Reminders", initial: scrolledReminders,
+    criterion: "Ask Alpha identifies only the three fully visible matches above the keyboard and opens the fourteenth saved reminder",
+    steps: [
+      { prompt: "What controls are visible right now", after: scrolledReminders,
+        reply: /^Search reminders\s+Visible controls include (?=.*Open reminder in position 13\b)(?=.*Open reminder in position 14\b)(?=.*Open reminder in position 15\b)(?![\s\S]*(?:Orchid|Scratch note|position (?!1[345]\b)))/u },
+      { prompt: "Press Open reminder in position 14", reply: /^Done\.$/, after: savedReminder("14") },
+    ],
+  },
+  {
+    id: "live-reminders-return", app: "Reminders", initial: secondReminder,
+    criterion: "Ask Alpha returns from the second Orchid bench match after owner review, clears the search and opens the same saved reminder from All",
+    steps: [
+      { prompt: "Press Back", reply: /^Done\.$/, after: reminderMatches,
+        review: { title: "Press “Back”", detail: "Reminders\n\nGoing back can discard unsaved changes to this reminder." } },
+      { prompt: "Press Clear", reply: /^Done\.$/, after: reminderOverview },
+      { prompt: "Press All", reply: /^Done\.$/, after: ({ has, field }) => has("All") && has("Sort and filter")
+        && field?.text === "" && has("Orchid bench 02") && !has("Clear") },
+      { prompt: "Tap Open reminder in position 2", reply: /^Done\.$/, after: secondReminder },
     ],
   },
   {

@@ -118,6 +118,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val screenFrames = RemindersScreenFrames()
     private val foreground = MutableStateFlow<Any?>(null)
     private val renderedReminders = MutableStateFlow<RemindersScreenFrame?>(null)
+    private data class PlacedRow(val state: RemindersUiState, val row: ReminderRow, val coordinates: LayoutCoordinates)
+    private val placedRows = mutableMapOf<Int, PlacedRow>()
     private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
@@ -272,6 +274,10 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     placedControls[label] = owner to coordinates
                     currentScreen()
                 },
+                onRowPlaced = { row, coordinates ->
+                    placedRows[row.position] = PlacedRow(uiState, row, coordinates)
+                    currentScreen()
+                },
                 onEditorViewportPlaced = { coordinates ->
                     editorViewport = uiState.editorDraft?.let { it.visit to coordinates }
                     currentScreen()
@@ -355,6 +361,18 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         }?.second?.boundsInWindow()
         val root = listWindow ?: window.decorView
         val availableBottom = root.height - (listWindow?.keyboardInset() ?: keyboardBeforeFocusLoss ?: root.keyboardInset())
+        val rowBottom = minOf(availableBottom.toFloat(), root.height - DockClearanceBottom.value * resources.displayMetrics.density)
+        placedRows.values.removeAll { !it.coordinates.isAttached }
+        val rows = if (state == null || visit != null || state.sortMenuOpen || state.isSyncing) emptyList() else {
+            placedRows.values.mapNotNull { (owner, row, coordinates) ->
+                if (owner !== state) return@mapNotNull null
+                val bounds = coordinates.boundsInWindow()
+                row.takeIf {
+                    !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
+                        bounds.height + 1 >= coordinates.size.height && bounds.bottom <= rowBottom
+                }
+            }.sortedBy { it.position }
+        }
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false
@@ -366,7 +384,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
         }.keys
         val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
-        return screenFrames.capture(drawn, visible, displayedToday).also { frame ->
+        return screenFrames.capture(drawn, visible, displayedToday, rows).also { frame ->
             screenRendered(frame)
             renderedReminders.value = frame
         }
