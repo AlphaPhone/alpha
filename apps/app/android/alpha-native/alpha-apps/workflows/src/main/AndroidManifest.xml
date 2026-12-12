@@ -9,6 +9,8 @@
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.os.settings" />
         <package android:name="ai.alphacompute.os.overlay" />
+        <package android:name="ai.alphacompute.native.reminders" />
+        <package android:name="ai.alphacompute.native.clock" />
     </queries>
 
     <application
