@@ -163,18 +163,6 @@ export const workflowNoticesHost = (scene: NativeApprovalNotices | undefined, sc
   };
 };
 
-const revision = "d".repeat(64);
-const hour = 3_600_000;
-
-/** A schedule the agent keeps for the morning digest, reading the reviewed phone source. */
-export const morningLoop = { id: "monthly-statement", versionId: "monthly-statement-v3", name: "Morning digest", active: true, removed: false,
-  spec: { version: 1, template: "morning", sourceId: "phone-day", sourceRevision: revision, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, localTime: "07:30", enabled: true } };
-
-/** The phone source the owner reviewed for the agent: Calendar and Reminders, current for five more days. */
-export const phoneSource = () => ({ id: "phone-day", revision, kind: "calendar", label: "Calendar and Reminders on this phone",
-  observedAt: new Date(Date.now() - hour).toISOString(), expiresAt: new Date(Date.now() + 120 * hour).toISOString(), revoked: false,
-  live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision } });
-
 export interface NativeDigestScene {
   snapshot: NativeDigestSnapshot;
   incoming: readonly DigestResult[] | undefined;
@@ -236,7 +224,6 @@ export interface WorkflowsScene {
   beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
-  cancellationAttempts: number;
   readonly admissions: Array<{ submission: string; version: string }>;
   /** Each lifecycle change the agent applied, in order: what it did and the version it was asked on. */
   readonly changes: Array<{ operation: string; version: string }>;
@@ -283,7 +270,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  cancellationAttempts: 0, admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -423,7 +410,6 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       if (request.method !== "POST") return;
       if (url.pathname === `${executionPath}/cancel`) {
         if (!world.run || world.stage !== "Running") return Response.json({}, { status: 409 });
-        world.cancellationAttempts += 1;
         world.stops.push(receipt.id);
         if (world.stopReply !== undefined) return world.stopReply;
         if (world.refuseStop) return Response.json({}, { status: 409 });

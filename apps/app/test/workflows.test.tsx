@@ -34,7 +34,8 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
-import { morningLoop, nativeApprovalNotices, phoneSource, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { morningLoop, phoneSource } from "./fakes/digests.ts";
+import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -368,11 +369,11 @@ describe("Workflows", () => {
     world.workflows.stopReply = Promise.resolve(Response.json({}, { status: 409 }));
     await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
-    expect(world.workflows.cancellationAttempts).toBe(1);
+    expect(world.workflows.stops.length).toBe(1);
     delete world.workflows.stopReply;
     await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Confirmed");
-    expect(world.workflows.cancellationAttempts).toBe(2);
+    expect(world.workflows.stops.length).toBe(2);
     expect(button("Stop run")).toBeUndefined();
   });
 

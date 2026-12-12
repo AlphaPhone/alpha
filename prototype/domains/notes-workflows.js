@@ -832,7 +832,7 @@ function digestSource(dg, schedule) {
 function missedDigest(S, schedule) {
   const dg = S.wf.digests;
   if (S.confirmDialog || S.wf.screen !== "Digests" || !dg.schedules.includes(schedule)) return;
-  if (dg.loadState !== "Loaded" || dg.editor || dg.missedRunState !== "Idle" || schedule.id !== dg.selectedScheduleId) return;
+  if (dg.loadState !== "Loaded" || dg.editor || dg.saveState !== "Idle" || dg.missedRunState !== "Idle" || schedule.id !== dg.selectedScheduleId) return;
   if (schedule.template !== "Morning" || schedule.status !== "Active") return;
   const source = digestSource(dg, schedule);
   if (!source || source.revoked || source.expiresAt <= dg.observedAt) return;

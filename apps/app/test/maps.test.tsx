@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
-import { alwaysTheTripKeepsItsRules, alwaysTheConnectionKeepsItsRules } from "../gen/app__maps.ts";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute } from "../gen/app__maps.ts";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
