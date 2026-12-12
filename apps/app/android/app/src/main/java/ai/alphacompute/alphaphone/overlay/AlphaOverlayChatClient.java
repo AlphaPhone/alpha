@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
@@ -47,6 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -204,6 +206,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Callback receiving streamed assistant replies, live step progress, microphone state, and control state updates. */
     public interface Listener {
         default boolean isSeeScreenEnabled() { return true; }
+        default ChatHeight chatHeight() { return null; }
         void onAssistantDelta(String accumulatedText);
         default void onAssistantProgress(String label, List<StepSummary> steps) {}
         void onAssistantDone(String finalText, boolean spoken);
@@ -374,6 +377,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private enum StreamTurnResult { SETTLED, NOT_READY, CONVERSATION_NOT_FOUND, TRANSIENT_RETRY }
 
+    /** Height of the floating chat. A protected or unmounted surface supplies no value. */
+    public enum ChatHeight { HIDDEN, BAR, SHEET, FULL }
+
     private final Context appContext;
     private final Listener listener;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
@@ -386,6 +392,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
     private final AtomicReference<Object> activeLeaseTurn = new AtomicReference<>();
+    private final AtomicReference<FutureTask<Void>> warming = new AtomicReference<>();
     private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
@@ -1732,7 +1739,42 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
+    void warmResident() {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || closed.get() || listener.chatHeight() == null || warming.get() != null) return;
+        var task = new FutureTask<Void>(() -> {
+            AgentChannel channel = channelSupplier.get();
+            var owner = AlphaAgentService.servingSession(appContext);
+            if (owner == null || channel == null || deviceActionClient == null) return null;
+            BooleanSupplier current = () -> !closed.get() && !Thread.currentThread().isInterrupted()
+                && listener.chatHeight() != null && owner.equals(AlphaAgentService.servingSession(appContext))
+                && channel.policy().servingEpoch() == owner.epoch()
+                && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, null);
+            if (!current.getAsBoolean()) return null;
+            var status = residentStatus(channel, owner.epoch(), 3000);
+            if (status == null || !Boolean.TRUE.equals(status.opt("canRespond")) || !current.getAsBoolean()) return null;
+            var headers = deviceActionClient.prepareTurnHeaders(channel);
+            if (!headers.isEmpty() && current.getAsBoolean()) {
+                channel.request(CallerKind.RENDERER, "POST", "/api/turns/warm", "{}".getBytes(StandardCharsets.UTF_8),
+                    AlphaAgentBrokerService.alignClientIdHeader(headers, headlessViewClientId)).get(3, TimeUnit.SECONDS);
+            }
+            return null;
+        });
+        if (!warming.compareAndSet(null, task)) return;
+        Runnable expire = () -> task.cancel(true);
+        voiceHandler.postDelayed(expire, 15_000L);
+        CompletableFuture.runAsync(task).whenComplete((ignored, failure) -> {
+            voiceHandler.removeCallbacks(expire);
+            warming.compareAndSet(task, null);
+        });
+    }
+
+    private void cancelWarmUp() {
+        var task = warming.getAndSet(null);
+        if (task != null) task.cancel(true);
+    }
+
     void invalidateResident() {
+        cancelWarmUp();
         activeTurnGeneration.incrementAndGet();
         activeLeaseTurn.set(null);
         controlStateRead.set(null);
@@ -1858,6 +1900,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Notifies the underlying speech host when the overlay sheet becomes visible. */
     public void onSheetVisible() {
+        warmResident();
         synchronized (speechLock) {
             if (speechHost != null) speechHost.onOverlayShow();
         }
@@ -1931,6 +1974,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        cancelWarmUp();
         voicePaused.set(false);
         setSpeakingState(false);
         onVoiceThread(() -> {
@@ -2132,8 +2176,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             long epoch = channel.policy().servingEpoch();
-            AlphaNativeScreen.Description description =
-                seeScreen && notes != null && !hasUserAttachments ? readResidentNotes(channel, epoch, notes, turnCurrent) : null;
+            boolean readScreen = seeScreen && notes != null && !hasUserAttachments;
+            JSONObject peer = readScreen || listener.chatHeight() != null
+                ? residentStatus(channel, epoch, readScreen ? CONTROL_TIMEOUT_MS : 750L) : null;
+            boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
+            AlphaNativeScreen.Description description = acceptsContext && readScreen ? readNativeOffer(notes, turnCurrent) : null;
             if (!turnCurrent.getAsBoolean()) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
             boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
@@ -2203,7 +2250,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId);
-            boolean sensitiveTurn = isTurnPayloadSensitive(payload, screen);
+            boolean sensitiveTurn = isTurnPayloadSensitive(payload, screen)
+                || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, payload.optJSONObject("metadata"));
             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
             AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews =
                 coordinator != null && !sensitiveTurn
@@ -2235,6 +2283,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 } else if (metadata != null) {
                     metadata.remove("driveReviewTurn");
                 }
+                attachChatHeight(metadata, listener.chatHeight(), acceptsContext && channel.policy().servingEpoch() == epoch,
+                    sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata));
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
@@ -2755,16 +2805,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return sb.toString();
     }
 
-    private AlphaNativeScreen.Description readResidentNotes(AgentChannel channel, long epoch, NotesReader notes, BooleanSupplier current)
-        throws InterruptedException {
+    static void attachChatHeight(JSONObject metadata, ChatHeight height, boolean acceptsContext, boolean sensitive) throws JSONException {
+        JSONObject observation = metadata == null ? null : metadata.optJSONObject("observation");
+        if (observation == null) return;
+        if (height == null || !acceptsContext || sensitive || !Boolean.FALSE.equals(observation.opt("sensitive"))) {
+            observation.remove("chatHeight");
+        } else {
+            observation.put("chatHeight", height.name().toLowerCase(Locale.ROOT));
+        }
+    }
+
+    private static JSONObject residentStatus(AgentChannel channel, long epoch, long timeoutMs) throws InterruptedException {
         if (epoch <= 0) return null;
         try {
             AgentChannel.Response status = channel.request(CallerKind.RENDERER, "GET", "/api/status", null)
-                .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (channel.policy().servingEpoch() != epoch || status == null || status.status() != 200 || status.body() == null
-                || !(new JSONObject(new String(status.body(), StandardCharsets.UTF_8)).opt("serverInstanceId") instanceof String instance)
-                || instance.isEmpty()) return null;
-            return readNativeOffer(notes, current);
+                .get(timeoutMs, TimeUnit.MILLISECONDS);
+            if (channel.policy().servingEpoch() != epoch || status == null || status.status() != 200 || status.body() == null) return null;
+            return new JSONObject(new String(status.body(), StandardCharsets.UTF_8));
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {

@@ -8,6 +8,7 @@ import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextObserver;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
+import ai.alphacompute.ipc.IAlphaFilesActionSource;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
@@ -112,6 +113,7 @@ public final class AlphaContextRegistryService extends Service {
     private final RemoteCallbackList<IAlphaContextObserver> observers = new RemoteCallbackList<>();
     private final Map<IBinder, ClientRegistration> clientRegistrations = new ConcurrentHashMap<>();
     private volatile ClientRegistration legacyBrowserSource;
+    private volatile ClientRegistration filesSource;
     private ClientRegistration browserVisit;
     private long newestBrowserResumeNanos;
     private final Object appBarLock = new Object();
@@ -245,6 +247,11 @@ public final class AlphaContextRegistryService extends Service {
             }
             try {
                 clientToken.linkToDeath(recipient, 0);
+                if (DriveCloudRequest.CALLER.equals(callingPkg)
+                    && AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg)
+                    && isFilesActionSource(clientToken)) {
+                    filesSource = registration;
+                }
                 if (signedBrowserCaller(callingPkg) && isBrowserPageSource(clientToken)) {
                     synchronized (STATE_LOCK) {
                         if (browserVisit == null) legacyBrowserSource = registration;
@@ -288,6 +295,31 @@ public final class AlphaContextRegistryService extends Service {
     private boolean signedBrowserCaller(String callingPkg) {
         return AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)
             && AlphaCameraCaptureHandoff.signedOnlyPackage(this, Binder.getCallingUid(), callingPkg);
+    }
+
+    static boolean isFilesActionSource(IBinder token) {
+        if (token == null || !token.isBinderAlive()) return false;
+        if (token instanceof IAlphaFilesActionSource) return true;
+        if (Looper.myLooper() == Looper.getMainLooper()) return false;
+        try {
+            return IAlphaFilesActionSource.DESCRIPTOR.equals(token.getInterfaceDescriptor());
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Drive has the Files UID but never owns a local listing. The app verifies the exact visit again. */
+    public static IAlphaFilesActionSource currentFilesSource() {
+        synchronized (STATE_LOCK) {
+            var service = liveInstance;
+            var current = currentContext;
+            if (service == null || current == null || current.expired(System.currentTimeMillis())
+                || current.sensitive() || !"files".equals(current.view())
+                || !DriveCloudRequest.CALLER.equals(current.packageName())) return null;
+            var source = service.filesSource;
+            if (source == null || service.clientRegistrations.get(source.token()) != source || !source.token().isBinderAlive()) return null;
+            return IAlphaFilesActionSource.Stub.asInterface(source.token());
+        }
     }
 
     static boolean isBrowserPageSource(IBinder token) {
@@ -625,6 +657,7 @@ public final class AlphaContextRegistryService extends Service {
             registration.unlink();
         }
         clientRegistrations.clear();
+        filesSource = null;
         legacyBrowserSource = null;
         observers.kill();
         super.onDestroy();

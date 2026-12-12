@@ -3089,7 +3089,8 @@ public final class AlphaHeadlessViewOpenHandler {
         }
     }
 
-    private static boolean isTurnSensitive(Context appContext, JSONObject metadata) {
+    /** Rechecks the live foreground, device lock and any sensitivity already declared for this turn. */
+    public static boolean isTurnSensitive(Context appContext, JSONObject metadata) {
         if (metadata != null) {
             JSONObject obs = metadata.optJSONObject("observation");
             if (obs != null && obs.optBoolean("sensitive", false)) {

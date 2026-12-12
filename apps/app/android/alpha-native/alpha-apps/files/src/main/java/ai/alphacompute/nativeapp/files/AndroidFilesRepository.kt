@@ -106,6 +106,26 @@ object AndroidFilesRepository {
         }
     }
 
+    internal suspend fun reviewEntry(path: String): FilesReviewedEntry? = withContext(Dispatchers.IO) {
+        val entry = requestedEntry(path) ?: return@withContext null
+        val stat = android.system.Os.lstat(path)
+        if (!android.system.OsConstants.S_ISREG(stat.st_mode) && !android.system.OsConstants.S_ISDIR(stat.st_mode)) {
+            return@withContext null
+        }
+        FilesReviewedEntry(path, entry, FilesEntryIdentity(
+            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec,
+            stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec,
+        ))
+    }
+
+    internal suspend fun requestedEntry(path: String): FileEntry? = withContext(Dispatchers.IO) {
+        val file = File(path)
+        val root = externalRootPath()
+        if ((path != root && !path.startsWith("$root/")) || file.canonicalPath != file.absolutePath ||
+            !file.exists() || !file.canRead()
+        ) null else fileToEntry(file)
+    }
+
     suspend fun resolveUriToEntry(
         context: Context,
         uri: Uri,
@@ -323,7 +343,7 @@ object AndroidFilesRepository {
             DeleteOutcome.Failed("Unable to delete ${entry.name}")
         }
 
-    suspend fun createFolder(parentPath: String, folderName: String): Result<FileEntry> =
+    suspend fun createFolder(parentPath: String, folderName: String, authorized: (() -> Boolean)? = null): Result<FileEntry> =
         withContext(Dispatchers.IO) {
             val clean = folderName.trim()
             val error = FilesOrganizer.validateFileName(clean)
@@ -335,6 +355,9 @@ object AndroidFilesRepository {
             val created = File(parent, clean)
             if (created.exists()) {
                 return@withContext Result.failure(IllegalStateException("Folder already exists"))
+            }
+            if (authorized != null && (parent.canonicalPath != parent.absolutePath || !authorized())) {
+                return@withContext Result.failure(IllegalStateException("The folder changed"))
             }
             if (!created.mkdir()) {
                 return@withContext Result.failure(IllegalStateException("Unable to create folder"))

@@ -19,14 +19,21 @@ import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
+import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
+import ai.eliza.plugins.signin.DeviceCustody;
 import android.Manifest;
 import android.app.Application;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.os.ParcelFileDescriptor;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -42,6 +49,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowSettings;
 
 /**
@@ -84,6 +92,56 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(prefs.getBoolean("google-gmail-changes", false));
         assertFalse(prefs.getBoolean("google-calendar-edits", true));
         assertTrue("Broker consent update in local mode must keep local runner active", runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void googleConsentCallsRequireALiveBrokerAndItsOwnAndroidUser() throws Exception {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var core = new PackageInfo();
+        core.packageName = AlphaIpcContract.CORE_PACKAGE;
+        core.applicationInfo = new ApplicationInfo();
+        core.applicationInfo.packageName = core.packageName;
+        core.signatures = new Signature[] {new Signature(new byte[] {1, 2, 3})};
+        core.signingInfo = new SigningInfo();
+        Shadows.shadowOf(core.signingInfo).setSignatures(core.signatures);
+        packages.installPackage(core);
+        int local = 12001;
+        int otherUser = 112001;
+        packages.setPackagesForUid(local, core.packageName);
+        packages.setPackagesForUid(otherUser, core.packageName);
+        var host = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var broker = IAlphaPlatformBroker.Stub.asInterface(host.onBind(new Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER)));
+        var custody = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            ShadowBinder.setCallingUid(local);
+            assertTrue(broker.setAgentGoogleConsent(true, false));
+            ShadowBinder.setCallingUid(otherUser);
+            assertFalse(broker.setAgentGoogleConsent(false, true));
+            assertTrue(AlphaAgentService.kept(app).gmailChanges());
+            ShadowBinder.setCallingUid(local);
+            var credential = activate(new CloudRequests.Custody(custody, null, null), "owner");
+            assertTrue(broker.setAgentGoogleConsentForAccount(credential, true, false, true));
+            var before = AlphaAgentService.kept(app);
+            ShadowBinder.setCallingUid(otherUser);
+            assertGoogleConsentRefused(broker, credential);
+            ShadowBinder.setCallingUid(local);
+            host.onDestroy();
+            assertGoogleConsentRefused(broker, credential);
+            assertEquals(before, AlphaAgentService.kept(app));
+        } finally {
+            ShadowBinder.reset();
+            custody.signOut();
+        }
+    }
+
+    private static void assertGoogleConsentRefused(IAlphaPlatformBroker broker, String credential) throws Exception {
+        assertFalse(broker.setAgentGoogleConsentForAccount(credential, false, true, false));
+        var args = new JSONObject().put("gmailChanges", false).put("calendarEdits", false)
+            .put("driveChanges", false).put("expectedCredentialId", credential);
+        var response = new JSONObject(broker.corePluginCall("AlphaDevice", "setAgentGoogleConsent", args.toString()));
+        assertFalse(response.getBoolean("ok"));
+        assertEquals("UNAUTHORIZED", response.getString("error"));
     }
 
     @Test

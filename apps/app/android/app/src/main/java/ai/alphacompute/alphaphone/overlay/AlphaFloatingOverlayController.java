@@ -556,6 +556,7 @@ public final class AlphaFloatingOverlayController implements
             } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_SCREEN_ON.equals(action)) {
                 keyguardHidden = isDeviceLocked();
                 mainHandler.post(() -> {
+                    if (Intent.ACTION_USER_PRESENT.equals(action)) chatClient.warmResident();
                     if (rootView == null && !keyguardHidden) {
                         ensureWindowAttached();
                     } else {
@@ -753,7 +754,7 @@ public final class AlphaFloatingOverlayController implements
     private String sheetSearchQuery = "";
     private final List<MessageEntry> sheetSearchMatches = new ArrayList<>();
     private int sheetSearchMatchIndex = -1;
-    private AlphaOverlaySheetPhysics.SheetDetent sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
+    private volatile AlphaOverlaySheetPhysics.SheetDetent sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
     private float rememberedSheetShare = 0f;
     private int currentSheetHeightPx = 0;
     private boolean sheetDragging;
@@ -783,7 +784,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile java.util.concurrent.CountDownLatch pendingBackCollapseLatch;
     private Object screenFocusYield;
     private Object externalScreenReveal;
-    private Mode mode = Mode.HIDDEN;
+    private volatile Mode mode = Mode.HIDDEN;
     private volatile Object sheetPresentation;
     private volatile Object pendingScreenRefresh;
     private AppMode foregroundAppMode = AppMode.STANDARD;
@@ -807,7 +808,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean keyguardHidden;
     private volatile boolean sensitiveHidden;
     private volatile boolean setupHidden;
-    private boolean protectedForeground;
+    private volatile boolean protectedForeground;
     private boolean systemOverlayHidden;
     private boolean recentsSystemUiHidden;
     private boolean envSystemOverlayHidden;
@@ -1311,6 +1312,25 @@ public final class AlphaFloatingOverlayController implements
 
     int currentSheetHeightPx() {
         return currentSheetHeightPx;
+    }
+
+    /** Ask the ready resident to prepare only while the floating assistant is available. */
+    public void onResidentReady() {
+        mainHandler.post(chatClient::warmResident);
+    }
+
+    @Override public AlphaOverlayChatClient.ChatHeight chatHeight() {
+        if (keyguardHidden || isSensitiveHidden() || protectedForeground) return null;
+        return switch (mode) {
+            case SHEET -> switch (sheetDetent) {
+                case FULL -> AlphaOverlayChatClient.ChatHeight.FULL;
+                case HALF -> AlphaOverlayChatClient.ChatHeight.SHEET;
+                case COLLAPSED -> null;
+            };
+            case VOICE_ACTIVE -> AlphaOverlayChatClient.ChatHeight.BAR;
+            case PILL -> AlphaOverlayChatClient.ChatHeight.HIDDEN;
+            default -> null;
+        };
     }
 
     @Override public boolean isSeeScreenEnabled() {
@@ -2851,7 +2871,8 @@ public final class AlphaFloatingOverlayController implements
     ) {
         String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
         String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
-        showReviewCard(reviewId, title, detail, safeApprove, safeCancel, false, choose);
+        boolean notice = AlphaHeadlessDeviceActionClient.FILES_NOTICE.equals(kind);
+        showReviewCard(reviewId, title, detail, notice ? null : safeApprove, safeCancel, false, choose);
     }
 
     @Override public void dismissTrackedProposalReview(String reviewId) {
@@ -3103,11 +3124,13 @@ public final class AlphaFloatingOverlayController implements
         declineLp.setMarginEnd(dp(8));
         choices.addView(decline, declineLp);
 
-        Button approve = decisionButton(ctx, approveLabel, true);
-        approve.setOnClickListener(view -> {
-            if (current.getAsBoolean()) finishScreenReview(card, true);
-        });
-        choices.addView(approve, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (approveLabel != null) {
+            Button approve = decisionButton(ctx, approveLabel, true);
+            approve.setOnClickListener(view -> {
+                if (current.getAsBoolean()) finishScreenReview(card, true);
+            });
+            choices.addView(approve, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
@@ -3580,6 +3603,7 @@ public final class AlphaFloatingOverlayController implements
             sheetLayoutParams = null;
             sheetWindowAttached = false;
             mode = initialMode;
+            chatClient.warmResident();
             registerThemeObserver();
             applyThemePalette();
             updatePillAppearance();

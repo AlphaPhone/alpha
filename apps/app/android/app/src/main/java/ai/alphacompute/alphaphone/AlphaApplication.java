@@ -167,6 +167,7 @@ public final class AlphaApplication extends Application {
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
   if (widgets != null) {
    widgets.start();
+   AlphaAgentService.onReady(overlay::onResidentReady);
    Runnable refresh = () -> { if (expiry != null) expiry.refresh(); };
    refresh.run();
    var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);

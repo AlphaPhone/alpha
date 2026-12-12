@@ -213,7 +213,7 @@ public final class AlphaPlatformBrokerService extends Service {
             if (!policy.isGoogleConsentAllowed(callingPkg)) {
                 throw new SecurityException("Google consent change not permitted for " + callingPkg);
             }
-            return keepGoogleConsent(gmailChanges, calendarEdits);
+            return googleConsentCallerCurrent() && keepGoogleConsent(gmailChanges, calendarEdits);
         }
 
         @Override public boolean setAgentGoogleConsentForAccount(
@@ -222,7 +222,7 @@ public final class AlphaPlatformBrokerService extends Service {
             if (!policy.isGoogleConsentAllowed(callingPkg)) {
                 throw new SecurityException("Google consent change not permitted for " + callingPkg);
             }
-            return !destroyed && android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(Binder.getCallingUid()))
+            return googleConsentCallerCurrent()
                 && AlphaAgentService.keepForAccount(AlphaPlatformBrokerService.this, expectedCredentialId,
                     new AgentConfig.GoogleConsent(gmailChanges, calendarEdits, driveChanges));
         }
@@ -248,7 +248,7 @@ public final class AlphaPlatformBrokerService extends Service {
                 }
             }
             if ("AlphaDevice".equals(pluginName) && "setAgentGoogleConsent".equals(method)
-                && !policy.isGoogleConsentAllowed(callingPkg)) {
+                && (!policy.isGoogleConsentAllowed(callingPkg) || !googleConsentCallerCurrent())) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);
             }
             if ("AlphaDevice".equals(pluginName)
@@ -913,6 +913,10 @@ public final class AlphaPlatformBrokerService extends Service {
             default -> ExchangeOutcome.Refused;
         };
         return encodeExchangeOutcome(outcome);
+    }
+
+    private boolean googleConsentCallerCurrent() {
+        return !destroyed && android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(Binder.getCallingUid()));
     }
 
     boolean keepGoogleConsent(boolean gmailChanges, boolean calendarEdits) {

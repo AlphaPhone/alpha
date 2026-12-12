@@ -983,20 +983,20 @@ public final class AlphaAgentService extends AgentService {
     if (!(request.opt("driveChanges") instanceof Boolean drive)) throw new IllegalArgumentException();
     if (!(request.opt("expectedCredentialId") instanceof String expected)) {
       var owner = AlphaAgentCredentials.owner(context);
-      return !request.has("expectedCredentialId") && !gmail && !calendar && !drive && owner != null && owner.device();
+      return !request.has("expectedCredentialId") && !gmail && !calendar && !drive && owner != null && owner.device()
+          && AlphaIpcContract.isInteractiveAndUnlocked(context);
     }
     return keepForAccount(context, expected, new AgentConfig.GoogleConsent(gmail, calendar, drive));
   }
 
   public static boolean keepForAccount(Context context, String expectedCredentialId, AgentConfig.GoogleConsent consent) {
-    if (expectedCredentialId == null || expectedCredentialId.isBlank() || !isUnlockedForegroundUser(context)
-        || !AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
+    if (expectedCredentialId == null || expectedCredentialId.isBlank()) return false;
     return keep(context, consent, expectedCredentialId);
   }
 
   /**
-   * Keeps {@code consent} for every launch from now on, restarting an agent that runs or is starting with another. Whether it is kept:
-   * where it cannot be saved, or a running agent cannot be restarted with it, what was kept before stays, so the agent and Settings agree.
+   * The old two-switch Binder and plugin calls belong to an unlocked device owner only.
+   * They cannot grant Drive or replace a signed-in owner's stored choices, even after sign-out.
    */
   public static boolean keep(Context context, AgentConfig.GoogleConsent consent) {
     return keep(context, consent, null);
@@ -1004,11 +1004,18 @@ public final class AlphaAgentService extends AgentService {
 
   private static boolean keep(Context context, AgentConfig.GoogleConsent consent, String expectedCredentialId) {
     synchronized (AI_MODE_LOCK) {
+      if (consent == null || !AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
       var owner = AlphaAgentCredentials.owner(context, expectedCredentialId);
       if (owner == null) return false;
+      if (expectedCredentialId == null) {
+        if (!owner.device() || consent.driveChanges()) return false;
+        var stored = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
+        if (stored.getInt(GOOGLE_GENERATION, 0) != 0 || !owner.scope().equals(stored.getString(GOOGLE_OWNER, owner.scope()))) return false;
+      }
       AgentConfig.GoogleConsent before = kept(context, owner);
       if (Objects.equals(consent, before)) return true;
-      if (!save(context, owner, consent) || !owner.equals(AlphaAgentCredentials.owner(context, expectedCredentialId))) {
+      if (!save(context, owner, consent) || !AlphaIpcContract.isInteractiveAndUnlocked(context)
+          || !owner.equals(AlphaAgentCredentials.owner(context, expectedCredentialId))) {
         save(context, owner, before);
         return false;
       }

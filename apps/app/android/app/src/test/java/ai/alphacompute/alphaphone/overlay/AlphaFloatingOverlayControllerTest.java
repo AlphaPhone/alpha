@@ -55,6 +55,41 @@ import org.robolectric.shadows.ShadowChoreographer;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void liveChatHeightFollowsTheVisibleDetentAndIsWithdrawnOnLockOrPrivateForeground() throws Exception {
+        var overlay = new AlphaFloatingOverlayController(org.robolectric.RuntimeEnvironment.getApplication(), () -> null);
+        var metadata = new JSONObject();
+        var observation = new JSONObject().put("sensitive", false).put("view", "home").put("revision", 1);
+        metadata.put("observation", observation);
+        try {
+            setField(overlay, "keyguardHidden", false);
+            assertNull(overlay.chatHeight());
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.PILL);
+            assertEquals(AlphaOverlayChatClient.ChatHeight.HIDDEN, overlay.chatHeight());
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.VOICE_ACTIVE);
+            assertEquals(AlphaOverlayChatClient.ChatHeight.BAR, overlay.chatHeight());
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            AlphaOverlayChatClient.attachChatHeight(metadata, overlay.chatHeight(), true, false);
+            assertEquals("sheet", observation.getString("chatHeight"));
+            setField(overlay, "sheetDetent", AlphaOverlaySheetPhysics.SheetDetent.FULL);
+            AlphaOverlayChatClient.attachChatHeight(metadata, overlay.chatHeight(), true, false);
+            assertEquals("full", observation.getString("chatHeight"));
+            AlphaOverlayChatClient.attachChatHeight(metadata, overlay.chatHeight(), false, false);
+            assertFalse(observation.has("chatHeight"));
+            AlphaOverlayChatClient.attachChatHeight(metadata, overlay.chatHeight(), true, true);
+            assertFalse(observation.has("chatHeight"));
+            observation.put("sensitive", true).put("chatHeight", "bar");
+            AlphaOverlayChatClient.attachChatHeight(metadata, overlay.chatHeight(), true, false);
+            assertFalse(observation.has("chatHeight"));
+            setField(overlay, "protectedForeground", true);
+            assertNull(overlay.chatHeight());
+            setField(overlay, "protectedForeground", false);
+            setField(overlay, "keyguardHidden", true);
+            assertNull(overlay.chatHeight());
+        } finally {
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

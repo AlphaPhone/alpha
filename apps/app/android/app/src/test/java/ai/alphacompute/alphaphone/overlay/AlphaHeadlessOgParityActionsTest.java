@@ -45,6 +45,8 @@ public final class AlphaHeadlessOgParityActionsTest {
         AlphaHeadlessDeviceActionClient.PhotosFilterResult photosFilterResult =
             new AlphaHeadlessDeviceActionClient.PhotosFilterResult(true, 7, false);
         boolean allowFiles = true;
+        boolean listingLive = true;
+        AlphaHeadlessDeviceActionClient.ExecutionOutcome filesResult = AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
         boolean allowPhotosOpen = true;
         boolean allowNotes = true;
 
@@ -65,19 +67,24 @@ public final class AlphaHeadlessOgParityActionsTest {
             return cameraResult;
         }
 
-        @Override public boolean filterFiles(AlphaHeadlessDeviceActionClient.FilesFilterOperation op) {
-            calls.add("files_filter:" + op.text() + ":" + op.kind() + ":" + op.folder());
-            return allowFiles;
-        }
+        @Override public AlphaHeadlessDeviceActionClient.FilesAction prepareFiles(
+            AlphaHeadlessDeviceActionClient.DeviceOperation operation, long epoch, boolean reviewed
+        ) {
+            if (!allowFiles) return null;
+            return new AlphaHeadlessDeviceActionClient.FilesAction() {
+                @Override public boolean current() { return listingLive; }
 
-        @Override public boolean openFile(AlphaHeadlessDeviceActionClient.FilesOpenOperation op) {
-            calls.add("files_open:" + op.path() + ":" + op.shown());
-            return allowFiles;
-        }
-
-        @Override public boolean createFilesFolder(AlphaHeadlessDeviceActionClient.FilesFolderCreateOperation op) {
-            calls.add("files_folder_create:" + op.parent() + ":" + op.name());
-            return allowFiles;
+                @Override public AlphaHeadlessDeviceActionClient.ExecutionOutcome execute() {
+                    if (operation instanceof AlphaHeadlessDeviceActionClient.FilesFilterOperation op) {
+                        calls.add("files_filter:" + op.text() + ":" + op.kind() + ":" + op.folder());
+                    } else if (operation instanceof AlphaHeadlessDeviceActionClient.FilesOpenOperation op) {
+                        calls.add("files_open:" + op.path() + ":" + op.shown());
+                    } else if (operation instanceof AlphaHeadlessDeviceActionClient.FilesFolderCreateOperation op) {
+                        calls.add("files_folder_create:" + op.parent() + ":" + op.name());
+                    }
+                    return filesResult;
+                }
+            };
         }
 
         @Override public AlphaHeadlessDeviceActionClient.PhotosFilterResult filterPhotos(
@@ -379,6 +386,79 @@ public final class AlphaHeadlessOgParityActionsTest {
         assertEquals(115, textSizeReceipt.getJSONObject("result").getInt("percent"));
     }
 
+    @Test public void aReviewedPathMustBeResolvedBeforeApprovalAndADirectPositionRequiresTheOriginalListing() {
+        var path = new AlphaHeadlessDeviceActionClient.FilesOpenOperation("Documents/report.pdf", null);
+        var shown = new AlphaHeadlessDeviceActionClient.FilesOpenOperation(null, 2);
+        var folder = new AlphaHeadlessDeviceActionClient.FilesFolderCreateOperation("Documents", "Reports");
+        assertFalse(AlphaHeadlessDeviceActionClient.requiresFilesListing(path, false));
+        assertTrue(AlphaHeadlessDeviceActionClient.requiresFilesListing(path, true));
+        for (boolean reviewed : List.of(false, true)) {
+            assertTrue(AlphaHeadlessDeviceActionClient.requiresFilesListing(shown, reviewed));
+            assertTrue(AlphaHeadlessDeviceActionClient.requiresFilesListing(folder, reviewed));
+        }
+    }
+
+    @Test public void appliedRequiresExactContentFreeFilesReceipt() {
+        var applied = AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+        var missing = AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE;
+        var uncertain = AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
+        for (String action : List.of("filter", "open", "mkdir")) {
+            var success = new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+                true, "{\"view\":\"files\",\"action\":\"" + action + "\"}", null);
+            assertEquals(applied, AlphaFilesAction.outcome(action, success));
+            assertEquals(uncertain, AlphaFilesAction.outcome("other", success));
+        }
+        assertEquals(uncertain, AlphaFilesAction.outcome("filter",
+            new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, null, null)));
+        assertEquals(uncertain, AlphaFilesAction.outcome("mkdir",
+            new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout")));
+        assertEquals(missing, AlphaFilesAction.outcome("open",
+            new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotFound")));
+    }
+
+    @Test public void missingAndReplacedListingsNeverExecuteEvenWithAnApprovalCallback() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, false);
+        var recorded = new ArrayList<RecordedRpc>();
+        var op = new JSONObject().put("type", "files_folder_create").put("name", "Receipts").put("parent", "Documents");
+        var requests = new JSONArray().put(proposal("prop-for-folder", op));
+        exec.allowFiles = false;
+        var away = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                assertEquals(AlphaHeadlessDeviceActionClient.FILES_NOTICE, kind);
+                assertEquals("", approve);
+                assertFalse(detail.contains("Documents"));
+                choose.accept(true);
+            });
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, away.get(0).get(5, TimeUnit.SECONDS));
+        exec.allowFiles = true;
+        var stale = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (title, detail, approve, cancel, choose) -> {
+                assertFalse(detail.contains("Documents"));
+                exec.listingLive = false;
+                choose.accept(true);
+            });
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, stale.get(0).get(5, TimeUnit.SECONDS));
+        assertTrue(exec.calls.isEmpty());
+        assertFalse(recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
+    }
+
+    @Test public void uncertainWriteReportsUnknownOnceAndIsNeverRedispatched() throws Exception {
+        var exec = new ParityExecutor();
+        exec.filesResult = AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
+        var client = newClient(exec, false);
+        var recorded = new ArrayList<RecordedRpc>();
+        var op = new JSONObject().put("type", "files_folder_create").put("name", "Receipts").put("parent", "Documents");
+        var requests = new JSONArray().put(proposal("prop-one-write", op));
+        var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (title, detail, approve, cancel, choose) -> { choose.accept(true); choose.accept(true); });
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, outcome.get(0).get(5, TimeUnit.SECONDS));
+        assertEquals("unknown", findReceiptBody(recorded, "prop-one-write").getString("outcome"));
+        assertTrue(client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (title, detail, approve, cancel, choose) -> choose.accept(true)).isEmpty());
+        assertEquals(List.of("files_folder_create:Documents:Receipts"), exec.calls);
+    }
+
     @Test public void uriBuildersFormatCanonicalAlphaDeepLinks() {
         assertEquals(
             "alpha://camera/capture?lens=front",
@@ -401,9 +481,9 @@ public final class AlphaHeadlessOgParityActionsTest {
             )
         );
         assertEquals(
-            "alpha://files/mkdir?name=Tax%202026&parent=Documents",
-            AlphaHeadlessDeviceActionClient.buildFilesFolderCreateUri(
-                new AlphaHeadlessDeviceActionClient.FilesFolderCreateOperation("Documents", "Tax 2026")
+            "alpha://files/browse?folder=Documents%2FDownloads",
+            AlphaHeadlessDeviceActionClient.buildFilesFilterUri(
+                new AlphaHeadlessDeviceActionClient.FilesFilterOperation(null, null, "Documents/Downloads")
             )
         );
         assertEquals(

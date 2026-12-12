@@ -28,6 +28,7 @@ import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
 import ai.eliza.plugins.signin.DeviceCustody;
 import android.app.Application;
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -444,6 +445,44 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    public void legacyGoogleConsentOnlyUpdatesAnUnlockedDeviceAndCannotOverwriteAnAccount() throws Exception {
+        var legacy = new JSONObject().put("gmailChanges", true).put("calendarEdits", false);
+        var previous = new AgentConfig.GoogleConsent(false, true);
+        assertTrue(AlphaAgentService.keep(app, previous));
+        var lock = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        try {
+            lock.setKeyguardLocked(true);
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+            assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
+            lock.setKeyguardLocked(false);
+            setUserForeground(false);
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        } finally {
+            setUserForeground(true);
+            lock.setKeyguardLocked(false);
+        }
+        assertEquals(previous, AlphaAgentService.kept(app));
+        assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true, true)));
+        assertTrue(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertEquals(new AgentConfig.GoogleConsent(true, false), AlphaAgentService.kept(app));
+
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        var account = new AgentConfig.GoogleConsent(false, true, true);
+        assertEquals(null, AlphaAgentService.kept(app));
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, account));
+        var owner = AlphaAgentCredentials.owner(app);
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, false)));
+        assertEquals(account, AlphaAgentService.kept(app));
+        store.signOut();
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertEquals(account, AlphaAgentService.kept(app, owner));
+        assertEquals(null, AlphaAgentService.kept(app));
+    }
+
+    @Test
     public void signOutAndOrganizationChangesRetireConsentButOwnerHistorySurvivesReauthentication() {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         var device = AlphaAgentCredentials.owner(app);
@@ -454,7 +493,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertNotEquals(first.scope(), device.scope());
         assertEquals("alice", AlphaAgentCredentials.localAccount(app, first).userId());
         var consent = new AgentConfig.GoogleConsent(true, true, true);
-        assertTrue(AlphaAgentService.keep(app, consent));
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, consent));
         assertEquals(consent, AlphaAgentService.kept(app));
         store.signOut();
         assertEquals(device.scope(), AlphaAgentCredentials.owner(app).scope());
