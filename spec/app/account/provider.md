@@ -114,30 +114,57 @@ whether the owner's own key is in use.
 
 On split Android, Settings can also select OpenAI, OpenRouter, Anthropic
 or a custom HTTPS endpoint. The selected host is the only destination
-for its key. Immediately before sending text, the phone checks the owner and
-running agent again. With the owner's key selected it must also read the
-same saved key that started that agent. A matching revision alone cannot
-establish this. An unreadable, removed or replaced key sends nothing,
+for its key. Immediately before sending text, asking the agent to warm its
+planner or running a trigger on demand, the phone checks the owner and
+running agent again. With the owner's key selected it must also read
+the same saved key that started that agent. A matching revision or masked
+display cannot establish this. Confirming the identical key, model, host,
+provider and enabled setting preserves the active conversation.
+An unreadable, removed or replaced key sends nothing,
 even with a paid Cloud plan. A recovery read can make a later request
 possible. It never replays the refused one.
+
+While an Android inference request using the owner's key is awaiting
+an answer, split Android refuses a change to that key. A status check or
+subscription does not hold up a change. While saving the change the phone
+admits no new inference request or second edit. If Core is busy,
+Settings keeps the key on the phone and asks the owner to retry after
+the request finishes.
+Saving on the phone alone cannot select a new key in Core. A repeated
+selection during startup keeps the same launch only when the owner,
+permissions, settings and credentials still match. An explicit restart
+always requests a fresh launch.
 
 ```quint
 pure def answersWith(planAllows: bool, s: Provider): Recipient =
   if (s.mode == OwnKey) Cerebras else if (s.mode == CloudAi and planAllows) AlphaCloud else NoOne
 
 type NativeTextRecipient = NoDispatch | SelectedHost | PlanCloud
+type NativeCalls = Quiet | WatchingOnly | AwaitingAnswer
 
-pure def nativeTextRecipient(planAllows: bool, mode: Mode, currentLaunch: bool, sameKey: bool): NativeTextRecipient =
-  if (not(currentLaunch)) NoDispatch
+pure def mayEditNativeKey(mode: Mode, calls: NativeCalls, editing: bool): bool =
+  not(editing) and (mode != OwnKey or calls != AwaitingAnswer)
+
+pure def lawAnAnswerKeepsItsKeyAndAWatchAllowsAnEdit(editing: bool, mode: Mode): bool =
+  not(mayEditNativeKey(OwnKey, AwaitingAnswer, editing))
+    and mayEditNativeKey(mode, WatchingOnly, editing) == mayEditNativeKey(mode, Quiet, editing)
+    and mayEditNativeKey(mode, Quiet, editing) == not(editing)
+
+pure def nativeTextRecipient(planAllows: bool, mode: Mode, currentLaunch: bool, sameKey: bool, editing: bool): NativeTextRecipient =
+  if (editing or not(currentLaunch)) NoDispatch
   else if (mode == OwnKey and sameKey) SelectedHost
   else if (mode == CloudAi and planAllows) PlanCloud
   else NoDispatch
 
 pure def lawAReplacedLaunchSendsNothing(planAllows: bool, mode: Mode, sameKey: bool): bool =
-  nativeTextRecipient(planAllows, mode, false, sameKey) == NoDispatch
+  nativeTextRecipient(planAllows, mode, false, sameKey, false) == NoDispatch
+
+pure def lawNoDispatchOrSecondEditWhileSaving(planAllows: bool, mode: Mode, sameKey: bool, calls: NativeCalls): bool =
+  nativeTextRecipient(planAllows, mode, true, sameKey, true) == NoDispatch
+    and not(mayEditNativeKey(mode, calls, true))
 
 pure def lawDirectTurnsNeverFallBackToCloud(planAllows: bool, sameKey: bool): bool =
-  nativeTextRecipient(planAllows, OwnKey, true, sameKey) == (if (sameKey) SelectedHost else NoDispatch)
+  nativeTextRecipient(planAllows, OwnKey, true, sameKey, false) == (if (sameKey) SelectedHost else NoDispatch)
 
 pure def ownKeyInUse(s: Provider): bool = s.mode == OwnKey
 

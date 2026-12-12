@@ -288,10 +288,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
                     var prior = AlphaAgentService.servingSession(app);
                     assertTrue(prior != null);
                     assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
                     assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
                     assertTrue(AlphaAgentService.hasCloudCredentials(app));
                     assertNull(AlphaAgentService.servingSession(app));
                     assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertFalse(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
                     assertTrue(AlphaAgentService.admitsInference(epoch, "GET", path));
                     AlphaAgentService.dispatchMode(app, prior, () -> org.junit.Assert.fail("stale Cloud session"));
                     AlphaAgentService.onCloudCredentialNotice(app, true);

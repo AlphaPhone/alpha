@@ -115,10 +115,15 @@ public final class AlphaLocalAgentRunner {
   private Process childProcess;
   private ScheduledFuture<?> watchdogTask;
   private ScheduledFuture<?> restartTask;
-  private Map<String, String> lastEnvironment = Map.of();
-  private AgentConfig.GoogleConsent lastConsent;
-  private volatile AlphaDirectConfigStore.LlmConfig lastDirectLlm;
-  private Map<String, String> lastSecretEnv = Map.of();
+  enum LaunchReason { START, RESTART, PREFERENCES }
+
+  // A queued replacement must be identifiable before the serial worker picks it up.
+  record LaunchInputs(Map<String, String> environment, AgentConfig.GoogleConsent consent,
+                      AlphaDirectConfigStore.LlmConfig directLlm, Map<String, String> secrets) {
+    @Override public String toString() { return "LaunchInputs[redacted]"; }
+  }
+  private static final LaunchInputs EMPTY_LAUNCH = new LaunchInputs(Map.of(), null, null, Map.of());
+  private volatile LaunchInputs requested = EMPTY_LAUNCH;
   private volatile String activeMode = "local";
   private volatile long activeDirectLlmVersion;
   private volatile long servingDirectEpoch;
@@ -193,7 +198,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   boolean matchesDirect(AlphaDirectConfigStore.LlmConfig selected) {
-    return selected != null && selected.equals(lastDirectLlm) && selected.version() == activeDirectLlmVersion;
+    return selected != null && selected.equals(requested.directLlm()) && selected.version() == activeDirectLlmVersion;
   }
 
   static AlphaLocalAgentRunner directLaunch(long epoch) {
@@ -203,13 +208,13 @@ public final class AlphaLocalAgentRunner {
   }
 
   boolean currentDirect(long epoch) {
-    var launched = lastDirectLlm;
+    var launched = requested.directLlm();
     return matchesDirect(launched) && AlphaDirectConfigStore.matchesCachedLlm(launched)
         && status.epoch() == epoch && status.phase() == Phase.RUNNING;
   }
 
   boolean verifyDirect(long epoch) {
-    var launched = lastDirectLlm;
+    var launched = requested.directLlm();
     if (!matchesDirect(launched) || status.epoch() != epoch || status.phase() != Phase.RUNNING) return false;
     var check = AlphaDirectConfigStore.checkLlm(appContext, launched);
     if (check == AlphaDirectConfigStore.LlmCheck.UNREADABLE) {
@@ -282,7 +287,7 @@ public final class AlphaLocalAgentRunner {
     Map<String, String> secretEnv,
     long directVoiceUpdatedAtMs
   ) {
-    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, false);
+    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, LaunchReason.START);
   }
 
   /** Restarts the local Node 26 agent with updated environment and consent. */
@@ -298,35 +303,35 @@ public final class AlphaLocalAgentRunner {
     Map<String, String> secretEnv,
     long directVoiceUpdatedAtMs
   ) {
-    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, true);
+    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, LaunchReason.RESTART);
   }
 
-  private void requestLaunch(
+  void requestLaunch(
     Map<String, String> environment,
     AgentConfig.GoogleConsent consent,
     AlphaDirectConfigStore.LlmConfig directLlm,
     Map<String, String> secretEnv,
     long directVoiceUpdatedAtMs,
-    boolean restart
+    LaunchReason reason
   ) {
     var owner = AlphaAgentCredentials.owner(appContext);
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     Map<String, String> secretCopy = secretEnv == null ? Map.of() : Map.copyOf(secretEnv);
     AlphaDirectConfigStore.LlmConfig activeDirect = directLlm != null && directLlm.isUsable() ? directLlm : null;
+    var inputs = new LaunchInputs(envCopy, consent, activeDirect, secretCopy);
     synchronized (lifecycleLock) {
-      if (!restart && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
+      if (reason == LaunchReason.START && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
         && Objects.equals(activeOwner, owner)) return;
+      if (reason == LaunchReason.PREFERENCES && status.phase() == Phase.STARTING && matchesOwner(owner)
+          && activeDirectVoiceUpdatedAtMs == directVoiceUpdatedAtMs && inputs.equals(requested)) return;
       activeOwner = owner;
       activeMode = activeDirect != null ? "own-key" : "local";
       activeDirectLlmVersion = activeDirect != null ? activeDirect.version() : 0L;
       activeDirectVoiceUpdatedAtMs = directVoiceUpdatedAtMs;
       long targetEpoch = beginLaunch(true);
+      requested = inputs;
       serial.execute(() -> {
         if (status.epoch() != targetEpoch) return;
-        lastEnvironment = envCopy;
-        lastConsent = consent;
-        lastDirectLlm = activeDirect;
-        lastSecretEnv = secretCopy;
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
@@ -346,14 +351,11 @@ public final class AlphaLocalAgentRunner {
       activeDirectLlmVersion = 0L;
       activeDirectVoiceUpdatedAtMs = 0L;
       status = STOPPED;
+      requested = EMPTY_LAUNCH;
       publishedOwner = null;
       notifyObservers();
       teardown = serial.submit(() -> {
         restartAttempt = 0;
-        lastEnvironment = Map.of();
-        lastConsent = null;
-        lastDirectLlm = null;
-        lastSecretEnv = Map.of();
         cancelRestartLocked();
         teardownChildLocked();
       });
@@ -407,7 +409,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   // Native providers read launch.environment. Mint on the serial worker, never in
-  // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
+  // the requested environment, so crash recovery cannot inherit a retired launch's bearers.
   Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
     var environment = new LinkedHashMap<>(base);
     bridgeEpoch = epoch;
@@ -635,7 +637,7 @@ public final class AlphaLocalAgentRunner {
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
       AgentChannel channel = AgentService.channel();
-      if ("own-key".equals(activeMode) && !AlphaDirectConfigStore.matchesCachedLlm(lastDirectLlm)) {
+      if ("own-key".equals(activeMode) && !AlphaDirectConfigStore.matchesCachedLlm(requested.directLlm())) {
         failLocked(epoch, "config", "The AI provider key changed during launch.");
         return false;
       }
@@ -729,11 +731,13 @@ public final class AlphaLocalAgentRunner {
       cancelRestartLocked();
       restartTask = serial.schedule(() -> {
         long next;
+        LaunchInputs inputs;
         synchronized (lifecycleLock) {
           if (status.epoch() != epoch || status.phase() != Phase.STARTING) return;
+          inputs = requested;
           next = beginLaunch(false);
         }
-        launchLocked(next, lastEnvironment, lastConsent, lastDirectLlm, lastSecretEnv);
+        launchLocked(next, inputs.environment(), inputs.consent(), inputs.directLlm(), inputs.secrets());
       }, RESTART_DELAYS_MS[restartAttempt++], TimeUnit.MILLISECONDS);
     }
   }

@@ -64,7 +64,11 @@ final class AlphaInferenceSync {
                 .put("modeRevision", ticket).toString().getBytes(StandardCharsets.UTF_8);
             var answer = dispatch.apply(request);
             if (answer == null) break;
-            if (!confirms(answer.get(15, TimeUnit.SECONDS), ticket, mode, model)) continue;
+            try {
+              if (!confirms(answer.get(15, TimeUnit.SECONDS), ticket, mode, model)) continue;
+            } finally {
+              if (!answer.isDone()) answer.cancel(false);
+            }
             if (!current.getAsBoolean()) break;
             synchronized (AlphaInferenceSync.this) {
               if (!latest(ticket)) return;

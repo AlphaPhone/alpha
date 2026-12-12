@@ -14,6 +14,8 @@ import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentCredentials;
+import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.LaunchFrame;
 import android.app.Application;
 import android.content.Intent;
@@ -204,6 +206,56 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         return AlphaDirectConfigStore.loadActiveLlm(app);
     }
 
+    @Test
+    public void confirmingTheSameKeyPreservesTheLaunchButAnIdenticallyMaskedReplacementDoesNot() throws Exception {
+        var first = saveDirect("same-first-ends");
+        var config = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] sealed = Files.readAllBytes(config);
+        assertEquals(first, saveDirect("same-first-ends"));
+        assertTrue(java.util.Arrays.equals(sealed, Files.readAllBytes(config)));
+        var changed = saveDirect("same-other-ends");
+        assertEquals(first.maskedKey(), changed.maskedKey());
+        assertEquals(first.version() + 1, changed.version());
+        assertFalse(AlphaDirectConfigStore.matchesCachedLlm(first));
+        assertTrue(AlphaDirectConfigStore.matchesCachedLlm(changed));
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void repeatedSelectionKeepsTheQueuedLaunchButChangedSecretsOrRestartReplaceIt() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var key = saveDirect("test-first");
+        beginDirectLaunch(runner, key);
+        var reason = AlphaLocalAgentRunner.LaunchReason.PREFERENCES;
+        java.util.concurrent.ExecutorService serial = ReflectionHelpers.getField(runner, "serial");
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        serial.submit(() -> gate.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            var env = Map.of("ALPHA_LLM_MODE", "own-key");
+            var secrets = Map.of("TEST_VOICE", "first");
+            runner.requestLaunch(env, null, key, secrets, 7L, reason);
+            long first = runner.statusJson().getLong("epoch");
+            runner.requestLaunch(env, null, key, secrets, 7L, reason);
+            assertEquals(first, runner.statusJson().getLong("epoch"));
+            runner.requestLaunch(env, null, key, Map.of("TEST_VOICE", "second"), 7L, reason);
+            long second = runner.statusJson().getLong("epoch");
+            assertTrue(second > first);
+            var rotated = new AlphaDirectConfigStore.LlmConfig(true, key.provider(), key.baseUrl(), key.model(),
+                "test-other", key.version(), key.updatedAtMs());
+            runner.requestLaunch(env, null, rotated, Map.of("TEST_VOICE", "second"), 7L, reason);
+            long third = runner.statusJson().getLong("epoch");
+            assertTrue(third > second);
+            runner.restart(env, null, rotated, Map.of("TEST_VOICE", "second"), 7L);
+            assertTrue(runner.statusJson().getLong("epoch") > third);
+        } finally {
+            runner.stop();
+            gate.countDown();
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     private long beginDirectLaunch(AlphaLocalAgentRunner runner, AlphaDirectConfigStore.LlmConfig key) {
         var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
         users.setUserForeground(true);
@@ -214,17 +266,66 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
         ReflectionHelpers.setField(runner, "activeMode", "own-key");
         ReflectionHelpers.setField(runner, "activeDirectLlmVersion", key.version());
-        ReflectionHelpers.setField(runner, "lastDirectLlm", key);
+        ReflectionHelpers.setField(runner, "requested", new AlphaLocalAgentRunner.LaunchInputs(Map.of(), null, key, Map.of()));
         return ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
             ReflectionHelpers.ClassParameter.from(boolean.class, true));
     }
 
     private void publishDirectLaunch(AlphaLocalAgentRunner runner, long epoch) {
+        ReflectionHelpers.setField(runner, "childEpoch", epoch);
         boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
             ReflectionHelpers.ClassParameter.from(long.class, epoch),
             ReflectionHelpers.ClassParameter.from(java.nio.file.Path.class, app.getCacheDir().toPath().resolve("fake.sock")),
             ReflectionHelpers.ClassParameter.from(String.class, "local"));
         assertTrue(runner.statusJson().toString(), ready);
+    }
+
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void anActiveReplyKeepsItsKeyAndAFailedChangeReopensAdmission() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var original = saveDirect("test-first");
+        long epoch = beginDirectLaunch(runner, original);
+        String path = "/api/conversations/test/messages/stream";
+        var policy = AgentService.channel().policy();
+        var originalRoutes = policy.gate(ChannelPolicy.CallerKind.RENDERER).served();
+        try {
+            publishDirectLaunch(runner, epoch);
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER,
+                new org.json.JSONArray().put(new JSONObject().put("method", "POST")
+                    .put("path", "/api/conversations/{id}/messages/stream").put("stream", true))
+                    .put(new JSONObject().put("method", "GET").put("path", "/api/status").put("stream", false)).toString()));
+            assertTrue(policy.subscribe("overlay", "watch", ChannelPolicy.Topic.VOICE).allowed());
+            assertTrue(policy.ask(ChannelPolicy.CallerKind.RENDERER, "overlay", "status", "GET", "/api/status",
+                false, null, java.util.List.of()).allowed());
+            assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false,
+                () -> policy.ask(ChannelPolicy.CallerKind.RENDERER, "overlay", "reply", "POST", path,
+                    true, "{}".getBytes(StandardCharsets.UTF_8), java.util.List.of()).allowed()));
+            for (String method : new String[] {"clearConfig", "clearConfigIfCurrent", "saveConfig"}) {
+                var response = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(app,
+                    AlphaSuitePolicy.defaults(), AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE,
+                    "ElizaDirectLlm", method, new JSONObject().put("clearKey", true).toString()));
+                assertFalse(response.getBoolean("ok"));
+                assertEquals("BUSY", response.getString("error"));
+                assertEquals(original, AlphaDirectConfigStore.loadActiveLlm(app));
+            }
+            policy.abort("overlay", "reply");
+            assertEquals(2, policy.pending().size());
+            assertThrows(java.io.IOException.class, () -> AlphaAgentService.editDirectLlm(app, () -> {
+                assertFalse(Thread.holdsLock(policy));
+                assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                assertFalse(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
+                assertTrue(AlphaAgentService.admitsInference(epoch, "GET", "/api/status"));
+                assertNull(AlphaAgentService.editDirectLlm(app, () -> AlphaDirectConfigStore.clearLlm(app)));
+                throw new java.io.IOException("write failed");
+            }));
+            assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+            assertEquals(original, AlphaDirectConfigStore.loadActiveLlm(app));
+        } finally {
+            policy.loadRoutes(ChannelPolicy.CallerKind.RENDERER, originalRoutes);
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
     }
 
     @Test
