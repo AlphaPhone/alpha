@@ -329,14 +329,28 @@ describe("Notes", () => {
     const deleted = { ...last, title: "Erase old receipts" };
     world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
 
+    // spec/app/notes/trash.md, "Story: Stay honest when an action is cut off"
+    const interrupted = await openLoadedNotes(world);
+    await openRecentlyDeleted(interrupted.alpha, interrupted.runtime, 1);
+    await press(deleted.title);
+    await until(interrupted.alpha, interrupted.runtime, Trash, (state) => state.opened !== 0);
+    world.notes.interactGate = new Promise(() => {});
+    await press("Recover");
+    await until(interrupted.alpha, interrupted.runtime, Trash, (state) => state.attempt.outcome === "Sent");
+    const sent = await interrupted.runtime.runPromise(Trash.use((trash) => trash.get()));
+    await interrupted.close();
+    delete world.notes.interactGate;
+
     const { alpha } = await open(world, only("view:Notes"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
     const runtime = notes.runtime(alpha);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
 
     await chooseNotesOption("Notes options", "Recently deleted");
     await until(alpha, runtime, Trash, (state) => state.showing && state.read.status === "Loaded" && state.entries.length === 1);
 
+    const resumed = await runtime.runPromise(Trash.use((trash) => trash.get()));
+    expect(resumed.attempt).toMatchObject({ id: sent.attempt.id, outcome: "Unknown" });
+    expect(world.notes.notes).not.toContainEqual(deleted);
     const row = button(deleted.title);
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
@@ -658,6 +672,21 @@ describe("Notes", () => {
     const world = scene();
     world.now = Date.now();
     const { alpha, runtime } = await selectingNotes(world);
+    expect(button("Delete selected notes")?.disabled).toBe(true);
+    // spec/app/notes/index.md, "Story: Leave Notes and come back"
+    await press("Select Enclave launch");
+    await press("Delete selected notes");
+    await control("Delete");
+    await hardware("back");
+    await until(alpha, runtime, List, (state) => state.selection === "Picking");
+    expect(button("Select Enclave launch")?.getAttribute("aria-pressed")).toBe("true");
+    await goHome(alpha);
+    await until(alpha, runtime, List, (state) => state.selection === "NoSelection");
+    await control("Notes");
+    await press("Notes");
+    await control("Open Enclave launch");
+    expect(world.notes.deleteRequests).toEqual([]);
+    await chooseNotesOption("Notes options", "Select", true);
     expect(button("Delete selected notes")?.disabled).toBe(true);
     await press("Select Enclave launch");
     await press("Select Groceries");

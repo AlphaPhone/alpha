@@ -1222,6 +1222,7 @@ describe("Settings", () => {
     await tap("Set as default phone app");
     await vi.waitFor(() => {
       expect(unconfigured.telephony.roleRequests).toEqual(["dialer"]);
+      expect(unconfigured.telephony.dialer).toBe(true);
       expect(titled("Set as default phone app")).toBeUndefined();
       expect(titled("Set as default SMS app")).toBeDefined();
       expect(details()).toContain("com.android.messaging");
@@ -1229,6 +1230,7 @@ describe("Settings", () => {
     await tap("Set as default SMS app");
     await vi.waitFor(() => {
       expect(unconfigured.telephony.roleRequests).toEqual(["dialer", "sms"]);
+      expect(unconfigured.telephony.defaultSms).toBe(true);
       expect(titled("Set as default SMS app")).toBeUndefined();
       expect(titled("Set up voicemail")).toBeDefined();
       expect(details()).not.toContain("com.android.");
@@ -1246,6 +1248,7 @@ describe("Settings", () => {
     await press("General");
     await press("Phone");
     await vi.waitFor(() => expect(titled("Voicemail settings")).toBeDefined());
+    expect(titled("Set as default SMS app")).toBeUndefined();
     expect(titled("Set up voicemail")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
     await tap("Voicemail settings");

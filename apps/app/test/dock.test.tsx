@@ -171,12 +171,16 @@ describe("Ask Alpha dock and shell navigation", () => {
     await expect.poll(detent).toBe("sheet");
 
     // spec/app/assistant/attachments.md, "Story: See what I sent"
-    await press(`Preview ${keptPhoto.name}`);
-    const preview = () => document.querySelector<HTMLImageElement>('[role="dialog"][data-screen-withheld] img');
-    await expect.poll(() => preview()?.alt).toBe(keptPhoto.name);
+    const preview = `Preview ${keptPhoto.name}`;
+    const picture = button(preview)?.querySelector("img")?.src;
+    if (!picture) throw new Error("Missing attached photo");
+    await press(preview);
+    const openedPhoto = () => document.querySelector<HTMLImageElement>(`[role="dialog"][data-screen-withheld] img[alt="${keptPhoto.name}"]`);
+    await expect.poll(() => openedPhoto()?.src).toBe(picture);
     await pressOnTop("Close");
-    await expect.poll(preview).toBeNull();
-    expect([detent(), named("Attached")?.textContent?.includes(keptPhoto.name)]).toEqual(["sheet", true]);
+    await expect.poll(openedPhoto).toBeNull();
+    expect([detent(), Boolean(button(preview))]).toEqual(["sheet", true]);
+    expect(named("Attached")?.textContent).toContain(keptPhoto.name);
 
     await showAttachments();
     await expect.poll(() => button(keptPhoto.name)).toBeDefined();

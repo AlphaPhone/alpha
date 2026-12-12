@@ -240,6 +240,7 @@ export interface WorkflowsScene {
   executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
   deviceReceipt?: Promise<void>;
+  stopReply?: Promise<Response>;
   receiptReads: number;
   approvalTitle: string;
   failingPrompts: boolean;
@@ -407,7 +408,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       if (request.method !== "POST") return;
       if (url.pathname === executionPath + "/cancel" && world.run && world.stage === "Running") {
         world.cancellationAttempts += 1;
-        if (world.cancellationAttempts === 1) return Response.json({}, { status: 409 });
+        if (world.stopReply) return world.stopReply;
         return Response.json({ execution: { ...execution(world), cancellationRequested: true } });
       }
       const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
