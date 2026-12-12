@@ -519,4 +519,97 @@ class RemindersLogicTest {
         assertFalse(store.syncWithAgent())
         assertFalse(store.uiState.value.isSyncing)
     }
+
+    @Test
+    fun clearCompletedDeletesEachItemViaDeleteRouteAndStaysDeletedAcrossSync() = runTest {
+        val serverItems = LinkedHashMap<String, ReminderItem>()
+
+        fun encodeServerSnapshot(): String {
+            val itemsJson = serverItems.values.joinToString(",") { item ->
+                """{"id":"${item.id}","listId":"${item.listId}","title":"${item.title}","notes":"","dueDate":null,"dueMinute":null,"priority":"none","flagged":false,"recurrence":"none","completed":${item.completed},"completedAtMs":${item.completedAtMs ?: "null"},"subtasks":[],"createdAtMs":${item.createdAtMs},"updatedAtMs":${item.updatedAtMs},"revision":${item.revision}}"""
+            }
+            return """{"snapshot":{"version":2,"updatedAtMs":$fixedNowMs,"lists":[{"id":"default","name":"Reminders","color":"blue","icon":"list","isDefault":true,"order":0,"createdAtMs":$fixedNowMs,"updatedAtMs":$fixedNowMs}],"items":[$itemsJson],"deletedAgentTaskIds":[]}}"""
+        }
+
+        val probe = FakeRemindersProbe(connected = true) { req ->
+            when {
+                req.method == "POST" && req.path == RemindersApiRoutes.ITEMS -> {
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "POST" && req.path.endsWith("/complete") -> {
+                    val id = req.path.removePrefix("${RemindersApiRoutes.ITEMS}/").removeSuffix("/complete")
+                    serverItems[id]?.let { existing ->
+                        serverItems[id] = existing.copy(completed = true, completedAtMs = fixedNowMs)
+                    }
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "DELETE" && req.path.startsWith("${RemindersApiRoutes.ITEMS}/") -> {
+                    val id = req.path.removePrefix("${RemindersApiRoutes.ITEMS}/")
+                    serverItems.remove(id)
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "GET" && req.path == RemindersApiRoutes.BASE -> {
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "GET" && req.path == RemindersApiRoutes.SCHEDULED_TASKS -> {
+                    BrokerResponseFrame(req.callId, 200, """{"tasks":[]}""")
+                }
+                else -> BrokerResponseFrame(req.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+
+        val persistence = InMemoryRemindersPersistence()
+        val store = newStore(persistence = persistence, probe = probe)
+        val openItem = ReminderItem(
+            id = "rem-open",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Keep open",
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        val doneOne = ReminderItem(
+            id = "rem-done-1",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Done one",
+            completed = true,
+            completedAtMs = fixedNowMs,
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        val doneTwo = ReminderItem(
+            id = "rem-done-2",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Done two",
+            completed = true,
+            completedAtMs = fixedNowMs,
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        serverItems[openItem.id] = openItem
+        serverItems[doneOne.id] = doneOne
+        serverItems[doneTwo.id] = doneTwo
+        persistence.replaceAllItems(listOf(openItem, doneOne, doneTwo))
+        assertTrue(store.syncWithAgent())
+        assertEquals(3, store.uiState.value.items.size)
+
+        probe.requests.clear()
+        assertEquals(2, store.clearCompleted())
+
+        val deletePaths = probe.requests
+            .filter { it.method == "DELETE" }
+            .map { it.path }
+            .toSet()
+        assertEquals(
+            setOf(
+                RemindersApiRoutes.item(doneOne.id),
+                RemindersApiRoutes.item(doneTwo.id),
+            ),
+            deletePaths,
+        )
+        assertFalse(probe.requests.any { it.path.contains("clear-completed") })
+        assertEquals(listOf(openItem.id), store.uiState.value.items.map { it.id })
+
+        assertTrue(store.syncWithAgent())
+        assertEquals(listOf(openItem.id), store.uiState.value.items.map { it.id })
+    }
 }

@@ -1041,6 +1041,87 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /**
+     * Applies a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream to the direct
+     * chats that already exist, in a single atomic encrypted-store write, preserving any existing message
+     * history and conversation flags. A contact with no chat creates none.
+     */
+    public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
+        if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
+        synchronized (lock) {
+            int applied = 0;
+            for (SignalProtoWire.ContactDetails contact : contacts) {
+                if (applied >= maxContacts) break;
+                if (contact == null) continue;
+                String cleanAci = contact.aci() == null ? null : contact.aci().trim();
+                if (cleanAci != null && cleanAci.isEmpty()) cleanAci = null;
+                String cleanNumber = contact.number() == null ? null : contact.number().trim();
+                if (cleanNumber != null && cleanNumber.isEmpty()) cleanNumber = null;
+                String cleanName = contact.name() == null ? null : contact.name().trim();
+                if (cleanName != null && cleanName.isEmpty()) cleanName = null;
+
+                String chatId = cleanAci != null ? cleanAci : cleanNumber;
+                if (chatId == null) continue;
+
+                ChatRecord prior = chats.get(chatId);
+                if (prior == null && cleanNumber != null && cleanAci != null) {
+                    ChatRecord byNumber = chats.get(cleanNumber);
+                    if (byNumber != null && !"group".equals(byNumber.type())) {
+                        prior = byNumber;
+                        chatId = byNumber.id();
+                    }
+                }
+                if (prior == null || "group".equals(prior.type())) {
+                    continue;
+                }
+
+                String finalNumber = cleanNumber != null ? cleanNumber : prior.number();
+                String finalAci = cleanAci != null ? cleanAci : prior.aci();
+                String finalTitle;
+                if (cleanName != null) {
+                    finalTitle = cleanName;
+                } else if (prior.title() != null && !prior.title().isBlank()
+                    && !prior.title().equals(prior.id())) {
+                    finalTitle = prior.title();
+                } else if (finalNumber != null) {
+                    finalTitle = finalNumber;
+                } else {
+                    finalTitle = chatId;
+                }
+                int finalExpire = contact.expireTimer() > 0 ? contact.expireTimer() : prior.disappearingSeconds();
+                boolean finalBlocked = contact.blocked() || prior.blocked();
+
+                ChatRecord next = new ChatRecord(
+                    chatId,
+                    "direct",
+                    finalTitle,
+                    finalNumber,
+                    finalAci,
+                    prior.lastMessage(),
+                    prior.lastMessageAt(),
+                    prior.unreadCount(),
+                    prior.pinned(),
+                    prior.muted(),
+                    prior.archived(),
+                    finalBlocked,
+                    Math.max(0, finalExpire),
+                    prior.safetyState(),
+                    prior.memberIds(),
+                    prior.adminIds(),
+                    prior.adminOnly(),
+                    prior.description()
+                );
+                chats.put(chatId, next);
+                applied += 1;
+            }
+            if (applied > 0) {
+                persistLocked();
+                appendEventLocked("contacts_synced", null, null, System.currentTimeMillis());
+            }
+            return applied;
+        }
+    }
+
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
     public MessageRecord applyReaction(String chatId, long targetTimestamp, String senderId, String emoji, boolean remove) {
         if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;

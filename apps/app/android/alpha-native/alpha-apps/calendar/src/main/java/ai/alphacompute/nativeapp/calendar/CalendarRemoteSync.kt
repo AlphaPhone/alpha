@@ -303,6 +303,7 @@ interface CalendarRemoteSyncClient {
         connect()
     }
     fun disconnect()
+    suspend fun awaitConnected(timeoutMs: Long = 2_500L): Boolean = true
     suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot
     suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
@@ -326,16 +327,22 @@ class BinderCalendarRemoteSyncClient(
 ) : CalendarRemoteSyncClient {
     @Volatile
     private var agentLive: Boolean = false
+    @Volatile
+    private var readySignal: CompletableDeferred<Boolean> = CompletableDeferred()
 
     override fun connect() {
         connect(onRemoteReady = {})
     }
 
     override fun connect(onRemoteReady: () -> Unit) {
+        if (readySignal.isCompleted && !agentLive && !agentProbe.isConnected && !cloudProbe.isConnected) {
+            readySignal = CompletableDeferred()
+        }
         runCatching {
             agentProbe.tryBind(
                 onConnected = {
                     agentLive = true
+                    readySignal.complete(true)
                     onRemoteReady()
                 },
                 onDisconnected = { agentLive = false },
@@ -343,14 +350,30 @@ class BinderCalendarRemoteSyncClient(
         }
         runCatching {
             cloudProbe.connect(
-                onConnected = { onRemoteReady() },
+                onConnected = {
+                    readySignal.complete(true)
+                    onRemoteReady()
+                },
                 onDisconnected = {},
             )
         }
     }
 
+    override suspend fun awaitConnected(timeoutMs: Long): Boolean {
+        if (agentLive || agentProbe.isConnected || cloudProbe.isConnected) return true
+        val clamped = timeoutMs.coerceAtLeast(0L)
+        if (clamped == 0L) return false
+        connect()
+        if (agentLive || agentProbe.isConnected || cloudProbe.isConnected) return true
+        val signal = readySignal
+        val connected = withTimeoutOrNull(clamped) { signal.await() } == true
+        return connected || agentLive || agentProbe.isConnected || cloudProbe.isConnected
+    }
+
     override fun disconnect() {
         agentLive = false
+        readySignal.complete(false)
+        readySignal = CompletableDeferred()
         runCatching { agentProbe.unbind() }
         runCatching { cloudProbe.disconnect() }
     }

@@ -243,14 +243,20 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private fun syncLocationTrackingIfPermitted() {
         val hasPermission = locationTracker.hasLocationPermission()
         store.setLocationPermissionGranted(hasPermission)
-        if (!hasPermission || !locationTracker.isLocationEnabled()) return
+        val policy = MapsInitialLocationPolicy.forStartupSync(
+            hasLocationPermission = hasPermission,
+            isLocationEnabled = locationTracker.isLocationEnabled(),
+        ) ?: return
         locationTracker.start()
         if (!quietFixRequestedThisStart &&
             !store.uiState.value.isLocatingUser &&
             store.uiState.value.userLocation == null
         ) {
             quietFixRequestedThisStart = true
-            locationTracker.requestFreshFix(allowNetworkFallback = false)
+            locationTracker.requestFreshFix(
+                allowNetworkFallback = policy.allowNetworkFallback,
+                networkGraceMs = policy.networkGraceMs,
+            )
         }
     }
 

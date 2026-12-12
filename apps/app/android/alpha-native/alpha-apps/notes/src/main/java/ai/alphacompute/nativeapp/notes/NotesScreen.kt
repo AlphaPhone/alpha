@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -401,6 +402,22 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
     runCatching { context.startActivity(Intent.createChooser(intent, "Share note")) }
 }
 
+internal enum class NotesHomeBackAction {
+    CLEAR_SELECTION,
+    CLOSE_SEARCH,
+    PASS_THROUGH,
+}
+
+internal fun resolveNotesHomeBackAction(
+    isSelecting: Boolean,
+    searchExpanded: Boolean,
+    searchQuery: String,
+): NotesHomeBackAction = when {
+    isSelecting -> NotesHomeBackAction.CLEAR_SELECTION
+    searchExpanded || searchQuery.isNotEmpty() -> NotesHomeBackAction.CLOSE_SEARCH
+    else -> NotesHomeBackAction.PASS_THROUGH
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesHomeScreen(
@@ -447,6 +464,14 @@ private fun NotesHomeScreen(
     val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
     if (renamingFolder != null || deletingFolder != null || moveTargetNote != null) {
         NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
+    }
+    val homeBackAction = resolveNotesHomeBackAction(
+        isSelecting = isSelecting,
+        searchExpanded = uiState.showsSearch,
+        searchQuery = uiState.searchQuery,
+    )
+    BackHandler(enabled = homeBackAction != NotesHomeBackAction.PASS_THROUGH) {
+        onListModeChange(NotesListMode.LIST)
     }
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {

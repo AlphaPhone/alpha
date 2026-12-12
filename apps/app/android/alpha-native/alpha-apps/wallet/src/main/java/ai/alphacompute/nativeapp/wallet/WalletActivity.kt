@@ -185,6 +185,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     override fun onDestroy() {
+        store.cancelPendingAgentOpen()
         contextPublisher.close()
         super.onDestroy()
     }
