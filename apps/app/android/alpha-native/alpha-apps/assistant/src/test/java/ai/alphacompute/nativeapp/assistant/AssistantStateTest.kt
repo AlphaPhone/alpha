@@ -13,6 +13,7 @@ import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -101,6 +102,73 @@ class AssistantStateTest {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
         return AssistantStore(transport, persistence, voiceBridge)
+    }
+
+    private fun session(scope: Char, epoch: Int): ResidentSession = requireNotNull(
+        ResidentSession.read("""{"state":"running","ownerScope":"${scope.toString().repeat(64)}","epoch":$epoch}"""),
+    )
+
+    @Test
+    fun localControlsRejectReplacementBeforeTheOwnerCollectorRuns() = runTest {
+        val first = session('a', 1)
+        for (replacement in listOf(session('b', 2), session('a', 2), session('a', 1), null)) {
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(first)
+            }
+            val persistence = InMemoryAssistantPersistence()
+            val store = createStore(persistence, probe = probe)
+            val navigation = AssistantScreenNavigation(
+                store::currentScreenState, store::updateComposer, { _, _ -> false }, { true }, store::startNewThread,
+            ) {}
+            navigation.placed(AssistantNewThreadControl) { true }
+            navigation.committed(store.uiState.value, { AssistantPanel.THREADS }) { true }
+            val caller = Any()
+            val actions = ScreenActions<Any, AssistantNavigationFrame>(navigation::describe)
+            val drawn = requireNotNull(navigation.current())
+            val target = requireNotNull(actions.offer(caller, drawn)).targets.single()
+            assertEquals("New", target.label)
+            probe.ownerSession.value = replacement
+            assertEquals(false, actions.perform(caller, drawn, target.id, ScreenInput.Press))
+            assertNull(store.startNewThread(drawn.state))
+            assertNull(navigation.current())
+            assertTrue(persistence.loadThreads().isEmpty())
+            navigation.retire()
+            store.replaceOwner(InMemoryAssistantPersistence(), replacement)
+            assertNull(navigation.current())
+            navigation.committed(store.uiState.value, { AssistantPanel.THREADS }) { true }
+            val fresh = requireNotNull(actions.offer(caller, navigation.current()))
+            assertTrue(fresh.targets.single().id != target.id)
+        }
+    }
+
+    @Test
+    fun disconnectedDraftRemainsLocalAndAnIdenticalReplacementCannotConfirmItsFill() = runTest {
+        val probe = object : BinderBrokerProbe by CalendarBroker() {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(null)
+        }
+        val store = createStore(probe = probe)
+        val navigation = AssistantScreenNavigation(
+            store::currentScreenState, store::updateComposer, { _, _ -> false }, { true }, store::startNewThread,
+        ) {}
+        navigation.placed(AssistantComposerControl) { true }
+        fun commit() = navigation.committed(store.uiState.value, { AssistantPanel.CHAT }) { true }
+        commit()
+        val caller = Any()
+        val actions = ScreenActions<Any, AssistantNavigationFrame>(navigation::describe)
+        val target = requireNotNull(actions.offer(caller, navigation.current())).targets.single()
+        val receipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(caller, navigation.current(), target.id, ScreenInput.Fill("Unsent local draft"))
+        }
+        assertEquals("Unsent local draft", store.uiState.value.composerText)
+        assertFalse(receipt.isCompleted)
+        probe.ownerSession.value = session('b', 2)
+        assertNull(navigation.current())
+        navigation.retire()
+        store.replaceOwner(InMemoryAssistantPersistence(), keepDraft = true)
+        commit()
+        assertNull(receipt.await())
+        assertEquals("Unsent local draft", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.threads.isEmpty())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

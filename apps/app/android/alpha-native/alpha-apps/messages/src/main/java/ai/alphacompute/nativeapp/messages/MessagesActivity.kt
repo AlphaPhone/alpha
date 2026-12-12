@@ -203,7 +203,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     val visit = access.verified
                     fun current() = isActivityResumed && !task.launches.waitingForOwner &&
                         access.accepts(visit, owner, transport.ownerSession.value)
-                    val ready = !task.launches.waitingForOwner && access.accepts(visit, owner, transport.ownerSession.value)
+                    val liveSession by transport.ownerSession.collectAsState()
+                    val ready = !task.launches.waitingForOwner && access.accepts(visit, owner, liveSession)
                     val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
                     LaunchedEffect(isActivityResumed, ready, visit, contextSnapshot) {

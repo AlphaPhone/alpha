@@ -294,6 +294,9 @@ class AssistantStore(
         uiState = _uiState.asStateFlow()
     }
 
+    internal fun currentScreenState(): AssistantUiState? =
+        uiState.value.takeIf { activeSession === transport.ownerSession.value }
+
     internal fun replaceOwner(
         next: AssistantPersistence,
         session: ResidentSession? = transport.ownerSession.value,
@@ -569,7 +572,7 @@ class AssistantStore(
     }
 
     internal fun startNewThread(expected: AssistantUiState): AssistantThread? =
-        if (_uiState.value === expected && expected.canStartEmptyThread) createThread() else null
+        if (currentScreenState() === expected && expected.canStartEmptyThread) createThread() else null
 
     private fun createThread(): AssistantThread {
         stopReadAloud()

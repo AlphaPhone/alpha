@@ -60,8 +60,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
+    private var isActivityResumed by mutableStateOf(false)
     private val navigation = AssistantScreenNavigation(
-        { store.uiState.value },
+        { if (isActivityResumed) store.currentScreenState() else null },
         { store.updateComposer(it) },
         { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
         ::canStartScreenThread,
@@ -72,7 +73,6 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var activeSendJob: Job? = null
     private val picker = AlphaIntentUriGrants.PendingPicker()
     private val camera = AlphaIntentUriGrants.CameraCapture(this, "assistant_captures")
-    private var isActivityResumed by mutableStateOf(false)
 
     private val voiceEntry = AlphaCrossAppIntents.VoiceEntry()
 
@@ -263,6 +263,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     private fun switchOwner(next: ResidentSession?) {
         if (owner === next) return
+        navigation.retire()
         val firstConnection = owner == null
         if (!firstConnection) {
             discardAgentOpen()
@@ -315,6 +316,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        navigation.retire()
         contextPublisher.clear()
         super.onPause()
     }
