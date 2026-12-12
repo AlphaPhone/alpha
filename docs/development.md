@@ -660,7 +660,11 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    releases can install in the background when the phone has silent-update
    authority and meets the [device conditions](../spec/app/update/index.md).
    [Wireless update handoff](https://github.com/AlphaPhone/alpha/issues/889)
-3. `queue-pixel` starts **release-pixel**. It verifies the publication,
+3. Before the first fleet enrollment on `main`, `queue-pixel` reports the OS hold
+   and leaves the signed launcher available. It still checks any Pixel run already
+   requested for that publication. After the first enrollment, each new launcher
+   publication starts **release-pixel**, even if the enrollment file was later
+   removed. Missing or invalid enrollment then fails admission. The job verifies the publication,
    current stable manifest, private receipt, and candidate ancestry, then runs
    **build** on the enrolled image. A longer build continues in **finish-build**
    while the original VM is still running. **sign** re-derives the APK and APEX
@@ -732,7 +736,7 @@ gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=reco
 
 The recovery reads the archived ledger and the private delivery receipt
 used by that attempt. It verifies the live signed APK and original manifest, records
-the launcher floor and queues the Pixel workflow. Its `release-ledger-<attempt>` artifact contains
+the launcher floor and follows the same Pixel enrollment check. Its `release-ledger-<attempt>` artifact contains
 the recorded signer file and the IDs and digests of both original GitHub artifacts.
 Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
 
@@ -1092,14 +1096,21 @@ spare that actually runs the updater.
    needs access to the private GCS bucket. Configure Terraform
    `qualification_readers` for those Google identities and `resolution_operators`
    for the people permitted to submit challenges and retrieve decisions.
-2. Commit a reviewed `apps/app/aosp/pixel10a-qualification.json`. Use the
+2. After all four drills pass, record their results in the [Pixel channel record](../apps/app/aosp/pixel10a-ota-channel.json).
+   Set the four `drills` entries to `passed` and fill in `recovery.knownGoodRelease`
+   with the retained source fingerprint, OTA digest and record path. Include the
+   replayable drill ledger without an `enable` event. In the same change, commit
+   a reviewed `apps/app/aosp/pixel10a-qualification.json`. Use the
    `ledger`, `knownGood`, `manifest`, `sourceLockSha256`, `productMakefileSha256`
    and `publication` fields documented below. Set `schema` to `1`. Set `manifestUrl`
    to the spare's HTTPS manifest URL. Supply four `evidence` file/digest references
    for `signed-update`, `interrupted-update`, `compatible-rollback` and `stock-recovery`.
    Each report records `schema: 1`, the matching `drill`, `result: "passed"` and
    observed device results. For a published OTA newer than the retained baseline,
-   also link its release record as `publishedRelease`. Run
+   also link its release record as `publishedRelease`. For the original v1508 to
+   v1532 incremental, supply `historicalApply` with the protected signer receipt,
+   exact incremental and partition evidence, and reference the public v1532
+   record in that packet. Keep the public full manifest unchanged. Run
    `pnpm --filter @repo/app -s aosp qualification-check`.
 3. From the reviewed main commit, manually dispatch the private lane. Use the
    qualified launcher's successful public release run and attempt, as for an OS-only
@@ -1247,8 +1258,9 @@ Once the owner has performed the four physical drills and verified the public pr
 record the results and each of the [OS gates](../spec/release/os.md) with
 `pnpm --filter @repo/app aosp os --ledger FILE`. Record each observed result and end the ledger
 with `enable`. Preserve the known-good signed release record and the exact public OS manifest
-downloaded during qualification. Update `recovery.knownGoodRelease` and all four `drills` fields
-in the [Pixel channel record](../apps/app/aosp/pixel10a-ota-channel.json). Keep raw device logs
+downloaded during qualification. For the historical incremental, include the corrected
+recovery full sideload and unattended full update evidence in `historicalApply.fullDrills`.
+Keep the reviewed channel record from private qualification. Keep raw device logs
 and identifiers private. Commit redacted evidence receipts that identify the observed outcome
 and image digests, and that the release owner can match to the raw evidence.
 
