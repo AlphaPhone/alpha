@@ -317,4 +317,13 @@ class ProviderKeysControllerTest {
 
         controller.close()
     }
+
+    @Test
+    fun cerebrasPresetListsInkling2SmallWhileKeepingQwenDefault() {
+        val cerebras = requireNotNull(ByokPresets.findLlm("cerebras"))
+        assertEquals("https://api.cerebras.ai/v1", cerebras.defaultBaseUrl)
+        assertEquals("qwen-3.8-27b", cerebras.defaultModel)
+        assertTrue(cerebras.suggestedModels.contains("qwen-3.8-27b"))
+        assertTrue(cerebras.suggestedModels.contains("inkling-2-small"))
+    }
 }

@@ -343,7 +343,7 @@ const DIRECT_LLM_PRESETS: Readonly<Record<ElizaDirectLlmProvider, DirectLlmPrese
     label: "Cerebras",
     baseUrl: "https://api.cerebras.ai/v1",
     defaultModel: "qwen-3.8-27b",
-    suggestedModels: ["qwen-3.8-27b", "gemma-4-31b", "gpt-oss-120b"],
+    suggestedModels: ["qwen-3.8-27b", "inkling-2-small", "gemma-4-31b", "gpt-oss-120b"],
     keyPlaceholder: "csk-...",
   },
   openai: {
