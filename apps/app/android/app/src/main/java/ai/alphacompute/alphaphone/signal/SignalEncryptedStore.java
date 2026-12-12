@@ -1042,8 +1042,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /**
-     * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
-     * atomic encrypted-store write, preserving any existing message history and conversation flags.
+     * Applies a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream to the direct
+     * chats that already exist, in a single atomic encrypted-store write, preserving any existing message
+     * history and conversation flags. A contact with no chat creates none.
      */
     public int upsertSyncedContacts(List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
         if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
@@ -1070,16 +1071,16 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         chatId = byNumber.id();
                     }
                 }
-                if (prior != null && "group".equals(prior.type())) {
+                if (prior == null || "group".equals(prior.type())) {
                     continue;
                 }
 
-                String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
-                String finalAci = cleanAci != null ? cleanAci : (prior != null ? prior.aci() : null);
+                String finalNumber = cleanNumber != null ? cleanNumber : prior.number();
+                String finalAci = cleanAci != null ? cleanAci : prior.aci();
                 String finalTitle;
                 if (cleanName != null) {
                     finalTitle = cleanName;
-                } else if (prior != null && prior.title() != null && !prior.title().isBlank()
+                } else if (prior.title() != null && !prior.title().isBlank()
                     && !prior.title().equals(prior.id())) {
                     finalTitle = prior.title();
                 } else if (finalNumber != null) {
@@ -1087,10 +1088,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 } else {
                     finalTitle = chatId;
                 }
-                int finalExpire = contact.expireTimer() > 0
-                    ? contact.expireTimer()
-                    : (prior != null ? prior.disappearingSeconds() : 0);
-                boolean finalBlocked = contact.blocked() || (prior != null && prior.blocked());
+                int finalExpire = contact.expireTimer() > 0 ? contact.expireTimer() : prior.disappearingSeconds();
+                boolean finalBlocked = contact.blocked() || prior.blocked();
 
                 ChatRecord next = new ChatRecord(
                     chatId,
@@ -1098,19 +1097,19 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     finalTitle,
                     finalNumber,
                     finalAci,
-                    prior != null ? prior.lastMessage() : null,
-                    prior != null ? prior.lastMessageAt() : 0L,
-                    prior != null ? prior.unreadCount() : 0,
-                    prior != null && prior.pinned(),
-                    prior != null && prior.muted(),
-                    prior != null && prior.archived(),
+                    prior.lastMessage(),
+                    prior.lastMessageAt(),
+                    prior.unreadCount(),
+                    prior.pinned(),
+                    prior.muted(),
+                    prior.archived(),
                     finalBlocked,
                     Math.max(0, finalExpire),
-                    prior != null ? prior.safetyState() : "unverified",
-                    prior != null ? prior.memberIds() : List.of(),
-                    prior != null ? prior.adminIds() : List.of(),
-                    prior != null && prior.adminOnly(),
-                    prior != null ? prior.description() : null
+                    prior.safetyState(),
+                    prior.memberIds(),
+                    prior.adminIds(),
+                    prior.adminOnly(),
+                    prior.description()
                 );
                 chats.put(chatId, next);
                 applied += 1;

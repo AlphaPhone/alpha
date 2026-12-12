@@ -984,8 +984,9 @@ public final class SignalClientEngine {
             if (decoded.syncContacts() != null && decoded.syncContacts().blob() != null && acct != null) {
                 String normalizedSelf = normalizeAciServiceId(acct.aci());
                 String normalizedSender = normalizeAciServiceId(senderId);
-                boolean trustedSelfSync = normalizedSender == null
-                    || (normalizedSelf != null && normalizedSelf.equalsIgnoreCase(normalizedSender));
+                boolean trustedSelfSync = normalizedSender != null
+                    && normalizedSelf != null
+                    && normalizedSelf.equalsIgnoreCase(normalizedSender);
                 if (trustedSelfSync && !scheduler.isShutdown()) {
                     SignalProtoWire.AttachmentPointer contactsBlob = decoded.syncContacts().blob();
                     scheduler.execute(() -> ingestSyncedContactsBlobQuietly(acct, contactsBlob));

@@ -18,6 +18,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -280,17 +283,7 @@ public class SignalServiceProtoFieldsTest {
             1_765_000_080_000L
         );
 
-        ByteArrayOutputStream contactsProto = new ByteArrayOutputStream();
-        writeBytes(contactsProto, 1, SignalProtoWire.encodeAttachmentPointer(pointer));
-        writeVarint(contactsProto, 2, 1L);
-
-        ByteArrayOutputStream syncProto = new ByteArrayOutputStream();
-        writeBytes(syncProto, 2, contactsProto.toByteArray());
-
-        ByteArrayOutputStream contentProto = new ByteArrayOutputStream();
-        writeBytes(contentProto, 2, syncProto.toByteArray());
-
-        SignalProtoWire.DecodedContent decoded = SignalProtoWire.decodeContent(contentProto.toByteArray());
+        SignalProtoWire.DecodedContent decoded = contactsSyncContent(pointer);
         assertTrue(decoded.hasContactsSync());
         assertNotNull(decoded.syncContacts());
         assertTrue(decoded.syncContacts().complete());
@@ -335,10 +328,12 @@ public class SignalServiceProtoFieldsTest {
                 false
             );
 
+            List<String> downloadedKeys = new CopyOnWriteArrayList<>();
+            CountDownLatch trustedDownloads = new CountDownLatch(2);
             SignalAttachmentCdnClient mockCdn = new SignalAttachmentCdnClient() {
                 @Override public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) {
-                    assertEquals(3, cdnNumber);
-                    assertEquals("contacts-cdn-key-1", cdnKey);
+                    downloadedKeys.add(cdnKey);
+                    if ("contacts-cdn-key-1".equals(cdnKey)) trustedDownloads.countDown();
                     return encrypted.ciphertext();
                 }
 
@@ -349,7 +344,7 @@ public class SignalServiceProtoFieldsTest {
             SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
             try {
                 int imported = engine.ingestSyncedContactsBlob(acct, decoded.syncContacts().blob());
-                assertEquals(3, imported);
+                assertEquals(1, imported);
 
                 SignalEncryptedStore.ChatRecord aliceChat = store.findChat(aliceUuid.toString());
                 assertNotNull(aliceChat);
@@ -359,14 +354,24 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals(1, aliceChat.unreadCount());
                 assertEquals(604_800, aliceChat.disappearingSeconds());
 
-                SignalEncryptedStore.ChatRecord bobChat = store.findChat(bobUuid.toString());
-                assertNotNull(bobChat);
-                assertEquals("Bob Builder", bobChat.title());
-                assertTrue(bobChat.blocked());
+                assertNull(store.findChat(bobUuid.toString()));
+                assertNull(store.findChat("+14155550103"));
+                List<SignalEncryptedStore.ChatRecord> listed = store.listChats(200);
+                assertEquals(1, listed.size());
+                for (SignalEncryptedStore.ChatRecord chat : listed) {
+                    assertNotNull(chat.lastMessage());
+                    assertTrue(chat.lastMessageAt() > 0L);
+                }
 
-                SignalEncryptedStore.ChatRecord charlieChat = store.findChat("+14155550103");
-                assertNotNull(charlieChat);
-                assertEquals("Charlie", charlieChat.title());
+                SignalProtoWire.AttachmentPointer untrusted = new SignalProtoWire.AttachmentPointer(
+                    0L, "untrusted-contacts", 3, "application/octet-stream", encrypted.key(),
+                    encrypted.plaintextSize(), encrypted.digest(), null, 0, 0, 0, null, 1_765_000_080_000L
+                );
+                engine.ingestDecodedContent(acct, contactsSyncContent(untrusted), null, null, "m-null", 1L);
+                engine.ingestDecodedContent(acct, contactsSyncContent(untrusted), bobUuid.toString(), null, "m-foreign", 2L);
+                engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "m-self", 3L);
+                assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
+                assertEquals(List.of("contacts-cdn-key-1", "contacts-cdn-key-1"), List.copyOf(downloadedKeys));
             } finally {
                 engine.close();
             }
@@ -380,6 +385,18 @@ public class SignalServiceProtoFieldsTest {
                 });
             }
         }
+    }
+
+    private static SignalProtoWire.DecodedContent contactsSyncContent(SignalProtoWire.AttachmentPointer pointer)
+        throws Exception {
+        ByteArrayOutputStream contactsProto = new ByteArrayOutputStream();
+        writeBytes(contactsProto, 1, SignalProtoWire.encodeAttachmentPointer(pointer));
+        writeVarint(contactsProto, 2, 1L);
+        ByteArrayOutputStream syncProto = new ByteArrayOutputStream();
+        writeBytes(syncProto, 2, contactsProto.toByteArray());
+        ByteArrayOutputStream contentProto = new ByteArrayOutputStream();
+        writeBytes(contentProto, 2, syncProto.toByteArray());
+        return SignalProtoWire.decodeContent(contentProto.toByteArray());
     }
 
     private static Map<Integer, Object> parseRawFields(byte[] buf) throws IOException {
