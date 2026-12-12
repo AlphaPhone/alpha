@@ -147,10 +147,10 @@ public final class AlphaLocalLlmPlugin extends Plugin {
         AlphaLocalInferenceHost host = AlphaLocalInferenceHost.shared(context);
         return switch (method) {
             case "catalog" -> {
-                JSONObject status = manager.statusJson(host.isEngineAvailable(), host.socketPath().toString());
+                JSONObject status = host.statusJson();
                 yield AlphaLocalLlmCatalog.catalogJson(status.optLong("deviceRamMb", 8192L), status.optLong("freeDiskMb", 0L));
             }
-            case "status" -> manager.statusJson(host.isEngineAvailable(), host.socketPath().toString());
+            case "status" -> host.statusJson();
             case "download" -> {
                 String modelId = input.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
                 boolean allowMetered = input.optBoolean("allowMetered", false);
@@ -167,12 +167,7 @@ public final class AlphaLocalLlmPlugin extends Plugin {
             }
             case "activate" -> {
                 String modelId = input.optString("modelId", manager.activeModelId());
-                JSONObject activated = manager.activate(modelId);
-                if (host.isEngineAvailable()) {
-                    JSONObject loaded = host.loadModel(modelId);
-                    activated.put("loaded", loaded.optBoolean("ok", false));
-                }
-                yield activated;
+                yield manager.activate(modelId, host::loadModel);
             }
             case "unload" -> {
                 host.unload();
@@ -229,7 +224,7 @@ public final class AlphaLocalLlmPlugin extends Plugin {
             }
             case "adoptPreStaged" -> {
                 int adopted = manager.adoptPreStagedModels();
-                yield manager.statusJson(host.isEngineAvailable(), host.socketPath().toString())
+                yield host.statusJson()
                     .put("ok", true)
                     .put("adoptedCount", adopted);
             }
@@ -238,6 +233,7 @@ public final class AlphaLocalLlmPlugin extends Plugin {
                 String modelId = input.has("modelId") && !input.isNull("modelId") ? input.optString("modelId", null) : null;
                 JSONObject updated = manager.setMode(mode, modelId);
                 syncSharedLlmPreferences(context, manager.mode(), manager.activeModelId());
+                if (host.isLoaded(modelId)) manager.noteLoaded(AlphaLocalLlmCatalog.byId(modelId));
                 yield updated;
             }
             default -> throw new AlphaLocalModelManager.ModelRefusedException("UNSUPPORTED_METHOD", "Unsupported AlphaLocalLlm method: " + method);

@@ -1677,7 +1677,7 @@ export class AlphaLocalLlmController {
     const envSocket = options.environment?.ALPHA_LOCAL_LLM_SOCKET?.trim();
     const envUrl = options.environment?.ALPHA_LOCAL_LLM_URL?.trim();
     this.socketPath = envSocket !== undefined && envSocket !== "" ? envSocket : undefined;
-    this.loopbackUrl = envUrl !== undefined && envUrl !== "" && isLoopbackUrl(envUrl) ? envUrl.replace(/\/+$/, "") : undefined;
+    this.loopbackUrl = this.socketPath === undefined && envUrl !== undefined && envUrl !== "" && isLoopbackUrl(envUrl) ? envUrl.replace(/\/+$/, "") : undefined;
     const envMode = options.environment?.ALPHA_LLM_MODE?.trim() || options.environment?.ALPHA_AI_MODE?.trim();
     const envModel = options.environment?.ALPHA_LOCAL_MODEL?.trim();
     const envModelId = catalogEntryById(envModel)?.id;
@@ -1688,7 +1688,7 @@ export class AlphaLocalLlmController {
         ? "own-key"
         : "cloud";
     this.currentModelId = LOCAL_LLM_DEFAULT_MODEL_ID;
-    this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
+    this.currentStatus = this.currentMode === "local" && this.loopbackUrl !== undefined ? "ready" : "idle";
     this.loadPersistedState();
     const priorMode = this.currentMode;
     const priorModelId = this.currentModelId;
@@ -1699,7 +1699,7 @@ export class AlphaLocalLlmController {
       this.currentModelId = envModelId;
     }
     if (isLocalAiMode(envMode) || envModelId !== undefined) {
-      this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
+      this.currentStatus = this.currentMode === "local" && this.loopbackUrl !== undefined ? "ready" : "idle";
       if (this.currentMode !== priorMode || this.currentModelId !== priorModelId) {
         this.persistState();
       }
@@ -1749,11 +1749,12 @@ export class AlphaLocalLlmController {
     if (this.socketPath !== undefined) {
       const selection = this.selection;
       const probe = await this.udsExchange({ id: randomUUID(), op: "status" }, signal).catch(() => undefined);
-      engineReady = probe?.ok === true && probe.engineAvailable !== false;
+      engineReady = this.selection === selection && !signal?.aborted && probe?.ok === true && probe.engineAvailable === true;
       activeStatus = this.currentStatus;
-      if (this.currentMode === "local" && this.selection === selection) {
-        if (!engineReady) activeStatus = "failed";
-        else if (probe?.loadedModelId === this.currentModelId) activeStatus = "ready";
+      if (this.currentMode === "local") {
+        if (this.selection !== selection || signal?.aborted) activeStatus = "idle";
+        else if (!engineReady) activeStatus = "failed";
+        else if (probe?.loaded === true && probe.loadedModelId === this.currentModelId) activeStatus = "ready";
         else if (activeStatus === "ready") activeStatus = "idle";
       }
     } else if (!engineReady && this.currentMode === "local") {
@@ -1812,6 +1813,11 @@ export class AlphaLocalLlmController {
     return this.snapshot(this.loopbackUrl !== undefined, this.currentStatus);
   }
 
+  private async loadNativeModel(modelId: string, signal?: AbortSignal): Promise<boolean> {
+    const reply = await this.udsExchange({ id: randomUUID(), op: "load", modelId }, signal);
+    return reply.ok === true && reply.modelId === modelId && reply.loaded === true;
+  }
+
   /** Activates {@code modelId}, asking the local UDS inference host to load it when present. */
   async activate(modelId: string, signal?: AbortSignal): Promise<{ readonly ok: boolean; readonly activeModelId: string; readonly activeStatus: "idle" | "ready" | "failed" }> {
     const entry = catalogEntryById(modelId);
@@ -1820,13 +1826,11 @@ export class AlphaLocalLlmController {
       return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
     }
     const selection = ++this.selection;
-    const reply = this.socketPath === undefined ? undefined
-      : await this.udsExchange({ id: randomUUID(), op: "load", modelId: entry.id }, signal).catch(() => undefined);
+    const loaded = this.socketPath === undefined ? this.loopbackUrl !== undefined
+      : await this.loadNativeModel(entry.id, signal).catch(() => false);
     if (selection !== this.selection || signal?.aborted) {
       return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
     }
-    const loaded = this.socketPath === undefined ? this.loopbackUrl !== undefined
-      : reply?.ok === true && reply.modelId === entry.id && reply.loaded !== false;
     if (!loaded) {
       this.currentStatus = "failed";
       this.lastErrorMessage = this.hasLocalTransport() ? "LOAD_FAILED" : "TRANSPORT_UNAVAILABLE";
@@ -1869,9 +1873,10 @@ export class AlphaLocalLlmController {
       || (typeof params.toolChoice === "object" && params.toolChoice !== null)
       || params.responseSchema !== undefined;
     if (params.providerOptions?.eliza?.warmUp === true && this.socketPath !== undefined) {
-      const reply = await this.udsExchange({ id: randomUUID(), op: "load", modelId: this.currentModelId }, params.signal);
-      if (reply.ok !== true) {
-        throw new Error(readString(reply, "error") ?? "Local model warm-up failed");
+      const selection = this.selection;
+      const loaded = await this.loadNativeModel(this.currentModelId, params.signal);
+      if (!loaded || selection !== this.selection || params.signal?.aborted) {
+        throw new Error("Local model warm-up failed");
       }
       return wantsResult ? { text: "", toolCalls: [], finishReason: "stop" } : "";
     }
@@ -2353,7 +2358,7 @@ export class AlphaLocalLlmController {
         this.currentModelId = savedModel;
       }
       if (parsed.activeStatus === "idle" || parsed.activeStatus === "ready" || parsed.activeStatus === "failed") {
-        this.currentStatus = parsed.activeStatus;
+        this.currentStatus = parsed.activeStatus === "ready" && this.loopbackUrl === undefined ? "idle" : parsed.activeStatus;
       }
     } catch {
       return;

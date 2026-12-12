@@ -232,6 +232,55 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     });
   });
 
+  it("requires explicit matching native load receipts for activation and planner warm-up", async () => {
+    let result: Record<string, unknown> = {};
+    const target = "qwen3.5-4b-q4";
+    const warm = { providerOptions: { eliza: { warmUp: true } } };
+    await withUdsHost("alpha-native-load-", (frame, socket) => {
+      expect(frame.op).toBe("load");
+      socket.end(`${JSON.stringify({ id: frame.id, ok: true, modelId: frame.modelId, ...result })}\n`);
+    }, async (controller) => {
+      for (result of [{}, { loaded: false }, { loaded: "true" }, { loaded: true, ok: false },
+        { loaded: true, modelId: undefined }, { loaded: true, modelId: "another-model" }]) {
+        expect(await controller.activate(target)).toMatchObject({ ok: false, activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID });
+        await expect(controller.generate(warm)).rejects.toThrow();
+      }
+      result = { loaded: true };
+      expect(await controller.activate(target)).toMatchObject({ ok: true, activeModelId: target, activeStatus: "ready" });
+      await expect(controller.generate(warm)).resolves.toBe("");
+    });
+  });
+
+  it("does not report a native model as loaded from a socket path or a partial status reply", async () => {
+    let result: Record<string, unknown> = { loadedModelId: LOCAL_LLM_DEFAULT_MODEL_ID };
+    await withUdsHost("alpha-native-status-", (frame, socket) => {
+      socket.end(`${JSON.stringify({ id: frame.id, ok: true, ...result })}\n`);
+    }, async (controller) => {
+      expect(await controller.status()).toMatchObject({ engineReady: false, activeStatus: "failed" });
+      result = { ...result, engineAvailable: true };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "idle" });
+      result = { ...result, loaded: true };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "ready" });
+      result = { ...result, loadedModelId: "qwen3.5-4b-q4" };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "idle" });
+    });
+  });
+
+  it("rejects a delayed warm-up even when the same model is reselected", async () => {
+    let loaded!: (complete: () => void) => void;
+    const requested = new Promise<() => void>((resolve) => { loaded = resolve; });
+    await withUdsHost("alpha-warm-race-", (frame, socket) => {
+      loaded(() => { socket.end(`${JSON.stringify({ id: frame.id, modelId: frame.modelId, ok: true, loaded: true })}\n`); });
+    }, async (controller) => {
+      const pending = controller.generate({ providerOptions: { eliza: { warmUp: true } } });
+      const respond = await requested;
+      controller.setMode("cloud");
+      controller.setMode("local");
+      respond();
+      await expect(pending).rejects.toThrow("warm-up failed");
+    });
+  });
+
   it("does not let a delayed activation override a newer switch to cloud", async () => {
     let loaded!: (complete: () => void) => void;
     const request = new Promise<() => void>((resolve) => { loaded = resolve; });

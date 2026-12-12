@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaBrowserPageReply
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -37,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -59,10 +61,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         override fun onChange(selfChange: Boolean) = pageSharing.choiceChanged()
     }
     private var pendingAsk: Job? = null
+    private var pendingSearch: Job? = null
     private lateinit var excerptReview: BrowserExcerptReview
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
-    private var libraryDialog: AlertDialog? = null
+    private var reviewDialog: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
@@ -93,7 +96,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             revokeReview = {
                 pendingAsk?.cancel()
                 store.cancelLibraryRead()
-                dismissLibraryReview()
+                dismissBrowserReview()
                 screenRendered(screenFrames.capture(null))
             },
         )
@@ -107,6 +110,19 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onFindMatches = store::onFindMatchesUpdated,
             onExternalScheme = ::openExternalLink,
             onPageTextExtracted = store::onWebPageTextExtracted,
+            isCurrentSearch = store::isCurrentSearch,
+            onSearchForm = { id, seq, form, field ->
+                if (topVisit.active && isActivityResumed && AlphaCrossAppIntents.isUnlocked(this)) {
+                    store.completeSiteSearch(id, seq, form, field) { from, to, query, search ->
+                        reviewBrowserChange(
+                            "Search $to?",
+                            "You asked to search $from. Send “$query” to $to instead?",
+                            "Search",
+                            apply = search,
+                        )
+                    }
+                }
+            },
         )
 
         excerptReview = BrowserExcerptReview(webViewPool::readForReview)
@@ -232,7 +248,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         screenRendered(screenFrames.capture(null))
         pendingAsk?.cancel()
         store.cancelLibraryRead()
-        dismissLibraryReview()
+        dismissBrowserReview()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -262,6 +278,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun closePageVisit() {
+        pendingSearch?.cancel()
         pageSource = null
         screenFrames.foregroundChanged(false)
         screenRendered(null)
@@ -291,6 +308,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        pendingSearch?.cancel()
         topVisit.pause()
         screenOff?.close()
         screenOff = null
@@ -319,7 +337,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             return null
         }
         val state = displayedState?.takeIf {
-            topVisit.active && libraryDialog == null && it.activeTab?.let { tab ->
+            topVisit.active && reviewDialog == null && it.activeTab?.let { tab ->
                 tab.isBlank || pageSharing.permits(tab)
             } == true
         }
@@ -336,6 +354,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onUserInteraction() {
         super.onUserInteraction()
+        pendingSearch?.cancel()
         if (isActivityResumed && pendingAsk?.isActive != true) pageSharing.releaseDraft()
     }
 
@@ -384,40 +403,41 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         Toast.makeText(this, "Page changed. Review it and try again.", Toast.LENGTH_SHORT).show()
     }
 
-    private fun dismissLibraryReview() {
+    private fun dismissBrowserReview() {
         store.cancelHistoryReview()
-        val dialog = libraryDialog
-        libraryDialog = null
+        val dialog = reviewDialog
+        reviewDialog = null
         dialog?.dismiss()
     }
 
-    private fun reviewLibraryChange(
+    private fun reviewBrowserChange(
         title: String,
         message: String,
         confirm: String,
         selection: HistoryReview? = null,
         apply: () -> Unit,
     ) {
-        if (!topVisit.active || libraryDialog != null || !AlphaCrossAppIntents.isUnlocked(this)) {
+        if (!topVisit.active || reviewDialog != null || !AlphaCrossAppIntents.isUnlocked(this)) {
             if (selection != null) store.cancelHistoryReview(selection)
             return
         }
         val owner = transport.ownerSession.value
+        val visit = pageSource ?: return
         val dialog = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(confirm) { shown, _ ->
-                if (shown === libraryDialog && topVisit.active && AlphaCrossAppIntents.isUnlocked(this) &&
-                    owner === transport.ownerSession.value
+                if (shown === reviewDialog && topVisit.active && isActivityResumed && visit === pageSource &&
+                    AlphaCrossAppIntents.isUnlocked(this) && owner === transport.ownerSession.value
                 ) apply()
             }
             .setOnDismissListener { shown ->
-                if (shown === libraryDialog) libraryDialog = null
+                if (shown === reviewDialog) reviewDialog = null
                 if (selection != null) store.cancelHistoryReview(selection)
             }
             .create()
-        libraryDialog = dialog
+        reviewDialog = dialog
         screenRendered(screenFrames.capture(null))
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
@@ -427,7 +447,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         if (store.uiState.value !== expected || expected.activeSheet != BrowserSheet.BOOKMARKS ||
             expected.libraryStatus != BrowserLibraryStatus.DAMAGED
         ) return
-        reviewLibraryChange(
+        reviewBrowserChange(
             "Replace unreadable bookmarks?",
             "This deletes every saved bookmark, including any readable entries. History and tabs will stay.",
             "Replace bookmarks",
@@ -440,7 +460,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         if (store.uiState.value !== expected) return
         val selection = store.reviewHistory(range) ?: return
         val count = if (selection.count == 1) "1 visit" else "${selection.count} visits"
-        reviewLibraryChange(
+        reviewBrowserChange(
             "Clear history?",
             "${range.label} · $count. Tabs, bookmarks, cookies and site data will stay.",
             "Clear history",
@@ -452,7 +472,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         if (store.uiState.value !== expected || expected.activeSheet != BrowserSheet.HISTORY ||
             expected.libraryStatus != BrowserLibraryStatus.READY
         ) return
-        reviewLibraryChange(
+        reviewBrowserChange(
             "Clear browsing data?",
             "Close normal tabs and clear all history, cache, cookies and site data? Bookmarks and private tabs will stay.",
             "Clear data",
@@ -537,9 +557,26 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            BrowserAgentOpenHandler.apply(store, verified)
+            if (!verified.parseTarget()?.firstSegment().equals("search", ignoreCase = true)) {
+                BrowserAgentOpenHandler.apply(store, verified)
+                return
+            }
+            pendingSearch = lifecycleScope.launch {
+                try {
+                    val owner = store.awaitSearchOwner(verified::matchesSession)
+                    if (owner != null && AlphaCrossAppIntents.isUnlocked(this@BrowserActivity)) {
+                        BrowserAgentOpenHandler.apply(store, verified, owner)
+                    } else {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    }
+                } catch (cancelled: CancellationException) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    throw cancelled
+                }
+            }
             return
         }
         val parsed = BrowserIntentParser.parse(

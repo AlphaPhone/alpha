@@ -482,6 +482,7 @@ public final class AlphaHeadlessReviewCoordinatorTest {
 
         assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
         String reviewId = presenter.shown.get(0).reviewId();
+        var oldTurn = coordinator.captureSnapshot(false);
 
         coordinator.clearLocalTracking();
         assertEquals(List.of(reviewId), presenter.dismissed);
@@ -490,12 +491,50 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
         assertEquals(2, presenter.shown.size());
         assertEquals(reviewId, presenter.shown.get(1).reviewId());
+        var stale = new AlphaHeadlessReviewCoordinator.PendingReviewDecision(reviewId, "decline");
+        assertTrue(coordinator.applyDecisions(oldTurn, List.of(stale), presenter).isEmpty());
+        assertTrue(rpc.calls.stream().noneMatch(call -> "POST".equals(call.method())));
         presenter.shown.get(1).choose().accept(true);
 
         long postCount = rpc.calls.stream().filter(c -> "POST".equals(c.method())).count();
         assertEquals(1L, postCount);
         coordinator.close();
         assertEquals(List.of(reviewId), presenter.dismissed);
+    }
+
+    @Test
+    public void aTurnCannotApproveANewerDraftWithTheSameId() throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        RecordingPresenter presenter = new RecordingPresenter();
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        try {
+            String path = AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS;
+            JSONObject draft = new JSONObject().put("id", 42L).put("chat", "chat-42")
+                .put("text", "First draft").put("revision", 1);
+            rpc.onGet(path, 200, new JSONObject().put("pending", draft).toString());
+            assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+            var first = coordinator.captureSnapshot(false);
+            String id = first.summaries().get(0).id();
+            var approve = new AlphaHeadlessReviewCoordinator.PendingReviewDecision(id, "approve");
+
+            draft.put("text", "Updated draft").put("revision", 2);
+            rpc.onGet(path, 200, new JSONObject().put("pending", draft).toString());
+            assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+            assertTrue(coordinator.applyDecisions(first, List.of(approve), presenter).isEmpty());
+            assertEquals(List.of(id), presenter.dismissed);
+            assertTrue(rpc.calls.stream().noneMatch(call -> "POST".equals(call.method())));
+
+            var current = coordinator.captureSnapshot(false);
+            assertEquals("Updated draft", current.summaries().get(0).detail());
+            assertEquals(Set.of(id), coordinator.applyDecisions(current, List.of(approve), presenter));
+            assertTrue(coordinator.applyDecisions(current, List.of(approve), presenter).isEmpty());
+            var posts = rpc.calls.stream().filter(call -> "POST".equals(call.method())).toList();
+            assertEquals(1, posts.size());
+            assertEquals(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_APPROVE, posts.get(0).path());
+            assertEquals(2, new JSONObject(posts.get(0).body()).getInt("revision"));
+        } finally {
+            coordinator.close();
+        }
     }
 
     @Test

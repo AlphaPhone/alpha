@@ -245,8 +245,14 @@ class SignalApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SignalApiResult.Error("Malformed Signal chats response.")
-                val chats = json.arrayOrNull("chats")?.objects()?.mapNotNull(::parseChat).orEmpty()
+                val invalid = SignalApiResult.Error("Could not load Signal chats. Try again.")
+                val json = res.json ?: return invalid
+                if ("ok" in json.fields && json.boolOrNull("ok") != true) return invalid
+                val rows = json.arrayOrNull("chats") ?: return invalid
+                val chats = rows.items.map { row ->
+                    parseChat(row as? JsonObject ?: return invalid) ?: return invalid
+                }
+                if (chats.distinctBy { it.id }.size != chats.size) return invalid
                 val totalUnread = json.intOrNull("unread")
                     ?: json.intOrNull("totalUnread")
                     ?: chats.sumOf { it.unreadCount }

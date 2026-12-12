@@ -75,6 +75,25 @@ object BrowserPageExtractionCodec {
 
     val PAGE_FIELD_CHECK_SCRIPT = fieldChecks + "\nreturn {text:'',truncated:false};\n})()"
 
+    val SEARCH_FORM_SCRIPT = fieldChecks + "\n" + """
+          if (document.hidden || document.querySelector('input[type=password],input[type=file],[autocomplete^="cc-"],[autocomplete="one-time-code"]')) return null;
+          const fields = document.querySelectorAll('input[type=search],input[role=searchbox],form[role=search] input[type=text]');
+          if (late()) return null;
+          if (!fields.length) return {missing:true};
+          for (const field of fields) {
+            if (late()) return null;
+            const form = field.form;
+            if (!form || field.disabled || field.readOnly || !/^(q|search|query)$/.test(field.name) ||
+                !/^(search|text)$/.test(field.type) || field.closest('[hidden],[inert],[data-secret]') || !shown(field)) continue;
+            if (form.method !== 'get' || (form.target && form.target !== '_self')) continue;
+            const target = new URL(form.action, location.href);
+            if (target.origin === location.origin && !target.username && !target.password && !target.search && !target.hash)
+                return {address:target.href, field:field.name};
+          }
+          return null;
+        })()
+    """.trimIndent()
+
     val PAGE_TEXT_EXTRACTION_SCRIPT = fieldChecks + "\n" + """
           const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
           const root=regions.length===1?regions[0]:document.body;
@@ -144,6 +163,8 @@ class BrowserWebViewPool(
     private val onNavigationError: (tabId: String, description: String, load: BrowserLoad?) -> Unit,
     private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
+    private val isCurrentSearch: (String, Long) -> Boolean,
+    private val onSearchForm: (String, Long, String?, String?) -> Unit,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     private data class ManagedWebView(
@@ -152,6 +173,7 @@ class BrowserWebViewPool(
         val isPrivate: Boolean,
         var isDesktopMode: Boolean = false,
         var lastExecutedCommandSeq: Long = 0L,
+        var pendingSearch: Boolean = false,
         var findSeq: Long? = null,
         var navigationGen: Long = 0L,
         var load: BrowserLoad? = null,
@@ -171,6 +193,7 @@ class BrowserWebViewPool(
     }
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
+        entries.forEach { (id, previous) -> if (id != tab.id) previous.pendingSearch = false }
         val managed = entries.getOrPut(tab.id) {
             createManagedWebView(tab) ?: run {
                 container.removeAllViews()
@@ -196,7 +219,7 @@ class BrowserWebViewPool(
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(tab.id, managed, cmd, find)
+            executeCommand(tab, managed, cmd, find)
         }
     }
 
@@ -258,7 +281,7 @@ class BrowserWebViewPool(
     }
 
     fun onPause() {
-        entries.values.forEach { it.webView.onPause() }
+        entries.values.forEach { it.pendingSearch = false; it.webView.onPause() }
     }
 
     fun onResume() {
@@ -339,6 +362,10 @@ class BrowserWebViewPool(
                     request: WebResourceRequest?,
                 ): Boolean {
                     val rawUrl = request?.url?.toString().orEmpty()
+                    if (request?.isForMainFrame == true && (!request.isRedirect || request.hasGesture() ||
+                            !BrowserUrlEngine.isSecureUrl(rawUrl) || BrowserUrlEngine.isSensitivePageUrl(rawUrl))) {
+                        entries[tab.id]?.takeIf { it.webView === view }?.pendingSearch = false
+                    }
                     return when (BrowserUrlEngine.classifyNavigationUrl(rawUrl)) {
                         WebNavigationPolicy.ALLOW_IN_WEBVIEW -> false
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
@@ -375,6 +402,26 @@ class BrowserWebViewPool(
                     val accepted = onPageFinished(load, finishedUrl, page.title, page.canGoBack(), page.canGoForward(), secure)
                     if (!accepted) return
                     val expectedGen = ++managed.navigationGen
+                    if (managed.pendingSearch && !managed.isPrivate && secure && page.isShown &&
+                        isCurrentSearch(tab.id, managed.lastExecutedCommandSeq) &&
+                        BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
+                    ) {
+                        val seq = managed.lastExecutedCommandSeq
+                        page.evaluateJavascript(BrowserPageExtractionCodec.SEARCH_FORM_SCRIPT) { answer ->
+                            if (entries[tab.id] === managed && managed.pendingSearch && page.isShown &&
+                                managed.lastExecutedCommandSeq == seq && managed.navigationGen == expectedGen &&
+                                page.url == finishedUrl && isCurrentSearch(tab.id, seq)
+                            ) {
+                                managed.pendingSearch = false
+                                val form = runCatching { JSONObject(answer) }.getOrNull()
+                                if (form?.optBoolean("missing") == true) {
+                                    onSearchForm(tab.id, seq, null, null)
+                                } else if (form != null && form.has("address") && form.has("field")) {
+                                    onSearchForm(tab.id, seq, form.optString("address"), form.optString("field"))
+                                }
+                            }
+                        }
+                    }
                     if (!tab.isPrivate && secure &&
                         finishedUrl.isNotBlank() &&
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
@@ -444,8 +491,10 @@ class BrowserWebViewPool(
         managed.webView.clearMatches()
     }
 
-    private fun executeCommand(tabId: String, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
+    private fun executeCommand(tab: BrowserTab, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
+        val tabId = tab.id
         val webView = managed.webView
+        managed.pendingSearch = false
         when (command.action) {
             BrowserNavAction.FindInPage, is BrowserNavAction.FindNext, BrowserNavAction.ClearFind -> Unit
             else -> {
@@ -456,6 +505,20 @@ class BrowserWebViewPool(
         when (val action = command.action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
+                if (action.search != null && (managed.isPrivate || !isCurrentSearch(tabId, command.seq))) {
+                    onNavigationError(tabId, "Search cancelled.", BrowserLoad(tabId, tab.navigationGeneration, safe))
+                    return
+                }
+                if (action.search?.siteQuery != null) {
+                    managed.pendingSearch = true
+                    webView.postDelayed({
+                        if (entries[tabId] === managed && managed.lastExecutedCommandSeq == command.seq &&
+                            managed.pendingSearch
+                        ) {
+                            managed.pendingSearch = false
+                        }
+                    }, 10_000L)
+                }
                 webView.loadUrl(safe)
             }
             BrowserNavAction.GoBack -> if (webView.canGoBack()) webView.goBack()

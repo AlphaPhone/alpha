@@ -8,7 +8,9 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -836,10 +838,12 @@ class NotesAgentSyncTest {
         assertEquals(listOf(false to "NotFound"), replies)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun concurrentSyncWithAgentDeduplicatesInFlightBrokerRequests() = runTest {
         val firstGate = CompletableDeferred<Unit>()
         var stateCalls = 0
+        var revision = 1
         val probe = FakeNotesBrokerProbe(connected = true) { frame ->
             if (frame.method == "GET" && frame.path == NotesApiRoutes.STATE) {
                 stateCalls += 1
@@ -849,7 +853,7 @@ class NotesAgentSyncTest {
                 BrokerResponseFrame(
                     callId = frame.callId,
                     status = 200,
-                    bodyJson = """{"success":true,"data":{"notes":[{"id":"sync-1","title":"Synced","body":"Ok","color":"yellow","createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}],"revision":$stateCalls,"trash":[]}}""",
+                    bodyJson = """{"success":true,"data":{"notes":[{"id":"sync-1","title":"Synced","body":"Ok","color":"yellow","createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}],"revision":$revision,"trash":[]}}""",
                 )
             } else {
                 BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
@@ -857,6 +861,15 @@ class NotesAgentSyncTest {
         }
         val store = buildStore(probe)
 
+        val assistant = Any()
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val menu = CompletableDeferred<NotesScreenFrame?>()
+        val frames = NotesScreenFrames { state, control ->
+            menu.await()?.let { it.state === state && control in it.visible } == true
+        }
+        fun list() = frames.capture(store.uiState.value, setOf(NotesScreenControl.LIST_OPTIONS))
+        fun options() = requireNotNull(actions.offer(assistant, list())).targets.single().id
+        val emptyList = options()
         val d1 = async { store.syncWithAgent() }
         val d2 = async { store.syncWithAgent() }
         val d3 = async { store.syncWithAgent() }
@@ -865,8 +878,27 @@ class NotesAgentSyncTest {
 
         assertEquals(listOf(true, true, true), awaitAll(d1, d2, d3))
         assertEquals(1, stateCalls)
+        assertEquals(false, actions.perform(assistant, list(), emptyList, ScreenInput.Press))
+        val previousRevision = options()
+        revision++
         assertTrue(store.syncWithAgent())
         assertEquals(2, stateCalls)
+        assertEquals(false, actions.perform(assistant, list(), previousRevision, ScreenInput.Press))
+        val beforeFailedRefresh = options()
+        revision--
+        assertFalse(store.syncWithAgent())
+        assertEquals(false, actions.perform(assistant, list(), beforeFailedRefresh, ScreenInput.Press))
+        revision++
+        assertTrue(store.syncWithAgent())
+        val populatedList = options()
+        assertTrue(store.syncWithAgent())
+        val opening = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, list(), populatedList, ScreenInput.Press)
+        }
+        frames.listCoverChanged(NotesListMode.OPTIONS, true)
+        menu.complete(frames.capture(store.uiState.value, setOf(NotesScreenControl.NEW_FOLDER)))
+        assertEquals(true, opening.await())
+        assertEquals("New folder", requireNotNull(actions.offer(assistant, menu.await())).targets.single().label)
     }
 
     @Test

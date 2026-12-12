@@ -35,6 +35,13 @@ const modelRequest = Schema.decodeUnknownSync(Schema.Struct({
   messages: Schema.optional(Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.optional(Schema.Unknown) }))),
 }));
 
+function modelControlReply(op: string) {
+  const modelId = "gemma-4-e2b-it-q4";
+  if (op === "load") return { loaded: true, modelId };
+  if (op === "status") return { engineAvailable: true, loaded: true, loadedModelId: modelId };
+  return {};
+}
+
 async function startLocalModelFixture(
   prefix: string,
   onLine: (line: string, connection: net.Socket) => void,
@@ -103,7 +110,7 @@ it('Shows a packed Notes screen review after another turn (spec/app/assistant/co
     const reply = generating ? {
       ...(op === "generate_stream" ? { event: "done" } : {}),
       text: "[answer] The inference fixture cannot operate controls.", toolCalls: [], finishReason: "stop",
-    } : { loadedModelId: "gemma-4-e2b-it-q4" };
+    } : modelControlReply(op);
     connection.write(`${JSON.stringify({ id, ok: true, ...reply })}\n`);
   });
   const traffic: { path: string; status: number; wire: string }[] = [];
@@ -236,7 +243,7 @@ it('Fills the same Wallet draft after an earlier screen press (spec/app/assistan
     const write = (text: string) => {
       if (connection.destroyed) return;
       const reply = generating ? { ...(op === "generate_stream" ? { event: "done" } : {}),
-        text, toolCalls: [], finishReason: "stop" } : { loadedModelId: "gemma-4-e2b-it-q4" };
+        text, toolCalls: [], finishReason: "stop" } : modelControlReply(op);
       connection.write(`${JSON.stringify({ id, ok: true, ...reply })}\n`);
     };
     if (generating && facts && typeof subject === "string" && subject.includes(JSON.stringify(openPass))) {
