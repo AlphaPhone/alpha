@@ -19,6 +19,7 @@ final class AlphaInferenceSync {
   private final Runnable changed;
   private long revision;
   private long blockedEpoch;
+  private long localEpoch;
   private Runnable retry;
 
   AlphaInferenceSync(Executor serial, Runnable changed) {
@@ -26,9 +27,19 @@ final class AlphaInferenceSync {
     this.changed = changed;
   }
 
+  // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+  synchronized void confirmMode(long epoch, String mode) {
+    localEpoch = "local".equals(mode) ? epoch : 0;
+  }
+
+  synchronized long localRevision(long epoch) {
+    return epoch > 0 && localEpoch == epoch && !pending(epoch) ? revision : -1;
+  }
+
   synchronized void hold(long epoch) {
     revision++;
     blockedEpoch = epoch;
+    localEpoch = 0;
     retry = null;
   }
 
@@ -72,6 +83,7 @@ final class AlphaInferenceSync {
             if (!current.getAsBoolean()) break;
             synchronized (AlphaInferenceSync.this) {
               if (!latest(ticket)) return;
+              confirmMode(epoch, mode);
               blockedEpoch = 0;
               retry = null;
             }

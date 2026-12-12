@@ -991,6 +991,41 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void localAdviceNeedsTheSameResidentOwnerAndTextRoute() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var channel = AgentService.channel();
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        try {
+            boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                ReflectionHelpers.ClassParameter.from(String.class, "local"));
+            assertTrue(ready);
+            var prefs = app.getSharedPreferences("alpha-shared-preferences", Context.MODE_PRIVATE);
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch));
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "local").commit());
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch + 1));
+            var local = AlphaAgentService.localInferenceForTurn(app, channel, epoch);
+            assertTrue(local != null && local.getAsBoolean());
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "cloud").commit());
+            assertFalse(local.getAsBoolean());
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "local").commit());
+            var owner = AlphaAgentService.localInferenceForTurn(app, channel, epoch);
+            assertTrue(owner != null && owner.getAsBoolean());
+            assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
+            assertFalse(owner.getAsBoolean());
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch));
+        } finally {
+            channel.retire(epoch);
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     @Test
     public void deviceScopeSurvivesRelaunchAndDisappearsWhenCustodyOrUserChanges() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);

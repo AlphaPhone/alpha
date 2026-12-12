@@ -162,6 +162,8 @@ class NewFolderDraft(val name: String = "") {
     internal val group = FilesControlGroup()
 }
 
+enum class FilesListing { READY, LOADING, UNAVAILABLE }
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
@@ -179,7 +181,7 @@ data class FilesUiState(
     val newFolderDraft: NewFolderDraft? = null,
     val previewState: QuickPreviewState? = null,
     val isOpenDocumentMode: Boolean = false,
-    val isLoading: Boolean = false,
+    val listing: FilesListing = FilesListing.READY,
     val hasAllFilesAccess: Boolean = false,
     val mediaSections: Set<FilesSection> = emptySet(),
     val storageSummary: StorageSummary? = null,
@@ -190,6 +192,9 @@ data class FilesUiState(
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
 ) {
+    val isLoading: Boolean
+        get() = listing == FilesListing.LOADING
+
     val needsPermissionGate: Boolean
         get() = !hasAllFilesAccess && !isOpenDocumentMode && (isHomeScreen || section !in mediaSections)
 
@@ -462,7 +467,7 @@ class FilesStore(
     }
 
     fun setLoading(loading: Boolean) {
-        _uiState.update { it.copy(isLoading = loading) }
+        _uiState.update { it.copy(listing = if (loading) FilesListing.LOADING else FilesListing.READY) }
     }
 
     fun setOpenDocumentMode(enabled: Boolean) {
@@ -485,18 +490,19 @@ class FilesStore(
         }
     }
 
+    private fun FilesUiState.home() = copy(
+        isHomeScreen = true,
+        searchQuery = "",
+        filterOpen = false,
+        kindFilter = null,
+        menu = null,
+        selectedInfoEntry = null,
+        listing = FilesListing.READY,
+        statusMessage = null,
+    )
+
     fun returnToHome() {
-        _uiState.update {
-            it.copy(
-                isHomeScreen = true,
-                searchQuery = "",
-                filterOpen = false,
-                kindFilter = null,
-                menu = null,
-                selectedInfoEntry = null,
-                statusMessage = null,
-            )
-        }
+        _uiState.update { it.home() }
     }
 
     fun openNewFolderFromHome() {
@@ -555,7 +561,42 @@ class FilesStore(
     }
 
     fun replaceEntries(entries: List<FileEntry>) {
-        _uiState.update { it.copy(entries = entries, isLoading = false) }
+        _uiState.update { it.copy(entries = entries, listing = FilesListing.READY) }
+    }
+
+    // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"
+    internal fun finishListing(start: FilesUiState, result: Result<List<FileEntry>>): FilesUiState? {
+        val current = uiState.value
+        if (!current.isLoading || current.section != start.section || current.isHomeScreen != start.isHomeScreen ||
+            current.currentDirectoryPath != start.currentDirectoryPath || current.rootPath != start.rootPath
+        ) return null
+        if (result.isSuccess) {
+            replaceEntries(result.getOrThrow())
+            return uiState.value.takeIf { current === start }
+        }
+        val gone = result.exceptionOrNull() is NoSuchFileException && current.section == FilesSection.BROWSE &&
+            current.currentDirectoryPath != current.rootPath && !current.isOpenDocumentMode
+        if (gone && current.previewState != null) closePreview()
+        _uiState.value = if (gone) {
+            uiState.value.home().copy(
+                section = FilesSection.RECENTS,
+                currentDirectoryPath = current.rootPath,
+                entries = emptyList(),
+                newFolderDraft = null,
+                renameTarget = null,
+                deleteTarget = null,
+                statusMessage = "Folder no longer exists",
+            )
+        } else {
+            current.copy(
+                entries = emptyList(),
+                listing = FilesListing.UNAVAILABLE,
+                selectedInfoEntry = null,
+                renameTarget = null,
+                deleteTarget = null,
+            )
+        }
+        return null
     }
 
     fun updateSearch(query: String) {
@@ -716,7 +757,7 @@ object FilesContextBuilder {
             state.atHome -> "home"
             else -> state.section.wireId
         }
-        val listing = screen == state.section.wireId && !state.isLoading
+        val listing = screen == state.section.wireId && state.listing == FilesListing.READY
         return ForegroundContextSnapshot(
             view = "files",
             route = "/files/$screen",
