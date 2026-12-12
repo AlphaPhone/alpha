@@ -884,7 +884,7 @@ export async function publishedFieldPairs(app: string, work: string) {
   for (const source of field.sources) {
     const row = policy.sources.find((candidate: unknown) => objectFrom(objectFrom(candidate, "source").targetFiles, "signed target files").sha256 === source);
     const from = await loadBridgeRelease(row, work);
-    if (from.timestamp >= to.timestamp || from.targets.sha256 === to.targets.sha256) throw new Error("The published field target must advance each approved source");
+    if (from.timestamp >= to.timestamp || from.targets.sha256 === to.targets.sha256 || from.ota.sha256 === to.ota.sha256) throw new Error("The published field target must advance each approved source");
     pairs.push({ from, to });
   }
   return { pairs, publication: pins, signReceipt: field.signReceipt };

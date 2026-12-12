@@ -799,19 +799,23 @@ sys.exit(2)
       fs.copyFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/pixel10a-ota-channel.json"), path.join(app, "aosp/pixel10a-ota-channel.json"));
       const archived = (run: string) => {
         const { build, signed } = prepare(run, { signAttempt: "2" });
-        const record = JSON.parse(objects.get(signed.record.object)!.toString());
+        const bytes = Buffer.from("published full OTA " + run);
+        const full = stored("signed/os-ota/" + digest(bytes) + "/" + pixelOtaAttemptKey(run, "1", "2") + "/ota.zip", bytes);
+        const originalRecord = objects.get(signed.record.object);
+        if (!originalRecord) throw new Error("Missing archived fixture release record");
+        const record = JSON.parse(originalRecord.toString());
         Object.assign(record, { product: "alpha_stallion_phone", device: "stallion",
           build: { fingerprint: signed.fingerprint, dateUtc: run },
           artifacts: { signedTargetFiles: { sha256: signed.targetFiles.sha256, sizeBytes: signed.targetFiles.bytes },
-            ota: { type: "full", sha256: signed.ota.sha256, sizeBytes: signed.ota.bytes } } });
+            ota: { type: "full", sha256: full.sha256, sizeBytes: full.bytes } } });
         const signedRecord = stored(signed.record.object, Buffer.from(JSON.stringify(record)));
-        const signer = { ...signed, controllerCommit: pixel, record: signedRecord, finalImagePolicy: finalImagePolicy({ ...signed, record: signedRecord }) };
+        const signer = { ...signed, controllerCommit: pixel, record: signedRecord, ota: full, finalImagePolicy: finalImagePolicy({ ...signed, record: signedRecord, ota: full }) };
         const row = { version: 1009, commit: pixel, controllerCommit: pixel, signAttempt: "2", timestamp: Number(run), fingerprint: signed.fingerprint,
-          publishedBundleSha256: digest(marker), record: signedRecord, targetFiles: signed.targetFiles, ota: signed.ota, unsignedTarget: build.targetFiles,
+          publishedBundleSha256: digest(marker), record: signedRecord, targetFiles: signed.targetFiles, ota: full, unsignedTarget: build.targetFiles,
           signReceipt: stored(pixelObjectPrefix("release", run, "1", "2") + "/sign/receipt.json", Buffer.from(JSON.stringify(signer))),
           buildReceipt: stored(pixelObjectPrefix("release", run, "1", "1") + "/build/receipt.json", Buffer.from(JSON.stringify(build))) };
         return { row, publication: { sign: signer, build, delivery,
-          manifest: JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), pins: JSON.parse(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
+          manifest: { ...JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), sha256: full.sha256, sizeBytes: full.bytes }, pins: JSON.parse(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
       };
       const previous = archived("77"), latest = archived("78");
       const hash = latest.row.ota.sha256;
