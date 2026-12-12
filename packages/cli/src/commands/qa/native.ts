@@ -851,10 +851,17 @@ const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has(
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled }) => form.every(has) && fields.length === count
-    && (app !== "Messages" || (disabled("Continue") && !has("Start")))
-    && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
-    && (!fields[0]?.description || fields[0].description === label);
+  const draft = (expected: string): Matches => ({ has, fields, disabled }) => {
+    if (!form.every(has) || fields.length !== count) return false;
+    if (app === "Messages") {
+      if (expected === "" && fields.some((field) => field.text !== "")) {
+        throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
+      }
+      if (!disabled("Continue") || has("Start")) return false;
+    }
+    return fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
+      && (!fields[0]?.description || fields[0].description === label);
+  };
   const fill = { prompt: "Fill " + label + " with " + value, after: draft(value), reply: receipt };
   const last = app === "Messages" ? fill : {
     ...fill,

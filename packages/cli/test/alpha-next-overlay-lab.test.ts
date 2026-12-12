@@ -241,9 +241,9 @@ const idleSheet = overlayState("mode=SHEET turnInFlight=false");
 
 test('live drafts require the exact host controls and an inert Continue (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const messages = liveStep("messages-draft");
-  const dialog = (choice: string, number = "") => liveUi("ai.alphacompute.native.messages",
-    liveNode("New conversation") + liveNode("Cancel") + choice + liveField("Recipient", "Alex")
-    + liveField("Phone number", number) + liveField("Message (optional)"));
+  const dialog = (choice: string, { recipient = "Alex", number = "", body = "" } = {}) => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + choice + liveField("Recipient", recipient)
+    + liveField("Phone number", number) + liveField("Message (optional)", body));
   const disabled = liveNode("Continue", 'enabled="false"', "Button");
   expect(messages.review).toBeUndefined();
   expect(messages.after(dialog(disabled))).toBe(true);
@@ -251,6 +251,15 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const container = (enabled: boolean, content: string) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" enabled="${enabled}">${content}</node>`;
   const compose = container(false, caption + liveNode("", 'enabled="true" clickable="false"', "Button"));
+  for (const index of [0, 1]) {
+    const beforeFill = liveStep("messages-draft", index);
+    expect(beforeFill.after(dialog(compose, { recipient: "" }))).toBe(true);
+    for (const saved of [dialog(compose), dialog(compose, { recipient: "", number: "12345" }), dialog(compose, { recipient: "", body: "Private draft" })]) {
+      expect(() => beforeFill.after(saved)).toThrow(expect.objectContaining({
+        message: expect.not.stringMatching(/Alex|12345|Private draft/),
+      }));
+    }
+  }
   expect(messages.after(dialog(compose))).toBe(true);
   expect(messages.after(dialog(container(true, caption)))).toBe(false);
   expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
@@ -259,7 +268,7 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   for (const choice of [liveNode("Start"), liveNode("Continue"), liveNode("Continue", 'enabled="true"', "Button"), disabled + disabled]) {
     expect(messages.after(dialog(choice))).toBe(false);
   }
-  expect(messages.after(dialog(disabled, "12345"))).toBe(false);
+  expect(messages.after(dialog(disabled, { number: "12345" }))).toBe(false);
   const calendar = "ai.alphacompute.native.calendar";
   const header = liveNode("December", 'content-desc="Open month picker"') + liveNode("New event");
   const partial = liveUi(calendar, header + liveNode("Some events may be missing."));
