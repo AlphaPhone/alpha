@@ -1673,6 +1673,50 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
+    @Test public void browserDirectAuthorityRequiresAnExactDeviceEnvelopeAndOperation() throws Exception {
+        for (String scenario : List.of("search", "navigate", "action", "missing", "version", "workflow", "id", "enrollment",
+            "extra", "extra-nav", "normalized")) {
+            var exec = new FakeDeviceActionExecutor();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, () -> false);
+            String id = "prop-browser-" + scenario;
+            JSONObject operation = scenario.equals("navigate") || scenario.equals("extra-nav")
+                ? new JSONObject().put("type", "browser_navigate").put("url", "https://example.com").put("newTab", true)
+                : new JSONObject().put("type", "browser_search").put("query", "fixture").put("site", "https://example.com/");
+            JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", operation);
+            JSONObject payload = proposal.getJSONObject("payload").put("requestMessageId", "browser-turn");
+            switch (scenario) {
+                case "action" -> payload.put("action", "other");
+                case "missing" -> payload.remove("version");
+                case "version" -> payload.put("version", "1");
+                case "workflow" -> payload.put("workflow", JSONObject.NULL);
+                case "id" -> proposal.put("id", " " + id);
+                case "enrollment" -> payload.put("enrollmentId", TEST_ENROLLMENT_ID + " ");
+                case "extra", "extra-nav" -> operation.put("unrecognized", true);
+                case "normalized" -> operation.put("type", " browser_search");
+            }
+            var reply = new AlphaFilesReply("browser-turn", Map.of(id, AlphaFilesReply.Authority.DIRECT));
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+                () -> true, () -> true, null, ignored -> {});
+            AtomicBoolean reviewed = new AtomicBoolean();
+            var outcome = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(new ArrayList<>(), proposal), 1L,
+                (key, kind, title, detail, yes, no, choose) -> {
+                    reviewed.set(true);
+                    choose.accept(false);
+                }, turn).get(0).get(5, TimeUnit.SECONDS);
+            boolean direct = scenario.equals("search") || scenario.equals("navigate");
+            assertEquals(scenario, !direct, reviewed.get());
+            assertEquals(scenario, direct ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                : AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome);
+            assertEquals(scenario, !direct, exec.events.isEmpty());
+        }
+        for (Object invalid : List.of(42, false, JSONObject.NULL, new JSONObject())) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "browser_search").put("query", invalid)));
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_navigate").put("url", "https://example.com").put("newTab", "true")));
+    }
+
     // spec/app/calendar/editor.md, "Story: Write an event"
     @Test public void onlyTheCurrentOwnersDirectGuestFreeCalendarDraftCanSkipReview() throws Exception {
         for (String scenario : List.of("direct", "spoken", "ask-first", "midnight", "fall-back", "review-mode", "workflow", "guests",
