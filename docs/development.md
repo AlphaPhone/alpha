@@ -704,6 +704,16 @@ identifies the incremental ZIP, compatibility record and partition verification
 by generation and digest. This private selection skips public promotion. Match the handset's full source fingerprint and the sideloaded
 ZIP digest to that receipt before recording the result of the physical drill.
 
+Use one new `aosp ota apply` journal for both attempts with this incremental.
+Keep the failed full ZIP journal separate. Record the original boot, slot,
+verified boot state, flash lock, SELinux mode and the SHA-256 of a data marker
+on the spare. Interrupt the first transfer during sideload. Once the journal
+records the interruption, boot Android and verify the original fingerprint,
+slot and marker. Timestamp that reading before resuming the same journal.
+After the retry reaches `Verified`, record the new boot on the opposite slot
+and check the marker again. Both drill reports must reference the same final
+redacted journal. Keep the raw journal private.
+
 Field incrementals are disabled until the reviewed signer supports them.
 To enable them, publish the updater-enabled target through the
 normal release lane first. In `pixel10a-bridge-sources.json`, review one
@@ -1248,11 +1258,32 @@ the release owner's withdrawal policy, the journal and slot observations for app
 when its offer changes, and the result of an ordinary reboot.
 
 Collect native updater evidence on an owner-approved isolated spare after all four
-drills and the initial signed production publication. This requires a qualified lab setup
+drills and verification of the retained public baseline. This requires a qualified lab setup
 with an enabled signed baseline, a newer enabled signed target and a controlled HTTPS
 feed. Record the build identities, feed, actual engine decisions and boot outcome.
 The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
 while the private qualification setup or device evidence is outstanding.
+
+For the historical incremental, run the full recovery sideload and the scheduled
+full update in separate, non-overlapping windows on the same spare. Before each
+run, record a fresh source reading and data marker digest. Keep the signed records
+and protected signer receipts for both ends of each run. For the cable run, also
+retain the source compiler receipt, corrected recovery attestation, channel and
+completed journal.
+
+Before offering the scheduled update, start the [boot and log capture](#observe-a-production-os-update-on-the-pixel)
+with the private manifest from the source's protected enrollment receipt.
+Check that the origin records a test byte range with its response status and byte
+count. Finish operator probes before the phone starts. Preserve the scheduler
+history and update engine log across the source boot, including job
+`ai.eliza.systemupdater/.SystemUpdateJob` **20851** starting and
+`UPDATED_NEED_REBOOT` before restart. A manual check uses job 20852 and cannot
+qualify. Save the phone's transfer log for the exact archive digest and URL.
+Record the job start and engine completion in epoch milliseconds between the
+two device readings. After Android boots, confirm the target fingerprint,
+opposite slot and preserved marker. Keep the three raw logs private and include
+their SHA-256 digests in `systemJob` alongside the observed times, feed and
+archive digest. Missing observations leave enrollment pending.
 
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with

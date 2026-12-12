@@ -417,9 +417,7 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     const beforeFill = liveStep("messages-draft", index);
     expect(beforeFill.after(dialog(compose, { recipient: "" }))).toBe(true);
     for (const saved of [dialog(compose), dialog(compose, { recipient: "", number: "12345" }), dialog(compose, { recipient: "", body: "Private draft" })]) {
-      expect(() => beforeFill.after(saved)).toThrow(expect.objectContaining({
-        message: expect.not.stringMatching(/Alex|12345|Private draft/),
-      }));
+      expect(() => beforeFill.after(saved)).toThrow(/^(?!.*(?:Alex|12345|Private draft)).+$/s);
     }
   }
   expect(messages.after(dialog(compose))).toBe(true);
@@ -504,24 +502,24 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
-  const { observe } = stableReply(step);
+  const clockReply = stableReply(step);
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");
   for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {
-    expect(observe(exact, idleSheet)).toBeUndefined();
-    expect(observe(exact, overlayState(dump))).toBeUndefined();
+    expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
+    expect(clockReply.observe(exact, overlayState(dump))).toBeUndefined();
   }
   const superseded = liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. Field “Search cities”.") + liveNode("Stopped."));
-  expect(observe(superseded, idleSheet)).toBeUndefined();
-  expect(observe(superseded, idleSheet)).toBeUndefined();
-  expect(observe(answer("Field"), idleSheet)).toBeUndefined();
-  expect(observe(answer('Field "Search cities".'), idleSheet)).toBeUndefined();
-  expect(observe(exact, idleSheet)).toBeUndefined();
-  expect(observe(exact, idleSheet)).toMatchObject({ description: "Minimize chat" });
-  const privateReply = stableReply(liveStep("assistant-draft")).observe;
-  expect(() => privateReply(liveAnswer(liveNode("Other", 'content-desc="Morning"')), overlayState("mode=SHEET turnInFlight=true"))).toThrow("echoed");
+  expect(clockReply.observe(superseded, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(superseded, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(answer("Field"), idleSheet)).toBeUndefined();
+  expect(clockReply.observe(answer('Field "Search cities".'), idleSheet)).toBeUndefined();
+  expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(exact, idleSheet)).toMatchObject({ description: "Minimize chat" });
+  const privateReply = stableReply(liveStep("assistant-draft"));
+  expect(() => privateReply.observe(liveAnswer(liveNode("Other", 'content-desc="Morning"')), overlayState("mode=SHEET turnInFlight=true"))).toThrow("echoed");
   const disclosure = liveNode("Using Alpha Cloud", `resource-id="${core}:id/alpha_overlay_inference_notice"`);
   const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
-  expect(privateReply(receipt, idleSheet)).toBeUndefined();
-  expect(privateReply(receipt, idleSheet)).toBeDefined();
+  expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
+  expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
 });
