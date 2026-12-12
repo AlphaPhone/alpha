@@ -71,13 +71,6 @@ export const sheetKeyboard = cn(
 /** The grab handle at the top of a sheet, drawn before its content so it adds nothing to the content's layout; decorative. */
 export const sheetHandle = cn("before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/40");
 
-/** Grip-bearing panels that let the top layer handle a downward drag as Escape. */
-export const sheetGesture = {
-  "data-alpha-sheet": "",
-  "data-story": 'spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"',
-  "data-quint": "sheetRelease",
-};
-
 /** The heading of a floating surface, a dialog or a sheet: develop's serif display title. */
 export const surfaceTitle = cn("font-display text-surface font-light wrap-anywhere");
 

@@ -567,6 +567,8 @@ describe("Settings", () => {
       if (!sheet?.textContent?.includes("Read notifications from other apps?")) throw new Error("missing review sheet");
       return sheet;
     });
+    expect(panel.dataset.story).toBe('spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"');
+    expect(panel.dataset.quint).toBe("sheetRelease");
     const confirm = button("Turn on");
     if (!confirm) throw new Error("missing confirmation");
     Object.defineProperties(panel, {

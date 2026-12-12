@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { touch } from "./capture/flows/shell.ts";
 
 let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch(); });
@@ -175,6 +176,28 @@ it('Closes each Android entry through its own action (spec/app/startup/index.md,
     expect(await action("edit").count()).toBe(0);
     await phone.getByRole("navigation", { name: "Apps on Home" }).waitFor();
   }
+});
+
+it('Dismisses a review only after a downward pull without deciding the request (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+  const { action, page, phone } = await preview("approvals");
+  const sheet = action("sheetRelease").and(phone.getByRole("dialog"));
+  const first = await action("approve").getAttribute("data-req-id");
+  expect(first).toBeTruthy();
+  const pull = async (distance: number) => {
+    const { x, y, scale } = await sheet.evaluate((panel) => {
+      if (!(panel instanceof HTMLElement)) throw new Error("missing approval sheet");
+      const box = panel.getBoundingClientRect();
+      const scale = box.height / panel.offsetHeight;
+      return { x: box.x + box.width / 2, y: box.y + 12 * scale, scale };
+    });
+    await touch(page, [[x, y], [x, y + 24 * scale], [x, y + distance * scale]]);
+  };
+  await pull(40);
+  await sheet.evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)).then(() => undefined));
+  expect(await action("approve").getAttribute("data-req-id")).toBe(first);
+  await pull(104);
+  await sheet.waitFor({ state: "detached", timeout: 5000 });
+  expect(await phone.getByText(/^(Approved|Declined): /).count()).toBe(0);
 });
 
 it('Moves to the next request after each decision (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/approvals/index.md, "Story: One action at a time")', async () => {
