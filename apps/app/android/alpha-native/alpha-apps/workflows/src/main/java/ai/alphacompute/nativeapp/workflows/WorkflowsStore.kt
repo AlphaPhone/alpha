@@ -35,7 +35,7 @@ class WorkflowsStore(
     }
 
     fun dismissReview() {
-        _uiState.update { it.copy(review = null) }
+        _uiState.update { it.copy(review = null, routineReview = null) }
     }
 
     fun expireApprovals() {
@@ -68,7 +68,7 @@ class WorkflowsStore(
         val request = ++listRequest
         ++detailRequest
         _uiState.update {
-            it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, isLoadingDetail = false)
+            it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, routineReview = null, isLoadingDetail = false)
         }
         val payload = try {
             agentClient.fetchAll()
@@ -128,6 +128,7 @@ class WorkflowsStore(
                 selectedRoutineId = routineId,
                 selectedRoutineLogs = existingLogs,
                 review = null,
+                routineReview = null,
                 isLoadingDetail = true,
             )
         }
@@ -199,23 +200,81 @@ class WorkflowsStore(
             it.copy(
                 selectedRoutineId = null,
                 review = null,
+                routineReview = null,
                 selectedRoutineLogs = emptyList(),
                 isLoadingDetail = false,
             )
         }
     }
 
-    suspend fun toggleRoutineEnabled(routineId: String): Boolean {
-        val routine = routine(routineId) ?: return false
+    fun reviewRoutine(shown: WorkflowsUiState, action: RoutineAction): Boolean {
+        if (uiState.value !== shown || shown.review != null || shown.routineReview != null ||
+            shown.isLoading || shown.isLoadingDetail || shown.savingEditor || shown.busyItemIds.isNotEmpty() ||
+            !agentClient.isLive
+        ) return false
+        val draft = shown.editorDraft
+        val selected = if (action == RoutineAction.SAVE) {
+            if (draft == null) return false
+            val error = draft.validationError(nowProvider())
+            if (error != null) {
+                _uiState.update { it.copy(statusNotice = error) }
+                return false
+            }
+            val target = draft.editingTriggerId?.let(::routine)
+            if (draft.editingTriggerId != null && (target?.kind != AutomationKind.TRIGGER ||
+                    target.revision != draft.editingRevision || WorkflowScheduleCodec.editor(target) == null)
+            ) {
+                _uiState.update { it.copy(statusNotice = "This schedule changed. Reopen it before saving.") }
+                return false
+            }
+            target
+        } else {
+            val target = shown.selectedRoutine ?: return false
+            if (draft != null || routine(target.id) !== target) return false
+            if (action == RoutineAction.DELETE && target.kind != AutomationKind.TRIGGER) return false
+            if (target.kind == AutomationKind.SCHEDULED_TASK &&
+                (action != RoutineAction.RUN || target.status != "scheduled")
+            ) return false
+            target
+        }
+        return _uiState.compareAndSet(shown, shown.copy(routineReview = RoutineReview(action, selected, draft)))
+    }
+
+    suspend fun confirmRoutine(review: RoutineReview): Boolean {
+        val shown = uiState.value
+        val selected = review.routine
+        if (shown.routineReview !== review || shown.editorDraft !== review.draft ||
+            selected != null && routine(selected.id) !== selected ||
+            review.draft == null && shown.selectedRoutine !== selected || !agentClient.isLive
+        ) return false
+        if (!_uiState.compareAndSet(shown, shown.copy(routineReview = null))) return false
+        return when (review.action) {
+            RoutineAction.POWER -> toggleRoutineEnabled(requireNotNull(selected))
+            RoutineAction.RUN -> runRoutineNow(requireNotNull(selected))
+            RoutineAction.DELETE -> deleteTrigger(requireNotNull(selected))
+            RoutineAction.SAVE -> saveEditorDraft(requireNotNull(review.draft))
+        }
+    }
+
+    suspend fun changeTask(shown: WorkflowsUiState): Boolean {
+        val task = shown.selectedRoutine ?: return false
+        if (uiState.value !== shown || task.kind != AutomationKind.SCHEDULED_TASK || routine(task.id) !== task ||
+            shown.editorDraft != null || shown.routineReview != null || shown.review != null
+        ) return false
+        val skip = task.status == "scheduled"
+        val ok = runWhileBusy(task.id) { agentClient.applyScheduledTaskVerb(task.id, if (skip) "skip" else "reopen") }
+        if (ok) refreshAll() else _uiState.update { it.copy(statusNotice = "Task update unconfirmed") }
+        return ok
+    }
+
+    private suspend fun toggleRoutineEnabled(routine: RoutineItem): Boolean {
+        val routineId = routine.id
         val targetEnabled = !routine.enabled
         val ok = runWhileBusy(routineId) {
             when (routine.kind) {
                 AutomationKind.WORKFLOW -> agentClient.toggleWorkflow(routine, targetEnabled)
                 AutomationKind.TRIGGER -> agentClient.toggleTrigger(routine, targetEnabled) != null
-                AutomationKind.SCHEDULED_TASK -> {
-                    val verb = if (targetEnabled) "reopen" else "skip"
-                    agentClient.applyScheduledTaskVerb(routine.id, verb)
-                }
+                AutomationKind.SCHEDULED_TASK -> false
             }
         }
         if (ok) {
@@ -244,8 +303,8 @@ class WorkflowsStore(
         return false
     }
 
-    suspend fun runRoutineNow(routineId: String): Boolean {
-        val routine = routine(routineId) ?: return false
+    private suspend fun runRoutineNow(routine: RoutineItem): Boolean {
+        val routineId = routine.id
         val started = runWhileBusy(routineId) {
             when (routine.kind) {
                 AutomationKind.WORKFLOW -> {
@@ -292,7 +351,8 @@ class WorkflowsStore(
     fun openReview(item: PendingApprovalItem): Boolean {
         val state = uiState.value
         val now = nowProvider()
-        if (state.isLoading || state.isLoadingDetail || state.review != null || state.editorDraft != null ||
+        if (state.isLoading || state.isLoadingDetail || state.review != null ||
+            state.routineReview != null || state.editorDraft != null ||
             state.approvals.none { it === item } || item.id in state.busyItemIds || !item.waiting(now)
         ) return false
         return _uiState.compareAndSet(state, state.copy(review = ApprovalReview(item, now)))
@@ -327,6 +387,7 @@ class WorkflowsStore(
     fun openNewTriggerEditor(initialName: String = "", initialInstructions: String = "") {
         _uiState.update {
             it.copy(
+                routineReview = null,
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = null,
                     displayName = initialName,
@@ -349,35 +410,26 @@ class WorkflowsStore(
             }
             return false
         }
-        _uiState.update { it.copy(editorDraft = draft) }
+        _uiState.update { it.copy(editorDraft = draft, routineReview = null) }
         return true
     }
 
     fun updateEditorDraft(transform: (ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) {
         _uiState.update { state ->
             val current = state.editorDraft ?: return@update state
-            state.copy(editorDraft = transform(current))
+            if (state.savingEditor) return@update state
+            state.copy(editorDraft = transform(current), routineReview = null, statusNotice = null)
         }
     }
 
     fun closeEditor() {
-        _uiState.update { it.copy(editorDraft = null) }
+        _uiState.update { it.copy(editorDraft = null, routineReview = null) }
     }
 
-    suspend fun saveEditorDraft(): Boolean {
-        val draft = _uiState.value.editorDraft ?: return false
-        if (draft.displayName.isBlank() || draft.instructions.isBlank()) {
-            _uiState.update { it.copy(statusNotice = "Name and instructions are required") }
-            return false
-        }
-        if (uiState.value.savingEditor || !agentClient.isLive) return false
-        val error = draft.timingError(nowProvider())
+    private suspend fun saveEditorDraft(draft: ScheduledWorkflowDraft): Boolean {
+        val error = draft.validationError(nowProvider())
         if (error != null) {
             _uiState.update { it.copy(statusNotice = error) }
-            return false
-        }
-        if (draft.editingTriggerId != null && routine(draft.editingTriggerId)?.revision != draft.editingRevision) {
-            _uiState.update { it.copy(statusNotice = "This schedule changed. Reopen it before saving.") }
             return false
         }
         _uiState.update { it.copy(savingEditor = true, statusNotice = null) }
@@ -413,8 +465,8 @@ class WorkflowsStore(
         return false
     }
 
-    suspend fun deleteTrigger(triggerId: String): Boolean {
-        val trigger = routine(triggerId)?.takeIf { it.kind == AutomationKind.TRIGGER } ?: return false
+    private suspend fun deleteTrigger(trigger: RoutineItem): Boolean {
+        val triggerId = trigger.id
         val ok = runWhileBusy(triggerId) { agentClient.deleteTrigger(trigger.id, trigger.revision) }
         if (ok) {
             if (_uiState.value.selectedRoutineId == triggerId) closeRoutineDetail()
@@ -439,7 +491,7 @@ class WorkflowsStore(
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             false
         } finally {
             markBusy(id, false)

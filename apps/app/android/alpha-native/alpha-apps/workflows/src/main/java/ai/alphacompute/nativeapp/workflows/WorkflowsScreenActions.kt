@@ -24,6 +24,9 @@ internal class WorkflowsScreenFrames {
 
 internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame): ScreenSurface {
     val state = frame.state
+    if (state.review != null || state.routineReview != null) {
+        return ScreenSurface("workflows", "workflows-review", emptyList())
+    }
     val draft = state.editorDraft
     if (draft != null) {
         val controls = listOf(
@@ -39,8 +42,8 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame):
                 updateEditorDraft { it.copy(instructions = value) }
                 uiState.value.editorDraft?.instructions == value
             },
-            ScreenControl.Button("Save workflow") {
-                saveEditorDraft()
+            ScreenControl.Button("Review workflow") {
+                reviewRoutine(state, RoutineAction.SAVE)
             },
         )
         return ScreenSurface("workflows", "workflows-editor", controls)
@@ -55,16 +58,16 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame):
                     uiState.value.selectedRoutineId == null
                 },
             )
-            add(
-                ScreenControl.Button(if (selected.enabled) "Disable routine" else "Enable routine") {
-                    toggleRoutineEnabled(selected.id)
-                },
-            )
-            add(
-                ScreenControl.Button("Run now") {
-                    runRoutineNow(selected.id)
-                },
-            )
+            if (selected.kind !in state.unavailableKinds && !state.isLoading && !state.isLoadingDetail) {
+                if (selected.kind != AutomationKind.SCHEDULED_TASK) {
+                    add(ScreenControl.Button(if (selected.enabled) "Review pause" else "Review activation") {
+                        reviewRoutine(state, RoutineAction.POWER)
+                    })
+                }
+                if (selected.kind != AutomationKind.SCHEDULED_TASK || selected.status == "scheduled") {
+                    add(ScreenControl.Button("Review run") { reviewRoutine(state, RoutineAction.RUN) })
+                }
+            }
             if (selected.kind == AutomationKind.TRIGGER) {
                 add(
                     ScreenControl.Button("Edit schedule") {
@@ -92,7 +95,6 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame):
         add(
             ScreenControl.Button("Refresh workflows") {
                 refreshAll()
-                true
             },
         )
         for (tab in WorkflowsTab.entries) {

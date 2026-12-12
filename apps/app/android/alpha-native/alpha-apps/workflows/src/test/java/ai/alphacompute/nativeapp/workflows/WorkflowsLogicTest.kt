@@ -23,6 +23,12 @@ import org.junit.Test
 
 class WorkflowsLogicTest {
 
+    private suspend fun WorkflowsStore.reviewAndConfirm(action: RoutineAction, id: String? = null): Boolean {
+        if (id != null && !openRoutineDetail(id)) return false
+        if (!reviewRoutine(uiState.value, action)) return false
+        return confirmRoutine(requireNotNull(uiState.value.routineReview))
+    }
+
     private fun agentApprovals(
         id: String = "prop-101",
         owner: String = "owner",
@@ -230,13 +236,13 @@ class WorkflowsLogicTest {
         assertEquals(2, store.uiState.value.runLogs.size)
         assertEquals(3, cache.loadRoutines().size)
 
-        assertTrue(store.toggleRoutineEnabled("monthly-statement"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.POWER, "monthly-statement"))
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/workflow/workflows/monthly-statement/activate" })
 
-        assertTrue(store.toggleRoutineEnabled("desk-check"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.POWER, "desk-check"))
         assertTrue(probe.requests.any { it.method == "PUT" && it.path == "/api/triggers/desk-check" && it.bodyJson!!.contains("\"expectedRevision\":2") })
 
-        assertTrue(store.runRoutineNow("monthly-statement"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.RUN, "monthly-statement"))
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/workflow/workflows/monthly-statement/run" })
 
         val wfApproval = store.uiState.value.approvals.first { it.source == ApprovalSource.WORKFLOW_EXECUTION }
@@ -296,7 +302,7 @@ class WorkflowsLogicTest {
                 minute = 0,
             )
         }
-        assertTrue(store.saveEditorDraft())
+        assertTrue(store.reviewAndConfirm(RoutineAction.SAVE))
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/triggers" && it.bodyJson!!.contains("\"cronExpression\":\"0 19 * * *\"") })
 
@@ -314,10 +320,10 @@ class WorkflowsLogicTest {
                 minute = 30,
             )
         }
-        assertTrue(store.saveEditorDraft())
+        assertTrue(store.reviewAndConfirm(RoutineAction.SAVE))
         assertTrue(probe.requests.any { it.method == "PUT" && it.path == "/api/triggers/evening-wrap" && it.bodyJson!!.contains("\"expectedRevision\":1") })
 
-        assertTrue(store.deleteTrigger("evening-wrap"))
+        assertTrue(store.reviewAndConfirm(RoutineAction.DELETE, "evening-wrap"))
         assertTrue(probe.requests.any { it.method == "DELETE" && it.path == "/api/triggers/evening-wrap?expectedRevision=2" })
     }
 
@@ -411,7 +417,7 @@ class WorkflowsLogicTest {
             "2025-12-30" to "10:00", "2026-10-01" to "1:", "2026-10-01" to "14:00 PM",
         )) {
             store.updateEditorDraft { it.copy(preset = SchedulePreset.ONCE, onceDate = day).withTime(at) }
-            assertFalse(store.saveEditorDraft())
+            assertFalse(store.reviewAndConfirm(RoutineAction.SAVE))
             assertEquals(at, store.uiState.value.editorDraft?.timeText)
         }
         assertTrue(probe.requests.isEmpty())
@@ -439,9 +445,9 @@ class WorkflowsLogicTest {
         assertTrue(store.uiState.value.incomplete)
         assertNull(store.uiState.value.lastSyncedAtMs)
         assertEquals(listOf(cached), cache.loadRoutines())
-        assertFalse(store.toggleRoutineEnabled("cached"))
-        assertFalse(store.deleteTrigger("cached"))
-        assertFalse(store.runRoutineNow("cached"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.POWER, "cached"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.DELETE, "cached"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.RUN, "cached"))
         assertTrue(probe.requests.all { it.method == "GET" })
         malformed = false
         assertTrue(store.refreshAll())
@@ -539,6 +545,72 @@ class WorkflowsLogicTest {
     }
 
     @Test
+    fun assistantCanOpenButNeverSubmitAReviewAndDismissalKeepsTheExactDraft() = runTest {
+        val probe = FakeWorkflowsProbe { null }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        store.openNewTriggerEditor("Digest", "Summarize my calendar")
+        store.updateEditorDraft { it.copy(preset = SchedulePreset.WEEKDAYS).withTime("9:45 PM") }
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        val frames = WorkflowsScreenFrames()
+        fun frame() = frames.capture(store.uiState.value)
+        val actions = ScreenActions<Any, WorkflowsScreenFrame>(store::workflowsScreenSurface)
+        val assistant = Any()
+        val target = requireNotNull(actions.offer(assistant, frame())).targets.single { it.label == "Review workflow" }
+        assertTrue(actions.perform(assistant, frame(), target.id, ScreenInput.Press) == true)
+        val review = requireNotNull(store.uiState.value.routineReview)
+        assertTrue(review.draft === draft)
+        assertTrue(review.timing.contains("9:45 PM"))
+        assertTrue(actions.offer(assistant, frame())?.targets.isNullOrEmpty())
+        store.dismissReview()
+        assertTrue(store.uiState.value.editorDraft === draft)
+        assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.SAVE))
+        assertFalse(store.confirmRoutine(review))
+        val next = requireNotNull(store.uiState.value.routineReview)
+        store.updateEditorDraft { it.copy(instructions = "Revised") }
+        assertFalse(store.confirmRoutine(next))
+        assertTrue(probe.requests.isEmpty())
+    }
+
+    @Test
+    fun onlyTheShownRevisionCanChangeAndEachConfirmationDispatchesOnce() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var revision = 2
+        val probe = FakeWorkflowsProbe { frame ->
+            val trigger = """{"id":"row","displayName":"Brief","instructions":"Summarize",
+                "revision":$revision,"enabled":false,"triggerType":"cron","cronExpression":"0 8 * * *","timezone":"UTC"}"""
+            when {
+                frame.method == "DELETE" -> {
+                    gate.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
+                frame.path == WorkflowsApiRoutes.TRIGGERS -> BrokerResponseFrame(
+                    frame.callId, 200, """{"triggers":[$trigger]}""",
+                )
+                else -> BrokerResponseFrame(frame.callId, 200, """{"runs":[]}""")
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertTrue(store.openRoutineDetail("row"))
+        val before = store.uiState.value
+        assertTrue(store.reviewRoutine(before, RoutineAction.POWER))
+        val stale = requireNotNull(store.uiState.value.routineReview)
+        assertEquals("Enable", stale.label)
+        revision++
+        assertTrue(store.refreshAll())
+        assertFalse(store.confirmRoutine(stale))
+        assertFalse(store.reviewRoutine(before, RoutineAction.RUN))
+        assertTrue(probe.requests.all { it.method == "GET" })
+        assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.DELETE))
+        val review = requireNotNull(store.uiState.value.routineReview)
+        val deleting = async(start = CoroutineStart.UNDISPATCHED) { store.confirmRoutine(review) }
+        assertFalse(store.confirmRoutine(review))
+        gate.complete(Unit)
+        assertTrue(deleting.await())
+        assertEquals("/api/triggers/row?expectedRevision=3", probe.requests.single { it.method == "DELETE" }.path)
+    }
+
+    @Test
     fun workflowsDockClearanceClearsAskAlphaDock() {
         assertTrue(WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
     }
@@ -591,10 +663,10 @@ class WorkflowsLogicTest {
         assertTrue(store.openRoutineDetail("wf-1"))
         assertFalse(store.uiState.value.isLoadingDetail)
 
-        assertFalse(store.toggleRoutineEnabled("wf-1"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.POWER, "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
 
-        assertFalse(store.runRoutineNow("wf-1"))
+        assertFalse(store.reviewAndConfirm(RoutineAction.RUN, "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
 
         assertFalse(store.stopExecution("run-1", "wf-1"))

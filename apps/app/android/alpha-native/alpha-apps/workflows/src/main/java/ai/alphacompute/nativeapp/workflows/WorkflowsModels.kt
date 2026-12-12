@@ -95,6 +95,27 @@ data class PendingApprovalItem(
 
 class ApprovalReview internal constructor(val item: PendingApprovalItem, val openedAt: Long)
 
+enum class RoutineAction { POWER, RUN, DELETE, SAVE }
+
+class RoutineReview internal constructor(
+    val action: RoutineAction,
+    val routine: RoutineItem?,
+    val draft: ScheduledWorkflowDraft?,
+) {
+    val label: String get() = when (action) {
+        RoutineAction.POWER -> if (requireNotNull(routine).enabled) "Pause" else "Enable"
+        RoutineAction.RUN -> "Run now"
+        RoutineAction.DELETE -> "Delete"
+        RoutineAction.SAVE -> if (draft?.editingTriggerId == null) "Create paused schedule" else "Update schedule"
+    }
+
+    val timing: String get() {
+        val prepared = draft ?: return routine?.scheduleSummary.orEmpty()
+        val whenText = if (prepared.preset == SchedulePreset.ONCE) prepared.onceDate else prepared.preset.label
+        return "$whenText at ${WorkflowScheduleCodec.formatClock(prepared.hour, prepared.minute)} (${prepared.timezone})"
+    }
+}
+
 enum class SchedulePreset(val label: String, val cronDays: String) {
     DAILY("Daily", "*"),
     WEEKDAYS("Weekdays", "1-5"),
@@ -126,15 +147,21 @@ data class ScheduledWorkflowDraft(
         local.toInstant(ZoneId.of(timezone).rules.getValidOffsets(local).single())
     }.getOrNull()
 
-    fun timingError(now: Long): String? = when {
-        runCatching { ZoneId.of(timezone) }.isFailure -> "Choose a known time zone"
-        hour !in 0..23 || minute !in 0..59 ||
-            timeText != null && WorkflowScheduleCodec.parseTimeText(timeText) != (hour to minute) ->
-            "Enter a valid time, such as 09:00 or 8:30 PM"
-        preset != SchedulePreset.ONCE -> null
-        onceInstant() == null -> "Enter a valid date and choose a time that occurs exactly once in this zone"
-        !requireNotNull(onceInstant()).isAfter(Instant.ofEpochMilli(now)) -> "Choose a future date and time"
-        else -> null
+    fun timingError(now: Long): String? {
+        if (runCatching { ZoneId.of(timezone) }.isFailure) return "Choose a known time zone"
+        if (hour !in 0..23 || minute !in 0..59 ||
+            timeText != null && WorkflowScheduleCodec.parseTimeText(timeText) != (hour to minute)
+        ) return "Enter a valid time, such as 09:00 or 8:30 PM"
+        if (preset != SchedulePreset.ONCE) return null
+        val instant = onceInstant() ?: return "Enter a valid date and choose a time that occurs exactly once in this zone"
+        if (!instant.isAfter(Instant.ofEpochMilli(now))) return "Choose a future date and time"
+        return null
+    }
+
+    fun validationError(now: Long): String? = when {
+        displayName.isBlank() || instructions.isBlank() -> "Name and instructions are required"
+        instructions.length > 2_000 -> "Limit instructions to 2,000 characters"
+        else -> timingError(now)
     }
 }
 
@@ -148,6 +175,7 @@ data class WorkflowsUiState(
     val selectedRoutineLogs: List<WorkflowExecutionLog> = emptyList(),
     val editorDraft: ScheduledWorkflowDraft? = null,
     val review: ApprovalReview? = null,
+    val routineReview: RoutineReview? = null,
     val unavailableKinds: Set<AutomationKind> = AutomationKind.entries.toSet(),
     val incomplete: Boolean = false,
     val savingEditor: Boolean = false,

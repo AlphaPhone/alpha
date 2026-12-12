@@ -159,8 +159,17 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 onRefresh = { sessionScope.launch { store.refreshAll() } },
                 onOpenRoutine = { id -> sessionScope.launch { store.openRoutineDetail(id) } },
                 onCloseRoutine = store::closeRoutineDetail,
-                onToggleRoutine = { id -> sessionScope.launch { store.toggleRoutineEnabled(id) } },
-                onRunNow = { id -> sessionScope.launch { store.runRoutineNow(id) } },
+                onReviewRoutine = { action ->
+                    if (isActivityResumed && account?.store === store) store.reviewRoutine(uiState, action)
+                },
+                onConfirmRoutine = { review ->
+                    if (isActivityResumed && account?.store === store) {
+                        sessionScope.launch { store.confirmRoutine(review) }
+                    }
+                },
+                onChangeTask = {
+                    if (isActivityResumed && account?.store === store) sessionScope.launch { store.changeTask(uiState) }
+                },
                 onStopExecution = { runId, wfId -> sessionScope.launch { store.stopExecution(runId, wfId) } },
                 onReview = { if (isActivityResumed && account?.store === store) store.openReview(it) },
                 onDismissReview = store::dismissReview,
@@ -179,9 +188,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 onOpenClockAlarms = ::launchClockAlarms,
                 onOpenPhoneReminders = ::launchPhoneReminders,
                 onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
-                onDeleteTrigger = { id -> sessionScope.launch { store.deleteTrigger(id) } },
                 onUpdateDraft = store::updateEditorDraft,
-                onSaveDraft = { sessionScope.launch { store.saveEditorDraft() } },
                 onCloseEditor = store::closeEditor,
                 onClearNotice = store::clearStatusNotice,
             )
@@ -249,7 +256,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
     override fun currentScreen(): WorkflowsScreenFrame? {
         val state = displayedState?.takeIf {
-            isActivityResumed && it.review == null && it === account?.store?.uiState?.value
+            isActivityResumed && it.review == null && it.routineReview == null && it === account?.store?.uiState?.value
         }
         return screenFrames.capture(state).also(::screenRendered)
     }

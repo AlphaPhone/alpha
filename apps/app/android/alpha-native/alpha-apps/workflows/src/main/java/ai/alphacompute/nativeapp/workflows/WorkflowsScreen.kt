@@ -170,8 +170,9 @@ internal fun WorkflowsScreen(
     onRefresh: () -> Unit,
     onOpenRoutine: (String) -> Unit,
     onCloseRoutine: () -> Unit,
-    onToggleRoutine: (String) -> Unit,
-    onRunNow: (String) -> Unit,
+    onReviewRoutine: (RoutineAction) -> Unit,
+    onConfirmRoutine: (RoutineReview) -> Unit,
+    onChangeTask: () -> Unit,
     onStopExecution: (String, String) -> Unit,
     onReview: (PendingApprovalItem) -> Unit,
     onDismissReview: () -> Unit,
@@ -181,9 +182,7 @@ internal fun WorkflowsScreen(
     onOpenClockAlarms: () -> Unit,
     onOpenPhoneReminders: () -> Unit,
     onOpenEditTrigger: (String) -> Unit,
-    onDeleteTrigger: (String) -> Unit,
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
-    onSaveDraft: () -> Unit,
     onCloseEditor: () -> Unit,
     onClearNotice: () -> Unit,
 ) {
@@ -237,12 +236,15 @@ internal fun WorkflowsScreen(
                 palette = palette,
                 snackbarHostState = snackbarHostState,
                 onBack = onCloseRoutine,
-                onToggleEnabled = { onToggleRoutine(selected.id) },
-                onRunNow = { onRunNow(selected.id) },
+                onToggleEnabled = {
+                    if (selected.kind == AutomationKind.SCHEDULED_TASK) onChangeTask()
+                    else onReviewRoutine(RoutineAction.POWER)
+                },
+                onRunNow = { onReviewRoutine(RoutineAction.RUN) },
                 onStopExecution = { runId -> onStopExecution(runId, selected.id) },
                 onReview = onReview,
                 onEditTrigger = { onOpenEditTrigger(selected.id) },
-                onDeleteTrigger = { onDeleteTrigger(selected.id) },
+                onDeleteTrigger = { onReviewRoutine(RoutineAction.DELETE) },
             )
             showAddPage -> OgAddToWorkflowsView(
                 palette = palette,
@@ -295,6 +297,43 @@ internal fun WorkflowsScreen(
             )
         }
 
+        uiState.routineReview?.let { review ->
+            val row = review.routine
+            val draft = review.draft
+            AlertDialog(
+                onDismissRequest = onDismissReview,
+                title = { Text(review.label) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(draft?.displayName?.trim() ?: row?.name.orEmpty(), fontWeight = FontWeight.SemiBold)
+                        if (row != null) {
+                            Text(when (row.kind) {
+                                AutomationKind.WORKFLOW -> "Workflow ${row.id} · Version ${row.versionId}"
+                                AutomationKind.TRIGGER -> "Schedule ${row.id} · Revision ${row.revision}"
+                                AutomationKind.SCHEDULED_TASK -> "Task ${row.id}"
+                            })
+                        }
+                        Text(review.timing)
+                        Text(draft?.instructions?.trim() ?: row?.instructions?.ifBlank { row.description }.orEmpty())
+                        row?.steps?.forEach { Text(it.label) }
+                        if (review.action == RoutineAction.DELETE) Text("This removes the saved schedule.")
+                        if (draft?.editingTriggerId != null) {
+                            Text(if (draft.enabled) "The schedule stays enabled." else "The schedule stays paused.")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissReview) { Text("Cancel") }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onConfirmRoutine(review) }) { Text(review.label) }
+                },
+            )
+        }
+
         uiState.review?.let { review ->
             val item = review.item
             val busy = item.id in uiState.busyItemIds
@@ -334,7 +373,7 @@ internal fun WorkflowsScreen(
                 notice = uiState.statusNotice,
                 palette = palette,
                 onUpdateDraft = onUpdateDraft,
-                onSave = onSaveDraft,
+                onSave = { onReviewRoutine(RoutineAction.SAVE) },
                 onCancel = onCloseEditor,
             )
         }
@@ -927,7 +966,8 @@ private fun OgRoutineDetailView(
                         ) {
                             Surface(
                                 onClick = onRunNow,
-                                enabled = !isBusy,
+                                enabled = !isBusy && (routine.kind != AutomationKind.SCHEDULED_TASK ||
+                                    routine.status == "scheduled"),
                                 shape = CircleShape,
                                 color = palette.foreground,
                                 modifier = Modifier.size(44.dp),
@@ -969,7 +1009,7 @@ private fun OgRoutineDetailView(
                                             Text(
                                                 text = when {
                                                     routine.kind == AutomationKind.SCHEDULED_TASK ->
-                                                        if (routine.enabled) "Skip" else "Reopen"
+                                                        if (routine.status == "scheduled") "Skip" else "Reopen"
                                                     routine.enabled -> "Pause"
                                                     else -> "Enable"
                                                 },
@@ -1600,6 +1640,7 @@ private fun OgScheduledWorkflowEditorOverlay(
     onCancel: () -> Unit,
 ) {
     val timingError = draft.timingError(System.currentTimeMillis())
+        ?: if (draft.instructions.length > 2_000) "Limit instructions to 2,000 characters" else null
     val timeInput = draft.timeText ?: "%02d:%02d".format(java.util.Locale.ROOT, draft.hour, draft.minute)
 
     Box(
@@ -1792,7 +1833,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                             .height(50.dp),
                     ) {
                         Text(
-                            text = "Save",
+                            text = if (saving) "Saving…" else "Review",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
