@@ -5,6 +5,10 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +21,7 @@ class InboxLogicTest {
 
     private class FakeCloudProbe(
         override val isConnected: Boolean = true,
-        private val responder: (CloudRequestFrame) -> CloudResponseFrame?,
+        private val responder: suspend (CloudRequestFrame) -> CloudResponseFrame?,
     ) : InboxCloudProbe {
         val requests = mutableListOf<CloudRequestFrame>()
 
@@ -61,16 +65,22 @@ class InboxLogicTest {
         assertEquals("Hello & welcome\n\nLine 2", stripped)
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     fun unlinkedAccountShowsConnectPromptWithoutFakeMail() = runTest {
+        val connect = CompletableDeferred<Unit>()
+        var expired = false
         val probe = FakeCloudProbe { frame ->
             when (frame.path) {
-                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, 200, "[]")
-                AlphaCloudBrokerContract.PATH_GOOGLE_CONNECT -> CloudResponseFrame(
-                    frame.callId,
-                    200,
-                    """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=abc"}""",
-                )
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, if (expired) 401 else 200, "[]")
+                AlphaCloudBrokerContract.PATH_GOOGLE_CONNECT -> {
+                    connect.await()
+                    CloudResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=abc"}""",
+                    )
+                }
                 else -> CloudResponseFrame(frame.callId, 404, "{}")
             }
         }
@@ -79,9 +89,45 @@ class InboxLogicTest {
         assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
         assertTrue(store.uiState.value.messages.isEmpty())
 
+        val assistant = Any()
+        val actions = ScreenActions<Any, InboxScreenFrame> { frame ->
+            store.inboxScreenSurface(frame, this) { _, _ -> null }
+        }
+        val toolbar = setOf(INBOX_SEARCH_LABEL, INBOX_NEW)
+        fun landing() = InboxScreenFrame(store.uiState.value, toolbar + INBOX_SIGNED_OUT_TITLE)
+        assertNull(actions.offer(assistant, InboxScreenFrame(store.uiState.value, toolbar)))
+        val frame = landing()
+        val offer = requireNotNull(actions.offer(assistant, frame))
+        assertEquals("inbox-signed-out", offer.layer)
+        val target = offer.targets.single()
+        assertEquals("heading", target.role)
+        assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Fill("hidden")))
+        store.setSearchOpen(true)
+        assertNull(actions.offer(assistant, landing()))
+        store.setSearchOpen(false)
+        store.setMenuOpen(true)
+        assertNull(actions.offer(assistant, landing()))
+        store.setMenuOpen(false)
+        store.openCompose()
+        assertNull(actions.offer(assistant, landing()))
+        store.closeCompose()
+
+        val cancelled = async { store.startGoogleConnect() }
+        store.uiState.first { it.pendingConnects > 0 }
+        assertNull(actions.offer(assistant, landing()))
+        cancelled.cancelAndJoin()
+        assertNotNull(actions.offer(assistant, landing()))
+        connect.complete(Unit)
         val authUrl = store.startGoogleConnect()
         assertEquals("https://accounts.google.com/o/oauth2/v2/auth?state=abc", authUrl)
         assertEquals(authUrl, store.uiState.value.pendingAuthUrl)
+        assertNull(actions.offer(assistant, landing()))
+        store.consumePendingAuthUrl()
+        expired = true
+        assertFalse(store.refreshAll())
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+        assertNull(actions.offer(assistant, landing()))
     }
 
     @Test
@@ -244,24 +290,92 @@ class InboxLogicTest {
         assertEquals("Full boarding details: SFO to PDX, Seat 7A.", store.uiState.value.threadMessages.single().bodyText)
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenSupportComposeAndSearch() = runTest {
-        val probe = FakeCloudProbe(isConnected = false) { null }
-        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        val cache = InMemoryInboxCachePersistence()
+        val accounts = listOf("first", "second").map { GoogleMailAccount(it, "$it@example.org", true, emptyList()) }
+        cache.saveAccounts(accounts)
+        var delayNext: CompletableDeferred<Unit>? = null
+        fun delayNextSearch() = CompletableDeferred<Unit>().also { delayNext = it }
+        val probe = FakeCloudProbe { request ->
+            val account = request.queryParams.getValue("grantId")
+            val delayed = delayNext
+            delayNext = null
+            delayed?.await()
+            val id = if (delayed != null) "late-$account" else account
+            CloudResponseFrame(request.callId, 200, """{"messages":[{"id":"$id","subject":"invoice"}],"nextPageToken":"$id"}""")
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
         val assistant = Any()
-        val actions = ScreenActions<Any, InboxScreenFrame>(store::inboxScreenSurface)
-        val frames = InboxScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
-
-        val offer = requireNotNull(actions.offer(assistant, frame()))
-        val searchField = offer.targets.single { it.label == INBOX_SEARCH_LABEL }
-        assertTrue(actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("invoice")) == true)
+        val list = setOf(INBOX_SEARCH_LABEL, INBOX_NEW, INBOX_OPTIONS)
+        val search = list + INBOX_CLOSE_SEARCH + "Search"
+        val compose = setOf("To", "Cc", "Subject", INBOX_BODY, INBOX_CLOSE_COMPOSE, "Send")
+        fun frame(labels: Set<String>) = InboxScreenFrame(store.uiState.value, labels)
+        var rendered = search
+        val actions = ScreenActions<Any, InboxScreenFrame> { before ->
+            store.inboxScreenSurface(before, this) { expected, matches ->
+                true.takeIf { store.uiState.value === expected && matches(frame(rendered)) }
+            }
+        }
+        suspend fun act(visible: Set<String>, label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val current = frame(visible)
+            val target = requireNotNull(actions.offer(assistant, current)).targets.single { it.label == label }
+            return actions.perform(assistant, current, target.id, input)
+        }
+        assertNull(actions.offer(assistant, frame(emptySet())))
+        assertEquals(false, act(list, INBOX_SEARCH_LABEL, ScreenInput.Fill("hidden")))
+        assertEquals(true, act(list, INBOX_SEARCH_LABEL))
+        assertEquals(true, act(search, INBOX_SEARCH_LABEL, ScreenInput.Fill("invoice")))
         assertEquals("invoice", store.uiState.value.searchQuery)
 
-        val nextOffer = requireNotNull(actions.offer(assistant, frame()))
-        val composeBtn = nextOffer.targets.single { it.label == "Compose" }
-        assertTrue(actions.perform(assistant, frame(), composeBtn.id, ScreenInput.Press) == true)
+        val firstResponse = delayNextSearch()
+        val firstSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
+        store.selectAccount("second")
+        firstResponse.complete(Unit)
+        assertNull(firstSearch.await())
+        assertEquals("second", store.uiState.value.visibleMessages.single().id)
+        assertEquals("second", store.uiState.value.nextPageToken)
+
+        val staleResponse = delayNextSearch()
+        val staleSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
+        store.updateSearchQuery("other")
+        assertNull(store.uiState.value.nextPageToken)
+        store.updateSearchQuery("invoice")
+        assertEquals(true, act(search, "Search"))
+        staleResponse.complete(Unit)
+        assertNull(staleSearch.await())
+        assertEquals("second", store.uiState.value.visibleMessages.single().id)
+
+        val hiddenResponse = delayNextSearch()
+        val hiddenSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
+        rendered = compose
+        assertEquals(true, act(search, INBOX_NEW))
+        hiddenResponse.complete(Unit)
+        assertNull(hiddenSearch.await())
         assertNotNull(store.uiState.value.composeDraft)
+        assertNull(actions.offer(assistant, frame(setOf("Send"))))
+        val stale = frame(compose)
+        val field = requireNotNull(actions.offer(assistant, stale)).targets.single { it.label == "Subject" }
+        assertEquals(true, act(compose, "To", ScreenInput.Fill("owner@example.org")))
+        assertEquals(false, actions.perform(assistant, frame(compose), field.id, ScreenInput.Fill("stale")))
+        assertEquals(true, act(compose, "Cc", ScreenInput.Fill("team@example.org")))
+        assertEquals(true, act(compose, "Subject", ScreenInput.Fill("Invoice")))
+        assertEquals(true, act(compose, INBOX_BODY, ScreenInput.Fill("Hello\nTeam")))
+        assertEquals(
+            ComposeDraft(
+                toText = "owner@example.org",
+                ccText = "team@example.org",
+                subject = "Invoice",
+                bodyText = "Hello\nTeam",
+            ),
+            store.uiState.value.composeDraft,
+        )
+        rendered = emptySet()
+        assertNull(act(compose, "Subject", ScreenInput.Fill("Awaiting redraw")))
 
         val ctx = InboxContextBuilder.fromState(store.uiState.value)
         assertEquals("inbox", ctx.view)
@@ -435,5 +549,82 @@ class InboxLogicTest {
             "Literal &lt;tag&gt;",
             MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
         )
+    }
+
+    @Test
+    fun secondComposePreservesUnsavedDraftUntilConfirmed() {
+        val store = InboxStore(InboxCloudClient(FakeCloudProbe { CloudResponseFrame(it.callId, 200, "{}") }), InMemoryInboxCachePersistence())
+
+        var firstReply: String? = null
+        val firstOpen = VerifiedAgentOpen(
+            uri = "alpha://inbox/compose?to=alice%40example.com&subject=Dinner&body=At+7pm",
+            claimId = "c-10",
+            ticket = 10,
+            nonce = "n-10",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, body, _ ->
+                assertTrue(switched)
+                firstReply = body
+            },
+        )
+        assertTrue(InboxAgentOpenHandler.apply(store, firstOpen) {})
+        assertEquals("""{"screen":"inbox-compose"}""", firstReply)
+        store.updateComposeDraft { it.copy(bodyText = "At 7pm sharp at the cafe") }
+
+        var secondReply: String? = null
+        val secondOpen = VerifiedAgentOpen(
+            uri = "alpha://inbox/compose?to=bob%40example.com&subject=Standup&body=Tomorrow",
+            claimId = "c-11",
+            ticket = 11,
+            nonce = "n-11",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, body, _ ->
+                assertTrue(switched)
+                secondReply = body
+            },
+        )
+        assertTrue(InboxAgentOpenHandler.apply(store, secondOpen) {})
+        assertEquals("""{"screen":"inbox-compose","preservedDraft":true}""", secondReply)
+
+        val preserved = requireNotNull(store.uiState.value.composeDraft)
+        assertEquals("alice@example.com", preserved.toText)
+        assertEquals("Dinner", preserved.subject)
+        assertEquals("At 7pm sharp at the cafe", preserved.bodyText)
+
+        val pending = requireNotNull(store.uiState.value.pendingComposeDraft)
+        assertEquals("bob@example.com", pending.toText)
+        assertEquals("Standup", pending.subject)
+        assertEquals("Tomorrow", pending.bodyText)
+        assertNotNull(store.uiState.value.statusNotice)
+
+        store.dismissPendingComposeDraft()
+        assertNull(store.uiState.value.pendingComposeDraft)
+        assertEquals("alice@example.com", store.uiState.value.composeDraft?.toText)
+
+        assertFalse(store.openCompose())
+        assertEquals("alice@example.com", store.uiState.value.composeDraft?.toText)
+        assertNull(store.uiState.value.pendingComposeDraft)
+
+        assertFalse(store.openCompose(pending))
+        assertEquals(pending, store.uiState.value.pendingComposeDraft)
+        assertTrue(store.confirmReplaceComposeDraft())
+        assertEquals("bob@example.com", store.uiState.value.composeDraft?.toText)
+        assertEquals("Standup", store.uiState.value.composeDraft?.subject)
+        assertNull(store.uiState.value.pendingComposeDraft)
+
+        store.closeCompose()
+        assertTrue(store.openCompose())
+        assertTrue(
+            store.openCompose(
+                ComposeDraft(
+                    mode = ComposeMode.COMPOSE,
+                    toText = "carol@example.com",
+                    subject = "Notes",
+                    bodyText = "Attached",
+                ),
+            ),
+        )
+        assertEquals("carol@example.com", store.uiState.value.composeDraft?.toText)
+        assertNull(store.uiState.value.pendingComposeDraft)
     }
 }

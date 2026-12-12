@@ -564,6 +564,7 @@ public final class AlphaOgCoreSheetParityTest {
 
             assertEquals("Explain quantum dots", input.getText().toString());
             assertEquals("Send", actionBtn.getContentDescription());
+            controller.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
             actionBtn.performClick();
             assertTrue(controller.isTurnInFlight());
             controller.cancelChatClientTurnForTest();
@@ -703,6 +704,8 @@ public final class AlphaOgCoreSheetParityTest {
             assertEquals(View.GONE, searchBar.getVisibility());
             assertFalse(controller.isSheetSearchOpen());
         } finally {
+            controller.cancelChatClientTurnForTest();
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
             controller.setSpeechDispatchForTest(null);
             controller.onAssistantDone("", false);
             controller.onVoicePlaybackState(false);

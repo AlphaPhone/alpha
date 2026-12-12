@@ -42,6 +42,7 @@ export const allMounts: readonly Mount[] = [
   at("view:Camera", () => import("./camera/index.tsx")),
   at("view:Photos", () => import("./photos/index.tsx")),
   heavy(at("view:Files", () => import("./files/index.tsx"))),
+  heavy(at("view:Drive", () => import("./drive/index.tsx"))),
   at("view:Maps", () => import("./maps/index.tsx")),
   at("view:Phone", () => import("./phone/index.tsx")),
   at("view:Messages", () => import("./messages/index.tsx")),

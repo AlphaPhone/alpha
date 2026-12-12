@@ -9,7 +9,7 @@ locals {
   ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
-    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin", "system-updater.apk"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
   }
   guest_objects = {
     for lane, files in local.guest_files : lane => format(
@@ -47,9 +47,38 @@ locals {
     requests   = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.resolution_path}/requests/') && resource.name.endsWith('.txt')"
     signatures = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.resolution_path}/signatures/') && resource.name.endsWith('.sig')"
   }
-  delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
-  staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
-  ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
+  delivered_objects    = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
+  staged_product       = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
+  ota_objects          = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
+  bridge_registry      = jsondecode(file("${path.module}/../../apps/app/aosp/pixel10a-bridge-sources.json"))
+  bridge_root          = "${local.object_path}/private/pixel-bridges"
+  retained_bridge_path = "${local.bridge_root}/${local.bridge_registry.retainedPair.source}/${local.bridge_registry.retainedPair.target}/"
+  bridge_leaves        = ["incremental.zip", "incremental.json", "verification.json"]
+  bridge_files         = join(" || ", [for file in local.bridge_leaves : "resource.name.endsWith('/${file}')"])
+  bridge_sources       = { for release in local.bridge_registry.sources : release.targetFiles.sha256 => release.targetFiles }
+  field_bridge_pairs = { for pair in flatten([for target in local.bridge_registry.fieldTargets : [
+    for source in target.sources : { source = local.bridge_sources[source].sha256, target = target.targetFiles.sha256 }
+  ]]) : "${pair.source}/${pair.target}" => pair }
+  bridge_pairs = merge(local.field_bridge_pairs, { historical = {
+    source = local.bridge_sources[local.bridge_registry.retainedPair.source].sha256
+    target = local.bridge_sources[local.bridge_registry.retainedPair.target].sha256
+  } })
+  bridge_outputs = { for key, pair in local.bridge_pairs : key => join(" && ", [
+    "resource.type == 'storage.googleapis.com/Object'",
+    "resource.name.startsWith('${local.bridge_root}/${pair.source}/${pair.target}/')",
+    "resource.name.extract('/${pair.source}/${pair.target}/{attempt}/') != ''",
+    "(${join(" || ", [for file in local.bridge_leaves : "resource.name.extract('/${pair.source}/${pair.target}/{tail}').extract('/{file}') == '${file}'"])})",
+  ]) }
+  updater_outputs = {
+    sign = {
+      bucket    = data.google_storage_bucket.artifacts.name
+      condition = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/sign/system-updater.apk')"
+    }
+    qa-sign = {
+      bucket    = google_storage_bucket.qualification.name
+      condition = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.qualification_path}') && resource.name.endsWith('/sign/system-updater.apk')"
+    }
+  }
   guest_read_objects = {
     qa-build = [local.delivered_objects]
     build    = [local.delivered_objects, local.guest_objects.build]
@@ -442,6 +471,90 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
   }
 }
 
+resource "google_storage_bucket_iam_member" "sign_create_bridge" {
+  for_each = local.bridge_outputs
+
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title       = "alpha_pixel_sign_create_bridge_${substr(sha256(each.key), 0, 16)}"
+    description = "Create the signed incremental and its two receipts for the reviewed release pair."
+    expression  = each.value
+  }
+}
+
+resource "google_storage_bucket_iam_member" "sign_read_bridge" {
+  for_each = local.field_bridge_pairs
+
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title       = "alpha_pixel_sign_read_field_bridge_${substr(sha256(each.key), 0, 16)}"
+    description = "Read the signed incremental and its two receipts for the reviewed field release pair."
+    expression  = local.bridge_outputs[each.key]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qa_read_bridge" {
+  for_each = { for entry in setproduct(var.qa_readers, keys(local.bridge_outputs)) : "${entry[0]}/${entry[1]}" => entry }
+
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value[0]
+
+  condition {
+    title       = "alpha_pixel_qa_read_bridge_${substr(sha256(each.value[1]), 0, 16)}"
+    description = "Read the signed incremental and its two receipts for the reviewed release pair."
+    expression  = local.bridge_outputs[each.value[1]]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "signer_read_updater" {
+  for_each = local.updater_outputs
+
+  bucket = each.value.bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title      = "${each.key}_read_signed_system_updater"
+    expression = each.value.condition
+  }
+}
+
+resource "google_storage_bucket_iam_member" "signer_create_updater" {
+  for_each = local.updater_outputs
+
+  bucket = each.value.bucket
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title      = "${each.key}_create_signed_system_updater"
+    expression = each.value.condition
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qa_read_updater" {
+  for_each = merge(
+    { for reader in var.qa_readers : "sign/${reader}" => { lane = "sign", reader = reader } },
+    { for reader in var.qualification_readers : "qa-sign/${reader}" => { lane = "qa-sign", reader = reader } },
+  )
+
+  bucket = local.updater_outputs[each.value.lane].bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value.reader
+
+  condition {
+    title      = "${each.value.lane}_operator_read_signed_system_updater"
+    expression = local.updater_outputs[each.value.lane].condition
+  }
+}
+
 resource "google_service_account" "publisher" {
   project      = local.project
   account_id   = "alpha-pixel-publish"
@@ -581,9 +694,8 @@ resource "google_storage_bucket_iam_member" "historical_bridge_qualification_rea
     title = "read_retained_v1508_to_v1532_evidence"
     expression = join(" && ", [
       "resource.type == 'storage.googleapis.com/Object'",
-      format("(resource.name == '%s48471311755/1/sign/fastboot-image.zip' || (resource.name.startsWith('%s') && resource.name.endsWith('/sign/receipt.json')) || (resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)))",
-        local.build_path, local.build_path, local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
-      join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"])),
+      format("(resource.name == '%s48471311755/1/sign/fastboot-image.zip' || (resource.name.startsWith('%s') && resource.name.endsWith('/sign/receipt.json')) || (resource.name.startsWith('%s') && (%s)))",
+      local.build_path, local.build_path, local.retained_bridge_path, local.bridge_files),
     ])
   }
 }
@@ -594,10 +706,8 @@ resource "google_storage_bucket_iam_member" "historical_bridge_enrollment_reader
   member = google_service_account.guest["sign"].member
 
   condition {
-    title = "read_retained_v1508_to_v1532_bridge_for_enrollment"
-    expression = format("resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)",
-      local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
-    join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"]))
+    title      = "read_retained_v1508_to_v1532_bridge_for_enrollment"
+    expression = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.retained_bridge_path}') && (${local.bridge_files})"
   }
 }
 

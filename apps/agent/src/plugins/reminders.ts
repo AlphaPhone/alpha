@@ -242,9 +242,6 @@ function nextDayAt(dueMinute: number, nowMs: number, timeZone: string): string {
 }
 
 function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string): number | null | undefined {
-  if (params.dueMinute === null) return null;
-  const num = readNumber(params, "dueMinute");
-  if (num !== undefined) return Math.max(0, Math.min(1439, Math.trunc(num)));
   const timeStr = readString(params, "dueTime") ?? readString(params, "time");
   if (timeStr !== undefined) {
     const match = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(timeStr);
@@ -252,11 +249,15 @@ function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string)
     let hour = Number(match[1]);
     const minute = match[2] !== undefined ? Number(match[2]) : 0;
     const meridiem = match[3]?.toLowerCase();
+    if (meridiem !== undefined && (hour < 1 || hour > 12)) return undefined;
     if (meridiem === "pm" && hour < 12) hour += 12;
     if (meridiem === "am" && hour === 12) hour = 0;
     if (hour > 23 || minute > 59) return undefined;
     return hour * 60 + minute;
   }
+  if (params.dueTime === null || params.dueMinute === null) return null;
+  const num = readNumber(params, "dueMinute");
+  if (num !== undefined) return Math.max(0, Math.min(1439, Math.trunc(num)));
   const rawDate = readString(params, "dueDate") ?? readString(params, "due");
   if (rawDate !== undefined && timeZone !== undefined) return extractIsoDueMinute(rawDate, timeZone);
   return undefined;
@@ -664,7 +665,7 @@ async function handleRemindersManage(
   if (hasListParam && targetListId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
   const unread = unreadDueDate(params, store.now(), timeZone);
   if (unread !== undefined) return unreadDate(unread);
-  const dueMinute = parseDueMinuteParam(params, timeZone);
+  const dueMinute = groundedDueMinute(message, readString(params, "newTitle") ?? target.title, parseDueMinuteParam(params, timeZone));
   const named = parseDueDateParam(params, store.now(), timeZone);
   const dueDate = named === undefined && target.dueDate === null && typeof dueMinute === "number" ? nextDayAt(dueMinute, store.now(), timeZone) : named;
   const nextDueDate = dueDate === undefined ? target.dueDate : dueDate;
@@ -719,8 +720,9 @@ export function remindersAction(
       { name: "id", description: "ID from a prior list call.", required: false, schema: { type: "string" } },
       { name: "newTitle", description: "New title (update).", required: false, schema: { type: "string" } },
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
-      { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10).", required: false, schema: { type: "string" } },
-      { name: "dueMinute", description: "The owner's exact local clock time as (24-hour clock hour × 60) + minute. Without dueDate, use the next occurrence.", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10). Omit if no day was named so a dueTime uses the next occurrence.", required: false, schema: { type: "string" } },
+      { name: "dueTime", description: "Owner's exact local clock time in 24-hour HH:MM (e.g. 17:00 for 5pm). Preferred over dueMinute. Without dueDate, uses the next occurrence.", required: false, schema: { type: "string" } },
+      { name: "dueMinute", description: "Legacy local clock time as minutes since midnight (0-1439); prefer dueTime (HH:MM).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },

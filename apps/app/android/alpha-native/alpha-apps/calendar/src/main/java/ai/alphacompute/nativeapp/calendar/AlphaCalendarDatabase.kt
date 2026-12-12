@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 interface LocalCalendarEventStore {
     fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>
+    fun readEventById(eventId: String): CalendarEvent? = null
     fun upsertEvent(event: CalendarEvent): CalendarEvent
     fun deleteEvent(eventId: String): Boolean
 }
@@ -21,6 +22,12 @@ class InMemoryLocalCalendarEventStore : LocalCalendarEventStore {
                 ev.startEpochMs < windowEndMs && effectiveEnd > windowStartMs
             }
             .sortedBy { it.startEpochMs }
+    }
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return null
+        return events[cleaned] ?: events.values.firstOrNull { it.id == cleaned || it.eventId == cleaned }
     }
 
     override fun upsertEvent(event: CalendarEvent): CalendarEvent {
@@ -112,6 +119,53 @@ class AndroidLocalCalendarEventStore(
             }
         }
         return result
+    }
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return null
+        var matched: CalendarEvent? = null
+        runCatching {
+            readableDatabase.query(
+                TABLE_LOCAL_EVENTS,
+                COLUMNS,
+                "id = ? OR event_id = ?",
+                arrayOf(cleaned, cleaned),
+                null,
+                null,
+                null,
+                "1",
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val startMs = cursor.getLong(7)
+                    val rawEndMs = cursor.getLong(8)
+                    val allDay = cursor.getInt(9) == 1
+                    val safeEnd = if (rawEndMs > startMs) {
+                        rawEndMs
+                    } else if (allDay) {
+                        startMs + 86_400_000L
+                    } else {
+                        startMs + 3_600_000L
+                    }
+                    matched = CalendarEvent(
+                        id = cursor.getString(0),
+                        eventId = cursor.getString(1),
+                        calendarId = cursor.getString(2),
+                        calendarName = cursor.getString(3).ifBlank { "Device Calendar" },
+                        source = CalendarSource.DEVICE,
+                        title = cursor.getString(4).ifBlank { "(No title)" },
+                        description = cursor.getString(5),
+                        location = cursor.getString(6),
+                        startEpochMs = startMs,
+                        endEpochMs = safeEnd,
+                        isAllDay = allDay,
+                        recurrenceRule = cursor.getString(10)?.takeIf { it.isNotBlank() },
+                        editable = true,
+                    )
+                }
+            }
+        }
+        return matched
     }
 
     override fun upsertEvent(event: CalendarEvent): CalendarEvent {

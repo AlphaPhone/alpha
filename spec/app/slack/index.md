@@ -148,6 +148,15 @@ drawn again with the history that opened the thread. Typing or reopening a
 thread retires an earlier offer. Its fixed title and Back label are shared,
 while workspace and channel names, the messages and reply draft stay on the phone.
 
+The signed native Slack app also offers the visible workspace search,
+section filters, the options menu and the person search in **New message**.
+A loaded ordinary channel or thread offers **Message** for a reviewed,
+unsent draft. Back is available only with an empty draft. A new workspace,
+channel, thread or edit retires the old controls. Signing in, signing out,
+loading history, verification conversations and pending approvals on the
+list withhold their controls. The channel names, search terms, drafts and
+history stay out of the screen description.
+
 ### While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back
 
 The agent numbers each change it keeps. The phone asks for the changes

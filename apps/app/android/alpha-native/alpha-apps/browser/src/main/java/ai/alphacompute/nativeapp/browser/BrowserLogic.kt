@@ -44,12 +44,15 @@ data class BrowserTab(
     val isSecure: Boolean = false,
     val errorMessage: String? = null,
     val lastCommand: BrowserNavCommand? = null,
+    val committedVisit: Long? = null,
+    val classifiedVisit: Long? = null,
     val updatedEpochMs: Long = 0L,
     val pageText: String = "",
     val pageTextTruncated: Boolean = false,
     val pageTextCapturedAtMs: Long = 0L,
     val pageTextRevision: Long = 0L,
     val pageTextSensitive: Boolean = false,
+    val homeQuery: String = "",
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -116,6 +119,7 @@ class BrowserStore(
 
     private var idSeq = 1L
     private var commandSeq = 1L
+    private var committedVisitSeq = 0L
 
     init {
         val loadedBookmarks = persistence.loadBookmarks()
@@ -148,6 +152,27 @@ class BrowserStore(
         )
         uiState = _uiState.asStateFlow()
         persistNormalTabs()
+    }
+
+    internal fun updateHomeQuery(tabId: String, query: String) {
+        replaceHomeQuery(tabId, query)
+    }
+
+    internal fun replaceHomeQueryOnScreen(before: BrowserUiState, query: String): BrowserUiState? =
+        replaceHomeQuery(before.activeTabId, query, before)
+
+    private fun replaceHomeQuery(tabId: String, query: String, expected: BrowserUiState? = null): BrowserUiState? {
+        while (true) {
+            val before = _uiState.value
+            val tab = before.activeTab ?: return null
+            if (tab.id != tabId || !tab.isBlank) return null
+            if (expected != null && (before !== expected || tab.isPrivate || before.activeSheet != BrowserSheet.NONE ||
+                    before.isEditingOmnibox || before.findState.active)
+            ) return null
+            if (tab.homeQuery == query) return before
+            val after = before.copy(tabs = before.tabs.map { if (it === tab) it.copy(homeQuery = query) else it })
+            if (_uiState.compareAndSet(before, after)) return after
+        }
     }
 
     fun updateOmniboxText(text: String) {
@@ -193,12 +218,14 @@ class BrowserStore(
                     if (tab.id == activeId) {
                         tab.copy(
                             url = safeUrl,
+                            homeQuery = "",
                             title = tab.title.takeIf { it != "New Tab" } ?: BrowserUrlEngine.displayHost(safeUrl),
                             isLoading = true,
                             progress = 10,
                             isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                             errorMessage = null,
                             lastCommand = cmd,
+                            committedVisit = null,
                             updatedEpochMs = stamp,
                             pageText = "",
                             pageTextTruncated = false,
@@ -212,6 +239,7 @@ class BrowserStore(
                 omniboxText = safeUrl,
                 isEditingOmnibox = false,
                 activeSheet = BrowserSheet.NONE,
+                findState = FindInPageState(),
                 statusBanner = null,
             )
         }
@@ -226,14 +254,14 @@ class BrowserStore(
         return tabId
     }
 
-    fun openNewTab(isPrivate: Boolean = false): String {
+    fun openNewTab(isPrivate: Boolean = false, editAddress: Boolean = false): String {
         val tab = createFreshTab(isPrivate = isPrivate)
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs + tab,
                 activeTabId = tab.id,
                 omniboxText = "",
-                isEditingOmnibox = false,
+                isEditingOmnibox = editAddress,
                 activeSheet = BrowserSheet.NONE,
                 tabSwitcherPrivateFilter = isPrivate,
                 findState = FindInPageState(),
@@ -355,10 +383,12 @@ class BrowserStore(
                 if (tab.id == tabId) {
                     tab.copy(
                         url = safeUrl,
+                        homeQuery = "",
                         isLoading = true,
                         progress = tab.progress.coerceAtLeast(15),
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                         errorMessage = null,
+                        committedVisit = null,
                         updatedEpochMs = nowMs(),
                         pageText = "",
                         pageTextTruncated = false,
@@ -373,6 +403,7 @@ class BrowserStore(
             state.copy(
                 tabs = updated,
                 omniboxText = if (shouldUpdateOmnibox) safeUrl else state.omniboxText,
+                findState = if (state.activeTabId == tabId) FindInPageState() else state.findState,
             )
         }
     }
@@ -441,6 +472,7 @@ class BrowserStore(
         val urlSensitive = !targetBefore.isPrivate &&
             effectiveUrl.isNotBlank() &&
             BrowserUrlEngine.isSensitivePageUrl(effectiveUrl)
+        val committedVisit = if (safeUrl != null && targetBefore.errorMessage == null) ++committedVisitSeq else null
 
         _uiState.update { state ->
             val updatedTabs = state.tabs.map { tab ->
@@ -454,6 +486,7 @@ class BrowserStore(
                         canGoBack = canGoBack,
                         canGoForward = canGoForward,
                         isSecure = BrowserUrlEngine.isSecureUrl(effectiveUrl),
+                        committedVisit = committedVisit,
                         updatedEpochMs = stamp,
                         pageText = if (clearText) "" else tab.pageText,
                         pageTextTruncated = if (clearText) false else tab.pageTextTruncated,
@@ -489,6 +522,7 @@ class BrowserStore(
                             isLoading = false,
                             progress = 0,
                             errorMessage = message,
+                            committedVisit = null,
                             pageText = "",
                             pageTextTruncated = false,
                             pageTextCapturedAtMs = 0L,
@@ -510,6 +544,7 @@ class BrowserStore(
     ) {
         val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (current.isPrivate) return
+        val committed = current.committedVisit
         val expectedCanonical = AlphaContextContract.canonicalHttpUrl(url) ?: return
         val tabCanonical = AlphaContextContract.canonicalHttpUrl(current.url) ?: return
         if (expectedCanonical != tabCanonical) return
@@ -519,12 +554,15 @@ class BrowserStore(
             _uiState.update { state ->
                 state.copy(
                     tabs = state.tabs.map { tab ->
-                        if (tab.id == tabId && !tab.isPrivate) {
+                        if (tab.id == tabId && !tab.isPrivate && tab.committedVisit == committed &&
+                            AlphaContextContract.canonicalHttpUrl(tab.url) == expectedCanonical
+                        ) {
                             tab.copy(
                                 pageText = "",
                                 pageTextTruncated = false,
                                 pageTextCapturedAtMs = 0L,
                                 pageTextSensitive = true,
+                                classifiedVisit = null,
                             )
                         } else {
                             tab
@@ -541,7 +579,7 @@ class BrowserStore(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId && !tab.isPrivate) {
                         val liveCanonical = AlphaContextContract.canonicalHttpUrl(tab.url)
-                        if (liveCanonical != expectedCanonical) {
+                        if (liveCanonical != expectedCanonical || tab.committedVisit != committed) {
                             tab
                         } else if (sanitized.sensitiveWithheld) {
                             tab.copy(
@@ -549,6 +587,7 @@ class BrowserStore(
                                 pageTextTruncated = false,
                                 pageTextCapturedAtMs = 0L,
                                 pageTextSensitive = true,
+                                classifiedVisit = null,
                             )
                         } else {
                             tab.copy(
@@ -557,6 +596,7 @@ class BrowserStore(
                                 pageTextCapturedAtMs = stamp,
                                 pageTextRevision = tab.pageTextRevision + 1L,
                                 pageTextSensitive = false,
+                                classifiedVisit = committed,
                             )
                         }
                     } else {
@@ -645,6 +685,7 @@ class BrowserStore(
             state.copy(
                 activeSheet = BrowserSheet.NONE,
                 findState = FindInPageState(active = true, query = ""),
+                statusBanner = null,
             )
         }
     }
@@ -660,8 +701,9 @@ class BrowserStore(
         dispatchActiveCommand(BrowserNavAction.FindNext(forward))
     }
 
-    fun onFindMatchesUpdated(activeOrdinal: Int, totalMatches: Int) {
+    fun onFindMatchesUpdated(tabId: String, activeOrdinal: Int, totalMatches: Int) {
         _uiState.update { state ->
+            if (state.activeTabId != tabId || !state.findState.active) return@update state
             state.copy(
                 findState = state.findState.copy(
                     activeMatchOrdinal = activeOrdinal,

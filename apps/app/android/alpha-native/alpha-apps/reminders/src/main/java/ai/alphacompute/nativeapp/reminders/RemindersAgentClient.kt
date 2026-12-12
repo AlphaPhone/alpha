@@ -18,7 +18,6 @@ object RemindersApiRoutes {
     fun reopen(id: String): String = "${item(id)}/reopen"
     fun snooze(id: String): String = "${item(id)}/snooze"
     fun restore(id: String): String = "${item(id)}/restore"
-    const val CLEAR_COMPLETED = "/api/alpha/reminders/clear-completed"
 
     private fun encodeSegment(raw: String): String =
         URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
@@ -206,20 +205,6 @@ class RemindersAgentClient(
                 callId = nextId("rem-ldel"),
                 method = "DELETE",
                 path = "${RemindersApiRoutes.list(listId)}?mode=$wireMode",
-            ),
-        ) ?: return null
-        if (!resp.isSuccess) return null
-        return RemindersJsonCodec.parseSnapshot(resp.bodyJson)
-    }
-
-    suspend fun clearCompleted(): RemindersSnapshot? {
-        if (!probe.isConnected) return null
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("rem-clr"),
-                method = "POST",
-                path = RemindersApiRoutes.CLEAR_COMPLETED,
-                bodyJson = "{}",
             ),
         ) ?: return null
         if (!resp.isSuccess) return null

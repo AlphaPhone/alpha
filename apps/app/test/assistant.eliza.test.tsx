@@ -86,6 +86,7 @@ const initialObservation = {
   Notes: { role: "button", label: "Notes options" },
   Contacts: { role: "button", label: "New contact" },
   Files: { role: "button", label: "All files" },
+  Drive: { role: "button", label: "Search in Drive" },
   Workflows: { role: "button", label: "Filter workflows" },
   Wallet: { role: "tab", label: "Crypto" },
   Settings: { role: "button", label: "Privacy" },

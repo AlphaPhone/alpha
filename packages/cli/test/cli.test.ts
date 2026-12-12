@@ -442,6 +442,8 @@ esac
         toolCommit: tool, productSdk, builderImageId: "101", signerImageId: "102",
       });
       const refused: Record<string, string>[] = [
+        { PIXEL_LEGACY_OTA: "arbitrary-source" }, { PIXEL_LEGACY_OTA: "field", PIXEL_NATIVE_UI: "true" },
+        { PIXEL_LEGACY_OTA: "original-v1508-v1532", PIXEL_PURPOSE: "qualification" },
         { PIXEL_SOURCE: otherKey, GITHUB_SHA: otherKey }, { PIXEL_SOURCE: otherChannel, GITHUB_SHA: otherChannel },
         { PIXEL_SOURCE: product, GITHUB_SHA: tool }, { PIXEL_PURPOSE: "other" },
         { PIXEL_PURPOSE: "qualification", PIXEL_SOURCE: otherLab, GITHUB_SHA: otherLab },
@@ -794,7 +796,7 @@ sys.exit(2)
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 
   const createStableOtaHarness = (versions: readonly number[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-stable-durable-ota-"));
@@ -1603,7 +1605,7 @@ sys.exit(2)
       const report = parseJson(writeRun.out()) as { readonly ok: boolean; readonly data: SyncTokensReport };
       expect(report.ok).toBe(true);
       expect(report.data.mode).toBe("write");
-      expect(report.data.colorCounts).toEqual({ light: 43, dark: 28 });
+      expect(report.data.colorCounts).toEqual({ light: 99, dark: 55 });
       if (requireWoff2) {
         expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
           "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",

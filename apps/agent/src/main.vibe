@@ -6,7 +6,7 @@ import { decodeLaunchDocument, defineRoutes } from "@elizaos/agent"
 import { deployment } from "@repo/deployment"
 import { packagedWorkflowWorker, pinnedCheckout, pinnedPack } from "@repo/eliza-harness"
 import {
-  type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
+  type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, driveChanges, entryCarried, gmailChanges, googleAdmitted,
   hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, pageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
@@ -95,7 +95,7 @@ schema Model { backend: "cloud"; cloudBaseUrl: string; smallModel: string; large
 schema Host {
   schema: 1; service: string; hostContextRevision: 1; notification: { channel: string; title: string; text: string; failure: Notice }; routes: RouteLine[]; nativeRoutes: RouteLine[]; model: Model
   embeddings: "none" | "local"; persistMemory: boolean; callerRole: "owner" | "user"; views: View[]; privacy: { secretSwap: boolean; piiSwap: boolean }
-  google: { gmailChanges: boolean; calendarEdits: boolean }
+  google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }
 }
 
 /** The export each hosted package builds its module with, as `runAgentCli`'s `hostModules` takes it. */
@@ -512,7 +512,7 @@ effect function admittedHost(host: string, registered: readonly string[]) {
   try admitRoutes(written.routes)
   try admitRoutes(written.nativeRoutes, true)
   if (!privacyAdmitted(written.privacy.secretSwap, written.privacy.piiSwap)) throw new Refused({ message: "the launch must ask eliza's privacy service to swap secrets and personal details" })
-  if (!googleAdmitted(written.google.gmailChanges, written.google.calendarEdits)) throw new Refused({ message: "the launch consents to Gmail changes or calendar edits the spec does not" })
+  if (!googleAdmitted(written.google.gmailChanges, written.google.calendarEdits, written.google.driveChanges)) throw new Refused({ message: "the launch consents to Gmail changes, calendar edits or Drive changes the spec does not" })
   const hostedOrigins: string[] = []
   for (const name of ["staging", "production"] as const) {
     const row = deployment(name) catch effect () => { throw new Refused({ message: `${name} is not a row of packages/deployment/deployments.json` }) }
@@ -596,7 +596,7 @@ effect function build(name: string) {
     embeddings: localEmbeddings ? "local" : "none", persistMemory, callerRole: "owner",
     views: launchViews.map(({ id, label, path, aliases }) => aliases.length === 0 ? { id, label, path } : { id, label, path, aliases: [...aliases] }),
     privacy: { secretSwap, piiSwap: personalDetailSwap },
-    google: { gmailChanges, calendarEdits },
+    google: { gmailChanges, calendarEdits, driveChanges },
   }
   try fs.writeFileString(`${at.host}/host.json`, `${JSON.stringify(host, null, 2)}\n`)
   try check()
