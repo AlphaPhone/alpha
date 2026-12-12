@@ -513,7 +513,7 @@ final class AlphaNativeScreen {
             "files-filter", filterControls(),
             FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
-                "Scan document", "New folder"),
+                "Scan document", "New folder", "Browse storage"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),

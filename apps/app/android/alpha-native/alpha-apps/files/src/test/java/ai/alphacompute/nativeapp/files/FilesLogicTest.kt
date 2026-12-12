@@ -352,6 +352,7 @@ class FilesLogicTest {
         selectSection = ::selectSection,
         openAll = { navigateToDirectory(uiState.value.rootPath) },
         openFolder = { navigateToDirectory(requireNotNull(it.path)) },
+        browseStorage = ::browseStorage,
         navigateBack = { if (!navigateUp()) returnToHome() },
         refresh = { replaceEntries(sampleEntries) },
         openPreview = { setPreviewState(QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)) },
@@ -364,6 +365,71 @@ class FilesLogicTest {
         scanDocument = scan,
         newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else setNewFolderDialogOpen(true) },
     )
+
+    // spec/app/files/index.md, "Story: Browse my storage"
+    @Test
+    fun browseStorageRequiresTheLiveNestedFolderAndTheSameMountedStorageRead() = runTest {
+        val summary = StorageSummary(100, 25)
+        val nested = FilesUiState(
+            section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents/Projects",
+            entries = sampleEntries, menu = FilesMenu.LIBRARY, hasAllFilesAccess = true, isHomeScreen = false,
+            storageSummary = summary, categoryCounts = mapOf(FilesSection.DOWNLOADS to 3),
+        )
+        val option = setOf(FILES_BROWSE_STORAGE_LABEL)
+        for (blocked in listOf(
+            nested.copy(hasAllFilesAccess = false), nested.copy(isOpenDocumentMode = true),
+            nested.copy(listing = FilesListing.LOADING), nested.copy(listing = FilesListing.UNAVAILABLE),
+            nested.copy(storageSummary = null), nested.copy(filterOpen = true), nested.copy(menu = null),
+            nested.copy(currentDirectoryPath = nested.rootPath), nested.copy(section = FilesSection.DOCUMENTS),
+            nested.copy(newFolderDraft = NewFolderDraft()), nested.copy(selectedInfoEntry = sampleEntries.first()),
+        )) {
+            val store = FilesStore(blocked)
+            assertFalse(store.browseStorage(blocked))
+            assertNull(store.filesScreenSurface(FilesScreenFrame(blocked, option), store.screenHandlers()) { null })
+        }
+
+        val store = FilesStore(nested)
+        val caller = Any()
+        val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+        fun frame(labels: Set<String>, state: FilesUiState = store.uiState.value) =
+            FilesScreenFrame(state, labels, visit = requireNotNull(visit.value))
+        var beforeDraw: () -> Unit = {}
+        val actions = ScreenActions<Any, FilesScreenFrame> { before ->
+            store.filesScreenSurface(before, store.screenHandlers()) { matches ->
+                val expected = store.uiState.value
+                val home = setOf(FILES_ALL_LABEL)
+                assertFalse(matches(frame(option)))
+                assertFalse(matches(frame(home, expected.copy(storageSummary = summary.copy()))))
+                assertFalse(matches(frame(home, expected.copy(listing = FilesListing.UNAVAILABLE))))
+                beforeDraw()
+                store.confirmFilesFrame(before.visit, visit, expected, MutableStateFlow(frame(home)), { frame(home) }, matches)
+            }
+        }
+        assertNull(actions.offer(caller, frame(emptySet())))
+        suspend fun press(from: FilesScreenFrame): Boolean? {
+            val target = requireNotNull(actions.offer(caller, from)).targets.single()
+            return actions.perform(caller, from, target.id, ScreenInput.Press)
+        }
+        val stale = frame(option)
+        store.setLoading(true)
+        store.replaceEntries(sampleEntries)
+        assertEquals(false, press(stale))
+        assertFalse(store.uiState.value.atHome)
+        beforeDraw = { visit.value = FilesVisit() }
+        assertNull(press(frame(option)))
+        store.navigateToDirectory(nested.currentDirectoryPath)
+        store.replaceEntries(sampleEntries)
+        store.setMenu(FilesMenu.LIBRARY)
+        beforeDraw = {}
+        assertEquals(true, press(frame(option)))
+        val home = store.uiState.value
+        assertTrue(home.atHome)
+        assertNull(home.menu)
+        assertEquals(nested.rootPath, home.currentDirectoryPath)
+        assertTrue(home.entries.isEmpty())
+        assertTrue(home.storageSummary === summary)
+        assertEquals(nested.categoryCounts, home.categoryCounts)
+    }
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     @Test
