@@ -118,6 +118,22 @@ async function settingsOver(running: Awaited<ReturnType<typeof open>>, world: Sc
   return { ...running, world, machines };
 }
 
+async function openAccountPlans(world: Scene) {
+  await settingsOpen(world);
+  await tap("Account");
+  await vi.waitFor(() => {
+    const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
+    if (!plans) throw new Error("No Plans control");
+    return drawn(() => plans.click());
+  });
+}
+
+function confirmBillingAccount(world: Scene, ok: boolean) {
+  if (!ok) return Promise.reject(new Error("Wrong confirmation"));
+  world.voice.billingVerified = world.voice.credentialId;
+  return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" as const });
+}
+
 describe("Settings", () => {
   it('Opens browser Notifications from App permissions and returns to Privacy (spec/app/settings/index.md, "The owner can open Notifications from App permissions")', async () => {
     const { alpha, machines } = await settingsOpen({ ...scene(), phone: false });
@@ -479,19 +495,9 @@ describe("Settings", () => {
         if (!("email" in options) || options.email !== account.email) return Promise.reject(new Error("Wrong owner"));
         return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
       },
-      verify: ({ code, attempt }) => {
-        if (code !== "123456" || attempt !== 1) return Promise.reject(new Error("Wrong confirmation"));
-        world.voice.billingVerified = world.voice.credentialId;
-        return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
-      },
+      verify: ({ code, attempt }) => confirmBillingAccount(world, code === "123456" && attempt === 1),
     };
-    await settingsOpen(world);
-    await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    await openAccountPlans(world);
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
     await press("Manage billing");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
@@ -525,18 +531,10 @@ describe("Settings", () => {
         if (code === "123456" && method === undefined) {
           return Promise.resolve({ request: 1, attempt: 1, verdict: "factor-asked", factors: ["totp", "sms"], expiresAt: world.now + 60_000 });
         }
-        if (code !== "654321" || method !== "sms") return Promise.reject(new Error("Wrong confirmation"));
-        world.voice.billingVerified = world.voice.credentialId;
-        return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
+        return confirmBillingAccount(world, code === "654321" && method === "sms");
       },
     };
-    await settingsOpen(world);
-    await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    await openAccountPlans(world);
     const available = (name: string) => vi.waitFor(() => expect(button(name)).toBeDefined(), { timeout: 10_000 });
     await available("Cancel plan");
     await press("Cancel plan");

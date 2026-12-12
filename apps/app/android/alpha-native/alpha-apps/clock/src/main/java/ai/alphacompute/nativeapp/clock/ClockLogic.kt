@@ -41,6 +41,36 @@ enum class ClockTab(val label: String) {
     WORLD("World"),
 }
 
+internal enum class ClockNotificationControl(val message: String, val button: String) {
+    REQUEST("Notifications off", "Allow notifications"),
+    SETTINGS("Notifications off", "Notification settings"),
+    CHANNELS("Some alerts blocked", "Notification settings"),
+}
+
+internal data class ClockNotificationAccess(
+    val requested: Boolean = false,
+    private val control: ClockNotificationControl? = null,
+) {
+    fun refreshed(granted: Boolean, enabled: Boolean, blockedChannel: Boolean): ClockNotificationAccess =
+        copy(control = when {
+            !granted && !requested -> ClockNotificationControl.REQUEST
+            !granted || !enabled -> ClockNotificationControl.SETTINGS
+            blockedChannel -> ClockNotificationControl.CHANNELS
+            else -> null
+        })
+
+    fun controlFor(state: ClockUiState): ClockNotificationControl? {
+        if (state.selectedTab != ClockTab.ALARMS && state.selectedTab != ClockTab.TIMER) return null
+        if (state.alarmDraft != null || state.timerCreatorVisit != null || state.ringingAlert != null) return null
+        return control
+    }
+
+    fun select(state: ClockUiState, shown: ClockNotificationControl): ClockNotificationAccess? {
+        if (controlFor(state) != shown) return null
+        return ClockNotificationAccess(requested = requested || shown == ClockNotificationControl.REQUEST)
+    }
+}
+
 enum class TimerStatus {
     IDLE,
     RUNNING,
@@ -168,6 +198,14 @@ data class RingingAlert(
         ALARM,
         TIMER,
     }
+
+    data class Occurrence(val id: String, val atMs: Long) {
+        fun matchesAlarm(alarm: AlarmRecord): Boolean =
+            alarm.isRinging && alarm.id == id && alarm.nextTriggerEpochMs == atMs
+
+        fun matchesTimer(timer: TimerRecord): Boolean =
+            timer.status == TimerStatus.RINGING && timer.id == id && timer.endEpochMs == atMs
+    }
 }
 
 data class ClockUiState(
@@ -190,12 +228,27 @@ data class ClockUiState(
     val agentLive: Boolean = false,
     val isSyncing: Boolean = false,
     internal val screenRevision: Long = 0,
+    internal val selectedAlarm: RingingAlert.Occurrence? = null,
+    internal val selectedTimer: RingingAlert.Occurrence? = null,
 ) {
     val showAddCitySheet: Boolean get() = cityPickerVisit != null
 
+    internal fun isSelectedRing(id: String, kind: String?, occurrenceMs: Long): Boolean {
+        val target = RingingAlert.Occurrence(id, occurrenceMs)
+        return when (kind) {
+            RingingAlert.Kind.ALARM.name -> target == selectedAlarm && alarms.any(target::matchesAlarm)
+            RingingAlert.Kind.TIMER.name -> target == selectedTimer && timers.any(target::matchesTimer)
+            else -> false
+        }
+    }
+
+    internal val activeAlarm: AlarmRecord?
+        get() = selectedAlarm?.let { target -> alarms.firstOrNull(target::matchesAlarm) }
+            ?: alarms.firstOrNull { it.isRinging }
+
     val ringingAlert: RingingAlert?
         get() {
-            val ringingAlarm = alarms.firstOrNull { it.isRinging }
+            val ringingAlarm = activeAlarm
             if (ringingAlarm != null) {
                 return RingingAlert(
                     kind = RingingAlert.Kind.ALARM,
@@ -207,7 +260,8 @@ data class ClockUiState(
                     vibrate = ringingAlarm.vibrate,
                 )
             }
-            val ringingTimer = timers.firstOrNull { it.status == TimerStatus.RINGING }
+            val ringingTimer = selectedTimer?.let { target -> timers.firstOrNull(target::matchesTimer) }
+                ?: timers.firstOrNull { it.status == TimerStatus.RINGING }
             if (ringingTimer != null) {
                 return RingingAlert(
                     kind = RingingAlert.Kind.TIMER,
@@ -822,6 +876,27 @@ class ClockStore(
         }
     }
 
+    internal fun openRingingAlert(id: String, kind: String?, occurrenceMs: Long): Boolean {
+        if (id.isBlank() || occurrenceMs <= 0L) return false
+        val target = RingingAlert.Occurrence(id, occurrenceMs)
+        val state = _uiState.value
+        val selected = when (kind) {
+            RingingAlert.Kind.ALARM.name -> {
+                if (state.alarms.none(target::matchesAlarm) || persistence.loadAlarms().none(target::matchesAlarm)) return false
+                state.copy(selectedTab = ClockTab.ALARMS, selectedAlarm = target)
+            }
+            RingingAlert.Kind.TIMER.name -> {
+                if (state.timers.none(target::matchesTimer) || persistence.loadTimers().none(target::matchesTimer)) return false
+                state.copy(selectedTab = ClockTab.TIMER, selectedTimer = target)
+            }
+            else -> return false
+        }
+        val next = selected.copy(statusBanner = null, screenRevision = state.screenRevision + 1)
+        if (!_uiState.compareAndSet(state, next)) return false
+        persistSelectedTab(next.selectedTab)
+        return true
+    }
+
     fun applyParsedIntent(parsed: ParsedClockIntent): Boolean {
         return when (parsed) {
             is ParsedClockIntent.SetAlarm -> {
@@ -1151,7 +1226,7 @@ class ClockStore(
         val target = if (alarmId != null) {
             _uiState.value.alarms.firstOrNull { it.id == alarmId }
         } else {
-            _uiState.value.alarms.firstOrNull { it.isRinging }
+            _uiState.value.activeAlarm
                 ?: _uiState.value.nextScheduledAlarm
         } ?: return false
         val now = wallClockMs()
@@ -1181,7 +1256,7 @@ class ClockStore(
     fun dismissAlarm(alarmId: String? = null, matchHour: Int? = null, matchMinute: Int? = null, matchLabel: String? = null): Boolean {
         val target = when {
             alarmId != null -> _uiState.value.alarms.firstOrNull { it.id == alarmId }
-            else -> _uiState.value.alarms.firstOrNull { it.isRinging }
+            else -> _uiState.value.activeAlarm
                 ?: _uiState.value.alarms.firstOrNull { alarm ->
                     val labelMatch = matchLabel == null || alarm.label.equals(matchLabel, ignoreCase = true)
                     val timeMatch = (matchHour == null || alarm.hour == matchHour) &&
@@ -1572,20 +1647,20 @@ class ClockStore(
         newlyFinishedTimers.forEach(persistence::upsertTimer)
     }
 
-    fun dismissRingingAlert() {
-        val alert = _uiState.value.ringingAlert ?: return
-        when (alert.kind) {
-            RingingAlert.Kind.ALARM -> dismissAlarm(alert.id)
-            RingingAlert.Kind.TIMER -> dismissTimer(alert.id)
+    internal fun respondToRing(shown: RingingAlert?, snooze: Boolean): Boolean {
+        if (shown == null || _uiState.value.ringingAlert != shown) return false
+        val occurrence = RingingAlert.Occurrence(shown.id, shown.occurrenceMs)
+        val current = when (shown.kind) {
+            RingingAlert.Kind.ALARM -> persistence.loadAlarms().any(occurrence::matchesAlarm)
+            RingingAlert.Kind.TIMER -> persistence.loadTimers().any(occurrence::matchesTimer)
         }
-    }
-
-    fun snoozeRingingAlert() {
-        val alert = _uiState.value.ringingAlert ?: return
-        if (alert.kind == RingingAlert.Kind.ALARM) {
-            snoozeAlarm(alert.id)
-        } else {
-            addMinuteToTimer(alert.id)
+        if (!current) {
+            reloadFromPersistence()
+            return false
+        }
+        return when (shown.kind) {
+            RingingAlert.Kind.ALARM -> if (snooze) snoozeAlarm(shown.id) else dismissAlarm(shown.id)
+            RingingAlert.Kind.TIMER -> if (snooze) addMinuteToTimer(shown.id) else dismissTimer(shown.id)
         }
     }
 
