@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
@@ -52,7 +53,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /** A visible pane can stay resumed while another app takes focus. Each return starts a fresh visit. */
-internal class AssistantScreenVisit(private val leave: () -> Unit) {
+internal class AssistantScreenVisit(
+    private val reportDock: (Boolean) -> Unit = {},
+    private val leave: () -> Unit,
+) {
     var resumed = false
         private set
     private var top = false
@@ -78,6 +82,7 @@ internal class AssistantScreenVisit(private val leave: () -> Unit) {
 
     private fun update() {
         val active = resumed && top
+        reportDock(active)
         if (active == (token != null)) return
         token = if (active) Any() else null
         if (!active) leave()
@@ -96,7 +101,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
-    private val screenVisit = AssistantScreenVisit(::leaveScreen)
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
+    private val screenVisit = AssistantScreenVisit({ foregroundAppBar.setTopResumed(it) }, ::leaveScreen)
     private val navigation = AssistantScreenNavigation(
         { if (screenVisit.token != null) store.currentScreenState() else null },
         { store.updateComposer(it) },

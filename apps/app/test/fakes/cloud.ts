@@ -15,6 +15,12 @@ export interface CheckoutScene {
   change?: { revision: number; ending: boolean; loseReply?: boolean; commands: SubscriptionCommand[] };
 }
 
+export function takeBillingReturn(checkout?: Pick<CheckoutScene, "returned">) {
+  const session = checkout?.returned ?? null;
+  if (checkout) checkout.returned = null;
+  return Promise.resolve({ session });
+}
+
 export interface RedemptionScene {
   readonly calls: Array<{ readonly code: string; readonly key: string }>;
   grant?: RedeemAnswer["grant"];

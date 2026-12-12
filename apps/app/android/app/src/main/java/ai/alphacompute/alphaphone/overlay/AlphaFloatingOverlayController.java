@@ -851,6 +851,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean lastRenderedVoiceBar;
     private boolean pillMotionInitialized;
     private boolean assistantForegroundHidden;
+    private boolean sheetOverAssistant;
     private boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
@@ -964,7 +965,6 @@ public final class AlphaFloatingOverlayController implements
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) collapseSheet();
         }
-        assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
         if (rootView == null
             && !isSensitiveHidden()
             && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
@@ -1951,7 +1951,8 @@ public final class AlphaFloatingOverlayController implements
                 clearPendingExpand();
             }
             setupHidden = isCurrentSurfaceOnboarding(activePkg, activeAct);
-            assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
+            assistantForegroundHidden = isFullScreenAssistantSurface(currentPkg);
+            sheetOverAssistant = mode == Mode.SHEET && isAssistantSurfaceActive();
             if (rootView == null
                 && !isSensitiveHidden()
                 && (!assistantForegroundHidden || pendingExpand != null || controlActive || isVoiceSessionActive())) {
@@ -1995,6 +1996,8 @@ public final class AlphaFloatingOverlayController implements
             clearPendingVoiceHandoff();
             accessibilityHost = null;
             foregroundConfirmed = false;
+            assistantForegroundHidden = false;
+            sheetOverAssistant = sheetOverAssistant && isAssistantSurfaceActive();
             cancelPendingEnvRestore();
             recentsSystemUiHidden = false;
             envSystemOverlayHidden = false;
@@ -2030,8 +2033,8 @@ public final class AlphaFloatingOverlayController implements
                     ? cleanAct
                     : (effectivePkg.equals(foregroundPackage) ? foregroundActivity : ""));
             boolean hiddenAmbient = ALWAYS_HIDE_PACKAGES.contains(effectivePkg);
-            boolean assistantHidden = isFullScreenAssistantSurface(effectivePkg);
-            boolean wasAssistantHidden = assistantForegroundHidden;
+            boolean assistantHidden = transientEmptyPkg
+                ? assistantForegroundHidden : isFullScreenAssistantSurface(effectivePkg);
             boolean wasCameraHidden = cameraHidesDock();
             AppMode nextAppMode = resolveAppMode(effectivePkg, effectiveAct);
             boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg)
@@ -2087,8 +2090,8 @@ public final class AlphaFloatingOverlayController implements
                 }
             } else if (recentsOrSysUi && mode == Mode.SHEET && sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
                 collapseSheet();
-            } else if (assistantHidden && !wasAssistantHidden && mode == Mode.SHEET) {
-                collapseSheet();
+            } else {
+                reconcileAssistantSheet();
             }
             if (rootView == null && !shouldHide && (!assistantHidden || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached();
@@ -2671,9 +2674,7 @@ public final class AlphaFloatingOverlayController implements
                 lastForegroundAppBarPackage = nextAppBarPkg;
                 appBarStowDeclined = false;
             }
-            if (isAssistantSurfaceActive() && mode == Mode.SHEET) {
-                collapseSheet();
-            }
+            reconcileAssistantSheet();
             if (rootView == null) ensureWindowAttached(pendingExpand != null);
             else {
                 updatePillAppearance();
@@ -8794,6 +8795,7 @@ public final class AlphaFloatingOverlayController implements
         }
         mode = next;
         sheetWantsKeyboard = next == Mode.SHEET && showKeyboard;
+        sheetOverAssistant = next == Mode.SHEET && isAssistantSurfaceActive();
         if (screenshotRequest != null) {
             retireScreenshot();
             updateComposerActionButton();
@@ -9511,9 +9513,19 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private boolean isAssistantSurfaceActive() {
+    private boolean isAssistantForeground() {
         return assistantForegroundHidden
             || isFullScreenAssistantSurface(AlphaContextRegistryService.currentForegroundRegisteredPackage());
+    }
+
+    private boolean isAssistantSurfaceActive() {
+        return AlphaContextRegistryService.assistantOwnsRestingDock() || isAssistantForeground();
+    }
+
+    private void reconcileAssistantSheet() {
+        if (mode != Mode.SHEET) return;
+        if (sheetOverAssistant) sheetOverAssistant = isAssistantSurfaceActive();
+        else if (isAssistantForeground()) collapseSheet();
     }
 
     private boolean hidesAmbientPill(Mode candidate) {

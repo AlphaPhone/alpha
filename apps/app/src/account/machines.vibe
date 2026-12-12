@@ -413,7 +413,7 @@ const resumeBillingVisit = started(effect {
       try contained(billing.send({ type: "returned", visit: current.visit.number, signIn: current.checkout.signIn, session: returned, now: untimed }), "billing visit returned")
       return
     }
-    if (source === "foreground" && returned === null) {
+    if (source === "foreground" && (current.goal !== "Subscribe" || returned === null)) {
       const latest = try billing.get()
       if (latest.visit.number !== current.visit.number || !Billing.canResumed(latest, 0)) return
       try contained(billing.send({ type: "resumed", now: untimed }), "billing visit resumed")

@@ -692,7 +692,13 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await press("Manage billing");
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+    const priorRead = (await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket;
+    await seen(false);
+    scene.checkout = { returned: "cs_old" };
+    await seen(true);
+    await vi.waitFor(() => expect(scene.checkout?.returned).toBeNull());
+    await vi.waitFor(async () => expect((await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket).toBe(priorRead + 1));
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open);
     expect(scene.billingRequests).toHaveLength(1);
   });

@@ -336,7 +336,8 @@ export function runtimeArchiveFetch(entries: unknown, cache: string, download = 
     }
   }
   return async (input, init) => {
-    const digest = init?.method === "GET" ? pins.get(String(input)) : undefined;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : undefined;
+    const digest = init?.method === "GET" && url !== undefined ? pins.get(url) : undefined;
     if (!digest) return download(input, init);
     init?.signal?.throwIfAborted();
     const target = join(cache, digest);

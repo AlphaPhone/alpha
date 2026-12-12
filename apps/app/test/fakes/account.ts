@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { InvoicePage } from "../../src/account/bridge.vibe";
 import { type Platform, phonePlatform } from "../../src/platform/platform.vibe";
+import { type CheckoutScene, takeBillingReturn } from "./cloud.ts";
 import { accountStatus } from "./inbox.ts";
 import { type Faked, plugIn, plugin, rejection, unavailableMessagesReview, unavailableWalletKeys } from "./phone.ts";
 import { type Route, answering, readJsonBody } from "./routes.ts";
@@ -41,6 +42,7 @@ export interface AccountScene {
   invoices: InvoicePage["invoices"];
   checkoutStatus: "open" | "embedded" | "completed" | "expired";
   checkoutStatusCode: number;
+  checkout?: Pick<CheckoutScene, "returned">;
   billingRequests: NativeCloudRequest[];
   holdPlanAfterCheckout?: Promise<void>;
   portalStatus: number;
@@ -687,6 +689,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   const alphaDeviceFake: Faked = () => ({
+    takeBillingReturn: () => takeBillingReturn(scene.checkout),
     haptic: () => Promise.resolve(),
     recommendedTimeout: () => Promise.resolve({ timeoutMs: 5000 }),
     setSystemBarAppearance: () => Promise.resolve(),

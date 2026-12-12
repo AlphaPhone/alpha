@@ -24,12 +24,12 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     const url = new URL("https://downloads.example.test/arm64.zip");
     const archiveSha256 = createHash("sha256").update("locked").digest("hex");
     const pins = [{ url: url.href, archiveSha256 }];
-    const requests: string[] = [];
+    const requests: Parameters<typeof fetch>[] = [];
     let reply = "locked";
     let status = 200;
-    const download: typeof fetch = async (input, init) => {
-      requests.push(`${init?.method} ${input}`);
-      return new Response(reply, { status });
+    const download: typeof fetch = (...args) => {
+      requests.push(args);
+      return Promise.resolve(new Response(reply, { status }));
     };
     const fetchArchive = runtimeArchiveFetch(pins, dir, download);
     const get = async () => (await fetchArchive(url, { method: "GET" })).text();
@@ -45,7 +45,7 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
       expect(await get()).toBe("locked");
       expect(readdirSync(dir)).toEqual([archiveSha256]);
       expect(await get()).toBe("locked");
-      expect(requests).toEqual(Array(3).fill(`GET ${url}`));
+      expect(requests).toEqual(Array(3).fill([url, { method: "GET" }]));
       const signal = AbortSignal.abort();
       await expect(fetchArchive(url, { method: "GET", signal })).rejects.toThrow();
       writeFileSync(join(dir, archiveSha256), "damaged");
@@ -60,6 +60,11 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
       expect(requests).toHaveLength(7);
       expect(await get()).toBe("locked");
       expect(requests).toHaveLength(7);
+      expect(await (await fetchArchive(url.href, { method: "GET" })).text()).toBe("locked");
+      const request = new Request(url, { headers: { Range: "bytes=1-2" } });
+      expect(await (await fetchArchive(request, { method: "GET" })).text()).toBe("new");
+      expect(requests).toHaveLength(8);
+      expect(requests.at(-1)?.[0]).toBe(request);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

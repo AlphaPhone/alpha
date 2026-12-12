@@ -347,7 +347,7 @@
         "4edf375b515d"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "c749f7fded09",
+        "0bb17e280287",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -875,20 +875,20 @@
         "bda87d5e6163",
         "d47565dc94d8"
       ],
-      "## Story: Add funds when Cloud refuses for billing": [
-        "35aef14d90bd"
+      "## Story: Manage my plan when Cloud refuses for billing": [
+        "f5e8d4f4423e"
       ],
-      "Story: Add funds when Cloud refuses for billing / A request Cloud refused for billing under the current sign-in turns Cloud AI off until a check made after it admits the account again": [
+      "Story: Manage my plan when Cloud refuses for billing / A request Cloud refused for billing under the current sign-in turns Cloud AI off until a check made after it admits the account again": [
         "5044789ec5d0",
         "179e9286d7c6",
         "4cabe94dabff"
       ],
-      "Story: Add funds when Cloud refuses for billing / The funding sheet opens only while Cloud AI is off, from Account or the assistant's card, and closes once Cloud admits the account": [
+      "Story: Manage my plan when Cloud refuses for billing / The funding sheet opens only while Cloud AI is off, from Account or the assistant's card, and closes once Cloud admits the account": [
         "6c62b937fb68",
         "f2b28f095adb",
         "1e02bbedf72c"
       ],
-      "Story: Add funds when Cloud refuses for billing / A billing refusal can open the funding sheet": [
+      "Story: Manage my plan when Cloud refuses for billing / A billing refusal can open the funding sheet": [
         "e3b0c44298fc",
         "22d4ab22d8bf",
         "d47565dc94d8"
@@ -975,160 +975,160 @@
     },
     "spec/app/account/billing.md": {
       "@document": [
-        "c57854c9ed9e"
+        "50c46f046ccf"
       ],
       "## Story: Pay in the browser": [
-        "2b85c078b5c6"
+        "e3907ce3dc44"
       ],
       "Story: Pay in the browser / Billing holds the plans offered, the browser visit and what it is for, the checkout waiting to be confirmed, and what to tell the owner": [
         "e3b0c44298fc",
-        "dff4bd869218",
+        "e03f7b9a420c",
         "3713c2645a6a"
       ],
       "Story: Pay in the browser / Nothing new starts while a visit is open, a checkout's confirmation is out or its outcome unknown, or anything else is under way": [
         "e3b0c44298fc",
         "2907fcc32912",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / The plans and their prices are read from Cloud, and only the newest reading is taken": [
         "181c01bb6eb8",
         "d18012b7fa67",
-        "ffde6101be79"
+        "6bf89f485498"
       ],
       "Story: Pay in the browser / The plans can be loading": [
         "e3b0c44298fc",
         "d9c5533d45bc",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / The plans can be unavailable": [
         "e3b0c44298fc",
         "d0f1a0c33bfb",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / Reviewing the exact offer costs nothing until the owner continues": [
         "8effc4561c8f",
         "8fd1e560e011",
-        "7979ea075f1f"
+        "33eeb4035c1f"
       ],
       "Story: Pay in the browser / Only an owner Cloud says has no plan subscribes, from the plans shown, on Stripe's page, one visit at a time": [
         "1459d77e76eb",
         "f6a7bafcab64",
-        "10ffe8c98bfd"
+        "3a9b5786c0f5"
       ],
       "Story: Pay in the browser / Cloud opens only the current sign-in's exact checkout before its deadline": [
         "5909a6894c5f",
         "a72a4822cee6",
-        "0e9f5587c23c"
+        "5c25d6e54651"
       ],
       "Story: Pay in the browser / A start that did not open is told as unavailable or unconfirmed": [
         "3d5e721170b0",
         "2d969a7d2303",
-        "0e9f5587c23c"
+        "5c25d6e54651"
       ],
       "Story: Pay in the browser / A checkout Cloud already completed closes its visit and waits for the plan read": [
         "a9a2c0dfe249",
         "c2020dc06062",
-        "e5f080a27f75"
+        "dbd85f8f33f9"
       ],
-      "Story: Pay in the browser / Adding from five to a thousand dollars of funds opens Stripe's page": [
-        "e3b0c44298fc",
-        "81d6c93b1f1c",
-        "10ffe8c98bfd"
+      "Story: Pay in the browser / Only the signed-in owner can open the billing portal for an eligible account": [
+        "6b98408485c2",
+        "262bc49550e7",
+        "3a9b5786c0f5"
       ],
       "Story: Pay in the browser / A payment a plan change needs opens Stripe's invoice page": [
         "12509cf1f4da",
         "01979431f73f",
-        "f97cc84e28ee"
+        "c54b3b38d3c1"
       ],
       "Story: Pay in the browser / Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing": [
         "19991b5796a9",
-        "527be364a2f9",
-        "5a75630ef627"
+        "0c4bf97d6b0a",
+        "5b5b3f7148b4"
       ],
       "Story: Pay in the browser / Coming back to Alpha with a visit open confirms and checks once for that visit": [
-        "3b17c961349e",
-        "7c3dfcc572ee",
-        "49ec77470a75"
+        "99ac5d1db513",
+        "7e0d8f371aa3",
+        "13142bc74970"
       ],
       "Story: Pay in the browser / A page the phone could not open in the browser is said so, and ends its visit as coming back does": [
-        "36fdec09c397",
+        "fbf17e8a279a",
         "3f6e6ed0d793",
-        "49ec77470a75"
+        "13142bc74970"
       ],
       "Story: Pay in the browser / A visit is only ever acted on by confirming its checkout and checking the plan": [
         "e3b0c44298fc",
         "ff2e54ed1985",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / A visit never keeps the owner waiting for good": [
         "e3b0c44298fc",
         "6220c8adef25",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / Cloud's answer to a confirmation is told as it is: paid ends the checkout, not yet paid keeps it for the next return, and an unknown answer holds every new payment until the plan has been checked": [
         "2fb00605b7d0",
-        "abee211057fb",
-        "43572177e171"
+        "c647f6f2c92e",
+        "d59fd03be1cf"
       ],
       "Story: Pay in the browser / A page that did not open is never told as anything but paid by Cloud's answer to its checkout": [
         "a076544f4274",
         "2ed5a8e18ef5",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / A checkout waiting longer than a day is dropped": [
         "c05d4eed52c4",
         "fd546404dcec",
-        "0e9f5587c23c"
+        "5c25d6e54651"
       ],
       "Story: Pay in the browser / A checkout for Pro can be under way": [
         "e3b0c44298fc",
         "08259e178017",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
-      "Story: Pay in the browser / Funds can be added in the browser": [
+      "Story: Pay in the browser / The owner can manage billing in the browser": [
         "e3b0c44298fc",
-        "7a21144964b1",
-        "80e0de1a3ad7"
+        "c374e386c50d",
+        "377294a5ec98"
       ],
       "Story: Pay in the browser / An invoice can be paid in the browser": [
         "e3b0c44298fc",
         "0cecad4f9c20",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / Coming back to Alpha can confirm a checkout while Stripe's page is still open": [
         "e3b0c44298fc",
         "4c45dd01dcff",
-        "155b88a7bb3b"
+        "377294a5ec98"
       ],
       "Story: Pay in the browser / A checkout can be confirmed on return": [
         "e3b0c44298fc",
         "885c89e82a3e",
-        "155b88a7bb3b"
+        "377294a5ec98"
       ],
       "Story: Pay in the browser / A checkout not yet paid waits for the next return": [
         "e3b0c44298fc",
         "cc62836643c3",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / A checkout waiting to be confirmed can expire": [
         "e3b0c44298fc",
         "d2726a09c809",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / A page can fail to open in the browser": [
         "e3b0c44298fc",
         "17b2083bae27",
-        "80e0de1a3ad7"
+        "20ea28d636c6"
       ],
       "Story: Pay in the browser / A checkout whose page did not open can wait for its next check, still said": [
         "e3b0c44298fc",
         "124719a3edab",
-        "155b88a7bb3b"
+        "377294a5ec98"
       ],
       "Story: Pay in the browser / A confirmation's outcome can be unknown until the plan is checked": [
         "e3b0c44298fc",
         "cf1a37b1d04e",
-        "155b88a7bb3b"
+        "377294a5ec98"
       ],
       "## Story: Keep billing to its sign-in": [
         "55ddcb40c422"
@@ -1136,27 +1136,27 @@
       "Story: Keep billing to its sign-in / A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell": [
         "45e5ab0a27a9",
         "996ed1a061b0",
-        "6965be75c4a5"
+        "6b0bfd3685a5"
       ],
       "Story: Keep billing to its sign-in / A restart orphans the open visit, drops the checkout waiting, and holds new payments until the plan is checked when a confirmation's answer was lost": [
         "e3b0c44298fc",
         "73ade4693fb9",
-        "c4ab406e3d2b"
+        "2c801b2e9e21"
       ],
       "Story: Keep billing to its sign-in / The return of a visit orphaned by a restart grants nothing and checks the plan": [
         "e3b0c44298fc",
         "35d69d991831",
-        "2b0570d06185"
+        "44bab9420ddd"
       ],
       "Story: Keep billing to its sign-in / A visit can be orphaned by a restart": [
-        "e3b0c44298fc",
-        "327a151a5c22",
-        "80e0de1a3ad7"
+        "a236a120dea7",
+        "a2bf261e6e76",
+        "377294a5ec98"
       ],
       "Story: Keep billing to its sign-in / Erasing Alpha ends every visit and refuses every answer still in flight": [
         "e3b0c44298fc",
         "727d74c3f5cf",
-        "02a796b26ccd"
+        "f2a27db2ae94"
       ]
     },
     "spec/app/account/binding.md": {
@@ -1652,7 +1652,7 @@
     },
     "spec/app/account/index.md": {
       "@document": [
-        "aa3c7e91d8bf"
+        "7927e08180cb"
       ],
       "## Story: Have the agent running": [
         "865ec01826b8"
@@ -10071,7 +10071,7 @@
         "bd02f644da0e"
       ],
       "Story: Browse my storage / The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind": [
-        "e76f4eb4aa4b",
+        "2a2fe1e9b480",
         "7b0fe2ccbf4c",
         "8d66abfb0034"
       ],
