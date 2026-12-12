@@ -41,6 +41,8 @@ export interface AccountScene {
   invoices: InvoicePage["invoices"];
   checkoutStatus: "open" | "embedded" | "completed" | "expired";
   checkoutStatusCode: number;
+  billingRequests: NativeCloudRequest[];
+  holdPlanAfterCheckout?: Promise<void>;
   portalStatus: number;
   holdPortal?: Promise<void>;
   holdInvoices?: Promise<void>;
@@ -189,6 +191,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     ],
     checkoutStatus: "open",
     checkoutStatusCode: 200,
+    billingRequests: [],
     portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
@@ -276,7 +279,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       visit += 1;
       const page = stripePage();
       if (scene.checkoutStatus === "open") {
-        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
+        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.com/session/${page.sessionId}` });
       }
       if (scene.checkoutStatus === "embedded") {
         return Response.json({
@@ -286,6 +289,10 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         });
       }
       if (scene.checkoutStatus === "completed") {
+        if (scene.holdPlanAfterCheckout !== undefined) {
+          scene.holdSnapshot = scene.holdPlanAfterCheckout;
+          scene.holdPlanAfterCheckout = undefined;
+        }
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
       }
       return Response.json({ status: scene.checkoutStatus, commandId: page.commandId });
@@ -300,11 +307,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         scene.holdConfirmation = undefined;
         return held === undefined ? response : held.then(() => response);
       }
-      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
+      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.com/session/${page.sessionId}` });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;
-      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.test/portal" })
+      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.com/portal" })
         : Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
       const held = scene.holdPortal;
       scene.holdPortal = undefined;
@@ -553,7 +560,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
-    async request({ method, target, headers, body, expectedCredentialId }: NativeCloudRequest) {
+    async request(request: NativeCloudRequest) {
+      const { method, target, headers, body, expectedCredentialId } = request;
+      if (target === "/api/v1/subscriptions/checkout" || target === "/api/v1/subscriptions/checkout/confirm" || target === "/api/v1/subscriptions/portal") {
+        scene.billingRequests.push(request);
+      }
       if (target === "/api/v1/subscription/redeem" || target === "/api/v1/referrals/apply") {
         scene.codeCredentials.push(expectedCredentialId);
         if (expectedCredentialId !== scene.credentialId) throw rejection("sign-in-required");

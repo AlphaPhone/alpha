@@ -277,7 +277,7 @@ function relaying(relay: Relay, wifi: WiFi.Shape, expectedCredentialId?: Credent
   }
 }
 
-function stripePage(url: string, host: "checkout.stripe.com" | "invoice.stripe.com"): boolean {
+export function stripePage(url: string, host: "checkout.stripe.com" | "invoice.stripe.com" | "billing.stripe.com"): boolean {
   const target = URL.parse(url)
   return target !== null && target.origin === "https://" + host && !target.username && !target.password
     && (host !== "invoice.stripe.com" || (target.pathname.startsWith("/i/") && target.pathname.length > 3))
