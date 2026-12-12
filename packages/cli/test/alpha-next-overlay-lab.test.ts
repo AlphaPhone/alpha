@@ -3,6 +3,7 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
+import { initialBlocker, liveJourneys, overlayState, parseLiveWindow, stableReply } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -213,4 +214,120 @@ test("an unconfigured resident blocks microphone input and prevents a false acce
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
+});
+
+function liveNode(text: string, attrs = "", kind = "TextView") {
+  return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
+}
+
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }) {
+  const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+  const parsed = parseLiveWindow(xml, pkg, review);
+  if (!parsed) throw new Error("Expected a usable window");
+  return parsed;
+}
+
+function liveStep(id: string, index = -1) {
+  const step = liveJourneys.find((entry) => entry.id === "live-" + id)?.steps.at(index);
+  if (!step) throw new Error("Missing live step");
+  return step;
+}
+
+const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
+const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet") + liveNode("Talk")
+  + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
+  + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
+const idleSheet = overlayState("mode=SHEET turnInFlight=false");
+
+test('live drafts require the exact host controls and an inert Continue (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const messages = liveStep("messages-draft");
+  const dialog = (choice: string, number = "") => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + choice + liveField("Recipient", "Alex")
+    + liveField("Phone number", number) + liveField("Message (optional)"));
+  const disabled = liveNode("Continue", 'enabled="false"', "Button");
+  expect(messages.review).toBeUndefined();
+  expect(messages.after(dialog(disabled))).toBe(true);
+  for (const choice of [liveNode("Start"), liveNode("Continue"), liveNode("Continue", 'enabled="true"', "Button"), disabled + disabled]) {
+    expect(messages.after(dialog(choice))).toBe(false);
+  }
+  expect(messages.after(dialog(disabled, "12345"))).toBe(false);
+  const calendar = "ai.alphacompute.native.calendar";
+  const header = liveNode("December", 'content-desc="Open month picker"') + liveNode("New event");
+  const partial = liveUi(calendar, header + liveNode("Some events may be missing."));
+  expect(partial.has("Open month picker")).toBe(true);
+  expect(initialBlocker("Calendar", partial)).toContain("incomplete");
+  const day = liveJourneys.find((journey) => journey.id === "live-calendar-draft");
+  const today = header + liveNode("12", 'content-desc="Saturday, December 12, 2026, today"');
+  const warning = liveNode("Some events may be missing.");
+  const emptyTimeline = liveUi(calendar, today + warning + liveNode("Retry") + warning);
+  expect(day?.initial(emptyTimeline)).toBe(true);
+  expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
+  expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
+  expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);
+  expect(initialBlocker("Calendar", liveUi(calendar, header + liveNode("Checking calendars…")))).toBeUndefined();
+  expect(liveUi(calendar, liveField("Open month picker")).has("Open month picker")).toBe(false);
+  const access = liveNode("Allow access to view and edit your phone contacts.");
+  const contacts = "ai.alphacompute.native.contacts";
+  expect(initialBlocker("Contacts", liveUi(contacts, access))).toBeUndefined();
+  expect(initialBlocker("Contacts", liveUi(contacts, access + liveNode("Allow")))).toContain("access");
+});
+
+test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const decision = (label: string) => liveNode(label, 'enabled="true" clickable="true"', "Button");
+  const active = overlayState("mode=SHEET turnInFlight=true");
+  for (const [app, field, value, noun] of [
+    ["Calendar", "Title", "Planning", "event"],
+    ["Reminders", "Title", "Check calendar", "reminder"],
+    ["Contacts", "Name", "Kelly", "contact"],
+  ] as const) {
+    const step = liveStep(app.toLowerCase() + "-draft");
+    const detail = value + "&#10;&#10;" + app + "&#10;&#10;This edits “" + field + "” in the open draft. It won’t save it.";
+    const card = liveNode("Ask Alpha sheet") + liveNode("Stop") + liveNode("Fill “" + field + "”") + liveNode(detail)
+      + decision("Decline") + decision("Approve");
+    const review = liveUi(core, card, step.review);
+    for (const wrong of [card.replace(value, "Other"), card.replace("Approve", "Decline"), card.replace('enabled="true"', 'enabled="false"'),
+      card.replace(decision("Decline"), liveNode("Other") + decision("Decline")), card + decision("Approve")]) {
+      expect(() => liveUi(core, wrong, step.review)).toThrow("Unexpected review");
+    }
+    expect(() => liveUi(core, card + liveNode("Private screen"), step.review)).toThrow("pending action");
+    expect(() => liveUi(core, card)).toThrow("Unexpected review");
+    const receipt = liveAnswer(liveNode("Filled the " + noun + " draft."));
+    expect(() => stableReply(step).observe(receipt, idleSheet)).toThrow("without the required owner review");
+    const answer = stableReply(step);
+    expect(answer.observe(review, active)).toBeUndefined();
+    expect(answer.observe(undefined, undefined)).toBeUndefined();
+    expect(answer.waiting).toBe(true);
+    expect(answer.observe(review, active)).toBeUndefined();
+    expect(answer.observe(liveAnswer(liveNode("Done.")), idleSheet)).toBeUndefined();
+    expect(answer.waiting).toBe(false);
+    expect(answer.observe(liveAnswer(liveNode("Done.")), idleSheet)).toBeUndefined();
+    expect(answer.observe(receipt, active)).toBeUndefined();
+    expect(answer.observe(receipt, idleSheet)).toBeUndefined();
+    expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
+    expect(() => answer.observe(review, active)).toThrow("Unexpected review");
+  }
+});
+
+test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const step = liveStep("clock-city", 3);
+  const { observe } = stableReply(step);
+  const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
+  const exact = answer("Field “Search cities”.");
+  for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {
+    expect(observe(exact, idleSheet)).toBeUndefined();
+    expect(observe(exact, overlayState(dump))).toBeUndefined();
+  }
+  const superseded = liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. Field “Search cities”.") + liveNode("Stopped."));
+  expect(observe(superseded, idleSheet)).toBeUndefined();
+  expect(observe(superseded, idleSheet)).toBeUndefined();
+  expect(observe(answer("Field"), idleSheet)).toBeUndefined();
+  expect(observe(answer('Field "Search cities".'), idleSheet)).toBeUndefined();
+  expect(observe(exact, idleSheet)).toBeUndefined();
+  expect(observe(exact, idleSheet)).toMatchObject({ description: "Minimize chat" });
+  const privateReply = stableReply(liveStep("assistant-draft")).observe;
+  expect(() => privateReply(liveAnswer(liveNode("Other", 'content-desc="Morning"')), overlayState("mode=SHEET turnInFlight=true"))).toThrow("echoed");
+  const disclosure = liveNode("Using Alpha Cloud", `resource-id="${core}:id/alpha_overlay_inference_notice"`);
+  const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
+  expect(privateReply(receipt, idleSheet)).toBeUndefined();
+  expect(privateReply(receipt, idleSheet)).toBeDefined();
 });
