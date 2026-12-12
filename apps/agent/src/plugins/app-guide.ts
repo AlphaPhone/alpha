@@ -9,12 +9,15 @@ export interface AlphaAppGuideSection {
   readonly content: string;
 }
 
+export const homeTileInstructions = "To edit Home, long press an empty spot on Home. Tap Add to Home to add an app, drag a tile onto another to move it, or tap its Remove button to take it off Home. Tap Done to finish.";
+
 export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
   "CLOCK_STOPWATCH",
   "CLOCK_TIMER",
   "DECIDE_PENDING_REVIEW",
   "DEVICE_CONTROL",
+  "INBOX_COMPOSE_EMAIL",
   "MAPS_PLACE",
   "NOTES_CREATE",
   "PROPOSE_DEVICE_ACTION",
@@ -565,7 +568,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "long press",
       "add to home"
     ],
-    "content": "Alpha cannot add, move or remove Home tiles. Tell the person (without opening any app or view): long press an empty spot on Home to start editing, where Add to Home (the plus button) lists apps to add, drag a tile onto another to move it or tap its Remove button to take it off, and tap Done to finish; in Apps, long press an app for Add to Home."
+    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. ${homeTileInstructions} In Apps, long press an app for Add to Home.`
   }
 ];
 

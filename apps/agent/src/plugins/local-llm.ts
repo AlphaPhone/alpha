@@ -9,6 +9,7 @@ import { deviceTurnFor, plannerProfileOf, viewHostServiceKey, type DeviceTurn } 
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
+import { homeTileInstructions } from "./app-guide.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
@@ -709,6 +710,13 @@ const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_
 
 /** Resolve a natural qualifier only for one control that still requires the owner's review. */
 function reviewedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string | undefined {
+  const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];
+  if (search !== undefined) {
+    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter))\b|["“”]| (?:in|into) |[.!?]$)/iu.test(search)
+      || controls.some(({ role, label }) => role !== "field" && /^search (?:bar|field)$/iu.test(label))
+      || controls.filter(({ role, label }) => role === "field" && /\bsearch\b/iu.test(label)).length !== 1) return undefined;
+    return "Type " + search + " into the search field";
+  }
   if (/^fill /iu.test(request)) {
     const fields = (lead: string) => controls.filter(({ role, label }) => {
       const prefix = lead + label + " with ";
@@ -821,10 +829,12 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | undefined> {
+): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
   const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
-  if (!opening && !exactScreenRequest(request)) return undefined;
+  const homeEdit = /^(?:put|add|move|remove) [\p{L}\p{N} ]{1,100} (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.test(request)
+    && !/\b(?:and|then|instead|unless|without)\b/iu.test(request);
+  if (!opening && !homeEdit && !exactScreenRequest(request)) return undefined;
   const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
   if (!tool || duplicates.length) return undefined;
@@ -835,6 +845,8 @@ async function screenTarget(
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (!screen || observation?.sensitive !== false) return undefined;
+  if (homeEdit) return screen.view === "home" && screen.layer === undefined && turn.ownerText === request
+    && turn.message.content.text === request ? { type: "home-edit" } : undefined;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
@@ -898,7 +910,9 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   const target = await screenTarget(runtime, question, params.tools, signal, roomId);
   if (!target) return;
   if ("type" in target) {
-    params.messages = [{ role: "user", content: unavailableControlPrompt(target) }];
+    const content = target.type === "home-edit"
+      ? `Give only these instructions. No action was taken. ${homeTileInstructions}` : unavailableControlPrompt(target);
+    params.messages = [{ role: "user", content }];
     params.tools = [];
     params.toolChoice = "none";
     return;
@@ -1431,7 +1445,9 @@ async function exactScreenTool(
   const request = ownerPrefix(params.messages?.at(-1));
   const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), params.signal);
   if (!target) return undefined;
-  if ("type" in target) return explain(unavailableControlPrompt(target));
+  if ("type" in target) return target.type === "home-edit"
+    ? { text: "[answer] " + homeTileInstructions, finishReason: "stop", toolCalls: [] }
+    : explain(unavailableControlPrompt(target));
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   if (target.name === "VIEWS") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;

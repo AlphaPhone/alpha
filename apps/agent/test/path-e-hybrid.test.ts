@@ -88,11 +88,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(15);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(16);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_COMPOSE_EMAIL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
