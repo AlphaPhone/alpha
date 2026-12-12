@@ -99,6 +99,10 @@ function frameNamed(text: string, name: string): Frame | undefined {
   return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
 }
 
+const windowText = (value = "") => value.replaceAll("&quot;", '"').replaceAll("&apos;", "'")
+  .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&#10;", "\n")
+  .replaceAll("&#13;", "\r").replaceAll("&#9;", "\t").replaceAll("&amp;", "&");
+
 function* windowNodes(xml: string) {
   const ancestors: string[] = [];
   for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
@@ -112,9 +116,9 @@ function* windowNodes(xml: string) {
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
     const pkg = /\bpackage="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
+    const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
+    const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
+    const label = text || description;
     yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
   }
 }

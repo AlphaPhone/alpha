@@ -895,6 +895,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + liveNode("Pass title") + liveField("", title));
   expect(liveStep("wallet-sections", 3).after(pass("Existing title"))).toBe(false);
   expect(liveStep("wallet-sections", 3).after(pass(""))).toBe(true);
+  const passes = liveStep("wallet-sections", 1);
+  expect(liveUi(core, liveField("Message Alpha", "Press Passes &amp; Cards")).field?.text).toBe(passes.prompt);
+  expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
+  expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
+    + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
   const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)

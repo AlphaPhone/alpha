@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.phone
 import android.Manifest
 import android.app.role.RoleManager
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.ContentProviderOperation
 import android.content.ContentUris
 import android.content.ContentValues
@@ -131,7 +132,8 @@ object PhoneProviderMappers {
         CALL_TYPE_INCOMING -> CallDirection.INCOMING
         CALL_TYPE_OUTGOING -> CallDirection.OUTGOING
         CALL_TYPE_VOICEMAIL -> CallDirection.VOICEMAIL
-        CALL_TYPE_MISSED, CALL_TYPE_REJECTED -> CallDirection.MISSED
+        CALL_TYPE_MISSED -> CallDirection.MISSED
+        CALL_TYPE_REJECTED -> CallDirection.REJECTED
         else -> CallDirection.INCOMING
     }
 
@@ -269,6 +271,7 @@ interface PhoneSystemProvider {
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
     fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
     fun canReadVoicemail(): Boolean = true
+    fun voicemailReady(): Boolean = canReadVoicemail()
     fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = emptyList()
     fun markVoicemailRead(voicemailId: String): Boolean = false
     fun deleteSystemVoicemail(voicemailId: String): Boolean = false
@@ -279,6 +282,7 @@ class NoOpPhoneSystemProvider : PhoneSystemProvider {
     override fun permissionsSnapshot(): PhonePermissionsSnapshot = PhonePermissionsSnapshot()
     override fun readSystemContacts(): List<ContactEntry>? = null
     override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? = null
+    override fun canReadVoicemail(): Boolean = false
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = null
     override fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean = false
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.FAILED
@@ -633,6 +637,41 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         }.getOrDefault(false)
     }
 
+    // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
+    @SuppressLint("MissingPermission")
+    override fun voicemailReady(): Boolean {
+        if (!canReadVoicemail()) return false
+        val account = try {
+            appContext.getSystemService(TelecomManager::class.java)?.getDefaultOutgoingPhoneAccount("tel")
+        } catch (_: RuntimeException) {
+            null
+        }
+        val projection = arrayOf(
+            VoicemailContract.Status.PHONE_ACCOUNT_COMPONENT_NAME,
+            VoicemailContract.Status.PHONE_ACCOUNT_ID,
+        )
+        return try {
+            appContext.contentResolver.query(
+                VoicemailContract.Status.CONTENT_URI,
+                projection,
+                "${VoicemailContract.Status.CONFIGURATION_STATE} = ?",
+                arrayOf(VoicemailContract.Status.CONFIGURATION_STATE_OK.toString()),
+                null,
+            )?.use { cursor ->
+                var ready = false
+                while (cursor.moveToNext()) {
+                    if (cursor.position >= 32) return false
+                    if (account == null || cursor.isNull(1) || (cursor.getString(1) == account.id &&
+                            (cursor.isNull(0) || ComponentName.unflattenFromString(cursor.getString(0)) == account.componentName))
+                    ) ready = true
+                }
+                ready
+            } ?: false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
     @SuppressLint("MissingPermission")
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
         if (!canReadVoicemail()) return null
@@ -684,7 +723,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                         sourcePackage = if (srcIdx >= 0) cursor.getString(srcIdx) else null,
                     )
                 }
-            }
+            } ?: return null
             true
         }.getOrDefault(false)
         if (!queried) return null

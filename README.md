@@ -420,6 +420,21 @@ an edit to another visible field fails the journey. If Contacts asks for
 access or a Calendar warning prevents verifying an empty timeline, the
 live check reports `needs-setup` and exits unsuccessfully.
 
+The API 36 emulator ran Core, Settings and Clock from
+[the same Android build](https://github.com/AlphaPhone/alpha/actions/runs/49010122269)
+with a common lab signature, gesture navigation and HeliBoard. The
+resident loaded Gemma 4 E2B while answering the panel question. The
+search field and the first result both displayed London. The weekday
+journey also ran on these APKs. It compared the seven choices in the
+alarm form with three fresh Ask Alpha replies, first with every day off,
+then only Monday on, then every day off again. No alarm was scheduled.
+
+Install matching Core and Clock builds for weekday readback. An earlier
+Clock can offer a button without its checked state. Core leaves that
+state unknown. To check keyboard ownership, focus Label in a new alarm
+before opening Ask Alpha. Ask for the visible controls. The list should
+follow the scrolled form, excluding any time steppers above its viewport.
+
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
 With signed Workflows and Core from `48d039997d`, Ask Alpha opened **Add

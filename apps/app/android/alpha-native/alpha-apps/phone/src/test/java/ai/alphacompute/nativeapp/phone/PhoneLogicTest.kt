@@ -240,6 +240,52 @@ class PhoneLogicTest {
         assertEquals("0", PhoneContextBuilder.fromState(empty).metadata["recentCount"])
     }
 
+    // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun changingRecentsFilterRetiresOldOffersAndRenumbersOnlyMissedRows() = runTest {
+        val rows = fixtureCallLogs().toMutableList()
+        rows += rows.last().copy(id = "declined", direction = PhoneProviderMappers.mapCallDirection(PhoneProviderMappers.CALL_TYPE_REJECTED))
+        val provider = FakePhoneSystemProvider(PhonePermissionsSnapshot(readCallLog = true), callLogsList = rows)
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
+        val assistant = Any()
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        mounts.foregroundChanged(true)
+        val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
+        fun frame(filters: Set<String> = setOf("All calls", "Missed")) = store.uiState.value.let {
+            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), visibleFilters = filters)
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        val first = MountedRecentRow(rows.first().id, 1, { true }, { true })
+        mounts.recentRow(first, DrawnRecentRow(first, true, RecentPanel.CLOSED, true))
+        val expand = "Expand recent call in position 1"
+        val old = offer().targets.single { it.label == expand }
+        val missed = offer().targets.single { it.label == "Missed" }
+        assertEquals(false, actions.perform(assistant, frame(setOf("All calls")), missed.id, ScreenInput.Press))
+        val current = offer().targets.single { it.label == "Missed" }
+        assertEquals(true, actions.perform(assistant, frame(), current.id, ScreenInput.Press))
+        assertTrue(store.uiState.value.recents.isEmpty())
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(listOf(rows[1]), store.uiState.value.recents)
+        assertEquals("1", PhoneContextBuilder.fromState(store.uiState.value).metadata["recentCount"])
+        assertTrue(offer().targets.none { it.label == expand })
+        val moved = MountedRecentRow(rows[1].id, 1, { true }, { true })
+        mounts.recentRow(moved, DrawnRecentRow(moved, true, RecentPanel.CLOSED, true))
+        assertTrue(offer().targets.any { it.label == expand })
+        assertEquals(false, actions.perform(assistant, frame(), old.id, ScreenInput.Press))
+        val all = offer().targets.single { it.label == "All calls" }
+        assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(rows, store.uiState.value.recents)
+        assertTrue(store.selectRecentsFilter(RecentsFilter.MISSED))
+        rows.removeAt(1)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        val empty = store.uiState.value
+        assertTrue(empty.recents.isEmpty())
+        assertEquals(RecentsNotice.NO_MISSED, recentsNotice(empty.recentsSource, true, "", false, empty.recentsFilter))
+        assertTrue(provider.placedNumbers.isEmpty())
+    }
+
     // spec/app/phone/index.md, "Story: See my recent calls"
     @Test
     fun loadingAndFailedCallHistoryNeverClaimEmptyAndRetryReplacesRows() {
