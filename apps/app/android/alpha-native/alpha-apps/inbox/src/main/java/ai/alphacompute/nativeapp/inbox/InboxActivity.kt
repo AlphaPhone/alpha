@@ -104,6 +104,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var activeEmailReview by mutableStateOf<InboxEmailReview?>(null)
     private var noticeReceipt: String? = null
     private var openingNotice: Job? = null
+    private var imageSettings: Job? = null
+    private var imagesReady by mutableStateOf(false)
     private var noticeQuestion: InboxNotice? = null
     private var noticeSettings by mutableStateOf<GoogleMailAccount?>(null)
 
@@ -178,7 +180,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             }
 
             InboxScreen(
-                uiState = uiState,
+                uiState = if (imagesReady) uiState else uiState.copy(loadRemoteImages = false, shownImageMessageIds = emptySet()),
                 remoteImageLoader = remoteImageLoader,
                 avatarLoader = avatarLoader,
                 onSearchChange = store::updateSearchQuery,
@@ -189,7 +191,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     store.toggleUnreadOnly()
                     sessionScope.launch { store.refreshFolderList() }
                 },
-                onShowImages = store::showImages,
+                onShowImages = { id ->
+                    if (imagesReady && isActivityResumed && activeSession === session &&
+                        session === agentTransport.ownerSession.value && uiState === store.uiState.value
+                    ) store.showImages(id)
+                },
                 onRefresh = { sessionScope.launch { store.refreshAll() } },
                 onLoadMore = { sessionScope.launch { store.refreshFolderList(loadMore = true) } },
                 onOpenMessage = { id -> sessionScope.launch { store.openMessage(id) } },
@@ -304,14 +310,16 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         val session = activeSession ?: return
         if (session !== agentTransport.ownerSession.value) return
         val store = store
-        lifecycleScope.launch {
+        imageSettings?.cancel()
+        imageSettings = lifecycleScope.launch {
             val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
-            if (session !== agentTransport.ownerSession.value || session !== activeSession) return@launch
+            if (!isActivityResumed || session !== agentTransport.ownerSession.value || session !== activeSession) return@launch
             if (!allowed) {
-                remoteImageLoader.clear()
                 avatarLoader.clearRemoteCache()
+                remoteImageLoader.clear()
             }
             store.readSettingsImages(allowed)
+            imagesReady = true
         }
         val bound = cloudProbe.connect(
             onConnected = {
@@ -326,7 +334,16 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         if (!bound) sessionScope.launch { store.refreshAll() }
     }
 
+    private fun suspendImages() {
+        imageSettings?.cancel()
+        imageSettings = null
+        imagesReady = false
+    }
+
     override fun onPause() {
+        suspendImages()
+        avatarLoader.clearRemoteCache()
+        remoteImageLoader.retireRequests()
         retireNotice()
         isActivityResumed = false
         contextPublisher.clear()
@@ -342,6 +359,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private fun closeSession() {
         if (activeSession == null) return
         retireNotice()
+        suspendImages()
         activeSession = null
         displayedState = null
         currentScreen()

@@ -170,6 +170,9 @@ data class InboxUiState(
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
 ) {
+    fun canLoadMessageImages(message: MailFullMessage): Boolean =
+        message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
+
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId && it.canRead }
 

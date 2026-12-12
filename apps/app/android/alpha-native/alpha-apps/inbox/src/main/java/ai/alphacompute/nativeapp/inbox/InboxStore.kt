@@ -51,12 +51,18 @@ class InboxStore(
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
 
     fun readSettingsImages(allowed: Boolean) {
-        _uiState.update { it.copy(loadRemoteImages = allowed) }
+        _uiState.update { state ->
+            state.copy(
+                loadRemoteImages = allowed,
+                shownImageMessageIds = if (allowed) emptySet() else state.shownImageMessageIds,
+            )
+        }
     }
 
     fun showImages(messageId: String) {
         _uiState.update { state ->
-            val fromGmail = state.threadMessages.any { it.summary.id == messageId && it.bodyHtml != null }
+            val fromGmail = !state.loadRemoteImages && !state.isLoadingThread &&
+                state.threadMessages.any { it.summary.id == messageId && it.bodyHtml != null }
             if (fromGmail) state.copy(shownImageMessageIds = state.shownImageMessageIds + messageId) else state
         }
     }

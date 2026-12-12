@@ -585,9 +585,17 @@ class InboxLogicTest {
         assertEquals(html, store.uiState.value.threadMessages.single().bodyHtml)
         assertTrue(store.uiState.value.shownImageMessageIds.isEmpty())
 
+        val message = store.uiState.value.threadMessages.single()
+        assertFalse(store.uiState.value.canLoadMessageImages(message))
         store.showImages("g8")
         assertEquals(setOf("g8"), store.uiState.value.shownImageMessageIds)
+        assertTrue(store.uiState.value.canLoadMessageImages(message))
         assertFalse(store.uiState.value.loadRemoteImages)
+        store.readSettingsImages(true)
+        store.showImages("g8")
+        assertTrue(store.uiState.value.shownImageMessageIds.isEmpty())
+        store.readSettingsImages(false)
+        assertFalse(store.uiState.value.canLoadMessageImages(message))
 
         store.closeMessage()
         assertTrue(store.uiState.value.shownImageMessageIds.isEmpty())
@@ -599,6 +607,7 @@ class InboxLogicTest {
         assertEquals("Weekly digest", savedCopy.bodyText)
         assertNull(savedCopy.bodyHtml)
         assertTrue(MailRemoteImageParser.extractRemoteImages(savedCopy.bodyHtml).isEmpty())
+        assertFalse(offline.uiState.value.canLoadMessageImages(savedCopy))
         offline.showImages("g8")
         assertTrue(offline.uiState.value.shownImageMessageIds.isEmpty())
     }

@@ -1,7 +1,9 @@
 package ai.alphacompute.nativeapp.inbox
 
+import java.io.EOFException
 import java.net.ConnectException
 import java.net.MalformedURLException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
@@ -504,6 +506,8 @@ class InboxSenderAvatarLoaderTest {
                 "bad-tls.example" -> throw SSLHandshakeException("simulated handshake failure")
                 "unverified-peer.example" -> throw SSLPeerUnverifiedException("simulated unverified peer")
                 "refused.example" -> throw ConnectException("simulated refusal")
+                "reset.example" -> throw SocketException("simulated reset")
+                "eof.example" -> throw EOFException("truncated")
                 "malformed.example" -> throw MalformedURLException("simulated malformed URL")
                 "overloaded.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 503)
                 "ratelimited.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 429)
@@ -534,12 +538,17 @@ class InboxSenderAvatarLoaderTest {
             InboxRemoteImageFetchResult.TransientFailure,
             fetcher.fetchResult("https://ratelimited.example/favicon.ico"),
         )
+        for (host in listOf("unknown-host.example", "refused.example", "reset.example", "eof.example")) {
+            assertEquals(
+                host,
+                InboxRemoteImageFetchResult.RetryOnNextLoad,
+                fetcher.fetchResult("https://$host/favicon.ico"),
+            )
+        }
         for (host in listOf(
             "missing.example",
-            "unknown-host.example",
             "bad-tls.example",
             "unverified-peer.example",
-            "refused.example",
             "malformed.example",
         )) {
             assertEquals(
@@ -655,6 +664,138 @@ class InboxSenderAvatarLoaderTest {
         val fast = requireNotNull(resolver.resolve("Fast <team@fast.example>", allowRemoteLogos = true))
         assertEquals("fast-apple-touch", fast.image)
         assertEquals(2, canceledLowPriority.get())
+    }
+
+    @Test
+    fun optOutWhileContactsArePendingPreventsNewBrandRequests() = runTest {
+        val contactStarted = CompletableDeferred<Unit>()
+        val contactResult = CompletableDeferred<String?>()
+        val requests = mutableListOf<String>()
+        val resolver = InboxSenderAvatarResolver(
+            contactFetcher = {
+                contactStarted.complete(Unit)
+                contactResult.await()
+            },
+            brandFetcher = brandHits {
+                requests += it
+                "logo"
+            },
+        )
+        val mail = "hello@slack.com"
+        val avatar = async { resolver.resolve(mail, true) }
+        contactStarted.await()
+        resolver.clearRemoteCache()
+        contactResult.complete(null)
+        assertNull(avatar.await())
+        assertTrue(requests.isEmpty())
+        assertNull(resolver.peek(mail, true))
+        assertEquals("logo", resolver.resolve(mail, true)?.image)
+    }
+
+    @Test
+    fun clearDetachesBrandOwnerAndWaitersAndDoesNotPoisonTheNextVisit() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val hold = CompletableDeferred<String>()
+        var cancelled = 0
+        var fresh = false
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { null },
+            brandFetcher = brandHits { url ->
+                if (!url.endsWith("apple-touch-icon.png")) return@brandHits null
+                if (fresh) return@brandHits "new"
+                started.complete(Unit)
+                try {
+                    hold.await()
+                } finally {
+                    cancelled++
+                }
+            },
+        )
+        val mail = "hello@slack.com"
+        val previous = async { resolver.resolve(mail, true) }
+        started.await()
+        val waiter = async { resolver.resolve("other@slack.com", true) }
+        testScheduler.runCurrent()
+        resolver.clearRemoteCache()
+        fresh = true
+        assertEquals("new", resolver.resolve(mail, true)?.image)
+        assertEquals(1, cancelled)
+        assertNull(previous.await())
+        assertNull(waiter.await())
+        assertEquals("new", resolver.peek(mail, true)?.image)
+    }
+
+    @Test
+    fun accountSwitchRetiresContactsWithoutFallingBackToBrands() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val wait = CompletableDeferred<String>()
+        var attempts = 0
+        var contactedBrand = false
+        val resolver = InboxSenderAvatarResolver(
+            contactFetcher = {
+                attempts++
+                if (attempts == 1) {
+                    first.complete(Unit)
+                    wait.await()
+                } else "new contact"
+            },
+            brandFetcher = brandHits {
+                contactedBrand = true
+                "logo"
+            },
+        )
+        val mail = "hello@slack.com"
+        val old = async { resolver.resolve(mail, true) }
+        first.await()
+        val waiter = async { resolver.resolve(mail, true) }
+        testScheduler.runCurrent()
+        resolver.clearAll()
+        assertEquals("new contact", resolver.resolve(mail, false)?.image)
+        assertNull(old.await())
+        assertNull(waiter.await())
+        assertFalse(contactedBrand)
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun staleRemoteImagePermissionStopsRedirectsAndFutureConnections() {
+        val opened = mutableListOf<String>()
+        val fetcher = InboxRemoteImageFetcher { url ->
+            opened += url.host
+            InboxHtmlAndAvatarTest.FakeImageConnection(
+                url, code = 302, location = "https://next.example/next.png",
+            )
+        }
+        val original = "https://first.example/logo.png"
+        assertEquals(InboxRemoteImageFetchResult.RetryOnNextLoad, fetcher.fetchResult(original) { false })
+        assertTrue(opened.isEmpty())
+        var checks = 0
+        val stale = fetcher.fetchResult(original) { ++checks <= 2 }
+        assertEquals(InboxRemoteImageFetchResult.RetryOnNextLoad, stale)
+        assertEquals(listOf("first.example"), opened)
+    }
+
+    @Test
+    fun interruptedConnectionsAreRetriedOnNextVisitWithoutNegativeCaching() = runTest {
+        var online = false
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { null },
+            brandFetcher = brandHits {
+                if (!online) throw UnknownHostException()
+                "restored"
+            },
+        )
+        val mail = "hello@slack.com"
+        assertNull(resolver.resolve(mail, true))
+        online = true
+        assertEquals("restored", resolver.resolve(mail, true)?.image)
+    }
+
+    @Test
+    fun inlineRasterKeysDoNotConfuseEqualLengthJavaHashCollisions() {
+        assertEquals("AaAa".hashCode(), "BBBB".hashCode())
+        assertFalse(inlineImageKey("AaAa") == inlineImageKey("BBBB"))
+        assertEquals(inlineImageKey("AaAa"), inlineImageKey("AaAa"))
     }
 
     private fun <T : Any> brandHits(load: suspend (String) -> T?) = BrandIconOutcomeFetcher<T> { url ->

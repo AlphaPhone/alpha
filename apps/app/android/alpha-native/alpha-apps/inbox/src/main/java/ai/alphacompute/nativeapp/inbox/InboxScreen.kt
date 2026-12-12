@@ -1142,7 +1142,8 @@ private fun InboxMessageViewer(
                 items(uiState.threadMessages, key = { it.summary.id }) { msg ->
                     MessageBodySection(
                         msg = msg,
-                        loadRemoteImages = uiState.loadRemoteImages || msg.summary.id in uiState.shownImageMessageIds,
+                        loadRemoteImages = uiState.canLoadMessageImages(msg),
+                        allowRemoteAvatars = uiState.loadRemoteImages,
                         downloadingAttachmentKey = uiState.downloadingAttachmentKey,
                         remoteImageLoader = remoteImageLoader,
                         avatarLoader = avatarLoader,
@@ -1313,6 +1314,7 @@ private sealed interface MessageBodyRendering {
 private fun MessageBodySection(
     msg: MailFullMessage,
     loadRemoteImages: Boolean,
+    allowRemoteAvatars: Boolean,
     downloadingAttachmentKey: String?,
     remoteImageLoader: InboxRemoteImageLoader,
     avatarLoader: InboxSenderAvatarLoader,
@@ -1339,7 +1341,7 @@ private fun MessageBodySection(
             receivedAt = msg.summary.receivedAt,
             to = msg.summary.to,
             avatarLoader = avatarLoader,
-            allowRemoteAvatars = loadRemoteImages,
+            allowRemoteAvatars = allowRemoteAvatars,
             cc = msg.summary.cc,
         )
 
