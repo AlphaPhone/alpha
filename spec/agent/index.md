@@ -1721,6 +1721,11 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+If a waiting local text request expires, is cancelled or is interrupted
+before its turn, the phone leaves the model's stream untouched. An
+interruption during stream reset also returns no text. The next request
+can reuse the model or open a fresh stream if the reset fails.
+
 An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
 owner's turn. The answer can name the view, an established public menu name,

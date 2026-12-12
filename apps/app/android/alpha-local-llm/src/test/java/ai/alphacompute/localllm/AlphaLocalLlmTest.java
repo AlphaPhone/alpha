@@ -497,6 +497,7 @@ public final class AlphaLocalLlmTest {
         AtomicInteger closeStreams = new AtomicInteger(0);
         List<String> closeOrder = new ArrayList<>();
         AtomicBoolean allowReset = new AtomicBoolean(true);
+        AtomicBoolean interruptOnReset = new AtomicBoolean(false);
 
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int turn;
@@ -517,6 +518,7 @@ public final class AlphaLocalLlmTest {
             @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
             @Override public boolean tryResetStream(long streamHandle) {
                 resetStreams.incrementAndGet();
+                if (interruptOnReset.getAndSet(false)) Thread.currentThread().interrupt();
                 return allowReset.get();
             }
             @Override public void closeStream(long streamHandle) {
@@ -551,6 +553,17 @@ public final class AlphaLocalLlmTest {
         assertEquals(0, closeStreams.get());
 
         Thread.currentThread().interrupt();
+        try {
+            AlphaLocalChatTemplate.ParsedCompletion cancelled = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
+            assertEquals("", cancelled.text());
+            assertEquals(1, openStreams.get());
+            assertEquals(1, resetStreams.get());
+            assertEquals(0, closeStreams.get());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+
+        interruptOnReset.set(true);
         try {
             AlphaLocalChatTemplate.ParsedCompletion interrupted = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
             assertEquals("", interrupted.text());
