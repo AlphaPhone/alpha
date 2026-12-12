@@ -13,7 +13,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canChooseAlbum, canCloseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canOpenAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, openAlbum, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canOpenAlbum, canRenameAlbum, canStartSelect, checkingLimitedAccess, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, openAlbum, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -656,7 +656,7 @@ function PhotosDialogs({ state, bin, agent, content, album, dialog, albumOutcome
   readonly binTalk: (event: TrashEvent) => void;
   readonly canConfirmForever: boolean;
 }) {
-  const request = agent.state?.stage === "Shown" ? agent.state.request : undefined;
+  const request = agent.state?.stage === "Shown" && !checkingLimitedAccess(state) ? agent.state.request : undefined;
   const reviewTitle = request?.ask === "Collect" ? `Create album ${request.name}?`
     : request?.change === "Trash" ? "Move photos to Recently deleted?"
     : request?.change === "Share" ? "Share photos?"
@@ -669,7 +669,7 @@ function PhotosDialogs({ state, bin, agent, content, album, dialog, albumOutcome
         onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, From.owner); }}>
         {request !== undefined && <span className="flex flex-col gap-1">
           <span>{request.items.length} {request.items.length === 1 ? "item" : "items"}</span>
-          <span className="max-h-28 overflow-y-auto">{request.items.map((number) => content.rows.get(number)?.item.name ?? "Photo").join(" · ")}</span>
+          <span className="max-h-28 overflow-y-auto">{request.items.map((number) => (state.access.grant !== "Limited" || state.rows.includes(number)) ? content.rows.get(number)?.item.name ?? "Photo" : "Photo").join(" · ")}</span>
         </span>}
       </ConfirmDialog>
       <Sheet open={dialog === "NewAlbum" || dialog === "RenameAlbum" || dialog === "ChooseAlbum"} onOpenChange={(open) => { if (!open) talk({ type: "closeDialog" }); }}>
@@ -1005,15 +1005,15 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const state = library.state;
   const bin = trash.state;
   const inTrash = bin?.open === true;
-  const checkingAccess = state?.access.grant === "Limited" && !state.paging && state.library.status === "Loading";
+  const checkingAccess = state !== undefined && checkingLimitedAccess(state);
   const listed = inTrash ? bin.rows : checkingAccess ? noPhotos : state?.rows;
   const ids = useMemo(() => [...(listed ?? noPhotos)].sort((a, b) => b - a), [listed]);
   const rows = useMemo(() => ids.flatMap((number) => {
     const row = content.rows.get(number);
     return row === undefined ? [] : [{ number, row }];
   }), [ids, content.rows]);
-  const selection = (inTrash ? bin.selecting : state?.selecting) === true;
-  const selected = (inTrash ? bin.selected : state?.selected) ?? noPhotos;
+  const selection = inTrash ? bin.selecting : !checkingAccess && state?.selecting === true;
+  const selected = (inTrash ? bin.selected : checkingAccess ? noPhotos : state?.selected) ?? noPhotos;
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const selectedVisit = useMemo(() => ({ selected, listed, read: state?.library.ticket, ticket: state?.cameraAlbumTicket,
     revision: state?.revision, density: state?.density }), [selected, listed, state?.library.ticket, state?.cameraAlbumTicket, state?.revision, state?.density]);

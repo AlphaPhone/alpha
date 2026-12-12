@@ -473,6 +473,30 @@ it('Keep Viewer open on Limited-to-Limited library updates and offer both Limite
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Limited");
   expect([Boolean(button("Choose items or allow all")), Boolean(button("Allow all photos"))]).toEqual([true, true]);
 
+  // spec/app/photos/index.md, "Selection starts over a grid of items, toggles only items it lists, and has no limit"
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await until(alpha, runtime, Library, (state) => state.selected.length === 2);
+  const revoked = world.photos.rows.findIndex((item) => item.name === "Camera.jpg");
+  if (revoked < 0) throw new Error("Missing the selected Camera photo");
+  world.photos.rows.splice(revoked, 1);
+  const read = Promise.withResolvers<void>();
+  world.photos.listPermittedGate = () => read.promise;
+  try {
+    await drawn(() => world.photos.changed());
+    await until(alpha, runtime, Library, (state) => state.library.status === "Loading" && !state.paging);
+    expect(["Park.jpg", "Share", "Favorite", "Delete", "Add to album", "Select all"].filter((label) => button(label))).toEqual([]);
+    expect(document.querySelector("button[data-alpha-media-key][aria-pressed=true]")).toBeNull();
+  } finally {
+    delete world.photos.listPermittedGate;
+    read.resolve();
+  }
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.selected.length === 1);
+  expect(button("Camera.jpg")).toBeUndefined();
+  expect(button("Park.jpg")?.getAttribute("aria-pressed")).toBe("true");
+  expect(button("Share")?.disabled).toBe(false);
+  await press("Cancel selection");
+
   await press("Park.jpg");
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.open > 0);
   const opened = runtime.runSync(Viewer.use((viewer) => viewer.get())).open;
