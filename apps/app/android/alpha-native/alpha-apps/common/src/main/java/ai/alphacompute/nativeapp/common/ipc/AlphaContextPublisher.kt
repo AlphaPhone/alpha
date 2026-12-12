@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.IAlphaBrowserPageSource
+import ai.alphacompute.ipc.IAlphaContextRegistry
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -307,6 +309,7 @@ data class ForegroundContextSnapshot(
 }
 
 interface ContextRegistryChannel {
+    val registerOnConnect: Boolean get() = false
     val isConnected: Boolean
     fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit)
     fun disconnect()
@@ -323,7 +326,10 @@ interface ContextRegistryChannel {
 
 class AndroidBinderContextRegistryChannel(
     context: Context,
+    private val browserVisitNanos: Long? = null,
 ) : ContextRegistryChannel {
+    override val registerOnConnect: Boolean get() = browserVisitNanos != null
+    private var browserSource: IAlphaBrowserPageSource? = null
     private val appContext: Context = context.applicationContext
     private val bound = AtomicBoolean(false)
     @Volatile
@@ -373,6 +379,7 @@ class AndroidBinderContextRegistryChannel(
             onConnected()
             return
         }
+        if (registerOnConnect && !AlphaCrossAppIntents.hasTrustedCore(appContext)) return
         if (!bound.compareAndSet(false, true)) return
         val intent = Intent(AlphaContextContract.ACTION_CONTEXT_REGISTRY).apply {
             setPackage(AlphaContextContract.CORE_PACKAGE)
@@ -387,6 +394,10 @@ class AndroidBinderContextRegistryChannel(
     }
 
     override fun disconnect() {
+        if (browserSource != null) {
+            clearBrowser(release = true)
+            browserSource = null
+        }
         onConnectedCallback = null
         onDisconnectedCallback = null
         if (bound.compareAndSet(true, false)) {
@@ -397,6 +408,16 @@ class AndroidBinderContextRegistryChannel(
 
     override fun registerClient(clientToken: IBinder): Boolean {
         val binder = remote ?: return false
+        val visit = browserVisitNanos
+        if (visit != null) {
+            browserSource = null
+            val source = clientToken as? IAlphaBrowserPageSource ?: return false
+            val accepted = runCatching {
+                IAlphaContextRegistry.Stub.asInterface(binder).registerBrowserVisit(source, visit)
+            }.getOrDefault(false)
+            if (accepted) browserSource = source
+            return accepted
+        }
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
@@ -425,6 +446,14 @@ class AndroidBinderContextRegistryChannel(
         leaseMs: Long,
     ): Boolean {
         val binder = remote ?: return false
+        if (browserVisitNanos != null) {
+            val source = browserSource ?: return false
+            if (view != "browser") return false
+            return runCatching {
+                IAlphaContextRegistry.Stub.asInterface(binder)
+                    .publishBrowserContext(source, route, snapshotJson, sensitive, leaseMs)
+            }.getOrDefault(false)
+        }
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
@@ -449,7 +478,16 @@ class AndroidBinderContextRegistryChannel(
         }
     }
 
+    private fun clearBrowser(release: Boolean): Boolean {
+        val binder = remote ?: return false
+        val source = browserSource ?: return false
+        return runCatching {
+            IAlphaContextRegistry.Stub.asInterface(binder).clearBrowserContext(source, release)
+        }.getOrDefault(false)
+    }
+
     override fun clearContext(view: String): Boolean {
+        if (browserVisitNanos != null) return view == "browser" && clearBrowser(release = false)
         val binder = remote ?: return false
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -577,19 +615,24 @@ class AlphaContextPublisher(
     }
 
     private fun flushPendingLocked() {
-        val next = synchronized(lock) {
-            if (!foreground) return
-            val candidate = pending ?: return
-            if (candidate == lastDelivered) return
-            candidate
-        }
         if (!channel.isConnected) return
-        val needsRegister = synchronized(lock) { !clientRegistered }
+        val needsRegister = synchronized(lock) {
+            if (!connectionWanted || (!foreground && !channel.registerOnConnect)) return
+            !clientRegistered
+        }
         if (needsRegister) {
             val token = clientToken
             if (token != null && runCatching { channel.registerClient(token) }.getOrDefault(false)) {
                 synchronized(lock) { clientRegistered = true }
+            } else if (channel.registerOnConnect) {
+                return
             }
+        }
+        val next = synchronized(lock) {
+            if (!foreground || !connectionWanted) return
+            val candidate = pending ?: return
+            if (candidate == lastDelivered) return
+            candidate
         }
         val ok = runCatching {
             channel.publishContext(

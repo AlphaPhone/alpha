@@ -257,8 +257,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String title,
         long capturedAt,
         String text,
-        boolean truncated
-    ) {}
+        boolean truncated,
+        long publication
+    ) {
+        public BrowserPageSnapshot(String tabId, String revision, String url, String title,
+            long capturedAt, String text, boolean truncated) {
+            this(tabId, revision, url, title, capturedAt, text, truncated, 0L);
+        }
+    }
 
     /** Policy-gated screen context captured before expanding the Ask Alpha sheet. */
     public static final class ScreenSnapshot {
@@ -814,7 +820,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return new ScreenSnapshot(NATIVE_BROWSER_PACKAGE, label, null, true, false, "", 0);
     }
 
-    private static ScreenSnapshot activeBrowser(ScreenSnapshot base, String label, JSONObject page) {
+    private static ScreenSnapshot activeBrowser(ScreenSnapshot base, String label, JSONObject page, long publication) {
         if (page == null) return withheldBrowser(label);
         String url = canonicalHttpsBrowserPageUrl(page.optString("url", ""));
         String tab = sanitizeBrowserToken(page.optString("tabId", ""), "");
@@ -826,7 +832,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (query >= 0) url = url.substring(0, query);
         SanitizedLines body = sanitizePlainLines(page.optString("text", ""), MAX_BROWSER_PAGE_TEXT_CHARS);
         BrowserPageSnapshot published = new BrowserPageSnapshot(tab, revision, url, title, captured, body.text(),
-            body.truncated() || page.optBoolean("truncated", false));
+            body.truncated() || page.optBoolean("truncated", false), publication);
         String summary = "App: " + label + (title.isBlank() ? "" : "\nPage: " + title) + "\nURL: " + url;
         return new ScreenSnapshot(NATIVE_BROWSER_PACKAGE, label, url, false, false, summary, 1, false,
             published, "", base == null ? -1 : base.primaryWindowId, base == null ? null : base.prepared);
@@ -845,8 +851,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         try {
             var snapshot = new JSONObject(fresh);
             if (snapshot.optBoolean("sensitive", false) || !"page".equals(snapshot.optString("screen"))) return null;
-            var checked = activeBrowser(source, source.appLabel, snapshot.optJSONObject("browserPage"));
             var before = source.browserPage;
+            if (before == null) return null;
+            var checked = activeBrowser(source, source.appLabel, snapshot.optJSONObject("browserPage"), before.publication());
             var after = checked.browserPage;
             if (after == null || !before.tabId().equals(after.tabId()) || !before.revision().equals(after.revision())
                 || before.capturedAt() != after.capturedAt() || !before.url().equals(after.url())
@@ -874,7 +881,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                 });
             String fresh = response.get(1_500L, TimeUnit.MILLISECONDS);
-            if (closed.get() || !listener.isSeeScreenEnabled() || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            var active = AlphaContextRegistryService.currentBrowserSource();
+            if (active == null || !browser.asBinder().equals(active.asBinder()) || closed.get() || !listener.isSeeScreenEnabled() || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)
                 || !owner.equals(AlphaAgentService.servingSession(appContext))
                 || !sameBrowserPage(source, AlphaContextRegistryService.currentActiveContextJson())) return null;
             return mergeFreshBrowserPage(source, fresh);
@@ -923,7 +931,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             JSONObject browserPageJson = snapshot == null ? null : snapshot.optJSONObject("browserPage");
             if (NATIVE_BROWSER_PACKAGE.equals(ctxPkg)) {
-                return activeBrowser(base, appLabel, browserPageJson);
+                return activeBrowser(base, appLabel, browserPageJson, root.optLong("browserPublication", 0L));
             }
             BrowserPageSnapshot parsedPage = isBrowserAppPackage(ctxPkg)
                 ? parseBrowserPageSnapshot(browserPageJson, root, snapshot, meta)

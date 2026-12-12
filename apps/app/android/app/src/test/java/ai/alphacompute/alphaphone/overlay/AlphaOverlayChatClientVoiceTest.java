@@ -17,6 +17,8 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaBrowserPageReply;
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
@@ -2194,6 +2196,121 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
+        }
+    }
+
+    private static final class BrowserSource extends IAlphaBrowserPageSource.Stub {
+        IBinder.DeathRecipient death;
+        int unlinks;
+
+        @Override public void readPage(String owner, long epoch, String tab, String revision, String url,
+            IAlphaBrowserPageReply reply) {}
+
+        @Override public void linkToDeath(IBinder.DeathRecipient recipient, int flags) {
+            death = recipient;
+        }
+
+        @Override public boolean unlinkToDeath(IBinder.DeathRecipient recipient, int flags) {
+            if (death != recipient) return false;
+            unlinks++;
+            return true;
+        }
+    }
+
+    @Test public void browserActivityReplacementRejectsStalePublicationClearReadAndDeath() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            var older = new BrowserSource();
+            var newer = new BrowserSource();
+            long mark = SystemClock.elapsedRealtimeNanos();
+            assertFalse(registry.registerBrowserVisit(older, 0));
+            assertFalse(registry.registerBrowserVisit(older, mark + 10_000_000_000L));
+            assertTrue(registry.registerBrowserVisit(older, mark - 1));
+            assertTrue(registry.publishBrowserContext(older, "old", "{}", false, 30_000L));
+            assertEquals(older, AlphaContextRegistryService.currentBrowserSource());
+            assertFalse(registry.registerBrowserVisit(newer, mark - 1));
+            assertTrue(registry.registerBrowserVisit(newer, mark));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertEquals(1, older.unlinks);
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 30_000L));
+            long publication = new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication");
+            assertTrue(registry.registerBrowserVisit(newer, mark));
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 60_000L));
+            assertEquals(publication, new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication"));
+            assertFalse(registry.registerBrowserVisit(older, mark - 1));
+            assertFalse(registry.publishBrowserContext(older, "late", "{}", false, 30_000L));
+            assertFalse(registry.clearBrowserContext(older, true));
+            registry.clearContext("browser");
+            registry.publishContext("browser", "unscoped", "{}", false, 30_000L);
+            older.death.binderDied();
+            assertEquals(newer, AlphaContextRegistryService.currentBrowserSource());
+            assertEquals("new", new JSONObject(AlphaContextRegistryService.currentActiveContextJson()).getString("route"));
+            assertTrue(registry.clearBrowserContext(newer, false));
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(registry.publishBrowserContext(newer, "new", "{}", false, 30_000L));
+            assertTrue(new JSONObject(AlphaContextRegistryService.currentActiveContextJson())
+                .getLong("browserPublication") > publication);
+            assertTrue(registry.publishBrowserContext(newer, "private", "{}", true, 30_000L));
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(registry.publishBrowserContext(newer, "checked", "{}", false, 30_000L));
+            newer.death.binderDied();
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertFalse(registry.registerBrowserVisit(newer, mark));
+            assertFalse(registry.publishBrowserContext(newer, "late", "{}", false, 30_000L));
+            assertEquals(1, newer.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
+    @Test public void browserVisitRequiresOneSignedPackageAndNeverProbesRemoteDescriptorsOnMain() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+            installOverlayFixtureCaller(browser, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            registry.registerClient(new Binder() {
+                @Override public String getInterfaceDescriptor() {
+                    throw new AssertionError("Anonymous legacy Binder queried on the main thread");
+                }
+            });
+            registry.publishContext("browser", "legacy", "{}", false, 30_000L);
+            assertNull(AlphaContextRegistryService.currentBrowserSource());
+            assertTrue(AlphaContextRegistryService.currentActiveContextJson().contains("legacy"));
+            registry.clearContext("browser");
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            var source = new BrowserSource();
+            packages.setPackagesForUid(22009, browser, "other.test");
+            long mark = SystemClock.elapsedRealtimeNanos();
+            assertFalse(registry.registerBrowserVisit(source, mark));
+            packages.setPackagesForUid(22009, browser);
+            assertTrue(registry.registerBrowserVisit(source, mark));
+            assertTrue(registry.publishBrowserContext(source, "checked", "{}", false, 30_000L));
+            packages.setPackagesForUid(22009, browser, "other.test");
+            assertFalse(registry.publishBrowserContext(source, "stale", "{}", false, 30_000L));
+            assertFalse(registry.clearBrowserContext(source, true));
+            packages.setPackagesForUid(22009, browser);
+            assertTrue(registry.clearBrowserContext(source, true));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals(1, source.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
         }
     }
 

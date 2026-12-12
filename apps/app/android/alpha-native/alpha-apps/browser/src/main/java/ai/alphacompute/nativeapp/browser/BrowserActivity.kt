@@ -47,7 +47,8 @@ import kotlinx.coroutines.withContext
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var overlayBridge: AndroidBrowserOverlayBridge
-    private lateinit var contextPublisher: AlphaContextPublisher
+    private var contextPublisher: AlphaContextPublisher? = null
+    private var pageSource: PageSource? = null
     private lateinit var database: AlphaBrowserDatabase
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
@@ -69,10 +70,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
-        contextPublisher = AlphaContextPublisher(
-            "browser", AndroidBinderContextRegistryChannel(applicationContext),
-            clientTokenProvider = { PageSource(this) },
-        )
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
             transport = transport,
@@ -88,8 +85,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         AlphaShareChoices.readBrowserPageAllowed(applicationContext)
                 }
             },
-            publish = contextPublisher::publish,
-            clear = contextPublisher::clear,
+            publish = { contextPublisher?.publish(it) },
+            clear = { contextPublisher?.clear() },
             revokeReview = { pendingAsk?.cancel() },
         )
         webViewPool = BrowserWebViewPool(
@@ -229,7 +226,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             ) return
             host.lifecycleScope.launch {
                 fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
-                    host.isActivityResumed && host.pendingAsk?.isActive != true &&
+                    host.pageSource === this@PageSource && host.isActivityResumed && host.pendingAsk?.isActive != true &&
                     !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
                 val fresh = if (foreground()) {
                     host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, deadline, host.webViewPool::readPage)
@@ -250,11 +247,16 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onStart()
         transport.connect()
         overlayBridge.connect()
-        contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
+        val source = PageSource(this)
+        pageSource = source
+        contextPublisher = AlphaContextPublisher(
+            "browser", AndroidBinderContextRegistryChannel(applicationContext, SystemClock.elapsedRealtimeNanos()),
+            clientTokenProvider = { source },
+        ).also { it.connect() }
         isActivityResumed = true
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             pendingAsk?.cancel()
@@ -274,18 +276,20 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        pageSource = null
         pendingAsk?.cancel()
         screenOff?.close()
         screenOff = null
         privateReview?.dismiss()
         pageSharing.pause()
+        contextPublisher?.close()
+        contextPublisher = null
         runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         webViewPool.onPause()
         super.onPause()
     }
 
     override fun onStop() {
-        contextPublisher.disconnect()
         overlayBridge.disconnect()
         transport.disconnect()
         super.onStop()
@@ -293,7 +297,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onDestroy() {
         webViewPool.destroyAll()
-        contextPublisher.close()
+        pageSource = null
+        contextPublisher?.close()
         database.close()
         super.onDestroy()
     }

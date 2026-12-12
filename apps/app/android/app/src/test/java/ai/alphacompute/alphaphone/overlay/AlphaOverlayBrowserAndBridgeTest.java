@@ -217,18 +217,23 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("url", "https://example.com/docs?token=private").put("title", "private title")
             .put("text", "").put("capturedAt", 20L);
         var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
-            .put("view", "browser").put("route", "/browser/tab/one")
+            .put("view", "browser").put("route", "/browser/tab/one").put("browserPublication", 23L)
             .put("snapshot", new JSONObject().put("browserPage", page).put("summary", "private summary"));
         var screen = AlphaOverlayChatClient.snapshotFromObservation(
             NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
             "https://example.com/private", List.of(node("private text")), context.toString());
         assertTrue(screen.canShare());
         assertTrue(AlphaOverlayChatClient.sameBrowserPage(screen, context.toString()));
+        var reapproved = new JSONObject(context.toString()).put("browserPublication", 24L);
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, reapproved.toString()));
+        reapproved.remove("browserPublication");
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, reapproved.toString()));
         assertEquals("https://example.com/docs", screen.webUri);
         assertEquals("", screen.visibleText);
         try (var client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER)) {
             JSONObject payload = client.existingTurnPayload("Open Maps", screen, true);
             assertFalse(payload.toString().contains("private"));
+            assertFalse(payload.toString().contains("browserPublication"));
             assertEquals("", payload.getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
         }
         for (String field : List.of("tabId", "revision", "url", "text", "capturedAt")) {

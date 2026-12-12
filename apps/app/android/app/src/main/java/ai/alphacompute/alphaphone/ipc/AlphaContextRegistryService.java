@@ -4,14 +4,15 @@ import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
-import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextObserver;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -39,7 +40,7 @@ public final class AlphaContextRegistryService extends Service {
             return now < updatedAt || now >= expiresAt;
         }
 
-        String toWireJson() {
+        String toWireJson(long publication) {
             JSONObject out = new JSONObject();
             try {
                 out.put("packageName", packageName)
@@ -48,6 +49,9 @@ public final class AlphaContextRegistryService extends Service {
                     .put("sensitive", sensitive)
                     .put("updatedAt", updatedAt)
                     .put("expiresAt", expiresAt);
+                if (AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(packageName)) {
+                    out.put("browserPublication", publication);
+                }
                 Object parsed = snapshotJson == null || snapshotJson.isBlank()
                     ? new JSONObject()
                     : new JSONTokener(snapshotJson).nextValue();
@@ -98,6 +102,7 @@ public final class AlphaContextRegistryService extends Service {
     private static final Object STATE_LOCK = new Object();
     private static final CopyOnWriteArrayList<CountDownLatch> CONTEXT_CHANGE_WAITERS = new CopyOnWriteArrayList<>();
     private static volatile ActiveContext currentContext;
+    private static long browserPublication;
     private static volatile String foregroundRegisteredPackage = "";
     private static volatile String foregroundRegisteredView = "";
     private static volatile long foregroundRegisteredUpdatedAt;
@@ -106,14 +111,39 @@ public final class AlphaContextRegistryService extends Service {
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private final RemoteCallbackList<IAlphaContextObserver> observers = new RemoteCallbackList<>();
     private final Map<IBinder, ClientRegistration> clientRegistrations = new ConcurrentHashMap<>();
-    private volatile ClientRegistration browserSource;
+    private volatile ClientRegistration legacyBrowserSource;
+    private ClientRegistration browserVisit;
+    private long newestBrowserResumeNanos;
     private final Object appBarLock = new Object();
     private ForegroundAppBarOwner foregroundAppBarOwner;
     private long newestAppBarTopSinceNanos;
 
     private final IAlphaContextRegistry.Stub binder = new IAlphaContextRegistry.Stub() {
         @Override public void publishContext(String view, String route, String snapshotJson, boolean sensitive, long leaseMs) {
+            publish(requireAuthorizedPackage(), null, view, route, snapshotJson, sensitive, leaseMs);
+        }
+
+        @Override public boolean registerBrowserVisit(IAlphaBrowserPageSource source, long resumedAtNanos) {
+            return source != null && signedBrowserCaller(requireAuthorizedPackage())
+                && claimBrowserVisit(source.asBinder(), resumedAtNanos);
+        }
+
+        @Override public boolean publishBrowserContext(
+            IAlphaBrowserPageSource source, String route, String snapshotJson, boolean sensitive, long leaseMs
+        ) {
             String callingPkg = requireAuthorizedPackage();
+            return source != null && source.asBinder() != null && signedBrowserCaller(callingPkg)
+                && publish(callingPkg, source.asBinder(), "browser", route, snapshotJson, sensitive, leaseMs);
+        }
+
+        @Override public boolean clearBrowserContext(IAlphaBrowserPageSource source, boolean release) {
+            String callingPkg = requireAuthorizedPackage();
+            return source != null && source.asBinder() != null && signedBrowserCaller(callingPkg)
+                && clearOwnedContext(callingPkg, "browser", source.asBinder(), release);
+        }
+
+        private boolean publish(String callingPkg, IBinder token, String view, String route,
+            String snapshotJson, boolean sensitive, long leaseMs) {
             if (view == null || view.isBlank()) {
                 throw new IllegalArgumentException("Context view is required");
             }
@@ -139,15 +169,19 @@ public final class AlphaContextRegistryService extends Service {
             boolean notifyOverlay;
             boolean stateChanged;
             synchronized (STATE_LOCK) {
+                if (!ownsRegistrationLocked(callingPkg, token)) return false;
                 ActiveContext previous = currentContext;
                 boolean wasAssistant = previous != null
                     && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(previous.packageName());
-                stateChanged = previous == null
+                stateChanged = previous == null || previous.expired(now)
                     || !previous.packageName().equals(next.packageName())
                     || !previous.view().equals(next.view())
                     || previous.sensitive() != next.sensitive()
                     || !previous.route().equals(next.route())
                     || !previous.snapshotJson().equals(next.snapshotJson());
+                if (stateChanged && AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)) {
+                    browserPublication++;
+                }
                 currentContext = next;
                 foregroundRegisteredPackage = callingPkg;
                 foregroundRegisteredView = view;
@@ -162,35 +196,11 @@ public final class AlphaContextRegistryService extends Service {
             if (notifyOverlay) {
                 notifyForegroundAppBarChanged();
             }
+            return true;
         }
 
         @Override public void clearContext(String view) {
-            String callingPkg = requireAuthorizedPackage();
-            boolean changed = false;
-            boolean notifyOverlay = false;
-            synchronized (STATE_LOCK) {
-                ActiveContext existing = currentContext;
-                if (existing != null
-                    && existing.packageName().equals(callingPkg)
-                    && (view == null || view.isEmpty() || existing.view().equals(view))) {
-                    notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
-                    currentContext = null;
-                    changed = true;
-                }
-                if (callingPkg.equals(foregroundRegisteredPackage)
-                    && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
-                    foregroundRegisteredPackage = "";
-                    foregroundRegisteredView = "";
-                    foregroundRegisteredUpdatedAt = 0L;
-                }
-            }
-            if (changed) {
-                notifyContextChangeWaiters();
-                broadcastContext();
-                if (notifyOverlay) {
-                    notifyForegroundAppBarChanged();
-                }
-            }
+            clearOwnedContext(requireAuthorizedPackage(), view, null, false);
         }
 
         @Override public String getActiveContextJson() {
@@ -229,9 +239,10 @@ public final class AlphaContextRegistryService extends Service {
             }
             try {
                 clientToken.linkToDeath(recipient, 0);
-                if (AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg) &&
-                    AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg)) {
-                    browserSource = registration;
+                if (signedBrowserCaller(callingPkg) && isBrowserPageSource(clientToken)) {
+                    synchronized (STATE_LOCK) {
+                        if (browserVisit == null) legacyBrowserSource = registration;
+                    }
                 }
             } catch (RemoteException alreadyDead) {
                 clientRegistrations.remove(clientToken, registration);
@@ -265,16 +276,112 @@ public final class AlphaContextRegistryService extends Service {
         return true;
     }
 
+    private boolean signedBrowserCaller(String callingPkg) {
+        return AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)
+            && AlphaCameraCaptureHandoff.signedOnlyPackage(this, Binder.getCallingUid(), callingPkg);
+    }
+
+    static boolean isBrowserPageSource(IBinder token) {
+        if (token == null || !token.isBinderAlive()) return false;
+        if (token instanceof IAlphaBrowserPageSource) return true;
+        if (Looper.myLooper() == Looper.getMainLooper()) return false;
+        try {
+            return IAlphaBrowserPageSource.DESCRIPTOR.equals(token.getInterfaceDescriptor());
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean claimBrowserVisit(IBinder token, long resumedAtNanos) {
+        if (resumedAtNanos <= 0 || resumedAtNanos > SystemClock.elapsedRealtimeNanos()
+            || !isBrowserPageSource(token)) return false;
+        String browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+        ClientRegistration retired;
+        boolean changed;
+        synchronized (STATE_LOCK) {
+            if (liveInstance != this || resumedAtNanos < newestBrowserResumeNanos) return false;
+            if (resumedAtNanos == newestBrowserResumeNanos) return ownsRegistrationLocked(browser, token);
+            if (browserVisit != null && browserVisit.token().equals(token)) return false;
+            IBinder.DeathRecipient death = () -> clearOwnedContext(browser, null, token, true);
+            try {
+                token.linkToDeath(death, 0);
+            } catch (RemoteException alreadyDead) {
+                return false;
+            }
+            retired = browserVisit;
+            browserVisit = new ClientRegistration(browser, token, death);
+            newestBrowserResumeNanos = resumedAtNanos;
+            legacyBrowserSource = null;
+            changed = currentContext != null && browser.equals(currentContext.packageName());
+            if (changed) currentContext = null;
+            if (browser.equals(foregroundRegisteredPackage)) clearForegroundRegistered();
+        }
+        if (retired != null) retired.unlink();
+        if (changed) {
+            notifyContextChangeWaiters();
+            broadcastContext();
+        }
+        return true;
+    }
+
+    private boolean ownsRegistrationLocked(String packageName, IBinder token) {
+        if (liveInstance != this) return false;
+        if (!AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(packageName)) return token == null;
+        return browserVisit == null ? token == null : browserVisit.token().equals(token);
+    }
+
+    private boolean clearOwnedContext(String callingPkg, String view, IBinder token, boolean release) {
+        boolean changed = false;
+        boolean notifyOverlay = false;
+        ClientRegistration retired = null;
+        synchronized (STATE_LOCK) {
+            if (!ownsRegistrationLocked(callingPkg, token)) return false;
+            if (release && token != null) {
+                retired = browserVisit;
+                browserVisit = null;
+            }
+            ActiveContext existing = currentContext;
+            if (existing != null
+                && existing.packageName().equals(callingPkg)
+                && (view == null || view.isEmpty() || existing.view().equals(view))) {
+                notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
+                currentContext = null;
+                changed = true;
+            }
+            if (callingPkg.equals(foregroundRegisteredPackage)
+                && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
+                foregroundRegisteredPackage = "";
+                foregroundRegisteredView = "";
+                foregroundRegisteredUpdatedAt = 0L;
+            }
+        }
+        if (retired != null) retired.unlink();
+        if (changed) {
+            notifyContextChangeWaiters();
+            broadcastContext();
+            if (notifyOverlay) {
+                notifyForegroundAppBarChanged();
+            }
+        }
+        return true;
+    }
+
     /** Returns only the signed Browser's live client while it owns a nonsensitive foreground publication. */
     public static IAlphaBrowserPageSource currentBrowserSource() {
-        var service = liveInstance;
-        var registration = service == null ? null : service.browserSource;
-        if (registration == null || service.clientRegistrations.get(registration.token()) != registration) return null;
         synchronized (STATE_LOCK) {
-            if (currentContext == null || currentContext.expired(System.currentTimeMillis()) || currentContext.sensitive()
-                || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(currentContext.packageName())) return null;
+            var service = liveInstance;
+            if (service == null || currentContext == null || currentContext.expired(System.currentTimeMillis())
+                || currentContext.sensitive() || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(currentContext.packageName())) {
+                return null;
+            }
+            var registration = service.browserVisit;
+            if (registration == null) {
+                registration = service.legacyBrowserSource;
+                if (registration == null || service.clientRegistrations.get(registration.token()) != registration) return null;
+            }
+            return registration.token().isBinderAlive()
+                ? IAlphaBrowserPageSource.Stub.asInterface(registration.token()) : null;
         }
-        return IAlphaBrowserPageSource.Stub.asInterface(registration.token());
     }
 
     /** In-process accessor for AlphaCore's {@code AlphaVoiceInteractionSession} to read unexpired active app context. */
@@ -287,7 +394,7 @@ public final class AlphaContextRegistryService extends Service {
                 currentContext = null;
                 return null;
             }
-            return existing.toWireJson();
+            return existing.toWireJson(browserPublication);
         }
     }
 
@@ -367,7 +474,11 @@ public final class AlphaContextRegistryService extends Service {
     private static boolean isPackageRegisteredOrUnbound(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
         AlphaContextRegistryService instance = liveInstance;
-        if (instance == null || instance.clientRegistrations.isEmpty()) return true;
+        if (instance == null) return true;
+        if (AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(pkg) && instance.browserVisit != null) {
+            return instance.browserVisit.token().isBinderAlive();
+        }
+        if (instance.clientRegistrations.isEmpty()) return true;
         for (ClientRegistration registration : instance.clientRegistrations.values()) {
             if (pkg.equals(registration.packageName())
                 && registration.token() != null
@@ -481,9 +592,19 @@ public final class AlphaContextRegistryService extends Service {
     }
 
     @Override public void onDestroy() {
+        ClientRegistration visit;
+        synchronized (STATE_LOCK) {
+            if (liveInstance == this) liveInstance = null;
+            visit = browserVisit;
+            browserVisit = null;
+            if (visit != null) {
+                if (currentContext != null && visit.packageName().equals(currentContext.packageName())) currentContext = null;
+                if (visit.packageName().equals(foregroundRegisteredPackage)) clearForegroundRegistered();
+            }
+        }
+        if (visit != null) visit.unlink();
         ForegroundAppBarOwner retired;
         synchronized (appBarLock) {
-            if (liveInstance == this) liveInstance = null;
             retired = foregroundAppBarOwner;
             foregroundAppBarOwner = null;
         }
@@ -495,7 +616,7 @@ public final class AlphaContextRegistryService extends Service {
             registration.unlink();
         }
         clientRegistrations.clear();
-        browserSource = null;
+        legacyBrowserSource = null;
         observers.kill();
         super.onDestroy();
     }
@@ -510,7 +631,7 @@ public final class AlphaContextRegistryService extends Service {
                 return;
             }
         }
-        clearForPackage(packageName);
+        clearOwnedContext(packageName, null, null, false);
     }
 
     // Binder callers run concurrently. Serialize RemoteCallbackList broadcasts and take
