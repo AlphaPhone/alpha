@@ -235,9 +235,8 @@ public final class AlphaDirectConfigStore {
             }
 
             // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
-            // Reconfirming an unchanged selection must not invalidate a running conversation.
-            if (previous != null && previous.version() >= 1 && previous.enabled() == enabled
-                && previous.provider().equals(provider) && previous.model().equals(model)
+            if (previous != null && previous.version() >= 1 && previous.updatedAtMs() > 0
+                && previous.enabled() == enabled && previous.provider().equals(provider) && previous.model().equals(model)
                 && previous.baseUrl().equals(cleanBaseUrl == null ? "" : cleanBaseUrl)
                 && previous.apiKey().equals(resolvedKey)) {
                 return previous.toSafeJson();
@@ -259,9 +258,22 @@ public final class AlphaDirectConfigStore {
 
     /** Clears the stored Direct-Key LLM configuration while preserving any voice configuration. */
     public static JSONObject clearLlm(Context context) throws IOException, GeneralSecurityException, JSONException {
+        return clearLlm(context, null);
+    }
+
+    static JSONObject clearLlm(Context context, JSONObject expected) throws IOException, GeneralSecurityException, JSONException {
         if (context == null) return emptyLlmJson();
         synchronized (LOCK) {
             StoredBundle current = readForUpdateLocked(context);
+            LlmConfig live = current.llm();
+            if (live == null) return emptyLlmJson();
+            if (expected != null && (!Boolean.valueOf(live.enabled()).equals(expected.opt("enabled"))
+                || !live.provider().equals(expected.opt("provider"))
+                || !live.baseUrl().equals(expected.opt("baseUrl"))
+                || !live.model().equals(expected.opt("model"))
+                || !live.apiKey().equals(expected.opt("apiKey")))) {
+                throw new IllegalArgumentException("The saved provider configuration changed.");
+            }
             persistBundleLocked(context, new StoredBundle(null, current.voice()));
             return emptyLlmJson();
         }
