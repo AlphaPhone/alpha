@@ -1220,9 +1220,17 @@ public final class AlphaFloatingOverlayController implements
         endAssist();
         coreAssistVisit = queued.visit();
         if (draft != null) {
-            inputField.setText(draft.text());
-            if (draft.start() >= 0 && draft.end() >= 0) inputField.setSelection(
-                Math.min(inputField.length(), draft.start()), Math.min(inputField.length(), draft.end()));
+            EditText field = inputField;
+            field.setText(draft.text());
+            if (field != inputField || !draft.binding().equals(draftBinding) || queued.generation() != interactionGeneration.get()
+                || isDeviceLocked()) {
+                field.setText("");
+                pendingTransientSurface = false;
+                applyVisibilityState();
+                return;
+            }
+            if (draft.start() >= 0 && draft.end() >= 0) field.setSelection(
+                Math.min(field.length(), draft.start()), Math.min(field.length(), draft.end()));
         }
         expandSheet(queued.initialQuery(), queued.action(), queued.openingScreen(), draft != null);
     }
@@ -2786,8 +2794,9 @@ public final class AlphaFloatingOverlayController implements
         Consumer<Boolean> choose
     ) {
         long generation = interactionGeneration.get();
+        Object presentation = sheetPresentation;
         mainHandler.post(() -> {
-            if (generation != interactionGeneration.get()) {
+            if (generation != interactionGeneration.get() || presentation != sheetPresentation) {
                 if (choose != null) choose.accept(requireCoreVisit ? Boolean.FALSE : null);
                 return;
             }
@@ -3557,7 +3566,9 @@ public final class AlphaFloatingOverlayController implements
         draftBinding = null;
         capturedScreen = null;
         AlphaAccessibilityService.clearAssistWebUri();
-        uiTurnEpoch.incrementAndGet();
+        if (!turnInFlight) uiTurnEpoch.incrementAndGet();
+        imeBottomInsetPx = 0;
+        dismissReviewCards();
         clearLeasePrompt();
         pendingTransientSurface = false;
         clearPendingExpand();
@@ -3619,7 +3630,6 @@ public final class AlphaFloatingOverlayController implements
         sheetWindowRoot = null;
         sheetLayoutParams = null;
         retrySheetLayout = false;
-        imeBottomInsetPx = 0;
         sheetWindowAttached = false;
         java.util.concurrent.CountDownLatch pendingLatch = pendingBackCollapseLatch;
         pendingBackCollapseLatch = null;

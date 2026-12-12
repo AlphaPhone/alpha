@@ -109,13 +109,15 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
         var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
         var serving = new AtomicReference<>(owner);
-        var overlay = new AlphaFloatingOverlayController(app, serving::get);
+        var nextRead = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, () -> serving.getAndSet(nextRead.get()));
         var handler = shadowOf(Looper.getMainLooper());
         AlphaOverlayChatClient client = getField(overlay, "chatClient");
         try {
-            for (String change : List.of("owner", "epoch", "thread", "screen", "expire")) {
+            for (String change : List.of("owner", "epoch", "mid-restore", "thread", "screen", "expire")) {
                 org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
                 serving.set(owner);
+                nextRead.set(owner);
                 overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
                 overlay.attachFallbackService(app);
                 handler.idleFor(java.time.Duration.ofMillis(32));
@@ -133,6 +135,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 switch (change) {
                     case "owner" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "other"));
                     case "epoch" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+                    case "mid-restore" -> nextRead.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "other"));
                     case "thread" -> client.adoptConversation("other-thread");
                     case "screen" -> {
                         android.content.BroadcastReceiver off = getField(overlay, "screenReceiver");
