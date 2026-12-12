@@ -327,6 +327,29 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void browserRetryRequiresTheFullLibraryAndNeverReachesPageReloadOrRecovery() {
+        var app = AlphaNativeScreen.BROWSER_ACTIVITY;
+        var retry = nativeAction("browser", "browser-library", "button", "Retry");
+        var history = nativeAction("browser", "browser-library", "button", "History");
+        var bookmarks = nativeAction("browser", "browser-library", "button", "Bookmarks");
+        var back = nativeAction("browser", "browser-library", "button", "Back to page");
+        var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press Retry"));
+        assertNotNull(command);
+        assertEquals("browser-library", command.layer());
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks, back), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks), 1));
+        for (String layer : List.of("browser-page", "browser-menu", "browser-find")) {
+            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", layer, "button", "Retry")), 1));
+        }
+        for (String label : List.of("Replace bookmarks", "Review replacement", "Clear history")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label)));
+            assertNull(AlphaNativeScreen.Offer.parse(app,
+                List.of(history, bookmarks, back, nativeAction("browser", "browser-library", "button", label)), 2));
+        }
+    }
+
+    @Test
     public void browserRequiresAnExplicitNamedPressOrFillAndKeepsTheQueryOutOfTheReply() {
         for (String label : List.of("Menu", "Close menu", "Library", "History", "Bookmarks", "Back to page",
             "Find in page", "Close find in page")) {

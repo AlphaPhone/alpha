@@ -169,13 +169,15 @@ final class AlphaNativeScreen {
     static final ComponentName BROWSER_ACTIVITY = new ComponentName(AlphaIpcContract.NATIVE_BROWSER_PACKAGE,
         "ai.alphacompute.nativeapp.browser.BrowserActivity");
 
+    private static final Control LIBRARY_RETRY = new Control("button", "Retry");
+
     // Page context always comes from the signed page source. These controls are local, named operations only.
     private static final App BROWSER = new App(BROWSER_ACTIVITY, "Browser", Map.of(
         "browser-page", Set.of(new Control("button", "Menu")),
         "browser-menu", Set.of(new Control("button", "Library"), new Control("button", "Find in page"),
             new Control("button", "Close menu")),
         "browser-library", Set.of(new Control("button", "Bookmarks"), new Control("button", "History"),
-            new Control("button", "Back to page")),
+            new Control("button", "Back to page"), LIBRARY_RETRY),
         "browser-find", Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"))));
 
     private static final Set<Control> OTHER_BROWSER_PAGE_CONTROLS = Set.of(
@@ -395,6 +397,9 @@ final class AlphaNativeScreen {
                 layer = place;
             }
             if (app == BROWSER && byControl.isEmpty()) return null;
+            // Retry is also a page-error label. Only the complete signed Library surface can offer it.
+            if (app == BROWSER && byControl.containsKey(LIBRARY_RETRY)
+                && !byControl.keySet().equals(BROWSER.layers().get("browser-library"))) return null;
             var panel = NativeSettingsScreen.Panel.at(layer);
             if (panel != null) {
                 Map<Control, OfferedAction> visible = new LinkedHashMap<>();
