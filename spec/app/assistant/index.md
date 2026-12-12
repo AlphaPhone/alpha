@@ -382,6 +382,26 @@ pure def finishCommand(c: Conversation, ticket: int): Moved =
   { state: { ...c, turn: turn }, out: settles(c.turn, turn) }
 ```
 
+### A screen command from Messages, Phone or Contacts can finish on this phone
+
+The [request beside the conversation](../phone/comms.md) has its own
+subject and no hold on the ordinary composer. Only a current, unstopped
+request with no attachments can finish as a screen command on the same
+nonsensitive view. The shell checks the owner, conversation, subject and
+request before acting. It honors the owner's screen sharing choice and
+clears only the submitted request if its text still matches. The local
+answer leaves the message draft and the agent's history alone.
+
+```quint
+pure def canFinishCommsCommand(c: Conversation, ticket: int): bool =
+  val shown = c.context.showing
+  A::canConclude(c.turn.send, ticket) and c.turn.hold == 0 and c.turn.attachments == 0
+    and not(c.turn.stopping) and not(c.context.sensitive) and c.context.revision == c.turn.revision
+    and match shown { | Home => false | App(a) => S::commsView(a.view) }
+
+pure def finishCommsCommand(c: Conversation, ticket: int): Moved = finishCommand(c, ticket)
+```
+
 ### The agent keeps a message, and the attachments sent with it, only once the agent is heard
 
 The reply that follows keeps no attachment of its own.

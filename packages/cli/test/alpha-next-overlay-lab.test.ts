@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -400,6 +400,14 @@ test('voice requires a current recorder and a visible stop control (spec/app/voi
 });
 
 test('screen replies exclude old messages and unreadable prompts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const state = overlayState("mode=SHEET sheet=[0,729][1080,2993] composer=[163,1369][896,1454]");
+  if (!state) throw new Error("missing sheet");
+  expect(transcriptFrame(state)).toEqual({ left: 0, top: 729, right: 1080, bottom: 1369 });
+  for (const dump of ["", "composer=[163,729][896,800]", "composer=[0,2600][1090,2700]", "composer=[0,3000][990,3085]"]) {
+    const unstable = overlayState("mode=SHEET sheet=[0,729][1080,2993] " + dump);
+    if (!unstable) throw new Error("missing sheet");
+    expect(transcriptFrame(unstable)).toBeUndefined();
+  }
   const prompt = "What is on my screen?";
   expect(replyAfterPrompt("Files\nMessage Alpha", prompt)).toBe("");
   expect(replyAfterPrompt([prompt, "Files", prompt, "Clock", "Message Alpha"].join("\n"), prompt)).toBe("Clock");
