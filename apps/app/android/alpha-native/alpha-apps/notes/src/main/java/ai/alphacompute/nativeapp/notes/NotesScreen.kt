@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
@@ -31,13 +32,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1856,8 +1856,8 @@ private fun NoteEditorScreen(
     onDismissVoiceStatus: () -> Unit,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val ime = rememberOwnerIme(editor.visit)
+    val isImeVisible = ime.getBottom(LocalDensity.current) > 0
     val fields = rememberLazyListState()
     val onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit = { control, coordinates ->
         val itemKey = when (control) {
@@ -1949,21 +1949,23 @@ private fun NoteEditorScreen(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
+                            val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
+                            val menuScroll = rememberScrollState()
                             DropdownMenu(
                                 expanded = editor.menuOpen,
                                 onDismissRequest = { onOverflowChange(false) },
+                                modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
+                                scrollState = menuScroll,
                                 containerColor = palette.elevated,
                                 shape = RoundedCornerShape(16.dp),
                                 border = BorderStroke(1.dp, palette.border),
                                 shadowElevation = 6.dp,
                             ) {
-                                val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
                                 NotesCover(cover, onCoverChanged)
                                 NotesOverflowMenuItem(
                                     label = pinNoteLabel(note.isPinned),
                                     icon = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                                     palette = palette,
-                                    modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
                                     onClick = {
                                         onOverflowChange(false)
                                         onTogglePin()
@@ -1983,7 +1985,9 @@ private fun NoteEditorScreen(
                                     label = NotesScreenControl.MOVE_MENU.label,
                                     icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                                     palette = palette,
-                                    modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.MOVE_MENU, it) },
+                                    modifier = Modifier.onGloballyPositioned {
+                                        reportControl(NotesScreenControl.MOVE_MENU, it) { !menuScroll.isScrollInProgress }
+                                    },
                                     onClick = onOpenMoveSheet,
                                 )
                                 NotesOverflowMenuItem(
@@ -2055,7 +2059,7 @@ private fun NoteEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(surfaceColor)
-                    .imePadding()
+                    .windowInsetsPadding(ime)
                     .then(
                         if (isImeVisible) {
                             Modifier
