@@ -431,12 +431,10 @@ class ProviderKeysController(
                     unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
                     return@launch
                 }
-                if (!saveToCore(credentials)) {
-                    unconfirmed("Alpha Core could not confirm this key. Reconnect and verify it before sending.")
-                    return@launch
-                }
+                activateSavedKey(credentials)
+            } else {
+                selectConfirmedMode(mode)
             }
-            selectConfirmedMode(mode)
         }
     }
 
@@ -644,15 +642,12 @@ class ProviderKeysController(
                     llmVerifiedMessage = if (verifiedAt != null) "Verified and saved in Android Keystore." else null,
                 )
             }
-            if (!saveToCore(creds)) {
-                unconfirmed("Saved on this device. Alpha Core did not confirm the key. Reconnect and verify before sending.")
-                return@launch
-            }
-            selectConfirmedMode(LocalAiMode.OWN_KEY)
+            activateSavedKey(creds)
         }
     }
 
-    private suspend fun saveToCore(creds: ByokLlmCredentials): Boolean {
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    private suspend fun activateSavedKey(creds: ByokLlmCredentials) {
         val payload = SettingsJson.obj(
             "enabled" to "true",
             "provider" to SettingsJson.quote(creds.providerId),
@@ -661,13 +656,20 @@ class ProviderKeysController(
             "apiKey" to SettingsJson.quote(creds.apiKey),
         )
         val reply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", payload)
-        val result = reply.result ?: return false
-        val config = result.obj("config") ?: return false
-        return reply.ok && result.bool("ok") == true && config.bool("configured") == true &&
+        val result = reply.result
+        val config = result?.obj("config")
+        val confirmed = reply.ok && result?.bool("ok") == true && config?.bool("configured") == true &&
             config.str("maskedKey") == creds.maskedKey &&
             config.bool("enabled") == true && config.bool("hasApiKey") == true &&
             config.str("provider") == creds.providerId && config.str("baseUrl") == creds.baseUrl &&
             config.str("model") == creds.model && runCatching { keyStore.load().llm == creds }.getOrDefault(false)
+        when {
+            reply.errorCode == "BUSY" -> unconfirmed(
+                "Key saved on this device. Alpha Core is busy and still uses its previous settings. When the request finishes, select Own API key.",
+            )
+            confirmed -> selectConfirmedMode(LocalAiMode.OWN_KEY)
+            else -> unconfirmed("Saved on this device. Alpha Core did not confirm the key. Reconnect and verify before sending.")
+        }
     }
 
     // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
@@ -682,6 +684,10 @@ class ProviderKeysController(
                 return@launch
             }
             val reply = bridge.corePluginCall("ElizaDirectLlm", "clearConfig", "{}")
+            if (reply.errorCode == "BUSY") {
+                unconfirmed("Alpha Core is busy. Your key is still saved. When the request finishes, try removing it again.")
+                return@launch
+            }
             val config = reply.result?.obj("config")
             if (!reply.ok || reply.result?.bool("ok") != true || config?.bool("enabled") != false ||
                 config.bool("configured") != false || config.bool("hasApiKey") != false
