@@ -2,6 +2,7 @@
 import { digestInbox, type DigestResult, hostedDigestProtocol } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
 import * as Home from "../gen/app__home.effect.vibe";
 import * as Drawer from "../gen/app__home__drawer.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
@@ -69,6 +70,26 @@ function keepDigests(alpha: Alpha, scope: string, entries: readonly DigestResult
 }
 
 describe("Home on a phone", () => {
+  it('keeps the current plan notice off covered Home and dismisses it once (spec/app/account/plan.md, "Story: Be told on Home when AI is off")', async () => {
+    const world = holdingHome({ ...scene(), phone: true });
+    world.checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+    const { alpha } = await open(world, only("home"));
+    await until(alpha, home.runtime(alpha), Home.Machine, (h) => h.host === "AsLauncher" && h.tiles.load.status === "Loaded");
+    const cover = () => drawn(() => alpha.runtime.runPromise(Layers.use((m) => m.send({ type: "openLayer", id: "review", kind: "DialogLayer", covers: true }))));
+    const uncover = () => drawn(() => alpha.runtime.runPromise(Layers.use((m) => m.send({ type: "closeLayer", id: "review" }))));
+    await cover();
+    await until(alpha, alpha.runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+    expect(button("Dismiss plan notice")).toBeUndefined();
+    await uncover();
+    await vi.waitFor(() => expect(button("Dismiss plan notice")).toBeDefined());
+    expect(document.body.textContent).toContain("Cloud AI is off");
+    await press("Dismiss plan notice", "dismissHomeNotice");
+    await until(alpha, alpha.runtime, Plan.Machine, (p) => p.dismissed === "NeedsPlan");
+    await cover();
+    await uncover();
+    expect(button("Dismiss plan notice")).toBeUndefined();
+  });
+
   // spec/app/home/index.md, "Story: Start Home"; spec/app/home/index.md, "Story: Keep my apps on Home"; spec/app/home/index.md, "Story: Edit Home"
   it("Start Home, keep my apps on it and edit it (spec/app/home/index.md, \"Story: Start Home\"; spec/app/home/index.md, \"Story: Keep my apps on Home\"; spec/app/home/index.md, \"Story: Edit Home\")", async () => {
     const world = holdingHome({ ...scene(), phone: true });

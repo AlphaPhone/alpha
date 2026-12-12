@@ -19,14 +19,14 @@ const endAt = "2030-03-04T10:00:00Z";
 async function calendar(connected = false) {
   const stored = new Map<string, unknown>();
   const cache: CalendarCache = {
-    async getCache<T>(key: string) { return stored.get(key) as T | undefined; },
-    async setCache<T>(key: string, value: T) { stored.set(key, value); return true; },
-    async deleteCache(key: string) { return stored.delete(key); },
+    getCache<T>(key: string) { return Promise.resolve(stored.get(key) as T | undefined); },
+    setCache<T>(key: string, value: T) { stored.set(key, value); return Promise.resolve(true); },
+    deleteCache(key: string) { return Promise.resolve(stored.delete(key)); },
   };
   const filed: CalendarApprovalRow[] = [];
   const host = await Effect.runPromise(calendarHost({
     cache, agentId: agent, approvals: () => ({
-      request: async (row) => { filed.push(row); return { id: row.id, state: "pending" }; },
+      request: (row) => { filed.push(row); return Promise.resolve({ id: row.id, state: "pending" }); },
     }),
   }));
   const account = await Effect.runPromise(host.active());
@@ -67,9 +67,9 @@ async function calendar(connected = false) {
     agentId: agent, character: { name: "Alpha", bio: [] }, settings: { ELIZA_ADMIN_ENTITY_ID: owner },
   });
   const rows: Memory[] = [];
-  runtime.getParticipantsForRoom = async () => [owner, agent];
-  runtime.getEntityById = async () => null;
-  runtime.getMemories = async () => [...rows].reverse();
+  runtime.getParticipantsForRoom = () => Promise.resolve([owner, agent]);
+  runtime.getEntityById = () => Promise.resolve(null);
+  runtime.getMemories = () => Promise.resolve([...rows].reverse());
   const services = (runtime as unknown as { services: Map<string, Service[]> }).services;
   services.set(calendarServiceType, [new CalendarService(runtime, host)]);
   const action = { ...calendarAction };

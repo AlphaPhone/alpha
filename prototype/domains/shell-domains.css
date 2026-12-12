@@ -18,6 +18,20 @@
   gap: 0;
 }
 
+.home-plan-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 1rem 0.75rem;
+  padding: 0.5rem 1rem;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+}
+
+.home-plan-notice span { flex: 1; }
+
 .home-top-spacer {
   flex-shrink: 0;
   min-height: max(calc(var(--alpha-home-spacing) * 16), calc(var(--alpha-safe-top) + 0.75rem));

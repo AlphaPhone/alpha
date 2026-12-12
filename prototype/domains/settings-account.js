@@ -194,6 +194,13 @@ function createSettingsState() {
   };
 }
 
+function setStanding(billing, standing) {
+  const notice = (value) => value === "NoPlan" || value === "BillingNeeded" ? "NeedsPlan"
+    : value === "OfflineGrace" ? "KeptOffline" : null;
+  if (notice(billing.standing) !== notice(standing)) billing.dismissed = null;
+  billing.standing = standing;
+}
+
 function createAccountState() {
   return {
     tab: "overview", // overview | billing | ai | google
@@ -1504,6 +1511,7 @@ P.registerDomain("settings-account", {
       }
       S.account.sheetOpen = false;
       S.account.signIn.step = "Closed";
+      S.account.billing.dismissed = null;
       S.account.billing.stepUpOpen = false;
       S.account.billing.purchasePlan = null;
       S.account.billing.waitingStripe = false;
@@ -1864,7 +1872,7 @@ P.registerDomain("settings-account", {
 
     /* Account Billing */
     "acct-billing-standing": (S, el) => {
-      S.account.billing.standing = el.dataset.standing || "Active";
+      setStanding(S.account.billing, el.dataset.standing || "Active");
       if (S.scenario === "offline" || S.scenario === "loading") S.scenario = "happy";
     },
     "acct-ask-switch-plan": (S, _el, ctx) => {
@@ -1887,7 +1895,7 @@ P.registerDomain("settings-account", {
         confirmLabel: "Cancel plan",
         cancelLabel: "Keep plan",
         danger: true,
-        onConfirm: () => { S.account.billing.standing = "NoPlan"; ctx.showToast("Plan cancelled"); },
+        onConfirm: () => { setStanding(S.account.billing, "NoPlan"); ctx.showToast("Plan cancelled"); },
       });
     },
     "acct-purchase-review": (S, el) => { S.account.billing.purchasePlan = el.dataset.plan || "Pro"; },
@@ -1898,7 +1906,7 @@ P.registerDomain("settings-account", {
     },
     "acct-stripe-done": (S, _el, ctx) => {
       S.account.billing.waitingStripe = false;
-      S.account.billing.standing = "Active";
+      setStanding(S.account.billing, "Active");
       S.account.billing.plan = "Pro";
       ctx.showToast("Alpha Pro active");
     },

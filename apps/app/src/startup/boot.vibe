@@ -190,20 +190,24 @@ const assistantEntry = started(effect {
   const shell = try Shell.Machine
   const layers = try Layers.Machine
   const before = try shell.get()
-  if (before.textAsk.tag !== "NoTextAsk" || (try recovery.get()).assistant.closed) return
+  if (before.assistant !== "Bar" || before.textAsk.tag !== "NoTextAsk" || (try recovery.get()).assistant.closed) return
   if (!(try contained(boot.send({ type: "summon", origin: "Gesture", trusted: false, locked: true, cold: true, at: untimed, account: 0 }), "noting the assist gesture"))) return
-  const current = try shell.get()
-  if (current.route !== before.route || (try recovery.get()).assistant.closed || !(try boot.get()).call.called) return
-  if (Shell.canRaise(current, "Full")) try ignore(shell.send({ type: "raise", detent: "Full" }))
-  const opened = try shell.get()
+  if ((try recovery.get()).assistant.closed || !(try boot.get()).call.called) return
+  const sameBar = (state: Shell.Shell) => state.route === before.route && state.assistant === "Bar" && state.textAsk.tag === "NoTextAsk"
+  if (!(try contained(shell.send({ type: "raise", detent: "Full" }, sameBar), "showing the assistant alone"))) return
+  const route = before.route + 1
+  const ours = (state: Shell.Shell) => state.route === route && state.assistant === "Full" && state.textAsk.tag === "NoTextAsk"
   const ready = try Stream.runHead(Stream.filter(Stream.zipLatest(boot.changes, layers.changes),
     ([state, over]) => !state.call.called || Startup.canTake(state, Layers.pageInert(over))))
-  if (Option.isNone(ready) || !ready.value[0].call.called || (try recovery.get()).assistant.closed) return
-  const showing = try shell.get()
   const covered = Layers.pageInert(try layers.get())
-  if (showing.route === opened.route && showing.assistant === "Full" && showing.textAsk.tag === "NoTextAsk" && Startup.canTake(try boot.get(), covered)) {
+  if (Option.isSome(ready) && ready.value[0].call.called && !(try recovery.get()).assistant.closed && ours(try shell.get()) && Startup.canTake(try boot.get(), covered)) {
     try ignore(boot.send({ type: "take", over: covered, account: 0, now: untimed }))
   }
+  const closed = try Stream.runHead(Stream.filter(recovery.changes, (state) => state.assistant.closed))
+  if (Option.isNone(closed) || !ours(try shell.get())) return
+  if (!(try contained(shell.send({ type: "goBack" }, ours), "closing the assistant surface"))) return
+  const ourSheet = (state: Shell.Shell) => state.route === route + 1 && state.assistant === "Sheet" && state.textAsk.tag === "NoTextAsk"
+  if (ourSheet(try shell.get())) try ignore(shell.send({ type: "goBack" }, ourSheet))
 }, "opening a dedicated assistant surface")
 
 // spec/app/startup/index.md, "Coming back to the front reads the facts again"
