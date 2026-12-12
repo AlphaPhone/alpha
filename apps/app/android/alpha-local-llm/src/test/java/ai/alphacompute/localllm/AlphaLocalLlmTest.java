@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -81,6 +82,22 @@ public final class AlphaLocalLlmTest {
         assertEquals(4, json.getJSONArray("models").length());
     }
 
+    @Test public void bothFamiliesStopBeforeLegacyBoundariesAndSuppressIncompletePrivateChannels() {
+        for (String family : List.of("gemma4", "qwen35")) {
+            for (String stop : List.of("<turn|>", "<end_of_turn>", "<eos>", "<|im_end|>", "<|endoftext|>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family,
+                    "Visible" + stop + "discard<tool_call>{\"name\":\"VIEWS\",\"arguments\":{}}</tool_call>", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+            for (String marker : List.of("<think>", "<|thought>", "<|thought|>", "<|channel>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family, "Visible" + marker + "private", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+        }
+    }
+
     @Test public void gemma4AndQwen35TemplatesRoundTripToolCalls() throws Exception {
         JSONObject params = new JSONObject()
             .put("type", "object")
@@ -94,9 +111,18 @@ public final class AlphaLocalLlmTest {
         );
 
         String gemmaPrompt = AlphaLocalChatTemplate.formatPrompt("gemma4", messages, tools);
-        assertTrue(gemmaPrompt.contains("<start_of_turn>system"));
+        assertTrue(gemmaPrompt.contains("<|turn>system"));
         assertTrue(gemmaPrompt.contains("declaration:DEVICE_CONTROL"));
-        assertTrue(gemmaPrompt.endsWith("<start_of_turn>model\n"));
+        assertTrue(gemmaPrompt.endsWith("<|turn>model\n"));
+
+        assertEquals("<|turn>user\nWhich fields are visible<turn|>\n<|turn>model\n",
+            AlphaLocalChatTemplate.formatPrompt("gemma4", List.of(
+                AlphaLocalChatTemplate.ChatMessage.of("user", "Which fields are visible")), List.of()));
+        var fields = AlphaLocalChatTemplate.parseOutput("gemma4",
+            "<|channel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|><channel|>1,2<turn|>3", 68, 5);
+        assertEquals("1,2", fields.text());
+        assertTrue(fields.toolCalls().isEmpty());
+        assertEquals("", AlphaLocalChatTemplate.parseOutput("gemma4", "<|channel>thought\n1,2", 68, 5).text());
 
         String gemmaRaw = "<|thought>Plan the tap<thought|>"
             + "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|><end_of_turn>";
@@ -245,14 +271,19 @@ public final class AlphaLocalLlmTest {
             (url, resumeFrom) -> { throw new IOException("No network in offline UDS test"); }
         );
 
+        CountDownLatch preview = new CountDownLatch(1);
         AtomicInteger closedContexts = new AtomicInteger(0);
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
             private final List<String> pieces = List.of(
-                "Opening ",
+                "<|chan",
+                "nel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|>",
+                "<chan",
+                "nel|>Opening <thi",
+                "nk>hidden</think>",
                 "Firefox ",
                 "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|>",
-                "<end_of_turn>"
+                "<tur", "n|>discard"
             );
 
             @Override public boolean isAvailable() { return true; }
@@ -269,6 +300,9 @@ public final class AlphaLocalLlmTest {
                 String text = pieces.get(step++);
                 boolean done = step >= pieces.size();
                 try {
+                    if (text.equals("Firefox ") && !preview.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("The public preview did not resume after a private channel");
+                    }
                     return new JSONObject().put("text", text).put("done", done).put("nout", 2).toString();
                 } catch (Exception e) {
                     throw new RuntimeException(e);
@@ -304,6 +338,7 @@ public final class AlphaLocalLlmTest {
                     JSONObject frame = new JSONObject(line);
                     if ("delta".equals(frame.optString("event"))) {
                         deltas.add(frame.getString("text"));
+                        if (String.join("", deltas).equals("Opening ")) preview.countDown();
                     } else if ("done".equals(frame.optString("event"))) {
                         done = frame;
                         break;
@@ -312,6 +347,12 @@ public final class AlphaLocalLlmTest {
                 assertNotNull(done);
                 assertTrue(done.getBoolean("ok"));
                 assertFalse(deltas.isEmpty());
+                String visible = String.join("", deltas);
+                assertTrue(visible.startsWith("Opening Firefox "));
+                assertFalse(visible.contains("channel"));
+                assertFalse(visible.contains("hidden"));
+                assertFalse(visible.contains("thought"));
+                assertFalse(visible.contains("discard"));
                 assertEquals("tool_calls", done.getString("finishReason"));
                 assertEquals(1, done.getJSONArray("toolCalls").length());
                 assertEquals("DEVICE_CONTROL", done.getJSONArray("toolCalls").getJSONObject(0).getString("name"));
@@ -473,14 +514,102 @@ public final class AlphaLocalLlmTest {
         assertTrue(manager.isOptionalArtifactInstalled(gemma, vision));
         assertTrue(manager.isInstalled(bge));
         assertEquals(gemma.id(), manager.activeModelId());
-        assertEquals("ready", manager.activeStatus());
+        assertEquals("idle", manager.activeStatus());
 
         JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
-        assertEquals("ready", status.getString("activeStatus"));
+        assertEquals("idle", status.getString("activeStatus"));
         JSONObject gemmaStatus = status.getJSONArray("models").getJSONObject(0);
         assertTrue(gemmaStatus.getBoolean("installed"));
-        assertTrue(gemmaStatus.getBoolean("active"));
+        assertFalse(gemmaStatus.getBoolean("verified"));
+        assertFalse(gemmaStatus.getBoolean("active"));
         assertEquals(2, gemmaStatus.getJSONArray("installedOptionalArtifacts").length());
+        Files.write(modelsDir.resolve("state.json"), new JSONObject().put("mode", "local")
+            .put("activeModelId", gemma.id()).put("activeStatus", "ready").toString().getBytes(StandardCharsets.UTF_8));
+        var restarted = offlineManager(modelsDir);
+        assertEquals(gemma.id(), restarted.activeModelId());
+        assertEquals("local", restarted.mode());
+        assertEquals("idle", restarted.activeStatus());
+    }
+
+    private static AlphaLocalModelManager offlineManager(Path root) {
+        return new AlphaLocalModelManager(root.toFile(), () -> false, new AlphaLocalModelManager.DeviceMetricsProvider() {
+            @Override public long totalRamMb() { return 8192; }
+            @Override public long freeDiskMb() { return 10000; }
+        }, (url, resumeFrom) -> { throw new AssertionError("Unexpected download"); });
+    }
+
+    private static AlphaLocalLlmCatalog.ModelEntry stageModel(AlphaLocalModelManager manager, String id) throws Exception {
+        byte[] bytes = ("model:" + id).getBytes(StandardCharsets.UTF_8);
+        var entry = new AlphaLocalLlmCatalog.ModelEntry(id, id, "gemma4", "chat", "Apache-2.0", "offline",
+            "model.gguf", "https://example.invalid/model", bytes.length, sha256(bytes), 512, 4096, true, List.of(), "");
+        Path path = manager.modelFile(entry).toPath();
+        Files.createDirectories(path.getParent());
+        Files.write(path, bytes);
+        return entry;
+    }
+
+    private static JSONObject opened(String id) throws org.json.JSONException {
+        return new JSONObject().put("ok", true).put("loaded", true).put("modelId", id);
+    }
+
+    @Test public void activationKeepsTheLastWorkingSelectionUntilTheRequestedModelLoads() throws Exception {
+        Path root = Files.createTempDirectory("alpha-model-activation-");
+        var manager = offlineManager(root);
+        var first = stageModel(manager, "first");
+        var next = stageModel(manager, "second");
+        var receipt = manager.activate(first, AlphaLocalLlmTest::opened);
+        assertTrue(receipt.getBoolean("loaded"));
+        assertEquals(first.id(), receipt.getString("activeModelId"));
+        String saved = new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8);
+        for (AlphaLocalModelManager.ModelLoader loader : List.<AlphaLocalModelManager.ModelLoader>of(
+            id -> null, id -> opened(id).put("loaded", false), id -> opened(id).put("loaded", "true"),
+            id -> opened(id).put("ok", false), id -> opened(first.id()),
+            id -> { throw new IllegalStateException("native unavailable"); }
+        )) {
+            var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, loader));
+            assertEquals("LOAD_FAILED", refused.code);
+            assertEquals(first.id(), manager.activeModelId());
+            assertEquals("ready", manager.activeStatus());
+            assertEquals(saved, new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8));
+        }
+        var lowRam = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, id ->
+            new JSONObject().put("ok", false).put("code", "INSUFFICIENT_MEMORY").put("error", "Low RAM")));
+        assertEquals("INSUFFICIENT_MEMORY", lowRam.code);
+        assertEquals(first.id(), manager.activeModelId());
+        assertTrue(manager.activate(next, AlphaLocalLlmTest::opened).getBoolean("loaded"));
+        assertEquals(next.id(), manager.activeModelId());
+    }
+
+    @Test public void stagedFileRequiresMatchingDigestOnFirstOpenAndOnReplacement() throws Exception {
+        Path root = Files.createTempDirectory("alpha-model-digest-");
+        var manager = offlineManager(root);
+        var entry = stageModel(manager, "candidate");
+        assertTrue(manager.verifiedForOpen(entry));
+        var restart = offlineManager(root);
+        assertTrue(restart.verifiedForOpen(entry));
+        File file = restart.modelFile(entry);
+        Path replacement = root.resolve("replacement");
+        Files.write(replacement, new byte[(int) entry.sizeBytes()]);
+        Files.move(replacement, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(restart.isInstalled(entry));
+        assertFalse(restart.verifiedForOpen(entry));
+        var bad = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> restart.activate(entry, id -> {
+            throw new AssertionError("Unverified file reached the engine");
+        }));
+        assertEquals("MODEL_NOT_INSTALLED", bad.code);
+        assertEquals("idle", restart.activeStatus());
+    }
+
+    @Test public void unloadingDuringActivationRetiresThePendingSelection() throws Exception {
+        var manager = offlineManager(Files.createTempDirectory("alpha-model-retire-"));
+        var entry = stageModel(manager, "candidate");
+        var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(entry, id -> {
+            manager.unload();
+            return opened(id);
+        }));
+        assertEquals("MODEL_CHANGED", refused.code);
+        assertEquals(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, manager.activeModelId());
+        assertEquals("idle", manager.activeStatus());
     }
 
     @Test public void inferenceHostReusesPersistentStreamAcrossTurnsAndClosesOnUnloadOrSwitch() throws Exception {
@@ -506,8 +635,13 @@ public final class AlphaLocalLlmTest {
 
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int turn;
+            private int step;
+            private boolean qwen;
             @Override public boolean isAvailable() { return true; }
-            @Override public long openContext(String bundleDir) { return 100L + openContexts.incrementAndGet(); }
+            @Override public long openContext(String bundleDir) {
+                qwen = bundleDir.equals(manager.modelBundleDir("qwen3.5-4b-q4").getAbsolutePath());
+                return 100L + openContexts.incrementAndGet();
+            }
             @Override public void closeContext(long contextHandle) {
                 closeOrder.add("context:" + contextHandle);
                 closeContexts.incrementAndGet();
@@ -516,9 +650,14 @@ public final class AlphaLocalLlmTest {
             @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
                 return 200L + openStreams.incrementAndGet();
             }
-            @Override public void prefill(long streamHandle, int[] tokens) { turn++; }
+            @Override public void prefill(long streamHandle, int[] tokens) { turn++; step = 0; }
             @Override public String nextStep(long streamHandle, int maxStepTokens) {
-                return "{\"text\":\"Turn " + turn + " ok<end_of_turn>\",\"done\":true,\"nout\":3}";
+                if (!qwen) return "{\"text\":\"Turn " + turn + " ok<turn|>\",\"done\":true,\"nout\":3}";
+                List<String> pieces = turn == 4
+                    ? List.of("<thi", "nk>private reasoning across two chunks", "</think>Turn 4 ok<|im", "_end|>discard")
+                    : List.of("Turn 5 ok<end_", "of_turn>discard");
+                String piece = pieces.get(step++);
+                return "{\"text\":" + JSONObject.quote(piece) + ",\"done\":" + (step == pieces.size()) + ",\"nout\":1}";
             }
             @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
             @Override public boolean tryResetStream(long streamHandle) {
@@ -591,8 +730,14 @@ public final class AlphaLocalLlmTest {
         assertEquals(1, closeStreams.get());
 
         allowReset.set(true);
-        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, null);
+        StringBuilder streamed = new StringBuilder();
+        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
         assertEquals("Turn 4 ok", switched.text());
+        assertEquals("Turn 4 ok", streamed.toString());
+        streamed.setLength(0);
+        var legacy = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
+        assertEquals("Turn 5 ok", legacy.text());
+        assertEquals("Turn 5 ok", streamed.toString());
         assertEquals(2, openContexts.get());
         assertEquals(3, openStreams.get());
         assertEquals(2, closeStreams.get());

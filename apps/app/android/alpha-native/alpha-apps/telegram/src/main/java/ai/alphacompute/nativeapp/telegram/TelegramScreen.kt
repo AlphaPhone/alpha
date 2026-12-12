@@ -8,9 +8,13 @@ import ai.alphacompute.nativeapp.chatkit.CircularAvatarImage
 import ai.alphacompute.nativeapp.chatkit.CountBadgePill
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
+import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -124,6 +128,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.launch
 
 @Composable
@@ -143,6 +149,8 @@ internal fun TelegramScreen(
     onBackToPhone: () -> Unit,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    savedRows: ScreenPlacements<String>,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onCloseChat: () -> Unit,
@@ -177,6 +185,7 @@ internal fun TelegramScreen(
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
+    onInChatSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunInChatSearch: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
     onChatsMenuChange: (Boolean) -> Unit,
@@ -255,6 +264,7 @@ internal fun TelegramScreen(
                 onToggleMute = onToggleMute,
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
+                onInChatSearchPlaced = onInChatSearchPlaced,
                 onRunInChatSearch = onRunInChatSearch,
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
@@ -267,6 +277,8 @@ internal fun TelegramScreen(
                 mediaLoader = mediaLoader,
                 onFilterChange = onFilterChange,
                 onSearchChange = onSearchChange,
+                onSearchPlaced = onSearchPlaced,
+                savedRows = savedRows,
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
@@ -309,6 +321,7 @@ internal fun TelegramScreen(
 
     if (uiState.pendingDeleteMessage != null) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = onDismissDeleteMessage,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Delete message?") },
@@ -370,6 +383,7 @@ internal fun TelegramScreen(
 
     if (uiState.signOutConfirmOpen) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { onSignOutConfirmChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Disconnect Telegram?") },
@@ -892,6 +906,8 @@ private fun TelegramChatsListScreen(
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onFilterChange: (TelegramChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
+    savedRows: ScreenPlacements<String>,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -993,6 +1009,7 @@ private fun TelegramChatsListScreen(
                             onSearchChange(next)
                             onRunSearch()
                         },
+                        onPlaced = onSearchPlaced,
                         placeholder = TELEGRAM_SEARCH_LABEL,
                     )
                 }
@@ -1058,8 +1075,8 @@ private fun TelegramChatsListScreen(
                             photoVersion = matchedChat?.photoVersion ?: hit.fromPhotoVersion,
                         )
                         ChatListRow(
-                            title = title,
-                            preview = hit.previewText,
+                            title = title.telegramListLabel(),
+                            preview = hit.telegramListPreview(),
                             timeLabel = ChatTimeFormatter.formatListTimestamp(hit.epochMs),
                             unreadCount = 0,
                             avatarBitmap = hitAvatar,
@@ -1089,6 +1106,7 @@ private fun TelegramChatsListScreen(
                 TelegramChatRow(
                     chat = chat,
                     isSavedMessages = uiState.isSavedMessages(chat),
+                    savedRows = savedRows,
                     mediaLoader = mediaLoader,
                     onClick = { onOpenChat(chat.chat) },
                 )
@@ -1097,14 +1115,26 @@ private fun TelegramChatsListScreen(
     }
 }
 
+internal fun String.telegramListLabel(): String =
+    if (OtpRedactionGuard.containsCredential(this)) "Private" else this
+
+internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String {
+    val body = previewText
+    return if (chat != rowChat || OtpRedactionGuard.looksLikeSensitiveThread(chat, listOf(body))) {
+        "Private message"
+    } else body
+}
+
 @Composable
 private fun TelegramChatRow(
     chat: TelegramChat,
     isSavedMessages: Boolean,
+    savedRows: ScreenPlacements<String>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onClick: () -> Unit,
 ) {
     val last = chat.lastMessage
+    val title = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel()
     val isUnread = chat.unread > 0
     val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
     val receipt = TelegramReceiptResolver.resolveForChatList(chat)
@@ -1112,14 +1142,14 @@ private fun TelegramChatRow(
     val senderPrefix = when {
         last == null -> null
         last.out -> "You"
-        chat.isGroupChat && !last.fromName.isNullOrBlank() -> last.fromName
+        chat.isGroupChat && !last.fromName.isNullOrBlank() -> last.fromName.telegramListLabel()
         else -> null
     }
-    val previewBody = last?.previewText?.takeIf { it.isNotBlank() } ?: "No messages yet"
+    val previewBody = last?.telegramListPreview(chat.chat)?.takeIf { it.isNotBlank() } ?: "No messages yet"
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
+            modifier = (if (isSavedMessages) Modifier.screenPlacement(savedRows, chat.chat, TELEGRAM_SAVED_LABEL) else Modifier)
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 20.dp, vertical = 11.dp),
@@ -1129,7 +1159,7 @@ private fun TelegramChatRow(
                 TelegramSavedMessagesBadge(size = 46.dp, iconSize = 21.dp)
             } else {
                 CircularAvatarImage(
-                    name = chat.title,
+                    name = title,
                     avatarBitmap = avatarBitmap,
                     size = 46.dp,
                 )
@@ -1167,7 +1197,7 @@ private fun TelegramChatRow(
                             )
                         }
                         Text(
-                            text = chat.title,
+                            text = title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -1310,6 +1340,7 @@ private fun TelegramConversationScreen(
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
+    onInChatSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunInChatSearch: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
@@ -1372,7 +1403,7 @@ private fun TelegramConversationScreen(
                             }
                             Column {
                                 Text(
-                                    text = if (isSavedMessages) "Saved Messages" else chat.title,
+                                    text = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel(),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onBackground,
@@ -1424,6 +1455,7 @@ private fun TelegramConversationScreen(
                                 onInChatSearchQueryChange(next)
                                 onRunInChatSearch()
                             },
+                            onPlaced = onInChatSearchPlaced,
                             placeholder = TELEGRAM_CHAT_QUERY_LABEL,
                         )
                     }
@@ -1599,11 +1631,7 @@ private fun TelegramConversationScreen(
             }
         },
     ) { innerPadding ->
-        val displayMessages = if (uiState.inChatSearchOpen && uiState.inChatSearchQuery.isNotBlank()) {
-            uiState.inChatSearchHits
-        } else {
-            uiState.messages
-        }
+        val displayMessages = uiState.visibleSearchHits ?: uiState.messages
         LazyColumn(
             state = listState,
             modifier = Modifier

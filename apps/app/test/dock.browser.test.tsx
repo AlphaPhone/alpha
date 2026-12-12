@@ -118,6 +118,7 @@ describe("Ask Alpha dock", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
+    await expect.element(dock.getByRole("button", { name: "Open conversation" })).toBeVisible();
     await userEvent.keyboard("{Tab}");
     await expect.poll(() => dock.element().contains(document.activeElement)).toBe(true);
 
@@ -129,6 +130,15 @@ describe("Ask Alpha dock", () => {
     await openConversation();
     await userEvent.keyboard("New folder name");
     await expect.element(composer).toHaveValue("New folder name");
+    await page.viewport(390, 360);
+    const send = dock.getByRole("button", { name: "Send", exact: true });
+    await expect.poll(() => {
+      const control = send.element();
+      const bounds = control.getBoundingClientRect();
+      return control.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    }).toBe(true);
+    await expect.element(composer).toHaveFocus();
+    await page.viewport(390, 844);
     await expect.element(draft).not.toBeInTheDocument();
     const screen = seeScreen(document);
     expect(screen?.layer).toBe("Notes options");

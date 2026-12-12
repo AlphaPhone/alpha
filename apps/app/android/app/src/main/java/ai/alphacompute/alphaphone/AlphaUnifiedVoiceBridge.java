@@ -562,7 +562,7 @@ final class AlphaUnifiedVoiceBridge {
   controlExecutor.shutdownNow();
   httpExecutor.shutdownNow();
   textHttpExecutor.shutdownNow();
-  retireExecutor.shutdownNow();
+  retireExecutor.shutdown();
   http.connectionPool().evictAll();
   http.dispatcher().executorService().shutdown();
  }

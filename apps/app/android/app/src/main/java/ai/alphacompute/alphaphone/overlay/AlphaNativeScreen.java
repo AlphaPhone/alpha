@@ -158,6 +158,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_TELEGRAM = new ComponentName("ai.alphacompute.native.telegram",
         "ai.alphacompute.nativeapp.telegram.TelegramActivity");
     private static final String TELEGRAM_CONVERSATION = "telegram-conversation";
+    private static final Control TELEGRAM_SEARCH = new Control("field", "Search Telegram");
+    private static final Control TELEGRAM_CHAT_SEARCH = new Control("field", "Search messages in chat");
     private static final Control TELEGRAM_BACK = new Control("button", "Back to chats");
     private static final Control TELEGRAM_MESSAGE = new Control("field", "Message");
     private static final ComponentName NATIVE_MAPS = new ComponentName("ai.alphacompute.native.maps",
@@ -340,6 +342,14 @@ final class AlphaNativeScreen {
         }
     }
 
+    private static final ComponentName SETTINGS_HUB = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+
+    /** These signed activities can offer their own controls, never a generic screen observation. */
+    static boolean requiresAppControls(ComponentName target) {
+        return NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
+            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target);
+    }
+
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
@@ -442,13 +452,14 @@ final class AlphaNativeScreen {
             Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
                 "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
-            "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
+            "telegram-chats", Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH, new Control("button", "New chat"),
+                new Control("button", "Saved Messages"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),
                 new Control("button", "Unread"), new Control("button", "Archived")),
             "telegram-menu", Set.of(new Control("button", "Refresh")),
             "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
-            TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE,
-                new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
+            TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
+                new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
             "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
@@ -507,8 +518,7 @@ final class AlphaNativeScreen {
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
                 new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
                 new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
-        new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
-            "Settings", settingsLayers()));
+        new App(SETTINGS_HUB, "Settings", settingsLayers()));
 
     private static Map<String, Set<Control>> settingsLayers() {
         Set<Control> back = Set.of(new Control("button", "Back"));
@@ -802,6 +812,8 @@ final class AlphaNativeScreen {
             }
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
+            if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
+                && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity()) && WALLET_SECTIONS.equals(layer)) {
                 var crypto = byControl.remove(WALLET_CRYPTO);
@@ -1209,8 +1221,10 @@ final class AlphaNativeScreen {
     private final Handler handler;
     private final Consumer<CameraArrival> cameraArrived;
     private final Set<ActivityId> visibleActivities = new HashSet<>();
+    private long visibilityEpoch;
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            visibilityEpoch++;
             cancelCameraTransition();
             forgetForeground();
         }
@@ -1296,10 +1310,12 @@ final class AlphaNativeScreen {
         cancelCameraTransition();
         if (visibility != null) {
             Visibility active = visibility;
+            active.cancelRefresh();
             visibility = null;
             session.unregisterVisibleActivityCallback(active);
             context.unregisterReceiver(screenOff);
         }
+        visibilityEpoch++;
         visibleActivities.clear();
         forgetForeground();
     }
@@ -1338,8 +1354,10 @@ final class AlphaNativeScreen {
 
     void forgetForeground() {
         foreground = null;
-        if (visibility != null) visibility.retireUnsupportedAospHome();
-        else unsupportedAospHomeVisible = false;
+        if (visibility != null) {
+            visibility.cancelRefresh();
+            visibility.retireUnsupportedAospHome();
+        } else unsupportedAospHomeVisible = false;
         invalidateOffer();
         if (cancelAction != null) runNow(cancelAction);
     }
@@ -1350,6 +1368,24 @@ final class AlphaNativeScreen {
 
     boolean foregroundAvailable() {
         return current(foreground);
+    }
+
+    /** Identity only. After a window event even this activity needs a new, unprotected Assist response. */
+    record ControlInstance(ComponentName component, ActivityId activity, BooleanSupplier current) {
+        boolean accepts(ComponentName next, ActivityId focused) {
+            return requiresAppControls(component) && component.equals(next) && activity.equals(focused)
+                && current.getAsBoolean();
+        }
+    }
+
+    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+        Target target = foreground;
+        if (!requiresAppControls(component) || target == null || target.roots() != Roots.SINGLE
+            || !target.app().activity().equals(component) || !current(target)) return null;
+        long epoch = visibilityEpoch;
+        return new ControlInstance(component, target.activity(), () -> permitted.getAsBoolean()
+            && visibilityEpoch == epoch && visibleActivities.size() == 1 && visibleActivities.contains(target.activity())
+            && allowed(target.app()));
     }
 
     boolean hasLease(String id) {
@@ -1719,19 +1755,40 @@ final class AlphaNativeScreen {
 
     record CameraArrival(CameraDestination destination, ActivityId source) {}
 
-    private record CameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {}
+    private record PendingVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete, boolean refresh) {}
+
+    boolean soleVisible(ActivityId activity) {
+        return visibleActivities.size() == 1 && visibleActivities.contains(activity);
+    }
+
+    /** Assist can arrive before Android retires the outgoing window. Keep only identity until then. */
+    void awaitRefreshVisibility(ActivityId destination, long deadline, Runnable ready) {
+        if (visibility == null || visibility.waiting != null || destination == null
+            || SystemClock.uptimeMillis() >= deadline || soleVisible(destination)) return;
+        ActivityId outgoing = null;
+        for (ActivityId visible : visibleActivities) {
+            if (visible.equals(destination)) continue;
+            if (outgoing != null) return;
+            outgoing = visible;
+        }
+        visibility.waiting = new PendingVisibility(outgoing, destination, visible -> {
+            if (visible && SystemClock.uptimeMillis() < deadline) ready.run();
+        }, true);
+        handler.postAtTime(visibility.expireRefresh, deadline);
+    }
 
     void awaitCameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {
         if (visibility == null) {
             complete.accept(false);
             return;
         }
-        visibility.camera = new CameraVisibility(source, destination, complete);
-        visibility.settleCameraVisibility();
+        visibility.cancelRefresh();
+        visibility.waiting = new PendingVisibility(source, destination, complete, false);
+        visibility.settleVisibility();
     }
 
     void cancelCameraVisibility() {
-        if (visibility != null) visibility.camera = null;
+        if (visibility != null && visibility.waiting != null && !visibility.waiting.refresh()) visibility.waiting = null;
     }
 
     private enum CaptureResult { APPLIED, REFUSED, UNCERTAIN }
@@ -1885,7 +1942,15 @@ final class AlphaNativeScreen {
     private final class Visibility implements VoiceInteractionSession.VisibleActivityCallback {
         private ActivityId underlay;
         private ActivityId unsupportedAospHome;
-        private CameraVisibility camera;
+        private PendingVisibility waiting;
+        private final Runnable expireRefresh = this::cancelRefresh;
+
+        private void cancelRefresh() {
+            if (waiting != null && waiting.refresh()) {
+                waiting = null;
+                handler.removeCallbacks(expireRefresh);
+            }
+        }
         private boolean retiredHud;
 
         private void watchUnsupportedAospHome(ActivityId activity) {
@@ -1924,19 +1989,20 @@ final class AlphaNativeScreen {
             if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY) forgetForeground();
         }
 
-        private void settleCameraVisibility() {
-            CameraVisibility waiting = camera;
-            if (waiting == null) return;
-            boolean other = visibleActivities.stream().anyMatch(id -> !id.equals(waiting.source()) && !id.equals(waiting.destination()));
-            if (!other && (visibleActivities.size() != 1 || !visibleActivities.contains(waiting.destination()))) return;
-            camera = null;
-            waiting.complete().accept(!other);
+        private void settleVisibility() {
+            var pending = waiting;
+            if (pending == null) return;
+            boolean other = visibleActivities.stream().anyMatch(id -> !id.equals(pending.source()) && !id.equals(pending.destination()));
+            if (!other && !soleVisible(pending.destination())) return;
+            waiting = null;
+            if (pending.refresh()) handler.removeCallbacks(expireRefresh);
+            pending.complete().accept(!other);
         }
 
         @Override public void onVisible(VisibleActivityInfo info) {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
-            visibleActivities.add(visible);
+            if (visibleActivities.add(visible)) visibilityEpoch++;
             if (unsupportedAospHome != null) {
                 if (visible.equals(unsupportedAospHome) && visibleActivities.size() == 1) unsupportedAospHomeVisible = true;
                 else retireUnsupportedAospHome();
@@ -1947,15 +2013,19 @@ final class AlphaNativeScreen {
                     if (!acceptsHud(foreground.activity())) retireHud();
                 } else if (!foreground.activity().equals(visible)) forgetForeground();
             }
-            settleCameraVisibility();
+            settleVisibility();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
             if (invisible.equals(unsupportedAospHome)) retireUnsupportedAospHome();
-            if (visibleActivities.remove(invisible)) retireHud();
+            if (visibleActivities.remove(invisible)) {
+                visibilityEpoch++;
+                retireHud();
+            }
             if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
-            settleCameraVisibility();
+            if (waiting != null && invisible.equals(waiting.destination())) cancelRefresh();
+            settleVisibility();
         }
     }
 }

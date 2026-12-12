@@ -954,6 +954,40 @@ class WalletLogicTest {
     }
 
     @Test
+    fun onlyTheCurrentForegroundWalletCanDescribeItsLandingAndReviewConcealsCounts() {
+        val owner = walletOwner()
+        val session = walletOwner(epoch = 8)
+        val state = WalletUiState()
+        val frames = WalletScreenFrames()
+        val tabs = setOf("Crypto", "Passes & Cards")
+        assertTrue(state.isForeground(true, owner, owner, state))
+        assertFalse(state.isForeground(false, owner, owner, state))
+        assertFalse(state.isForeground(true, owner, session, state))
+        assertFalse(state.isForeground(true, owner, null, state))
+        assertFalse(state.isForeground(true, null, null, state))
+        assertFalse(state.isForeground(true, owner, owner, state.copy()))
+        assertFalse(state.requiresSecureWindow)
+        val first = requireNotNull(frames.capture(state, tabs))
+        frames.leave()
+        assertFalse(first === requireNotNull(frames.capture(state, tabs)))
+        val transfer = state.copy(activeSheet = WalletSheet.SEND)
+        assertNotNull(frames.capture(transfer, setOf(CLOSE_TRANSFER)))
+        for (privateState in listOf(
+            state.copy(activeSheet = WalletSheet.REVIEW_TRANSFER),
+            state.copy(isReviewLoading = true),
+            state.copy(isDeciding = true),
+            transfer.copy(sendDraft = SendDraftState(recipient = "owner")),
+            transfer.copy(sendDraft = SendDraftState(amount = "1")),
+        )) {
+            assertTrue(privateState.requiresSecureWindow)
+            assertNull(frames.capture(privateState, tabs + CLOSE_TRANSFER))
+            val snapshot = WalletContextBuilder.fromState(privateState)
+            assertTrue(snapshot.sensitive)
+            assertTrue(snapshot.metadata.isEmpty())
+        }
+    }
+
+    @Test
     fun pendingOpenRejectsReplacedCancelledAndStaleOwnersWithoutTouchingDraft() = runTest {
         val owner = walletOwner()
         val probe = FakeWalletAgentBroker()

@@ -52,7 +52,7 @@ public final class AlphaDirectConfigStore {
     private static volatile CipherBackend cipherBackend = new KeystoreCipherBackend();
     private static String cachedPath;
     private static long cachedLastModified = Long.MIN_VALUE;
-    private static StoredBundle cachedBundle;
+    private static volatile StoredBundle cachedBundle;
 
     interface CipherBackend {
         byte[] encrypt(byte[] plaintext) throws GeneralSecurityException, IOException;
@@ -444,6 +444,29 @@ public final class AlphaDirectConfigStore {
             .put("updatedAtMs", 0L);
     }
 
+    static boolean matchesCachedLlm(LlmConfig launched) {
+        StoredBundle stored = cachedBundle;
+        return launched != null && stored != null && launched.equals(stored.llm());
+    }
+
+    /** Check the ciphertext again on the launch or turn worker, outside the channel policy lock. */
+    static boolean verifyLlm(Context context, LlmConfig launched) {
+        return checkLlm(context, launched) == LlmCheck.MATCH;
+    }
+
+    enum LlmCheck { MATCH, CHANGED, UNREADABLE }
+
+    static LlmCheck checkLlm(Context context, LlmConfig launched) {
+        if (launched == null) return LlmCheck.CHANGED;
+        synchronized (LOCK) {
+            try {
+                return launched.equals(readForUpdateLocked(context).llm()) ? LlmCheck.MATCH : LlmCheck.CHANGED;
+            } catch (IOException | GeneralSecurityException | JSONException | RuntimeException unreadable) {
+                return LlmCheck.UNREADABLE;
+            }
+        }
+    }
+
     private static StoredBundle loadBundleLocked(Context context) {
         File file = storeFile(context);
         if (!file.isFile()) {
@@ -466,19 +489,25 @@ public final class AlphaDirectConfigStore {
     /** A failed read may hide a configured provider. Never replace it with an empty bundle. */
     private static StoredBundle readForUpdateLocked(Context context)
         throws IOException, GeneralSecurityException, JSONException {
-        File file = storeFile(context);
-        clearCacheLocked();
-        if (Files.notExists(file.toPath())) return new StoredBundle(null, null);
-        byte[] plaintext = cipherBackend.decrypt(Files.readAllBytes(file.toPath()));
+        byte[] plaintext = null;
         try {
+            File file = storeFile(context);
+            if (Files.notExists(file.toPath())) {
+                clearCacheLocked();
+                return new StoredBundle(null, null);
+            }
+            plaintext = cipherBackend.decrypt(Files.readAllBytes(file.toPath()));
             JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
             StoredBundle bundle = new StoredBundle(parseLlm(root.optJSONObject("llm")), parseVoice(root.optJSONObject("voice")));
             cachedPath = file.getAbsolutePath();
             cachedLastModified = file.lastModified();
             cachedBundle = bundle;
             return bundle;
+        } catch (IOException | GeneralSecurityException | JSONException | RuntimeException unreadable) {
+            clearCacheLocked();
+            throw unreadable;
         } finally {
-            Arrays.fill(plaintext, (byte) 0);
+            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
         }
     }
 

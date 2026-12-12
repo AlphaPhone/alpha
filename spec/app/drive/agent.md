@@ -10,8 +10,8 @@ that the agent can never self-certify. Access changes (`syncAccess`) and
 restarts take effect in every stage so revoked grants or account switches
 never leak results across accounts. Reads reuse [Read](../../kit/read.md),
 approval cards reuse [Review](../../kit/review.md), mutations reuse
-[Attempt](../../kit/attempt.md), and sender checks reuse
-[Actor](../../kit/actor.md).
+[Attempt](../../kit/attempt.md), and sender checks distinguish the phone,
+the owner and the agent using [Operation](../approvals/operation.md).
 
 ## Story: Classify every Drive agent action and enforce owner approval
 
@@ -28,7 +28,6 @@ approval cards reuse [Review](../../kit/review.md), mutations reuse
 import read as R from "../../kit/read"
 import attempt as A from "../../kit/attempt"
 import review as V from "../../kit/review"
-import actor.* from "../../kit/actor"
 import operation as O from "../approvals/operation"
 import access.* from "./access"
 
@@ -118,8 +117,9 @@ pure def lawEveryDataOrWriteActionRequiresOwnerApproval(act: DriveAction, pref: 
 ## Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds
 
 > As the owner, I want the phone (never the agent) to verify card completeness
-> and Shared Drive constraints before showing an approval card, access changes
-> or restarts to immediately abort in-flight work, Drive content returned to
+> and Shared Drive constraints before showing an approval card, revocation
+> to stop work immediately, restarts to cancel pending requests and recheck
+> completed writes without repeating them, Drive content returned to
 > the agent to always be framed as untrusted data within 50 items and 64 KiB
 > without `acknowledgeAbuse`, and every Change to handle revision conflicts
 > and read-back verification honestly.
@@ -280,22 +280,22 @@ pure def restart(s: AgentDrive): Moved =
 ### The agent may navigate Drive via allow-listed Show, or propose one bounded data/write action whose card completeness and Shared Drive status are verified by the phone
 
 ```quint
-pure def canShowDrive(s: AgentDrive, targetItem: int, pref: O::Preference, by: Actor): bool =
-  by == Agent and s.stage == AgentIdle and pref == O::Direct
+pure def canShowDrive(s: AgentDrive, targetItem: int, pref: O::Preference, by: O::Actor): bool =
+  by == O::Agent and s.stage == AgentIdle and pref == O::Direct
     and actionPermittedByAccess(s.account, s.grant, s.driveChangesEnabled, ActShowDrive)
     and targetItem >= 0
 
-pure def showDrive(s: AgentDrive, targetItem: int, pref: O::Preference, by: Actor): Moved =
+pure def showDrive(s: AgentDrive, targetItem: int, pref: O::Preference, by: O::Actor): Moved =
   { state: s, out: List(ShowInDrive({ account: s.account, targetItem: targetItem })) }
 
-pure def canProposeAction(s: AgentDrive, act: DriveAction, targetItem: int, itemLimit: int, extractLimit: int, by: Actor): bool =
-  by == Agent and s.stage == AgentIdle and act != ActShowDrive
+pure def canProposeAction(s: AgentDrive, act: DriveAction, targetItem: int, itemLimit: int, extractLimit: int, by: O::Actor): bool =
+  by == O::Agent and s.stage == AgentIdle and act != ActShowDrive
     and actionPermittedByAccess(s.account, s.grant, s.driveChangesEnabled, act)
     and targetItem >= 0
     and itemLimit >= 1 and itemLimit <= maxListPageSize
     and extractLimit >= 1 and extractLimit <= maxAgentExtractBytes
 
-pure def proposeAction(s: AgentDrive, act: DriveAction, targetItem: int, itemLimit: int, extractLimit: int, by: Actor): AgentDrive =
+pure def proposeAction(s: AgentDrive, act: DriveAction, targetItem: int, itemLimit: int, extractLimit: int, by: O::Actor): AgentDrive =
   {
     ...s,
     stage: AgentPreparingCard,
@@ -312,17 +312,17 @@ pure def proposeAction(s: AgentDrive, act: DriveAction, targetItem: int, itemLim
     outcome: OutcomeNone,
   }
 
-pure def canCardPrepared(s: AgentDrive): bool =
-  s.stage == AgentPreparingCard
+pure def canCardPrepared(s: AgentDrive, by: O::Actor): bool =
+  by == O::Phone and s.stage == AgentPreparingCard
 
-pure def cardPrepared(s: AgentDrive, verifiedComplete: bool, targetSharedDrive: bool, targetCanDeleteChildren: bool, publicLink: bool, externalRecipient: bool): Moved =
-  if (s.act == ActEmptyTrash and targetSharedDrive and not(targetCanDeleteChildren))
+pure def cardPrepared(s: AgentDrive, verifiedComplete: bool, targetSharedDrive: bool, targetCanDeleteChildren: bool, publicLink: bool, externalRecipient: bool, by: O::Actor): Moved =
+  if (not(verifiedComplete) or (s.act == ActEmptyTrash and targetSharedDrive and not(targetCanDeleteChildren)))
     {
       state: {
         ...s,
         stage: AgentIdle,
-        targetSharedDrive: true,
-        targetCanDeleteChildren: false,
+        targetSharedDrive: targetSharedDrive,
+        targetCanDeleteChildren: targetCanDeleteChildren,
         publicLink: publicLink,
         externalRecipient: externalRecipient,
         completeCard: false,
@@ -339,7 +339,7 @@ pure def cardPrepared(s: AgentDrive, verifiedComplete: bool, targetSharedDrive: 
         targetCanDeleteChildren: targetCanDeleteChildren,
         publicLink: publicLink,
         externalRecipient: externalRecipient,
-        completeCard: verifiedComplete,
+        completeCard: true,
         dangerCard: isHighRiskAction(s.act) or publicLink or externalRecipient,
         card: V::present(V::revise(s.card)),
       },
@@ -350,12 +350,12 @@ pure def cardPrepared(s: AgentDrive, verifiedComplete: bool, targetSharedDrive: 
 ### Only the owner approves or declines a live phone-verified card; the agent may only withdraw
 
 ```quint
-pure def canApproveAction(s: AgentDrive, by: Actor): bool =
-  by == Owner and s.stage == AgentAwaitingApproval and V::canConfirm(s.card) and s.completeCard
+pure def canApproveAction(s: AgentDrive, by: O::Actor): bool =
+  by == O::Owner and s.stage == AgentAwaitingApproval and V::canConfirm(s.card) and s.completeCard
     and not(s.act == ActEmptyTrash and s.targetSharedDrive and not(s.targetCanDeleteChildren))
     and actionPermittedByAccess(s.account, s.grant, s.driveChangesEnabled, s.act)
 
-pure def approveAction(s: AgentDrive, by: Actor): Moved =
+pure def approveAction(s: AgentDrive, by: O::Actor): Moved =
   val confirmedCard = V::confirm(s.card)
   val asked = R::ask(s.lookRead)
   val att = A::dispatch(A::record(A::plan(s.writeAttempt.id + 1)))
@@ -386,19 +386,19 @@ pure def approveAction(s: AgentDrive, by: Actor): Moved =
       })),
     }
 
-pure def canDeclineAction(s: AgentDrive, by: Actor): bool =
-  by == Owner and s.stage == AgentAwaitingApproval
+pure def canDeclineAction(s: AgentDrive, by: O::Actor): bool =
+  by == O::Owner and s.stage == AgentAwaitingApproval
 
-pure def declineAction(s: AgentDrive, by: Actor): Moved =
+pure def declineAction(s: AgentDrive, by: O::Actor): Moved =
   {
     state: { ...s, stage: AgentIdle, completeCard: false, card: V::dismiss(s.card), outcome: OutcomeDeclined },
     out: List(ReportAgentOutcome({ outcome: OutcomeDeclined })),
   }
 
-pure def canWithdrawAction(s: AgentDrive, by: Actor): bool =
-  by == Agent and (s.stage == AgentPreparingCard or s.stage == AgentAwaitingApproval)
+pure def canWithdrawAction(s: AgentDrive, by: O::Actor): bool =
+  by == O::Agent and (s.stage == AgentPreparingCard or s.stage == AgentAwaitingApproval)
 
-pure def withdrawAction(s: AgentDrive, by: Actor): Moved =
+pure def withdrawAction(s: AgentDrive, by: O::Actor): Moved =
   {
     state: { ...s, stage: AgentIdle, completeCard: false, card: V::dismiss(s.card), outcome: OutcomeWithdrawn },
     out: List(ReportAgentOutcome({ outcome: OutcomeWithdrawn })),
@@ -502,6 +502,7 @@ pure def alwaysAgentBoundsAndCardIntegrityHold(s: AgentDrive): bool =
     and (s.lastExtractedBytes > 0 implies s.lastFramedUntrusted)
     and (s.lastItemCount > 0 implies s.lastFramedUntrusted)
     and (s.stage == AgentAwaitingApproval iff s.card.showing)
+    and (s.card.showing implies s.completeCard)
     and (s.stage == AgentPreparingCard implies not(s.completeCard))
     and (s.stage == AgentReading iff s.lookRead.status == R::Loading)
     and (s.stage == AgentWriting iff A::inFlight(s.writeAttempt))
@@ -535,10 +536,12 @@ pure def stepUntrustedFramingAndOwnerApprovalEnforced(before: AgentDrive, via: s
   })
 
 pure def lawAgentNeverApprovesOrDeclinesItsOwnAction(s: AgentDrive): bool =
-  not(canApproveAction(s, Agent)) and not(canDeclineAction(s, Agent))
+  not(canApproveAction(s, O::Agent)) and not(canDeclineAction(s, O::Agent))
+    and not(canCardPrepared(s, O::Agent)) and not(canCardPrepared(s, O::Owner))
 
-pure val eval_refuse_canApproveAction = { by: Agent }
-pure val eval_refuse_canDeclineAction = { by: Agent }
+pure val eval_refuse_canCardPrepared = { by: O::Agent }
+pure val eval_refuse_canApproveAction = { by: O::Agent }
+pure val eval_refuse_canDeclineAction = { by: O::Agent }
 pure val eval_refuse_canSyncAccess = { account: -1, grant: { read: false, write: false }, driveChangesEnabled: false }
 ```
 
@@ -567,63 +570,63 @@ pure def sometimesMidFlightRevocationAborts(s: AgentDrive): bool =
   s.outcome == OutcomeWithdrawn and s.lookRead.status == R::Failed
 
 pure val eval_witness_sometimesFramedLookDelivered = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActReadFile, 1, 10, 4096, Agent),
-  ("cardPrepared", true, false, false, false, false, Owner),
-  ("approveAction", Owner),
-  ("lookAnswered", 1, true, 1, 4096, true, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActReadFile, 1, 10, 4096, O::Agent),
+  ("cardPrepared", true, false, false, false, false, O::Phone),
+  ("approveAction", O::Owner),
+  ("lookAnswered", 1, true, 1, 4096, true, O::Owner),
 )
 
 pure val eval_witness_sometimesDocEditConflicted = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActEditDoc, 1, 10, 1024, Agent),
-  ("cardPrepared", true, false, false, false, false, Owner),
-  ("approveAction", Owner),
-  ("writeConflicted", 1, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActEditDoc, 1, 10, 1024, O::Agent),
+  ("cardPrepared", true, false, false, false, false, O::Phone),
+  ("approveAction", O::Owner),
+  ("writeConflicted", 1, O::Owner),
 )
 
 pure val eval_witness_sometimesHighRiskDangerCardApprovedAndVerified = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActShareFile, 1, 10, 1024, Agent),
-  ("cardPrepared", true, false, false, true, true, Owner),
-  ("approveAction", Owner),
-  ("writeAnswered", 1, true, true, Owner),
-  ("readBackAnswered", 1, true, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActShareFile, 1, 10, 1024, O::Agent),
+  ("cardPrepared", true, false, false, true, true, O::Phone),
+  ("approveAction", O::Owner),
+  ("writeAnswered", 1, true, true, O::Owner),
+  ("readBackAnswered", 1, true, O::Owner),
 )
 
 pure val eval_witness_sometimesSharedDriveEmptyTrashRefusedWithoutCap = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActEmptyTrash, 0, 10, 1024, Agent),
-  ("cardPrepared", true, true, false, false, false, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActEmptyTrash, 0, 10, 1024, O::Agent),
+  ("cardPrepared", true, true, false, false, false, O::Phone),
 )
 
 pure val eval_witness_sometimesMidFlightRevocationAborts = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActReadFile, 1, 10, 4096, Agent),
-  ("cardPrepared", true, false, false, false, false, Owner),
-  ("approveAction", Owner),
-  ("syncAccess", 2, { read: true, write: true }, true, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActReadFile, 1, 10, 4096, O::Agent),
+  ("cardPrepared", true, false, false, false, false, O::Phone),
+  ("approveAction", O::Owner),
+  ("syncAccess", 2, { read: true, write: true }, true, O::Owner),
 )
 
 pure val eval_witness_canShowDrive = (
-  ("syncAccess", 1, { read: true, write: false }, false, Owner),
-  ("showDrive", 1, O::Direct, Agent),
+  ("syncAccess", 1, { read: true, write: false }, false, O::Owner),
+  ("showDrive", 1, O::Direct, O::Agent),
 )
 
 pure val eval_witness_sometimesMakeCompleted = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActCreateDoc, 0, 10, 1024, Agent),
-  ("cardPrepared", true, false, false, false, false, Owner),
-  ("approveAction", Owner),
-  ("writeAnswered", 1, true, true, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActCreateDoc, 0, 10, 1024, O::Agent),
+  ("cardPrepared", true, false, false, false, false, O::Phone),
+  ("approveAction", O::Owner),
+  ("writeAnswered", 1, true, true, O::Owner),
 )
 
 pure val eval_witness_sometimesChangeVerifiedByReadBack = (
-  ("syncAccess", 1, { read: true, write: true }, true, Owner),
-  ("proposeAction", ActEditDoc, 1, 10, 1024, Agent),
-  ("cardPrepared", true, false, false, false, false, Owner),
-  ("approveAction", Owner),
-  ("writeAnswered", 1, true, true, Owner),
-  ("readBackAnswered", 1, true, Owner),
+  ("syncAccess", 1, { read: true, write: true }, true, O::Owner),
+  ("proposeAction", ActEditDoc, 1, 10, 1024, O::Agent),
+  ("cardPrepared", true, false, false, false, false, O::Phone),
+  ("approveAction", O::Owner),
+  ("writeAnswered", 1, true, true, O::Owner),
+  ("readBackAnswered", 1, true, O::Owner),
 )
 ```

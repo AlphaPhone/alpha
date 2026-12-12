@@ -70,14 +70,15 @@ class BrowserLogicTest {
     @Test
     fun tabLimitRefusesAgentAndExternalPagesWithoutOverwritingCurrentTab() {
         val db = InMemoryBrowserPersistence()
-        val store = createStore(db)
+        val owner = session()
+        val store = createStore(db, sessions = MutableStateFlow(owner))
         repeat(7) { assertNotNull(store.openUrlInNewTab("https://example.org/$it")) }
         val before = store.uiState.value.activeTab
         assertEquals(8, store.uiState.value.tabs.size)
         assertNull(store.openUrlInNewTab("https://example.org/extra"))
         assertNull(store.openNewTab(isPrivate = true))
         val search = VerifiedAgentOpen("alpha://browser/search?q=late", "id", 1, "nonce", null)
-        assertFalse(BrowserAgentOpenHandler.apply(store, search))
+        assertFalse(BrowserAgentOpenHandler.apply(store, search, owner))
         assertEquals(before, store.uiState.value.activeTab)
         assertEquals(8, createStore(db).uiState.value.tabs.size)
         store.closeTab(requireNotNull(before).id)
@@ -131,6 +132,159 @@ class BrowserLogicTest {
         assertNull(failed.clearAllBrowsingData())
         assertFalse(failed.uiState.value.clearing)
         assertEquals(prior, failed.uiState.value.tabs)
+    }
+
+    @Test
+    fun aRedirectNeedsReviewAndAnOldApprovalCannotSearchAnotherPage() {
+        val owner = session()
+        val store = createStore(sessions = MutableStateFlow(owner))
+        fun propose(): () -> Unit {
+            assertTrue(store.searchFromAgent("cats & dogs", "https://old.test/", owner))
+            val tab = requireNotNull(store.uiState.value.activeTab)
+            val command = requireNotNull(tab.lastCommand)
+            val page = "https://new.test/"
+            val load = requireNotNull(store.onWebPageStarted(tab.id, page, command.seq))
+            assertTrue(store.onWebPageFinished(load, page, "Search", false, false, true))
+            var choice: (() -> Unit)? = null
+            store.completeSiteSearch(tab.id, command.seq, page + "find", "q") { from, to, words, proceed ->
+                assertEquals("old.test", from)
+                assertEquals("new.test", to)
+                assertEquals("cats & dogs", words)
+                choice = proceed
+            }
+            assertEquals(page, store.uiState.value.activeTab?.url)
+            return requireNotNull(choice)
+        }
+        val first = propose()
+        assertTrue(store.navigateActiveTab("https://elsewhere.test/"))
+        first()
+        assertEquals("https://elsewhere.test/", store.uiState.value.activeTab?.url)
+        val fresh = propose()
+        fresh()
+        assertEquals("https://new.test/find?q=cats+%26+dogs", store.uiState.value.activeTab?.url)
+        val done = store.uiState.value.activeTab
+        fresh()
+        assertEquals(done, store.uiState.value.activeTab)
+    }
+
+    @Test
+    fun missingSiteSearchUsesTheSameNormalTab() {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val original = requireNotNull(store.uiState.value.activeTabId)
+        val engine = BrowserSearchEngine.DUCKDUCKGO
+        store.setSearchEngine(engine)
+        fun propose(): () -> Unit {
+            assertTrue(store.searchFromAgent("cats & dogs", "https://example.test/", sessions.value))
+            val tab = requireNotNull(store.uiState.value.activeTab)
+            val seq = requireNotNull(tab.lastCommand).seq
+            val load = requireNotNull(store.onWebPageStarted(tab.id, tab.url, seq))
+            assertTrue(store.onWebPageFinished(load, tab.url, "Example", false, false, true))
+            var approval: (() -> Unit)? = null
+            store.completeSiteSearch(tab.id, seq, null, null) { from, to, words, proceed ->
+                assertEquals("example.test", from)
+                assertEquals("duckduckgo.com", to)
+                assertEquals("cats & dogs example.test", words)
+                approval = proceed
+            }
+            assertEquals(tab.url, store.uiState.value.activeTab?.url)
+            return requireNotNull(approval)
+        }
+        val switched = propose()
+        val previous = requireNotNull(store.uiState.value.activeTabId)
+        store.selectTab(original)
+        store.selectTab(previous)
+        switched()
+        assertEquals("https://example.test/", store.uiState.value.activeTab?.url)
+
+        val navigated = propose()
+        assertTrue(store.navigateActiveTab("https://elsewhere.test/"))
+        navigated()
+        assertEquals("https://elsewhere.test/", store.uiState.value.activeTab?.url)
+
+        val changedOwner = propose()
+        sessions.value = session(2, "b")
+        changedOwner()
+        assertEquals("https://example.test/", store.uiState.value.activeTab?.url)
+
+        val changedEngine = propose()
+        store.setSearchEngine(BrowserSearchEngine.GOOGLE)
+        changedEngine()
+        assertEquals("https://example.test/", store.uiState.value.activeTab?.url)
+
+        store.setSearchEngine(engine)
+        val approved = propose()
+        val tabId = store.uiState.value.activeTabId
+        approved()
+        assertEquals(tabId, store.uiState.value.activeTabId)
+        assertEquals(engine.buildSearchUrl("cats & dogs example.test"), store.uiState.value.activeTab?.url)
+        val done = store.uiState.value.activeTab
+        approved()
+        assertEquals(done, store.uiState.value.activeTab)
+    }
+
+    @Test
+    fun namedSiteSearchUsesOnlyTheRequestedHostAndSameTab() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(null)
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db, sessions = sessions)
+        val owner = session()
+        val cold = async(start = CoroutineStart.UNDISPATCHED) {
+            store.awaitSearchOwner { it.ownerScope == owner.ownerScope && it.epoch == owner.epoch }
+        }
+        assertFalse(cold.isCompleted)
+        sessions.value = owner
+        val before = store.uiState.value.tabs.size
+        val handoff = VerifiedAgentOpen(
+            "alpha://browser/search?q=felines&site=https%3A%2F%2Fwikipedia.com%2F", "open", 1, "nonce", null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, handoff, cold.await()))
+        val first = requireNotNull(store.uiState.value.activeTab)
+        val command = requireNotNull(first.lastCommand)
+        assertEquals("https://wikipedia.com/", first.url)
+        assertEquals("felines", (command.action as BrowserNavAction.LoadUrl).search?.siteQuery)
+        assertEquals(before + 1, store.uiState.value.tabs.size)
+        val load = requireNotNull(store.onWebPageStarted(first.id, first.url, command.seq))
+        assertTrue(store.onWebPageFinished(load, first.url, "Wiki", false, false, true))
+        store.completeSiteSearch(first.id, command.seq, "https://other.test/", "search")
+        store.completeSiteSearch(first.id, command.seq, first.url, "email")
+        assertEquals(first.url, store.uiState.value.activeTab?.url)
+        store.completeSiteSearch(first.id, command.seq, first.url, "search")
+        assertEquals(first.id, store.uiState.value.activeTabId)
+        assertEquals(before + 1, store.uiState.value.tabs.size)
+        assertEquals("https://wikipedia.com/?search=felines", store.uiState.value.activeTab?.url)
+        val dispatch = requireNotNull(store.uiState.value.activeTab?.lastCommand).seq
+        assertTrue(store.isCurrentSearch(first.id, dispatch))
+        assertEquals(first.url, db.loadTabs().single { it.id == first.id }.url)
+        sessions.value = session(2)
+        assertFalse(store.isCurrentSearch(first.id, dispatch))
+        assertTrue(store.navigateActiveTab("https://example.test/other"))
+        store.completeSiteSearch(first.id, command.seq, first.url, "search")
+        assertEquals("https://example.test/other", store.uiState.value.activeTab?.url)
+        assertFalse(store.searchFromAgent("term", "https://user@example.test/", sessions.value))
+        assertFalse(store.searchFromAgent("term", "http://example.test/", sessions.value))
+        assertEquals(before + 1, store.uiState.value.tabs.size)
+    }
+
+    @Test
+    fun aSearchCannotSendOrDisplayThePriorOwnersWordsAfterTheSessionChangesDuringLoad() = runTest {
+        for (replacement in listOf(null, session(), session(2), session(owner = "b"))) {
+            val owner = session()
+            val sessions = MutableStateFlow<ResidentSession?>(owner)
+            val store = createStore(sessions = sessions)
+            val site = "https://example.test/"
+            assertTrue(store.searchFromAgent("private words", site, owner))
+            val tab = requireNotNull(store.uiState.value.activeTab)
+            val seq = requireNotNull(tab.lastCommand).seq
+            val load = requireNotNull(store.onWebPageStarted(tab.id, site, seq))
+            sessions.value = replacement
+            assertTrue(store.onWebPageFinished(load, site, "Example", false, false, true))
+            store.completeSiteSearch(tab.id, seq, null, null) { _, _, _, _ -> error("Stale search review") }
+            store.completeSiteSearch(tab.id, seq, site, "q")
+            assertEquals(site, store.uiState.value.activeTab?.url)
+            assertFalse(store.searchFromAgent("private words", site, owner))
+            assertNull(store.awaitSearchOwner { it === owner })
+        }
     }
 
     @Test

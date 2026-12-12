@@ -63,6 +63,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
     <DialogPrimitive.Portal container={surface.container}>
       {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", overDock && aboveDock, overlayClassName)} />}
       <DialogPrimitive.Content
+        data-alpha-sheet="" data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease"
         {...(description ? {} : { "aria-describedby": undefined })}
         className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding],
           !placed && companion && companionHeight, className)}

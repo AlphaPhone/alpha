@@ -936,6 +936,7 @@ class AlphaOsClientEnginesTest {
                 "mode": "$currentMode",
                 "activeModelId": "gemma-4-e2b-it-q4",
                 "activeStatus": "${if (active) "ready" else "idle"}",
+                "loaded": $active,
                 "engineAvailable": true,
                 "metered": true,
                 "deviceRamMb": 7326,
@@ -990,7 +991,7 @@ class AlphaOsClientEnginesTest {
                     "status" -> statusEnvelope()
                     "setMode" -> {
                         currentMode = args.getString("mode")
-                        """{"ok":true,"result":{"ok":true,"mode":"$currentMode"}}"""
+                        """{"ok":true,"result":{"ok":true,"mode":"$currentMode","activeModelId":"gemma-4-e2b-it-q4"}}"""
                     }
                     "download" -> {
                         if (!args.optBoolean("allowMetered", false)) {
@@ -1012,7 +1013,7 @@ class AlphaOsClientEnginesTest {
                         installPhase = "installed"
                         percent = 100
                         downloadedBytes = 1000000000L
-                        """{"ok":true,"result":{"ok":true,"activeModelId":"gemma-4-e2b-it-q4","activeStatus":"ready"}}"""
+                        """{"ok":true,"result":{"ok":true,"activeModelId":"gemma-4-e2b-it-q4","activeStatus":"ready","loaded":true}}"""
                     }
                     "unload" -> {
                         active = false
@@ -1125,6 +1126,60 @@ class AlphaOsClientEnginesTest {
             assertTrue(calls.any { it.first == "activate" })
             assertTrue(calls.any { it.first == "unload" })
             assertTrue(calls.any { it.first == "delete" })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun failedOrUnconfirmedLocalActivationNeverSwitchesTheMode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val id = "gemma-4-e2b-it-q4"
+        val methods = mutableListOf<String>()
+        var reply = ""
+        var readback = ""
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            onPlatformPluginCall = { _, method, _ ->
+                methods += method
+                when (method) {
+                    "activate" -> reply
+                    "setMode" -> """{"ok":true,"result":{"ok":true,"mode":"local","activeModelId":"$id"}}"""
+                    "status" -> readback
+                    else -> error("Unexpected method $method")
+                }
+            },
+        )
+        try {
+            val receipt = org.json.JSONObject().put("ok", true).put("activeModelId", id).put("activeStatus", "ready")
+            for (candidate in listOf(
+                receipt.toString(),
+                receipt.put("loaded", false).toString(),
+                receipt.put("loaded", "true").toString(),
+                receipt.put("loaded", true).put("activeModelId", "other").toString(),
+                receipt.put("activeModelId", id).put("activeStatus", "idle").toString(),
+                receipt.put("activeStatus", "ready").put("ok", false).toString(),
+            )) {
+                reply = """{"ok":true,"result":$candidate}"""
+                methods.clear()
+                client.activateLocalAiModel(id)
+                advanceUntilIdle()
+                assertEquals(listOf("activate"), methods)
+                assertFalse(client.state.value.localAi.busy)
+                assertFalse(client.state.value.localAi.errorMessage.isNullOrBlank())
+                assertEquals(null, client.state.value.localAi.statusMessage)
+            }
+            reply = """{"ok":true,"result":{"ok":true,"activeModelId":"$id","activeStatus":"ready","loaded":true}}"""
+            readback = """{"ok":true,"result":{"mode":"local","activeModelId":"$id","activeStatus":"idle","engineAvailable":true,"loaded":false,"models":[]}}"""
+            methods.clear()
+            client.activateLocalAiModel(id)
+            advanceUntilIdle()
+            assertEquals(listOf("activate", "setMode", "status"), methods)
+            assertEquals("The selected model is not active.", client.state.value.localAi.errorMessage)
+            assertEquals(null, client.state.value.localAi.statusMessage)
         } finally {
             client.close()
         }

@@ -141,6 +141,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -369,6 +370,7 @@ internal fun SignalScreen(
 
     uiState.pendingDeleteMessage?.let { target ->
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = onDismissDeleteMessage,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Delete message?") },
@@ -421,6 +423,7 @@ internal fun SignalScreen(
 
     if (uiState.unlinkConfirmOpen) {
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { onUnlinkConfirmChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Unlink this device?") },
@@ -1406,7 +1409,9 @@ private fun SignalChatsListScreen(
                 }
             }
 
-            if (visible.isEmpty() && uiState.searchResults.isEmpty() && !uiState.loadingChats) {
+            if (visible.isEmpty() && uiState.searchResults.isEmpty() && !uiState.loadingChats &&
+                !uiState.loadingStatus && uiState.errorBanner.isNullOrBlank() && !uiState.unreachable
+            ) {
                 item(key = "sig-empty") {
                     if (uiState.searchQuery.isNotBlank()) {
                         EmptyCenterMessage(
@@ -1420,10 +1425,16 @@ private fun SignalChatsListScreen(
                             subtitle = "Archived conversations will appear here.",
                             icon = Icons.Rounded.ChatBubbleOutline,
                         )
+                    } else if (uiState.filter != SignalChatFilter.ALL) {
+                        EmptyCenterMessage(
+                            title = "No chats in this filter",
+                            subtitle = "Choose All to see your other chats.",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                        )
                     } else {
                         EmptyCenterMessage(
-                            title = "No chats yet",
-                            subtitle = "Synced Signal contacts and new messages will appear here.",
+                            title = "No chats on this device",
+                            subtitle = "Sync asks your phone for contacts and groups. It doesn’t transfer old messages.",
                             icon = Icons.Rounded.ChatBubbleOutline,
                             action = {
                                 FilledTonalButton(
@@ -2243,6 +2254,7 @@ private fun SignalSafetyNumberDialog(
 ) {
     val groups = safety.digitGroups
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         title = { Text("Safety number") },
@@ -2297,6 +2309,7 @@ private fun SignalSettingsDialog(
     var unlink by remember(uiState.linkedDevices) { mutableStateOf<SignalLinkedDevice?>(null) }
     unlink?.let { device ->
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { unlink = null },
             title = { Text("Unlink this companion?") },
             text = { Text(device.name) },
@@ -2316,6 +2329,7 @@ private fun SignalSettingsDialog(
         return
     }
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         title = { Text("Signal settings") },

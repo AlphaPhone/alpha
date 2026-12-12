@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,15 @@ class WalletScreenFrame internal constructor(
     internal val state: WalletUiState,
     internal val visible: Set<String>,
 )
+
+internal fun WalletUiState.isForeground(
+    resumed: Boolean, owner: ResidentSession?, current: ResidentSession?, live: WalletUiState,
+): Boolean = resumed && owner != null && owner === current && this === live
+
+internal val WalletUiState.requiresSecureWindow: Boolean
+    get() = activeSheet == WalletSheet.REVIEW_TRANSFER || activeReview != null || isReviewLoading || isDeciding ||
+        isMutatingCustody || isImportingPass || isOpeningBankLink || isSavingPass ||
+        activeSheet == WalletSheet.SEND && (sendDraft.isSubmitting || sendDraft.recipient.isNotEmpty() || sendDraft.amount.isNotEmpty())
 
 internal class WalletScreenFrames {
     private val covers = mutableSetOf<Any>()
@@ -36,15 +46,12 @@ internal class WalletScreenFrames {
         val sheetVisible = when (state?.activeSheet) {
             WalletSheet.ADD_PASS, WalletSheet.PASS_DETAIL -> state.activeTab == WalletSectionTab.PASSES
             WalletSheet.RECEIVE -> state.activeTab == WalletSectionTab.CRYPTO && state.canReceive && CLOSE_RECEIVE in visible
-            WalletSheet.SEND -> state.activeTab == WalletSectionTab.CRYPTO && !state.isCryptoBusy &&
-                !state.sendDraft.isSubmitting && state.sendDraft.recipient.isEmpty() && state.sendDraft.amount.isEmpty() &&
-                CLOSE_TRANSFER in visible
+            WalletSheet.SEND -> state.activeTab == WalletSectionTab.CRYPTO && !state.isCryptoBusy && CLOSE_TRANSFER in visible
             WalletSheet.NONE -> state.selectedPassId == null && WalletSectionTab.entries.all { it.label in visible }
             WalletSheet.REVIEW_TRANSFER, null -> false
         }
         if (state == null || !sheetVisible || visible.isEmpty() || covers.isNotEmpty() ||
-            state.activeReview != null || state.isReviewLoading || state.isDeciding || state.isMutatingCustody ||
-            state.isImportingPass || state.isOpeningBankLink || state.isSavingPass
+            state.requiresSecureWindow
         ) {
             drawn.value = null
             return null

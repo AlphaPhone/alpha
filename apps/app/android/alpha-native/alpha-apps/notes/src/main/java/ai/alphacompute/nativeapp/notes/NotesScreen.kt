@@ -1881,16 +1881,18 @@ private fun NoteEditorScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = onAddToChecklist,
-                            modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.CHECKLIST, it) },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Checklist,
-                                contentDescription = NotesScreenControl.CHECKLIST.label,
-                                tint = palette.foreground,
-                                modifier = Modifier.size(22.dp),
-                            )
+                        if (note.canAddChecklist) {
+                            IconButton(
+                                onClick = onAddToChecklist,
+                                modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.CHECKLIST, it) },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Checklist,
+                                    contentDescription = NotesScreenControl.CHECKLIST.label,
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
 
                         Box {
@@ -2087,6 +2089,16 @@ private fun NoteEditorScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (!note.canAddChecklist) {
+                item(key = "format-notice") {
+                    val message = when (note.sourceKind) {
+                        NoteSourceKind.UNVERIFIED -> "Refresh Notes before adding a checklist."
+                        NoteSourceKind.LINK -> "To keep this link intact, start a separate note for your checklist."
+                        else -> "To keep this recording intact, start a separate note for your checklist."
+                    }
+                    Text(text = message, color = palette.muted, fontSize = 14.sp)
+                }
+            }
             item(key = "title") {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     val titleStyle = TextStyle(

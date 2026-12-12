@@ -45,7 +45,7 @@ export function BrowserReview({ open, title, children, confirmLabel, cancelLabel
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container}>
         <AlertDialogPrimitive.Overlay className={reviewOverlay} />
-        <AlertDialogPrimitive.Content ref={layerRef} {...screenMark(screen)} {...(children ? {} : { "aria-describedby": undefined })} className={reviewPanel}>
+        <AlertDialogPrimitive.Content ref={layerRef} data-alpha-sheet="" data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease" {...screenMark(screen)} {...(children ? {} : { "aria-describedby": undefined })} className={reviewPanel}>
           <section aria-label="Operation details" className="min-h-0 flex-1 overflow-y-auto overscroll-contain wrap-anywhere">
             <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
             {children ? (

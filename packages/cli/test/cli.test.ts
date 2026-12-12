@@ -807,7 +807,7 @@ sys.exit(2)
         const full = stored("signed/os-ota/" + digest(bytes) + "/" + pixelOtaAttemptKey(run, "1", "2") + "/ota.zip", bytes);
         const originalRecord = objects.get(signed.record.object);
         if (!originalRecord) throw new Error("Missing archived fixture release record");
-        const record = JSON.parse(originalRecord.toString());
+        const record = parseJsonObject(originalRecord.toString());
         Object.assign(record, { product: "alpha_stallion_phone", device: "stallion",
           build: { fingerprint: signed.fingerprint, dateUtc: run },
           artifacts: { signedTargetFiles: { sha256: signed.targetFiles.sha256, sizeBytes: signed.targetFiles.bytes },
@@ -819,7 +819,8 @@ sys.exit(2)
           signReceipt: stored(pixelObjectPrefix("release", run, "1", "2") + "/sign/receipt.json", Buffer.from(JSON.stringify(signer))),
           buildReceipt: stored(pixelObjectPrefix("release", run, "1", "1") + "/build/receipt.json", Buffer.from(JSON.stringify(build))) };
         return { row, publication: { sign: signer, build, delivery,
-          manifest: { ...JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), sha256: full.sha256, sizeBytes: full.bytes }, pins: JSON.parse(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
+          manifest: { ...parseJsonObject(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), sha256: full.sha256, sizeBytes: full.bytes },
+          pins: parseJsonObject(fs.readFileSync(path.join(dir, "pins.json"), "utf8")) } };
       };
       const previous = archived("77"), latest = archived("78");
       const hash = latest.row.ota.sha256;
@@ -831,14 +832,16 @@ sys.exit(2)
         fs.writeFileSync(path.join(app, "aosp/pixel10a-bridge-sources.json"), JSON.stringify({ schema: "alpha-pixel-bridge-sources/v1", sources: [previous.row], fieldTargets }));
         return publishedFieldPairs(app, fs.mkdtempSync(path.join(dir, "field-signed-")));
       };
-      vi.stubGlobal("fetch", async (target: string | URL, options: RequestInit) => {
+      vi.stubGlobal("fetch", (target: string | URL, options: RequestInit) => {
         const url = new URL(target);
-        if (url.hostname === "metadata.google.internal") return Response.json({ access_token: "guest" }, { headers: { "metadata-flavor": "Google" } });
+        if (url.hostname === "metadata.google.internal") {
+          return Promise.resolve(Response.json({ access_token: "guest" }, { headers: { "metadata-flavor": "Google" } }));
+        }
         expect(url.hostname).toBe("storage.googleapis.com");
         expect(options.headers).toEqual({ Authorization: "Bearer guest" });
         expect(url.searchParams.get("generation")).toBe("77");
         const data = objects.get(decodeURIComponent(url.pathname.split("/o/")[1] ?? ""));
-        return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 });
+        return Promise.resolve(data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 }));
       });
       await expect(review([])).rejects.toThrow("one reviewed published");
       await expect(review([{ ...fieldTarget, targetFiles: previous.row.targetFiles }])).rejects.toThrow("differs from the original");

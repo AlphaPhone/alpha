@@ -709,10 +709,24 @@ function renderComposerAction(A) {
       `;
 }
 
+function inferenceNotice(S) {
+  const account = S.account;
+  if (!account || account.records.agentState !== "Ready" || S.assistant.composerMode === "away") return "";
+  const model = account.ai;
+  const cloud = model.modelMode === "cloud" && account.signedIn && S.scenario !== "signed-out"
+    && S.scenario !== "loading" && ["Active", "Credits", "OfflineGrace"].includes(account.billing.standing);
+  const direct = model.modelMode === "key" && model.keys.cerebras.saved;
+  if (!cloud && !direct) return "";
+  const recipient = cloud ? "Alpha Cloud" : "Cerebras using your key";
+  return `<div id="asst-inference" class="asst-inference" data-proto-id="asst-inference"
+    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">Prompts and the context you share go to ${recipient}.</div>`;
+}
+
 function renderComposerFooter(S) {
   const A = S.assistant;
-  if (S.voice.active) return renderTalkControls(S, false);
-  if (S.dictation.active) return renderDictationControls(S);
+  const notice = inferenceNotice(S);
+  if (S.voice.active) return notice + renderTalkControls(S, false);
+  if (S.dictation.active) return notice + renderDictationControls(S);
 
   const awayNotice = A.composerMode === "away"
     ? `<div class="asst-composer-note" data-proto-id="asst-composer-away">${ui.icon("wifiOff", "ico-xs")}<span>Assistant is away — replies resume when connected.</span></div>`
@@ -746,14 +760,14 @@ function renderComposerFooter(S) {
       </div>`
     : "";
 
-  return `<div class="asst-composer-wrap" data-proto-id="asst-composer">
+  return notice + `<div class="asst-composer-wrap" data-proto-id="asst-composer">
     ${awayNotice}
     ${quoteBar}
     ${editBar}
     ${attachStrip}
     <div class="asst-composer-row">
       <button type="button" class="icon-btn" data-act="asst-actions-open" aria-label="Chat actions" data-proto-id="asst-plus-btn">${ui.icon("plus")}</button>
-      <input type="text" class="asst-composer-input" placeholder="Ask Alpha…" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha" />
+      <input type="text" class="asst-composer-input" placeholder="Ask Alpha…" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha"${notice ? ' aria-describedby="asst-inference"' : ""} />
       <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate message" data-proto-id="asst-dictation-btn">${ui.icon("mic")}</button>
       ${renderComposerAction(A)}
     </div>
@@ -1086,7 +1100,7 @@ function renderAssistantSlot(S, ctx) {
   // 1. Bar detent (collapsed): either Voice compact pill, Dock compact pill (in non-Home/Browser/Comms apps), or Full Ask Alpha dock bar
   if (detent === "Bar") {
     if (V.active) {
-      return `<div class="asst-dock-shell" data-proto-id="asst-dock-voice">${renderTalkControls(S, true)}</div>`;
+      return `<div class="asst-dock-shell" data-proto-id="asst-dock-voice">${inferenceNotice(S)}${renderTalkControls(S, true)}</div>`;
     }
     const overOwnBar = P.COMMS_VIEWS.has(S.view);
     if (S.stow === "Stowed" || (overOwnBar && S.stow !== "Shown")) {
@@ -1096,6 +1110,7 @@ function renderAssistantSlot(S, ctx) {
     }
     if (S.dockPill) {
       return `<div class="asst-dock-pill-wrap${overOwnBar ? " over-own-bar" : ""}" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-pill">
+        ${inferenceNotice(S)}
         <div class="asst-dock-pill">
           <button type="button" class="asst-pill-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-pill-open">${ui.alphaMark()}</button>
           <button type="button" class="asst-pill-type" data-act="asst-open-typing" data-proto-id="asst-pill-type">Type</button>
@@ -1104,6 +1119,7 @@ function renderAssistantSlot(S, ctx) {
       </div>`;
     }
     return `<div class="asst-dock-shell" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-bar">
+      ${inferenceNotice(S)}
       <div class="asst-dock-bar">
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
         <button type="button" class="asst-dock-prompt" data-act="asst-open-typing" data-proto-id="asst-dock-prompt">Ask Alpha…</button>

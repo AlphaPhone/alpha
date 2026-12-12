@@ -279,7 +279,7 @@ public final class AlphaLocalInferenceHost {
                 Context appContext = context.getApplicationContext();
                 Path socket = new File(appContext.getFilesDir(), SOCKET_RELATIVE_PATH).toPath();
                 AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
-                sharedInstance = new AlphaLocalInferenceHost(socket, manager, new VoiceNativeReflectionEngine());
+                sharedInstance = new AlphaLocalInferenceHost(socket, manager, new VoiceNativeReflectionEngine(manager));
             }
             return sharedInstance;
         }
@@ -342,6 +342,16 @@ public final class AlphaLocalInferenceHost {
     /** Reports whether the underlying native LLM engine is linked and available. */
     public boolean isEngineAvailable() {
         return engine.isAvailable();
+    }
+
+    boolean isLoaded(String modelId) {
+        long handle = textContextHandle;
+        return handle != 0L && modelId != null && modelId.equals(loadedModelId) && handle == textContextHandle;
+    }
+
+    JSONObject statusJson() throws JSONException {
+        JSONObject status = modelManager.statusJson(isEngineAvailable(), socketPath.toString());
+        return status.put("loaded", isLoaded(status.optString("activeModelId")));
     }
 
     /** Starts listening on the owner-only Unix domain socket ({@code 0600}). Idempotent. */
@@ -602,6 +612,7 @@ public final class AlphaLocalInferenceHost {
         if (entry == null) {
             return errorJson("UNKNOWN_MODEL", "Unknown model: " + modelId);
         }
+        if (!engine.isAvailable()) return errorJson("ENGINE_UNAVAILABLE", "Native libelizainference text stream is unavailable");
         File bundleDir = modelManager.modelBundleDir(entry.id());
         if (!modelManager.isInstalled(entry)) {
             modelManager.fetchSelectedWhenLocal();
@@ -621,14 +632,11 @@ public final class AlphaLocalInferenceHost {
             if (textContextHandle != 0L && bundlePath.equals(loadedBundleDir)) {
                 return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
             }
-            closeContextLocked();
-            if (!engine.isAvailable()) {
-                return errorJson("ENGINE_UNAVAILABLE", "Native libelizainference text stream is unavailable");
-            }
             String memoryRefusal = memoryRefusalMessage(entry, entry.id(), "embedding".equals(entry.role()));
             if (memoryRefusal != null) {
                 return errorJson(ERROR_INSUFFICIENT_MEMORY, memoryRefusal);
             }
+            closeContextLocked();
             long ctx = engine.openContext(bundlePath);
             if (ctx == 0L) {
                 return errorJson("LOAD_FAILED", "Native context creation failed for " + entry.id());
@@ -706,6 +714,7 @@ public final class AlphaLocalInferenceHost {
                 loadedBundleDir = bundlePath;
                 loadedModelId = modelId;
                 textContextHandle = opened;
+                modelManager.noteLoaded(entry);
                 coldLoad = true;
             }
             if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
@@ -741,9 +750,8 @@ public final class AlphaLocalInferenceHost {
                     return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
                 }
                 StringBuilder accumulated = new StringBuilder();
-                int emittedOffset = 0;
+                int visibleOffset = 0;
                 int produced = 0;
-                int maxStopLen = maxLength(stops);
                 while (produced < tokenCap && !turn.stopped()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
@@ -755,27 +763,25 @@ public final class AlphaLocalInferenceHost {
                     accumulated.append(piece);
                     produced += Math.max(0, nout);
 
-                    int stopIndex = firstStopIndex(accumulated, stops);
+                    String raw = accumulated.toString();
+                    int stopIndex = firstStopIndex(raw, stops);
                     if (stopIndex >= 0) {
-                        if (deltaConsumer != null && stopIndex > emittedOffset) {
-                            deltaConsumer.onDelta(accumulated.substring(emittedOffset, stopIndex));
-                        }
                         accumulated.setLength(stopIndex);
-                        emittedOffset = stopIndex;
                         break;
                     }
-                    if (deltaConsumer != null) {
-                        int safeEnd = Math.max(emittedOffset, accumulated.length() - maxStopLen);
-                        if (safeEnd > emittedOffset) {
-                            deltaConsumer.onDelta(accumulated.substring(emittedOffset, safeEnd));
-                            emittedOffset = safeEnd;
+                    if (deltaConsumer != null && !turn.stopped()) {
+                        String visible = AlphaLocalChatTemplate.stripPrivateChannels(raw);
+                        int safeEnd = AlphaLocalChatTemplate.safeDeltaEnd(visible, stops);
+                        if (safeEnd > visibleOffset && !turn.stopped()) {
+                            deltaConsumer.onDelta(visible.substring(visibleOffset, safeEnd));
+                            visibleOffset = safeEnd;
                         }
                     }
                     if (done || nout <= 0) break;
                 }
-                if (deltaConsumer != null && accumulated.length() > emittedOffset
-                    && !turn.stopped()) {
-                    deltaConsumer.onDelta(accumulated.substring(emittedOffset));
+                if (deltaConsumer != null && !turn.stopped()) {
+                    String visible = AlphaLocalChatTemplate.stripPrivateChannels(accumulated.toString());
+                    if (visible.length() > visibleOffset && !turn.stopped()) deltaConsumer.onDelta(visible.substring(visibleOffset));
                 }
                 if (turn.stopped()) {
                     return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);
@@ -1143,7 +1149,7 @@ public final class AlphaLocalInferenceHost {
                 case "status" -> {
                     String currentLoadedModelId = loadedModelId;
                     String currentLoadedEmbeddingModelId = loadedEmbeddingModelId;
-                    writeLine(writer, modelManager.statusJson(engine.isAvailable(), socketPath.toString())
+                    writeLine(writer, statusJson()
                         .put("id", id)
                         .put("ok", true)
                         .put("llmMode", modelManager.mode())
@@ -1370,24 +1376,15 @@ public final class AlphaLocalInferenceHost {
         return "";
     }
 
-    private static int firstStopIndex(CharSequence text, List<String> stops) {
-        String s = text.toString();
+    private static int firstStopIndex(String text, List<String> stops) {
         int earliest = -1;
         for (String stop : stops) {
-            int found = s.indexOf(stop);
+            int found = text.indexOf(stop);
             if (found >= 0 && (earliest < 0 || found < earliest)) {
                 earliest = found;
             }
         }
         return earliest;
-    }
-
-    private static int maxLength(List<String> items) {
-        int max = 0;
-        for (String item : items) {
-            if (item.length() > max) max = item.length();
-        }
-        return max;
     }
 
     private static void writeLine(BufferedWriter writer, JSONObject payload) throws IOException {
@@ -1473,6 +1470,12 @@ public final class AlphaLocalInferenceHost {
     /** Reflection adapter invoking {@code ai.eliza.voice.VoiceNative} without modifying {@code .eliza/}. */
     static final class VoiceNativeReflectionEngine implements NativeLlmEngine {
         private static final String VOICE_NATIVE_CLASS = "ai.eliza.voice.VoiceNative";
+        private final AlphaLocalModelManager manager;
+
+        VoiceNativeReflectionEngine(AlphaLocalModelManager manager) {
+            this.manager = manager;
+        }
+
         private volatile boolean resolved;
         private Method llmStreamSupported;
         private Method embedSupported;
@@ -1559,7 +1562,9 @@ public final class AlphaLocalInferenceHost {
         }
 
         @Override public long openContext(String bundleDir) {
-            if (!ensureResolved()) return 0L;
+            var entry = AlphaLocalLlmCatalog.byId(new File(bundleDir).getName());
+            if (entry == null || !manager.modelBundleDir(entry.id()).getAbsolutePath().equals(bundleDir)
+                || !manager.verifiedForOpen(entry) || !ensureResolved()) return 0L;
             try {
                 Object result = contextCreateUtf8.invoke(null, (Object) bundleDir.getBytes(StandardCharsets.UTF_8));
                 return result instanceof Long handle ? handle : 0L;

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Activity from "../gen/app__settings__activity.effect.vibe";
 import * as Android from "../gen/app__settings__android.effect.vibe";
@@ -18,7 +19,10 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
+import { openPlanFromReply } from "../src/account/allowance.vibe";
 import { showSection } from "../src/account/agent.vibe";
+import { accountShelfSnapshot, googleAccessKey } from "../src/account/bridge.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -48,6 +52,8 @@ const fetchWithNotices: typeof fetch = (input, init) => {
   return url.endsWith("licenses/third-party-notices.json") ? shipped() : originalFetch(input, init);
 };
 vi.stubGlobal("fetch", fetchWithNotices);
+
+const noGoogleChanges = { gmailChanges: false, calendarEdits: false, driveChanges: false };
 
 const settingsMounts = (...more: Place[]) => only("home", "view:Settings", "settings/phone", "settings/activity", "settings/notification-collection", "overlay", ...more);
 const open = (world: Scene, ...more: Place[]) => openAlpha(world, settingsMounts(...more));
@@ -372,6 +378,31 @@ describe("Settings", () => {
     expect(recovery.starts).toBe(archived === recovery.retained ? 1 : 0);
   });
 
+  it.each(["Sheet", "Full"] as const)('Manage plan lowers %s over Settings, checks the visit and opens only the current plan (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async (detent) => {
+    const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+    const { alpha } = await settingsOpen({ ...scene(), phone: true, checkout });
+    const runtime = accountRuntime(alpha);
+    await until(alpha, runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    await until(alpha, runtime, Plan.Machine, (s) => s.standing === "Unfunded");
+    const visit = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()));
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent })));
+    const { route } = await visit();
+    expect(await alpha.runtime.runPromise(openPlanFromReply(route - 1))).toBe(false);
+    expect((await visit()).assistant).toBe(detent);
+    expect(await alpha.runtime.runPromise(openPlanFromReply(route))).toBe(true);
+    expect((await visit()).assistant).toBe("Bar");
+    await until(alpha, runtime, Plan.Machine, (s) => s.funding);
+    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
+    expect(document.querySelector<HTMLDetailsElement>('[role="dialog"] details')?.open).toBe(true);
+    expect(checkout.starts).toEqual([]);
+    expect(checkout.opened).toEqual([]);
+    await backFromAccount(alpha);
+    await until(alpha, runtime, Plan.Machine, (s) => !s.funding);
+    const shown = await visit();
+    expect(await runtime.runPromise(showSection("billing", { route: shown.route, signIn: -1 }))).toBe(false);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('Reviews the price and confirms only the exact Stripe checkout (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
     const world = { ...scene(), phone: true, checkout };
@@ -528,13 +559,73 @@ describe("Settings", () => {
     });
   });
 
-  // spec/kit/review.md, "Story: Confirm what was shown"
-  it('Review notification collection and choose apps (spec/app/notices/collection.md, "Story: Manage collection in Settings")', async () => {
+  async function reviewOtherApps() {
     const { world } = await settingsOpen();
     await press("General");
     await tap("Notifications");
     await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
     await tap("Other apps");
+    return world;
+  }
+
+  it('Put a sheet away with a finger (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+    const world = await reviewOtherApps();
+    const panel = await vi.waitFor(() => {
+      const sheet = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!sheet?.textContent?.includes("Read notifications from other apps?")) throw new Error("missing review sheet");
+      return sheet;
+    });
+    expect(panel.dataset.story).toBe('spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"');
+    expect(panel.dataset.quint).toBe("sheetRelease");
+    const confirm = button("Turn on");
+    if (!confirm) throw new Error("missing confirmation");
+    Object.defineProperties(panel, {
+      offsetWidth: { value: 390 },
+      offsetHeight: { value: 240 },
+      getBoundingClientRect: { value: () => new DOMRect(0, 200, 195, 120) },
+    });
+    const contact = (target: Element, type: string, x: number, y: number) => drawn(() => {
+      const touch = new Touch({ target, identifier: 3, clientX: x / 2, clientY: 200 + y / 2 });
+      const touches = type === "touchend" || type === "touchcancel" ? [] : [touch];
+      target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [touch] }));
+    });
+    const pull = async (distance: number, from = 12, target: Element = panel) => {
+      await contact(target, "touchstart", 190, from);
+      await contact(target, "touchmove", 190, from + distance);
+    };
+    const stays = () => {
+      expect(panel.isConnected).toBe(true);
+      expect(panel.style.getPropertyValue("translate")).toBe("");
+      expect(world.settings.mirror.enabled).toBe(false);
+    };
+    await pull(100, 80);
+    await contact(panel, "touchend", 190, 180);
+    stays();
+    await pull(100, 12, confirm);
+    await contact(confirm, "touchend", 190, 112);
+    stays();
+    await contact(panel, "touchstart", 190, 12);
+    await contact(panel, "touchmove", 280, 25);
+    await contact(panel, "touchend", 190, 112);
+    stays();
+    await pull(100);
+    await contact(panel, "touchcancel", 190, 112);
+    stays();
+    await pull(71);
+    expect(panel.style.getPropertyValue("translate")).toContain("71px");
+    await contact(panel, "touchend", 190, 83);
+    stays();
+    await pull(72);
+    expect(panel.style.getPropertyValue("translate")).toContain("72px");
+    await contact(panel, "touchend", 190, 84);
+    await vi.waitFor(() => expect(panel.isConnected).toBe(false));
+    expect(world.settings.mirror.enabled).toBe(false);
+    await vi.waitFor(() => expect(titled("Other apps")?.hasAttribute("disabled")).toBe(false));
+  });
+
+  // spec/kit/review.md, "Story: Confirm what was shown"
+  it('Review notification collection and choose apps (spec/app/notices/collection.md, "Story: Manage collection in Settings")', async () => {
+    const world = await reviewOtherApps();
     expect(world.settings.mirror.enabled).toBe(false);
     world.settings.mirror = { ...world.settings.mirror, revision: "changed-while-reviewing" };
     await press("Turn on");
@@ -917,13 +1008,15 @@ describe("Settings", () => {
     const unread = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
     expect([Prefs.asksBeforeActing(unread, "WebAction"), Prefs.allows(unread, "BrowserPage")]).toEqual([true, false]);
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
-    await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: false, calendarEdits: false, driveChanges: false }]));
+    await vi.waitFor(() => expect(world.settings.consents).toEqual([noGoogleChanges]));
     // spec/app/settings/preferences.md, "When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again"
     await press("Privacy");
     await tap("Recover device settings");
     await press("Recover");
     // spec/app/settings/preferences.md, "A new phone starts with device defaults and no permission to change a signed-in Google account"
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "BrowserPage") && Prefs.allows(s, "TelegramContext") && Prefs.allows(s, "SlackContext") && !Prefs.asksBeforeActing(s, "WebAction") && s.images);
+    const recovered = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
+    expect([recovered.shares.includes("DriveChanges"), Prefs.allows(recovered, "DriveChanges"), recovered.agentGoogle]).toEqual([true, false, { tag: "Consents", ...noGoogleChanges }]);
     // spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
     await tap("Ask before Alpha acts");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && Prefs.asksBeforeActing(s, "WebAction"));
@@ -934,22 +1027,20 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "TelegramContext"));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: true, images: true, shares: ["AgentLocation", "GmailChanges", "CalendarEdits", "DriveChanges", "SlackContext", "SignalContext"] });
     await tap("Gmail changes");
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
-    await vi.waitFor(() => expect(world.settings.consents).toEqual([
-      { gmailChanges: false, calendarEdits: false, driveChanges: false }, { gmailChanges: true, calendarEdits: true, driveChanges: true }, { gmailChanges: false, calendarEdits: true, driveChanges: true },
-    ]));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !s.shares.includes("GmailChanges"));
+    await vi.waitFor(() => expect(world.settings.consents).toEqual([noGoogleChanges]));
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a change the host refuses is put back and not saved, and a save that changes neither still saves.
     world.settings.refusesConsent = true;
     await tap("Calendar changes");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.notice === "NotSaved");
-    const refused = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
-    expect([Prefs.allows(refused, "CalendarEdits"), refused.agentGoogle]).toEqual([true, { tag: "Consents", gmailChanges: false, calendarEdits: true, driveChanges: true }]);
+    const refused = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
+    expect([refused.shares.includes("CalendarEdits"), Prefs.allows(refused, "CalendarEdits"), refused.agentGoogle]).toEqual([true, false, { tag: "Consents", ...noGoogleChanges }]);
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: true, images: true, shares: ["AgentLocation", "CalendarEdits", "DriveChanges", "SlackContext", "SignalContext"] });
     const toldBefore = world.settings.told;
     await tap("Location for Alpha");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "AgentLocation"));
     await later(alpha, 0);
-    expect([world.settings.consents.length, world.settings.told - toldBefore]).toEqual([3, 0]);
+    expect([world.settings.consents, world.settings.told - toldBefore]).toEqual([[noGoogleChanges], 0]);
     // spec/app/settings/preferences.md, "A change takes effect when the phone saved it; when the phone refuses it, Alpha says it was not saved and nothing changes; when the phone does not answer in time, Alpha says it was not saved and reads the device preferences again": a change the host takes too late is what Settings shows once the phone has finished with it.
     world.settings.refusesConsent = false;
     let answer = () => undefined as void;
@@ -958,17 +1049,17 @@ describe("Settings", () => {
     await later(alpha, 10_000);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.document.read.status === "Loading" && !Prefs.allows(s, "GmailChanges"));
     answer();
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits"));
-    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: true, calendarEdits: true, driveChanges: true }));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("GmailChanges") && s.shares.includes("CalendarEdits"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
     world.settings.consentGate = new Promise((resolve) => { answer = resolve; });
     world.settings.refusesConsent = true;
     await tap("Gmail changes");
     await later(alpha, 10_000);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.document.read.status === "Loading");
     answer();
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("GmailChanges"));
     expect([JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}"), world.settings.consents.at(-1)])
-      .toEqual([{ askFirst: true, images: true, shares: ["CalendarEdits", "DriveChanges", "SlackContext", "SignalContext", "GmailChanges"] }, { gmailChanges: true, calendarEdits: true, driveChanges: true }]);
+      .toEqual([{ askFirst: true, images: true, shares: ["CalendarEdits", "DriveChanges", "SlackContext", "SignalContext", "GmailChanges"] }, noGoogleChanges]);
   });
 
   it("A consent the host refused after a read is told again at the next read (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
@@ -977,18 +1068,18 @@ describe("Settings", () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.settings.refusesConsent = true;
     const first = await open(world);
-    await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "CalendarEdits"));
+    await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("CalendarEdits"));
     expect(world.settings.consents).toEqual([]);
     world.settings.refusesConsent = false;
     await press("Settings");
-    await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: false, calendarEdits: true, driveChanges: false }]));
+    await vi.waitFor(() => expect(world.settings.consents).toEqual([noGoogleChanges]));
   });
 
   it("The host ends on the Google consent Settings shows when a read and a save cross (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
     const { alpha, world } = await settingsOpen({ ...scene(), phone: true, signedIn: false });
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
-    await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: true, calendarEdits: true, driveChanges: true }]));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("GmailChanges"));
+    await vi.waitFor(() => expect(world.settings.consents).toEqual([noGoogleChanges]));
     await press("Privacy");
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a read answers while the host is slow, the owner's save waits for the host to take the read's consent, and once the save is kept the host is told the saved consent again from Settings.
     let answer = () => undefined as void;
@@ -1003,10 +1094,10 @@ describe("Settings", () => {
     await later(alpha, 0);
     expect(world.settings.told).toBe(told + 1);
     answer();
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !s.shares.includes("GmailChanges"));
     await later(alpha, 0);
-    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
-    await vi.waitFor(() => expect(world.settings.told).toBe(told + 3));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
+    await vi.waitFor(() => expect(world.settings.told).toBe(told + 2));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: false, images: true, shares: ["AgentLocation", "BrowserPage", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext"] });
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a save holds the host past both ten-second limits while the consent of the read that gave up waits its turn, so the host is told neither, and the next read tells it what the save kept.
     world.settings.consentGate = new Promise((resolve) => { answer = resolve; });
@@ -1018,12 +1109,12 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Failed" && s.agentGoogle.tag === "Consents" && !s.agentGoogle.gmailChanges && !s.agentGoogle.calendarEdits && !s.agentGoogle.driveChanges);
     expect(world.settings.told).toBe(told + 1);
     answer();
-    await vi.waitFor(() => expect(world.settings.consents.slice(-2)).toEqual([{ gmailChanges: true, calendarEdits: true, driveChanges: true }, { gmailChanges: false, calendarEdits: false, driveChanges: false }]));
+    await vi.waitFor(() => expect(world.settings.told).toBeGreaterThan(told + 1));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: false, images: true, shares: ["AgentLocation", "BrowserPage", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext", "GmailChanges"] });
     await seen(false);
     await seen(true);
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
-    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: true, calendarEdits: true, driveChanges: true }));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("GmailChanges"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
   });
 
   it('A phone updated from the previous Alpha keeps its choices (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
@@ -1280,6 +1371,8 @@ describe("Settings", () => {
     await until(alpha, runtime, Session.Machine, (s) => s.account > 0 && s.known);
     await until(alpha, runtime, Access.Machine, (a) => a.read.ticket > 1 && a.read.status === "Loaded");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges") && !Prefs.allows(s, "CalendarEdits") && !Prefs.allows(s, "DriveChanges"));
+    const initialConsent = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
+    expect(initialConsent.agentGoogle).toEqual({ tag: "Consents", ...noGoogleChanges });
     const initial = await runtime.runPromise(Access.Machine.use((m) => m.get()));
     expect(Access.shown(initial)).toEqual({ mail: false, calendar: false, drive: false });
     for (const [which, field] of [["MailChanges", "mail"], ["CalendarEdits", "calendar"], ["DriveChanges", "drive"]] as const) {
@@ -1292,10 +1385,56 @@ describe("Settings", () => {
     await tap("Gmail changes");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar && Access.shown(a).drive);
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
 
     await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
+    let release = () => undefined as void;
+    world.settings.consentGate = new Promise((resolve) => { release = resolve; });
+    await tap("Gmail changes");
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loading");
+    await later(alpha, 10_000);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.document.read.status === "Loading");
+    release();
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits") && Prefs.allows(s, "DriveChanges"));
+    expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true });
+
+    const kept = localStorage.getItem("alpha.preferences");
+    expect(kept).toBeTypeOf("string");
+    localStorage.setItem("alpha.preferences", "{");
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Failed");
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
+    if (kept !== null) localStorage.setItem("alpha.preferences", kept);
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.accountReviewed);
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
+
+    const owner = accountShelfSnapshot().identity;
+    if (!owner) throw new Error("missing signed-in owner");
+    const told = world.settings.told;
+    const beforeReview = world.settings.consents.length;
+    world.settings.consentGate = new Promise((resolve) => { release = resolve; });
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(world.settings.told).toBe(told + 1));
+    world.settings.consentGate = Promise.resolve();
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "DriveChanges", on: false }, From.owner)));
+    await later(alpha, 0);
+    release();
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !a.saving && !Access.shown(a).drive);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "DriveChanges"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: false }));
+    expect(world.settings.consents.slice(beforeReview)).toEqual([{ gmailChanges: false, calendarEdits: true, driveChanges: false }]);
+
+    localStorage.setItem(googleAccessKey(owner), "{");
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "CalendarEdits") && !Prefs.allows(s, "DriveChanges"));
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
   });
 
   it('Unwinds Settings sub-views cleanly via Back and Escape without exposing root Back underneath, and displays build number in About when reported (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {

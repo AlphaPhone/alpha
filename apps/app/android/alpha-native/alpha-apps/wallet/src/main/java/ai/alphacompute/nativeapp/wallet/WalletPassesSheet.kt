@@ -80,6 +80,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 
 private fun passKindIcon(kind: PassKind): ImageVector = when (kind) {
     PassKind.BOARDING_PASS -> Icons.Rounded.Flight
@@ -1459,6 +1461,7 @@ internal fun PassDetailSheetContent(
             onDispose { onCoverChanged(token, false) }
         }
         AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { confirmDelete = false },
             containerColor = palette.sheetBg,
             titleContentColor = palette.fg,

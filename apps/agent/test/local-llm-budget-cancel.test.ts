@@ -160,6 +160,47 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     );
   });
 
+  // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+  it("confirms only the latest native selection even after an earlier client timed out", async () => {
+    const controller = new AlphaLocalLlmController({
+      launchBackend: "cloud", environment: { ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:8080" },
+    });
+    const request = async (mode: string, modeRevision?: number | string) => {
+      const route = localLlmRoutes(controller).find(({ path }) => path === "/api/alpha/local-llm/mode")!;
+      return route.handler({
+        parameters: new Map(), query: new Map(), headers: new Map(), signal: new AbortController().signal,
+        body: { mode, modelId: LOCAL_LLM_DEFAULT_MODEL_ID, modeRevision },
+      });
+    };
+    expect(await request("cloud")).toMatchObject({ status: 200 });
+    expect(await request("local", 2)).toMatchObject({ status: 503 });
+    const settings = new Map<string, unknown>();
+    let apply = false;
+    controller.bindRuntime({
+      setSetting: (key: string, value: unknown) => { if (apply) settings.set(key, value); },
+      getSetting: (key: string) => settings.get(key),
+    });
+    expect(await request("local", 2)).toMatchObject({ status: 503 });
+    expect(await request("cloud", 1)).toMatchObject({ status: 409 });
+    apply = true;
+    expect(await request("local", 2)).toMatchObject({
+      status: 200, body: { ok: true, modeRevision: 2, mode: "local", activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID },
+    });
+    expect(await request("local", 2)).toMatchObject({ status: 200 });
+    expect(await request("cloud", 1)).toMatchObject({ status: 409 });
+    expect(await request("cloud", 2)).toMatchObject({ status: 409 });
+    expect(await request("cloud")).toMatchObject({ status: 409 });
+    for (const invalid of [0, -1, 2.5, "3", Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await request("cloud", invalid)).toMatchObject({ status: 400 });
+    }
+    expect(controller.mode()).toBe("local");
+    expect(await controller.activate(LOCAL_LLM_DEFAULT_MODEL_ID)).toMatchObject({ ok: true });
+    expect(await controller.activate("qwen3.5-4b-q4")).toMatchObject({ ok: false, activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID });
+    expect(await request("cloud", 3)).toMatchObject({ status: 200, body: { mode: "cloud", modeRevision: 3 } });
+    expect(await controller.activate(LOCAL_LLM_DEFAULT_MODEL_ID)).toMatchObject({ ok: false });
+    expect(controller.mode()).toBe("cloud");
+  });
+
   it("reports unavailable and crossed local model replies without changing the selected provider", async () => {
     const request = async (controller: AlphaLocalLlmController, operation: string, signal = new AbortController().signal) => {
       const route = localLlmRoutes(controller).find(({ path }) => path === `/api/alpha/local-llm/${operation}`)!;
@@ -188,6 +229,55 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
       expect(await request(controller, "activate")).toMatchObject({ status: 503, body: { ok: false } });
       expect(await request(controller, "delete")).toMatchObject({ status: 503, body: { ok: false } });
       await expect(controller.generate({ prompt: "Current turn" })).rejects.toThrow("reply");
+    });
+  });
+
+  it("requires explicit matching native load receipts for activation and planner warm-up", async () => {
+    let result: Record<string, unknown> = {};
+    const target = "qwen3.5-4b-q4";
+    const warm = { providerOptions: { eliza: { warmUp: true } } };
+    await withUdsHost("alpha-native-load-", (frame, socket) => {
+      expect(frame.op).toBe("load");
+      socket.end(`${JSON.stringify({ id: frame.id, ok: true, modelId: frame.modelId, ...result })}\n`);
+    }, async (controller) => {
+      for (result of [{}, { loaded: false }, { loaded: "true" }, { loaded: true, ok: false },
+        { loaded: true, modelId: undefined }, { loaded: true, modelId: "another-model" }]) {
+        expect(await controller.activate(target)).toMatchObject({ ok: false, activeModelId: LOCAL_LLM_DEFAULT_MODEL_ID });
+        await expect(controller.generate(warm)).rejects.toThrow();
+      }
+      result = { loaded: true };
+      expect(await controller.activate(target)).toMatchObject({ ok: true, activeModelId: target, activeStatus: "ready" });
+      await expect(controller.generate(warm)).resolves.toBe("");
+    });
+  });
+
+  it("does not report a native model as loaded from a socket path or a partial status reply", async () => {
+    let result: Record<string, unknown> = { loadedModelId: LOCAL_LLM_DEFAULT_MODEL_ID };
+    await withUdsHost("alpha-native-status-", (frame, socket) => {
+      socket.end(`${JSON.stringify({ id: frame.id, ok: true, ...result })}\n`);
+    }, async (controller) => {
+      expect(await controller.status()).toMatchObject({ engineReady: false, activeStatus: "failed" });
+      result = { ...result, engineAvailable: true };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "idle" });
+      result = { ...result, loaded: true };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "ready" });
+      result = { ...result, loadedModelId: "qwen3.5-4b-q4" };
+      expect(await controller.status()).toMatchObject({ engineReady: true, activeStatus: "idle" });
+    });
+  });
+
+  it("rejects a delayed warm-up even when the same model is reselected", async () => {
+    let loaded!: (complete: () => void) => void;
+    const requested = new Promise<() => void>((resolve) => { loaded = resolve; });
+    await withUdsHost("alpha-warm-race-", (frame, socket) => {
+      loaded(() => { socket.end(`${JSON.stringify({ id: frame.id, modelId: frame.modelId, ok: true, loaded: true })}\n`); });
+    }, async (controller) => {
+      const pending = controller.generate({ providerOptions: { eliza: { warmUp: true } } });
+      const respond = await requested;
+      controller.setMode("cloud");
+      controller.setMode("local");
+      respond();
+      await expect(pending).rejects.toThrow("warm-up failed");
     });
   });
 

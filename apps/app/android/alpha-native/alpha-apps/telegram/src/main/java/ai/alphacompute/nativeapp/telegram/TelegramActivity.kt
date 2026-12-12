@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.telegram
 import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -15,6 +16,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,8 +48,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = TelegramScreenFrameCache()
+    private val savedRows = ai.alphacompute.nativeapp.common.screen.ScreenPlacements<String>("") { currentScreen() }
     private var renderedState: TelegramUiState? = null
-    private val mountedState = MutableStateFlow<TelegramUiState?>(null)
+    private val mountedState = MutableStateFlow<TelegramScreenFrame?>(null)
+    private var screenForeground by mutableStateOf(false)
+    private var foregroundVisit = Any()
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingImportVisit: Long? = null
@@ -129,21 +135,27 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val connectionState by agentClient.connectionState.collectAsState()
             val contextSnapshot = remember(uiState) { TelegramContextBuilder.fromState(uiState) }
+            SideEffect {
+                if (uiState.needsSecureWindow()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else if (store === residentStore && activeSession === agentClient.ownerSession.value) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
 
             LaunchedEffect(connectionState.mode, isActivityResumed) {
                 if (connectionState.mode == TransportMode.BINDER_LIVE && isActivityResumed && store === residentStore) {
                     store.setResumed(true)
-                    store.refreshStatusAndData()
+                    store.refreshStatusAndData(refreshOpenChat = pendingIntent?.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN)
                     binderReadyForQueuedIntents = true
                 } else {
                     binderReadyForQueuedIntents = false
                 }
             }
 
-            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed, uiState.checkingIdentity) {
-                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore && !uiState.checkingIdentity) {
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed, screenForeground, uiState.checkingIdentity) {
+                if (binderReadyForQueuedIntents && isActivityResumed && screenForeground && store === residentStore && !uiState.checkingIdentity) {
                     pendingIntent?.let { queued ->
                         pendingIntent = null
                         handleIntent(store, queued)
@@ -172,6 +184,12 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
             }
 
+            LaunchedEffect(isActivityResumed, screenForeground, uiState) {
+                if (screenForeground && isActivityResumed && !uiState.checkingIdentity && store === residentStore &&
+                    activeSession != null && activeSession === agentClient.ownerSession.value && uiState === store.uiState.value
+                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
+            }
+
             if (uiState.checkingIdentity) {
                 androidx.compose.material3.TextButton(
                     enabled = !uiState.loadingStatus,
@@ -180,14 +198,6 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     androidx.compose.material3.Text(if (uiState.loadingStatus) "Checking Telegram account…" else "Reconnect Telegram")
                 }
                 return@AlphaCommsTheme
-            }
-
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && store === residentStore &&
-                    activeSession != null && activeSession === agentClient.ownerSession.value
-                ) {
-                    contextPublisher.publish(contextSnapshot)
-                }
             }
 
             BackHandler(enabled = uiState.activeChatId != null) {
@@ -214,6 +224,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             val displayedProposal = uiState.pendingProposal
             TelegramScreen(
                 uiState = uiState,
+                savedRows = savedRows,
                 mediaLoader = mediaLoader,
                 onRetryStatus = { accountScope.launch { store.refreshStatusAndData() } },
                 onSelectCountry = store::selectCountry,
@@ -228,7 +239,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onBackToPhone = { accountScope.launch { store.backToPhoneEntry() } },
                 onFilterChange = { filter -> accountScope.launch { store.setFilter(filter) } },
                 onSearchChange = store::updateSearchQuery,
-                onRunSearch = { accountScope.launch { store.runSearch() } },
+                onSearchPlaced = { pill, visible ->
+                    frameCache.list.placed(pill, visible)
+                    currentScreen()
+                },
+                onRunSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runSearch() } },
                 onOpenChat = { chatId -> accountScope.launch { store.openChat(chatId) } },
                 onCloseChat = { accountScope.launch { store.closeChat() } },
                 onComposerChange = { if (currentVisit()) store.updateComposer(it) },
@@ -280,7 +295,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onToggleMute = { accountScope.launch { store.toggleMuteActiveChat() } },
                 onInChatSearchToggle = store::setInChatSearchOpen,
                 onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                onRunInChatSearch = { accountScope.launch { store.runInChatSearch() } },
+                onInChatSearchPlaced = { pill, visible ->
+                    frameCache.chat.placed(pill, visible)
+                    currentScreen()
+                },
+                onRunInChatSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runInChatSearch() } },
                 onNewChatDialogChange = store::setNewChatDialogOpen,
                 onChatsMenuChange = store::setChatsMenuOpen,
                 onNewChatUsernameChange = store::updateNewChatUsername,
@@ -298,7 +317,6 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 if (isActivityResumed && store === residentStore && activeSession != null && activeSession === agentClient.ownerSession.value) {
                     renderedState = uiState
                     currentScreen()
-                    mountedState.value = uiState.takeIf { it.canOfferScreen() }
                 }
             }
         }
@@ -323,11 +341,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     }
 
     override fun onPause() {
+        foregroundVisit = Any()
         isActivityResumed = false
         residentStore?.let { previous -> lifecycleScope.launch { previous.setResumed(false) } }
         renderedState = null
-        mountedState.value = null
-        screenRendered(null)
+        currentScreen()
         contextPublisher.clear()
         super.onPause()
     }
@@ -343,11 +361,25 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        if (!topResumed) {
+            foregroundVisit = Any()
+            contextPublisher.clear()
+        }
+        currentScreen()
+    }
+
     override fun currentScreen(): TelegramScreenFrame? {
-        val state = if (isActivityResumed && activeSession != null && activeSession === agentClient.ownerSession.value) {
-            store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
-        } else null
-        return frameCache.frame(state).also(::screenRendered)
+        val state = renderedState?.takeIf {
+            screenForeground && isActivityResumed && activeSession != null && activeSession === agentClient.ownerSession.value
+        }
+        val saved = state?.status?.user?.id?.let { "user:$it" }
+            ?.takeIf { TELEGRAM_SAVED_LABEL in savedRows.visible(it) }
+        val frame = frameCache.frame(state, saved).also { mountedState.value = it }
+            ?.takeIf { it.state === residentStore?.uiState?.value }
+        screenRendered(frame)
+        return frame
     }
 
     override fun describeScreen(state: TelegramScreenFrame): ai.alphacompute.nativeapp.common.screen.ScreenSurface? {
@@ -358,8 +390,20 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             revision == target.accountRevision
         if (!current()) return null
         return target.telegramScreenSurface(state) { matches ->
-            val drawn = mountedState.first { it == null || !current() || (it === target.uiState.value && matches(it)) }
-            current() && drawn != null && drawn === target.uiState.value && drawn.canOfferScreen() && matches(drawn)
+            if (state.savedPeer != null && target.uiState.value.activeChatId == state.savedPeer) {
+                return@telegramScreenSurface kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    val drawn = mountedState.first {
+                        !current() || !screenForeground || (it != null && it.state === target.uiState.value && matches(it))
+                    }
+                    current() && screenForeground && drawn != null && drawn === mountedState.value &&
+                        drawn.state === target.uiState.value && matches(drawn)
+                }
+            }
+            val drawn = mountedState.first {
+                it == null || !current() || it.visit !== state.visit || (it.state === target.uiState.value && matches(it))
+            }
+            current() && drawn != null && drawn === mountedState.value && drawn.visit === state.visit &&
+                drawn.state === target.uiState.value && matches(drawn)
         }
     }
 
@@ -502,10 +546,14 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     }
 
     private suspend fun handleIntent(store: TelegramStore, intent: Intent?) {
-        if (intent == null || !isActivityResumed || store !== residentStore || activeSession !== agentClient.ownerSession.value) return
-        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
-            TelegramAgentOpenHandler.apply(store, verified)
+        val visit = foregroundVisit
+        val version = pendingIntentVersion
+        val session = activeSession ?: return
+        fun current() = isActivityResumed && screenForeground && foregroundVisit === visit &&
+            pendingIntentVersion == version && store === residentStore && session === agentClient.ownerSession.value
+        if (intent == null || !current() || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, session)?.let { verified ->
+            TelegramAgentOpenHandler.apply(store, verified, ::current)
             return
         }
         val parsed = TelegramIntentParser.parse(intent.action, intent.dataString) ?: return

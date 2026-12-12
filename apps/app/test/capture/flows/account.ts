@@ -522,7 +522,6 @@ const unreachable: readonly Unshown[] = [
   { story: 'spec/app/account/google.md, "Story: Keep Google to its sign-in"', why: `The Google accounts are listed only in src/account/GoogleView.tsx (src/account/AccountPanel.tsx:155). ${panel} ${machines}` },
   { story: 'spec/app/account/access.md, "Story: Decide what the agent may change in Google"', why: `The access switches of this story, read back per sign-in, off while loading, off while saved and unconfirmed, are drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155), by the access machine of src/account/google.vibe:199. ${machines} The Privacy page's Gmail changes and Calendar changes switches (captures/settings/ask-first) are the device preferences of spec/app/settings/preferences.md, saved by src/settings/preferences.vibe:113-125, not this machine.` },
   { story: 'spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"', why: `The switches kept to a sign-in are the access machine of src/account/google.vibe:199, drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155). ${machines} The Privacy page's switches are the device preferences of spec/app/settings/preferences.md, which do not follow a sign-in.` },
-  { story: 'spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"', why: `The funding sheet and Add funds are only in src/account/BillingView.tsx, drawn at src/account/AccountPanel.tsx:148. ${panel} The assistant's out-of-funds card opens Settings (account/agent-cards), where no funding sheet exists.` },
   { story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"', why: `No component draws BindUnknown or an unconfirmed binding, and the binding machine (src/account/resident.vibe) is in accountMachines. ${machines}` },
 ];
 
@@ -3044,7 +3043,12 @@ export const account: AreaFlows = {
     {
       id: "agent-cards",
       title: "A card the assistant shows only opens my own screen",
-      stories: ['spec/app/account/outside.md, "Story: Keep the agent out of my account"'],
+      world: checkoutWorld,
+      phone: checkoutWorld,
+      stories: [
+        'spec/app/account/outside.md, "Story: Keep the agent out of my account"',
+        'spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"',
+      ],
       async run(capture) {
         const { page, world, shot } = capture;
         await openChat(page);
@@ -3059,8 +3063,17 @@ export const account: AreaFlows = {
           await shot(label);
           world.ask.refusal = undefined;
           await control(page, card).click();
-          await page.waitForTimeout(2000);
-          await shot(`${label.split(":")[0]}: the card opened Settings, nothing bought or signed`);
+          if (card === "Manage plan") {
+            const offers = page.getByRole("dialog").getByRole("list", { name: "Plans" });
+            await offers.waitFor();
+            await offers.scrollIntoViewIfNeeded();
+            if (world.checkout?.starts.length || world.checkout?.opened.length) throw new Error("Manage plan started checkout");
+            await shot("The current offers are open and no purchase has started");
+            await control(page, "Close Account").click();
+          } else {
+            await page.locator("button[data-settings-row='account']").waitFor();
+            await shot("The sign-in card opens Settings for the owner");
+          }
           await capture.press("home");
           await capture.home();
           await openChat(page);

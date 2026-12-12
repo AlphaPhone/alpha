@@ -139,9 +139,11 @@ public final class AlphaOverlayChatClientVoiceTest {
             assistantErrors.add(message);
             assistantSettled.countDown();
         }
+        Runnable onListening = () -> {};
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
             statusTexts.add(statusText);
+            if (listening) onListening.run();
         }
         @Override public void onVoicePlaybackState(boolean speaking) {
             playbackStates.add(speaking);
@@ -1563,6 +1565,246 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertTrue(listener.drafts.isEmpty());
         } finally {
             client.close();
+        }
+    }
+
+    private static AgentChannel voiceChannel() {
+        return new AgentChannel(new ChannelPolicy(), new AgentSocketClient(path -> {
+            throw new AssertionError("Dictation must not issue an agent request");
+        }, System::nanoTime));
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    public void aBoundSheetCannotOpenOrResumeTheRecorderUnderAnotherLaunch() {
+        for (String change : List.of("listening", "opening", "paused")) {
+            var channel = voiceChannel();
+            var socket = Path.of("/tmp/voice-fixture.sock");
+            assertTrue(channel.open(1, "fixture-token", socket));
+            Runnable replace = () -> {
+                assertTrue(channel.retire(1));
+                assertTrue(channel.open(2, "next-token", socket));
+            };
+            var listener = new RecordingListener();
+            if ("listening".equals(change)) listener.onListening = replace;
+            var opened = new AtomicReference<Consumer<JSONObject>>();
+            var calls = new ArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                calls.add(method);
+                if ("startRecording".equals(method)) opened.set(resolve);
+                else if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
+                else throw new AssertionError(method);
+                return true;
+            })) {
+                client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+                client.toggleVoiceInput(listener.transcripts::add);
+                if ("opening".equals(change)) replace.run();
+                if (opened.get() != null) opened.get().accept(new JSONObject(java.util.Map.of(
+                    "recordingId", "mic", "status", "recording")));
+                if ("paused".equals(change)) {
+                    assertTrue(client.recorderStarted());
+                    client.pauseVoiceCapture();
+                    replace.run();
+                    client.resumeVoiceCapture();
+                }
+                assertEquals(change, "listening".equals(change) ? List.of() : List.of("startRecording", "cancelRecording"), calls);
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void offlineVoiceBindsOnResumeAndReleasesOnlyWhenThatLaunchIsReplaced() {
+        var channel = voiceChannel();
+        var socket = Path.of("/tmp/voice-fixture.sock");
+        var listener = new RecordingListener();
+        var starts = new AtomicInteger();
+        var cancels = new AtomicInteger();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
+                case "cancelRecording" -> {
+                    cancels.incrementAndGet();
+                    resolve.accept(new JSONObject());
+                }
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            assertTrue(channel.open(1, "fixture-token", socket));
+            client.onResidentReady();
+            assertTrue(client.recorderStarted());
+            client.pauseVoiceCapture();
+            assertEquals(1, cancels.get());
+            client.resumeVoiceCapture();
+            client.onResidentReady();
+            assertTrue(client.recorderStarted());
+            assertTrue(channel.retire(1));
+            assertTrue(channel.open(2, "next-token", socket));
+            client.onResidentReady();
+            assertEquals(2, cancels.get());
+            assertTrue(client.recorderReleased());
+            assertFalse(client.isVoiceActivityActive());
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.onResidentReady();
+            assertEquals(3, starts.get());
+            assertTrue(client.recorderStarted());
+            client.stopActiveVoiceSession();
+            assertTrue(client.recorderReleased());
+            assertTrue(listener.transcripts.isEmpty());
+            assertTrue(listener.drafts.isEmpty());
+        }
+    }
+
+    @Test
+    public void sheetAndPillKeepOfflineDictationButRefuseRetiredAudioAndLateTranscripts() {
+        for (String change : List.of("before-recognition", "during-recognition", "owner", "unchanged", "offline", "first-start")) {
+            var channel = voiceChannel();
+            var socket = Path.of("/tmp/voice-fixture.sock");
+            boolean offline = "offline".equals(change) || "first-start".equals(change);
+            if (!offline) assertTrue(channel.open(1, "fixture-token", socket));
+            var listener = new RecordingListener();
+            var recognition = new AtomicReference<Consumer<JSONObject>>();
+            var discarded = new ArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
+                    case "stopRecording" -> resolve.accept(new JSONObject());
+                    case "transcribeLocalRecording" -> recognition.set(resolve);
+                    case "discardRecording" -> discarded.add(options.optString("recordingId"));
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+                if ("before-recognition".equals(change)) {
+                    client.toggleAmbientVoiceInput(listener.transcripts::add);
+                    assertTrue(channel.retire(1));
+                } else {
+                    client.toggleVoiceInput(listener.transcripts::add);
+                    client.carrySheetVoiceCapture(listener.transcripts::add);
+                }
+                assertTrue(client.finishAmbientRecording());
+                if ("before-recognition".equals(change)) assertNull(recognition.get());
+                else {
+                    if ("during-recognition".equals(change)) {
+                        assertTrue(channel.retire(1));
+                        assertTrue(channel.open(2, "next-token", socket));
+                    }
+                    if ("first-start".equals(change)) assertTrue(channel.open(1, "fixture-token", socket));
+                    if ("owner".equals(change)) client.invalidateResident();
+                    recognition.get().accept(new JSONObject(java.util.Map.of("text", "my words")));
+                }
+                assertEquals(change, offline || "unchanged".equals(change) ? List.of("my words") : List.of(), listener.transcripts);
+                assertEquals(List.of("mic"), discarded);
+                assertTrue(listener.drafts.isEmpty());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    @Test
+    public void losingTheHandedOffSessionAsListeningIsAnnouncedNeverOpensTheMicrophone() {
+        var listener = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            throw new AssertionError("Unexpected recorder dispatch: " + method);
+        })) {
+            client.continueHandedOffVoice("chat-before-switch", "", listener.transcripts::add, null,
+                () -> !listener.listeningStates.contains(true));
+            assertEquals(List.of(true, false), listener.listeningStates);
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(client.recorderReleased());
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
+    @Test
+    public void mutedHandoffKeepsItsLaunchGuardBeforeAndDuringRecorderReleaseAndRecognition() {
+        for (String change : List.of("before-unmute", "main-mic", "while-draining", "while-recognizing", "unchanged")) {
+            var listener = new RecordingListener();
+            var epoch = new AtomicInteger(1);
+            var starts = new AtomicInteger();
+            var released = new AtomicReference<Consumer<JSONObject>>();
+            var recognized = new AtomicReference<Consumer<JSONObject>>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                        "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
+                    case "cancelRecording" -> released.set(resolve);
+                    case "stopRecording", "discardRecording" -> resolve.accept(new JSONObject());
+                    case "transcribeLocalRecording" -> recognized.set(resolve);
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("dinner", "discard these words", listener.transcripts::add, null,
+                    () -> epoch.get() == 1);
+                client.toggleVoiceInput(listener.transcripts::add);
+                client.carrySheetVoiceCapture(listener.transcripts::add);
+                client.pauseVoiceCapture();
+                if ("before-unmute".equals(change) || "main-mic".equals(change)) epoch.incrementAndGet();
+                if ("main-mic".equals(change)) client.toggleAmbientVoiceInput(listener.transcripts::add);
+                else client.resumeVoiceCapture();
+                assertEquals(1, starts.get());
+                assertFalse(client.isVoicePaused());
+                if ("while-draining".equals(change)) epoch.incrementAndGet();
+                released.get().accept(new JSONObject());
+                boolean resumed = epoch.get() == 1;
+                assertEquals(resumed ? 2 : 1, starts.get());
+                assertEquals(resumed, client.finishAmbientRecording());
+                if (resumed) {
+                    if ("while-recognizing".equals(change)) epoch.incrementAndGet();
+                    recognized.get().accept(new JSONObject(java.util.Map.of("text", "fresh words")));
+                }
+                assertEquals("unchanged".equals(change) ? List.of("fresh words") : List.of(), listener.transcripts);
+                assertTrue(listener.drafts.isEmpty());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    @Test
+    public void interruptingAHandedOffReplyCannotResumeAReplacedOrUnavailableSession() {
+        for (String change : List.of("restarted", "unavailable", "unchanged")) {
+            var listener = new RecordingListener();
+            var changed = new AtomicBoolean();
+            var starts = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                        "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
+                    case "stopRecording", "discardRecording", "cancel", "play", "stopPlayback" -> resolve.accept(new JSONObject());
+                    case "synthesizeLocal" -> resolve.accept(new JSONObject(java.util.Map.of("playbackId", "spoken")));
+                    case "transcribeLocalRecording" -> resolve.accept(new JSONObject(java.util.Map.of("text", "next")));
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("dinner", "first", listener.transcripts::add, null, () -> {
+                    if (!changed.get()) return true;
+                    if ("unavailable".equals(change)) throw new IllegalStateException("Service unavailable");
+                    return "unchanged".equals(change);
+                });
+                assertTrue(client.finishAmbientRecording());
+                assertEquals(List.of("first next"), listener.transcripts);
+                assertTrue(client.speakText("Checking now."));
+                changed.set(true);
+                client.interruptSpeechAndListen();
+                boolean resumed = "unchanged".equals(change);
+                assertEquals(resumed ? 2 : 1, starts.get());
+                assertEquals(resumed, client.finishAmbientRecording());
+                assertEquals(resumed ? List.of("first next", "next") : List.of("first next"), listener.transcripts);
+                assertEquals(List.of(true, false), listener.playbackStates);
+                assertTrue(listener.drafts.isEmpty());
+                assertFalse(client.isVoiceActivityActive());
+            }
         }
     }
 

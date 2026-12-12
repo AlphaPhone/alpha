@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { Effect } from "effect";
+import { visibleKeyboardFrame } from "@repo/cli";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import heliBoard from "../aosp/heliboard/heliboard-pin.json" with { type: "json" };
 import { NATIVE_SUITE_APKS } from "./native-suite-apks.ts";
@@ -1993,16 +1994,6 @@ async function collapseNativeSheetToPill(adb: AdbClient): Promise<{ readonly col
   }
   const sheetOpen = findNodeByResourceId(dumpUiNodes(adb), "alpha_floating_sheet") !== undefined;
   return { collapsedToPill: overlay.pillVisible && !overlay.sheetVisible && !sheetOpen, backPresses };
-}
-
-/** The visible Android IME on the default display, in the same screen coordinates as a physical tap. */
-export function visibleKeyboardFrame(displays: string): UiNode["bounds"] | undefined {
-  const display = displays.split(/(?=^\s*Display: mDisplayId=)/m).find((block) => /^\s*Display: mDisplayId=0\b/.test(block));
-  const state = display?.split("WindowInsetsStateController")[1]?.split("Control map:")[0];
-  const match = /^\s*InsetsSource\s+id=\S+\s+type=ime\s+frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\][^\n]*?\bvisible=true\b/m.exec(state ?? "");
-  if (!match) return undefined;
-  const frame: UiNode["bounds"] = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
-  return frame[2] > frame[0] && frame[3] > frame[1] ? frame : undefined;
 }
 
 function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {

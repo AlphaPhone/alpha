@@ -51,9 +51,10 @@ pure def busy(v: VoiceNote): bool = A::inFlight(v.writing)
 ### What a voice note asks of the world
 
 To transcribe the audio up to a segment, to summarise the transcript added,
-to write the transcript or the summary to the note over the revision it
-builds on, to hand the added transcript to Ask Alpha, to play the audio
-from a segment, and to stop playing it.
+to write the transcript, summary or chosen pin state over the revision
+shown, to hand the added transcript to Ask Alpha, to share saved text
+with one owner-selected destination, to play the audio from a segment
+and to stop playing it.
 
 ```quint
 type Effect =
@@ -117,7 +118,9 @@ require this confirmation. The recording and staged words stay on the phone.
 The Notes APK selects each bounded recording window from its own encrypted
 store and sends it through a native descriptor to the signed Core recognizer.
 Core accepts only the live Notes window, and only the corresponding words
-return to Notes. An abandoned visit retires both the window and its result.
+return to Notes. Leaving that Notes APK visit retires both the window and
+its result. In Launcher an ongoing transcription may finish behind the list
+for the same owner, as described in “Leave a voice note”.
 A final window beyond the encoded audio contributes no words, since the
 recorder can retain a longer elapsed duration than the file encodes.
 
@@ -529,7 +532,12 @@ pure def stepLeavingKeepsTheWrite(before: VoiceNote, via: str, after: VoiceNote)
 > As the owner, I want nothing of my voice notes shown to, or written for,
 > whoever uses the phone after me.
 
-### When another owner takes the phone, the voice note is let go of, its playing is stopped, a write on its way is cut off, and no answer for the owner before is taken
+### When another owner takes the phone, the voice note closes, the phone requests a stop and any write in flight becomes unknown
+
+The previous owner's transcript, summary, share and write requests can
+no longer receive answers. Only the outstanding playback ticket remains
+eligible for a playback or stop response. A failed stop still needs
+confirmation before another recording can start.
 
 ```quint
 pure def canOwnerChanged(v: VoiceNote, owner: int, by: Actor): bool = by == Phone and owner != v.owner and owner >= 0
@@ -541,6 +549,7 @@ pure def ownerChanged(v: VoiceNote, owner: int, by: Actor): Moved =
 pure def stepNoAnswerForAFormerOwner(before: VoiceNote, via: str, after: VoiceNote): bool =
   via == "ownerChanged" implies and {
     after.note == 0, after.writtenNote == 0, not(busy(after)), after.listen.status != R::Loading, after.summarising.status != R::Loading,
+    after.handoff.status != R::Loading, not(after.sharing),
     after.play.status == R::Loading implies (after.halting or after.unconfirmed),
   }
 ```

@@ -103,6 +103,10 @@ class InboxLogicTest {
         val frame = landing()
         val offer = requireNotNull(actions.offer(assistant, frame))
         assertEquals("inbox-signed-out", offer.layer)
+        assertFalse(InboxContextBuilder.fromState(frame.state).sensitive)
+        val covered = InboxContextBuilder.fromState(frame.state, covered = true)
+        assertTrue(covered.sensitive)
+        assertTrue(covered.metadata.isEmpty())
         val target = offer.targets.single()
         assertEquals("heading", target.role)
         assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Press))
@@ -119,6 +123,7 @@ class InboxLogicTest {
 
         val cancelled = async { store.startGoogleConnect() }
         store.uiState.first { it.pendingConnects > 0 }
+        assertTrue(InboxContextBuilder.fromState(store.uiState.value).sensitive)
         assertNull(actions.offer(assistant, landing()))
         cancelled.cancelAndJoin()
         assertNotNull(actions.offer(assistant, landing()))
@@ -126,6 +131,7 @@ class InboxLogicTest {
         val authUrl = store.startGoogleConnect()
         assertEquals("https://accounts.google.com/o/oauth2/v2/auth?state=abc", authUrl)
         assertEquals(authUrl, store.uiState.value.pendingAuthUrl)
+        assertTrue(InboxContextBuilder.fromState(store.uiState.value).sensitive)
         assertNull(actions.offer(assistant, landing()))
         store.consumePendingAuthUrl()
         expired = true
@@ -787,6 +793,33 @@ class InboxLogicTest {
             "Literal &lt;tag&gt;",
             MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
         )
+    }
+
+    @Test
+    fun replaceReviewRetiresTheVisibleDraftEvenWhenItsFieldsRemainMounted() = runTest {
+        val store = InboxStore(InboxCloudClient(FakeCloudProbe { null }), InMemoryInboxCachePersistence())
+        val original = ComposeDraft(subject = "Original")
+        val incoming = ComposeDraft(subject = "Second")
+        val assistant = Any()
+        val actions = ScreenActions<Any, InboxScreenFrame> { frame ->
+            store.inboxScreenSurface(frame, this) { _, _ -> null }
+        }
+        fun mounted() = InboxScreenFrame(store.uiState.value, setOf("Subject", INBOX_BODY))
+        assertTrue(store.openCompose(original))
+        val first = requireNotNull(actions.offer(assistant, mounted())).targets.single { it.label == "Subject" }
+        assertFalse(store.openCompose(incoming))
+        assertNull(actions.offer(assistant, mounted()))
+        val context = InboxContextBuilder.fromState(store.uiState.value)
+        assertTrue(context.sensitive)
+        assertEquals("private", context.screen)
+        assertEquals(original, store.uiState.value.composeDraft)
+        assertEquals(incoming, store.uiState.value.pendingComposeDraft)
+        store.dismissPendingComposeDraft()
+        val returned = mounted()
+        assertNotNull(actions.offer(assistant, returned))
+        assertFalse(InboxContextBuilder.fromState(store.uiState.value).sensitive)
+        assertEquals(false, actions.perform(assistant, returned, first.id, ScreenInput.Fill("Stale")))
+        assertEquals(original, store.uiState.value.composeDraft)
     }
 
     @Test

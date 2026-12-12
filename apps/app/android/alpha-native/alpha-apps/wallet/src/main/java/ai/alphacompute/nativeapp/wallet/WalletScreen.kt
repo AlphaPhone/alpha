@@ -47,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -354,6 +356,9 @@ internal fun WalletScreen(
         }
         WalletSheet.SEND -> {
             ModalBottomSheet(
+                properties = ModalBottomSheetProperties(
+                    securePolicy = if (uiState.requiresSecureWindow) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+                ),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,
@@ -374,6 +379,7 @@ internal fun WalletScreen(
         }
         WalletSheet.REVIEW_TRANSFER -> {
             ModalBottomSheet(
+                properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,

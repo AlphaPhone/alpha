@@ -245,8 +245,7 @@ object MapsProjection {
         if (parts.size != 2) return null
         val lat = parts[0].toDoubleOrNull() ?: return null
         val lng = parts[1].toDoubleOrNull() ?: return null
-        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
-        return GeoPoint(latitude = clampLatitude(lat), longitude = normalizeLongitude(lng))
+        return GeoPoint(lat, lng).takeIf { it.valid() }
     }
 }
 
@@ -318,10 +317,7 @@ object MapsIntentParser {
     private fun parseLatLngPair(raw: String): GeoPoint? {
         val parts = raw.substringBefore(';').split(',')
         if (parts.size !in 2..3 || (parts.size == 3 && parts[2].trim().toDoubleOrNull()?.isFinite() != true)) return null
-        val lat = parts[0].trim().toDoubleOrNull() ?: return null
-        val lng = parts[1].trim().toDoubleOrNull() ?: return null
-        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
-        return GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+        return MapsProjection.parseCoordinateQuery("${parts[0]},${parts[1]}")
     }
 
     private fun parseQueryParams(raw: String): Map<String, String> {

@@ -36,28 +36,34 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaDirectConfigAndByokLaunchTest {
     private Application app;
     private SecretKey testKey;
+    private Runnable beforeDecrypt = () -> {};
+    private AlphaDirectConfigStore.CipherBackend cipher;
 
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+        AlphaAgentServiceLocalHandoffTest.resetRunnerForApplication(app);
         byte[] keyBytes = new byte[32];
         new SecureRandom().nextBytes(keyBytes);
         testKey = new SecretKeySpec(keyBytes, "AES");
-        AlphaDirectConfigStore.setCipherBackendForTest(new AlphaDirectConfigStore.CipherBackend() {
+        cipher = new AlphaDirectConfigStore.CipherBackend() {
             @Override public byte[] encrypt(byte[] plaintext) throws GeneralSecurityException {
                 return AlphaDirectConfigStore.encryptWithKey(testKey, plaintext);
             }
 
             @Override public byte[] decrypt(byte[] ciphertext) throws GeneralSecurityException {
+                beforeDecrypt.run();
                 return AlphaDirectConfigStore.decryptWithKey(testKey, ciphertext);
             }
-        });
+        };
+        AlphaDirectConfigStore.setCipherBackendForTest(cipher);
         AlphaDirectConfigStore.clearAllForTest(app);
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         AlphaAgentService.stopAgent(app);
@@ -93,6 +99,180 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             testKey = previous;
         }
         assertEquals("first", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+    }
+
+    // spec/app/account/provider.md, "The owner's own key is selected only while a text key is saved"
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void unreadableDirectKeyPreventsFallbackWithoutErasingItAndRecoversWhenReadable() throws Exception {
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "private-test-only"));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+        assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] original = Files.readAllBytes(file);
+        SecretKey previous = testKey;
+        testKey = new SecretKeySpec(new byte[32], "AES");
+        AlphaDirectConfigStore.setCipherBackendForTest(cipher);
+        try {
+            AlphaAgentService.startAgent(app);
+            AlphaAgentService.onDirectConfigChanged(app);
+            assertFalse(AlphaAgentService.shouldUseLocalRunner(app));
+            assertFalse(AlphaAgentService.hasDirectLlmConfig(app));
+            assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+            var status = AlphaAgentService.status(app);
+            assertEquals("config", status.getString("failure"));
+            assertFalse(status.toString().contains("private-test-only"));
+            assertFalse(status.toString().contains("one.example"));
+            assertTrue(AlphaAgentService.isOwnKeyLlmMode(app));
+            org.junit.Assert.assertArrayEquals(original, Files.readAllBytes(file));
+        } finally {
+            testKey = previous;
+            AlphaDirectConfigStore.setCipherBackendForTest(cipher);
+        }
+        assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
+        assertEquals("private-test-only", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        assertEquals("stopped", AlphaAgentService.status(app).getString("state"));
+        assertTrue(AlphaAgentService.ensureStartedIfEligibleAt(app, "test", 60_000L, () -> {}));
+    }
+
+    private AlphaDirectConfigStore.LlmConfig saveDirect(String key) throws Exception {
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", key));
+        return AlphaDirectConfigStore.loadActiveLlm(app);
+    }
+
+    private long beginDirectLaunch(AlphaLocalAgentRunner runner, AlphaDirectConfigStore.LlmConfig key) {
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+        AlphaAgentService.clearOwnerStopped(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        ReflectionHelpers.setField(runner, "activeMode", "own-key");
+        ReflectionHelpers.setField(runner, "activeDirectLlmVersion", key.version());
+        ReflectionHelpers.setField(runner, "lastDirectLlm", key);
+        return ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+    }
+
+    private void publishDirectLaunch(AlphaLocalAgentRunner runner, long epoch) {
+        boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(java.nio.file.Path.class, app.getCacheDir().toPath().resolve("fake.sock")),
+            ReflectionHelpers.ClassParameter.from(String.class, "local"));
+        assertTrue(runner.statusJson().toString(), ready);
+    }
+
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void aTransientReadRepairsOnlyTheNextTurnAndDoesNotAdmitANewOwner() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var original = saveDirect("fake-first");
+        long epoch = beginDirectLaunch(runner, original);
+        String path = "/api/messages/reply-draft";
+        try {
+            publishDirectLaunch(runner, epoch);
+            var session = AlphaAgentService.servingSession(app);
+            assertNotNull(session);
+            var chat = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, android.net.Uri.parse("alpha://telegram/chats/user:2"));
+            assertTrue(AlphaCorePluginDispatch.scopeAgentOpen(app, chat, session));
+            var notice = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, android.net.Uri.parse("alpha://telegram/notice/user:2"));
+            assertFalse(AlphaCorePluginDispatch.scopeAgentOpen(app, notice, session));
+            assertFalse(notice.hasExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE));
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            beforeDecrypt = () -> {
+                if (reads.incrementAndGet() == 1) throw new SecurityException("Transient read failure");
+            };
+            var restored = new java.util.concurrent.CountDownLatch(1);
+            try (var subscribed = AlphaLocalAgentRunner.observe(restored::countDown)) {
+                assertFalse(AlphaAgentService.verifyInference(epoch, "POST", path));
+                assertEquals(2, reads.get());
+                assertTrue(restored.await(2L, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(session, AlphaAgentService.servingSession(app));
+            assertTrue(AlphaAgentService.verifyInference(epoch, "POST", path));
+            assertEquals(3, reads.get());
+            beforeDecrypt = () -> assertTrue(app.getSharedPreferences("alpha-agent", android.content.Context.MODE_PRIVATE)
+                .edit().remove("device-owner").commit());
+            assertFalse(AlphaAgentService.verifyInference(epoch, "POST", "/api/workflow/phone/generate"));
+            assertNull(AlphaAgentService.servingSession(app));
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void directTurnsRecheckCiphertextAndFenceSameVersionReplacementAfterVerification() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var original = saveDirect("fake-first");
+        long epoch = beginDirectLaunch(runner, original);
+        String path = "/api/conversations/thread/messages/stream";
+        SecretKey previous = testKey;
+        try {
+            publishDirectLaunch(runner, epoch);
+            assertTrue(AlphaAgentService.requiresInferenceCheck(epoch, "POST", path));
+            assertFalse(AlphaAgentService.requiresInferenceCheck(epoch, "GET", path));
+            assertNotNull(AlphaAgentService.servingSession(app));
+            assertTrue(AlphaAgentService.verifyInference(epoch, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+            testKey = new SecretKeySpec(new byte[32], "AES");
+            assertFalse(AlphaAgentService.verifyInference(epoch, "POST", path));
+            assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(epoch, "GET", path));
+            assertNull(AlphaAgentService.servingSession(app));
+            testKey = previous;
+            assertTrue(AlphaAgentService.verifyInference(epoch, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+            AlphaDirectConfigStore.clearLlm(app);
+            assertEquals(original.version(), saveDirect("fake-second").version());
+            assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+            var changedReads = new java.util.concurrent.atomic.AtomicInteger();
+            beforeDecrypt = changedReads::incrementAndGet;
+            assertFalse(AlphaAgentService.verifyInference(epoch, "POST", path));
+            assertEquals(1, changedReads.get());
+            assertNull(AlphaAgentService.servingSession(app));
+            assertEquals("config", AlphaAgentService.status(app).getString("failure"));
+            assertNull(AlphaAgentService.inferenceDisclosure(app));
+        } finally {
+            testKey = previous;
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
+        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void crashRetryRefusesTheRetiredDirectCredentialBeforeOpeningTheHost() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var original = saveDirect("fake-first");
+        long epoch = beginDirectLaunch(runner, original);
+        try {
+            assertTrue(saveDirect("fake-second").version() > original.version());
+            ReflectionHelpers.callInstanceMethod(runner, "launchLocked",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(Map.class, Map.of("ALPHA_LLM_MODE", "own-key")),
+                ReflectionHelpers.ClassParameter.from(ai.eliza.os.agent.AgentConfig.GoogleConsent.class, null),
+                ReflectionHelpers.ClassParameter.from(AlphaDirectConfigStore.LlmConfig.class, original),
+                ReflectionHelpers.ClassParameter.from(Map.class, Map.of()));
+            var status = runner.statusJson();
+            assertEquals("failed", status.getString("state"));
+            assertEquals("config", status.getString("failure"));
+            assertTrue(status.getString("error").contains("provider key"));
+            assertFalse(status.toString().contains("fake-first"));
+            assertFalse(status.toString().contains("fake-second"));
+            assertFalse(runner.isRunning());
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
     }
 
     @Test

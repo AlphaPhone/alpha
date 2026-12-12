@@ -127,7 +127,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     val state = frame.state
     val visible = frame.visible
     if (state.editor != null) {
-        val note = state.editingNote ?: return null
+        val note = state.editingNote?.takeUnless { it.ownerOnly } ?: return null
         if (state.voiceRecording?.isRecording == true || state.transcribingClipId != null) {
             return null
         }
@@ -176,7 +176,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                     uiState.value.editingNote?.isPinned == !note.isPinned
                 })
             }
-            if (NotesScreenControl.CHECKLIST in visible) {
+            if (note.canAddChecklist && NotesScreenControl.CHECKLIST in visible) {
                 add(ScreenControl.Button(NotesScreenControl.CHECKLIST.label) {
                     addToChecklist(note.id)
                     uiState.value.editingNote?.checklist?.size?.let { it > note.checklist.size } == true
@@ -285,7 +285,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }
             for ((index, note) in (notes.pinned + notes.others).withIndex()) {
                 val position = index + 1
-                if (note.hasContent && cards[position]?.note === note) {
+                if (!note.ownerOnly && note.hasContent && cards[position]?.note === note) {
                     add(ScreenControl.Button("Open note in position $position") {
                         val opened = openSavedNoteFromScreen(state, note) ?: return@Button false
                         if (frame.confirmsControl(opened, NotesScreenControl.BACK)) true else null

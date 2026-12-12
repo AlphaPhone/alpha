@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -84,6 +85,45 @@ internal val MapsUiState.canTryNetwork: Boolean
     get() = locationPermissionGranted && isLocatingUser && userFix == null &&
         statusMessage == MapsStore.WAITING_FOR_GPS_MESSAGE && !isNavigating
 
+/** Account changes retire the map even when the resident stops. A custody marker cannot authorize a request. */
+internal class MapsVisits(
+    private val resident: () -> ResidentSession?,
+    private val custody: () -> String?,
+) {
+    class Visit(val session: ResidentSession?, val owner: String?) {
+        fun matches(next: Visit) = session === next.session && owner == next.owner
+        fun gainsSession(next: Visit) = session == null && owner != null && next.session?.ownerScope == owner
+    }
+
+    private fun read(): Visit {
+        val session = resident()
+        return Visit(session, session?.ownerScope ?: custody())
+    }
+
+    private val active = MutableStateFlow(read())
+    val current = active.asStateFlow()
+
+    fun accepts(visit: Visit): Boolean = visit === active.value && visit.matches(read())
+
+    fun workIsCurrent(): Boolean {
+        val visit = active.value
+        val next = read()
+        return visit.matches(next) || visit.gainsSession(next)
+    }
+
+    fun refresh(store: MapsStore, leaving: Boolean = false, beforeReset: () -> Unit): Boolean {
+        val previous = active.value
+        val next = read()
+        if (previous.matches(next) && !(leaving && previous.owner == null)) return false
+        if (!previous.gainsSession(next)) {
+            beforeReset()
+            store.forgetVisit()
+        }
+        active.value = next
+        return true
+    }
+}
+
 class MapsStore(
     private val remoteService: MapsRemoteService,
     private val persistence: SavedPlacesPersistence = InMemorySavedPlacesPersistence(),
@@ -111,6 +151,11 @@ class MapsStore(
         requestId++
         _uiState.update { if (it.isSearching || it.isLoadingRoute) it.copy(isSearching = false, isLoadingRoute = false) else it }
         return requestId
+    }
+
+    internal fun forgetVisit() {
+        requestId++
+        _uiState.update { MapsUiState(savedPlaces = it.savedPlaces, mapStyle = it.mapStyle) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -180,9 +225,11 @@ class MapsStore(
                 statusMessage = null,
             )
         }
-        val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
         val outcome = try {
-            remoteService.searchPlaces(trimmed, near)
+            val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
+            val area = near?.let { MapsSearchArea(it, trimmed) }
+                ?.takeIf { searchCenter != null || it.categorySearch }
+            if (area == null) remoteService.searchPlaces(trimmed, near) else remoteService.searchAround(area)
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isSearching = false) }
             throw e
@@ -962,12 +1009,33 @@ object MapsAgentOpenHandler {
             val request = store.retireRequest()
             if (center == null && store.currentLocation() == null) {
                 val fix = awaitLocation()
-                if (request != store.requestId) return null
+                if (request != store.requestId) {
+                    refuse()
+                    return null
+                }
                 if (fix != null && store.currentLocation() == null) {
                     store.onUserLocationUpdated(fix, accuracyMeters = null, isApproximate = true)
                 }
             }
-            return store.search(query, request, center).takeIf { request == store.requestId }
+            val nearby = segment == "search" && target.payloadString("intent") == "place-near"
+            val requiresFix = center == null && (nearby || MapsSearchArea.amenityFor(query) != null)
+            val anchor = if (requiresFix) store.currentLocation() else center
+            if (requiresFix && anchor == null) {
+                store.showStatusMessage("Current location unavailable. Choose a search area.")
+                verified.reply(false, null, "LocationUnavailable")
+                return null
+            }
+            val pin = MapsProjection.parseCoordinateQuery(query)
+            if (anchor != null && pin != null && !MapsSearchArea(anchor, query).contains(pin)) {
+                refuse()
+                return null
+            }
+            val places = store.search(query, request, anchor)
+            if (request != store.requestId) {
+                refuse()
+                return null
+            }
+            return places
         }
 
         when (segment) {
@@ -982,7 +1050,7 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val found = search(searchQuery, point) ?: return refuse()
+                val found = search(searchQuery, point) ?: return false
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }
@@ -1001,7 +1069,7 @@ object MapsAgentOpenHandler {
                     ?: name?.takeIf { it.isNotBlank() }
                     ?: address?.takeIf { it.isNotBlank() }
                 if (!navQuery.isNullOrBlank()) {
-                    val found = search(navQuery) ?: return refuse()
+                    val found = search(navQuery) ?: return false
                     found.firstOrNull()?.let { return directions(it) }
                 }
                 verified.reply(false, null, "NotFound")
@@ -1062,7 +1130,7 @@ object MapsAgentOpenHandler {
                 val placeQuery = query?.takeIf { it.isNotBlank() }
                     ?: if (segment == "place") name?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } else null
                 if (!placeQuery.isNullOrBlank()) {
-                    val found = search(placeQuery) ?: return refuse()
+                    val found = search(placeQuery) ?: return false
                     if (segment == "place") {
                         found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
                     }

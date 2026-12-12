@@ -240,12 +240,12 @@ function createAccountState() {
       modelMode: "cloud", // local | cloud | key
       voiceMode: "cloud", // local | cloud
       paradeeReady: true,
-      activeModelId: "gemma-4-e2b",
+      activeModelId: null,
       models: [
-        { id: "gemma-4-e2b", name: "Gemma 4 E2B (Q4_K_M)", size: "1.6 GB", license: "Gemma", badges: ["Recommended", "Fits"], status: "active", progress: 100 },
-        { id: "gemma-4-e4b", name: "Gemma 4 E4B (Q4_K_M)", size: "3.1 GB", license: "Gemma", badges: ["Tight RAM"], status: "ready", progress: 100 },
-        { id: "nomic-embed", name: "Nomic Embed Text v1.5", size: "274 MB", license: "Apache-2.0", badges: ["Embeddings", "Fits"], status: "available", progress: 0 },
-        { id: "gemma-4-27b", name: "Gemma 4 27B (Q4)", size: "15.4 GB", license: "Gemma", badges: ["Needs more RAM"], status: "available", progress: 0 },
+        { id: "gemma-4-e2b-it-q4", name: "Gemma 4 E2B IT (Q4_0)", size: "2.65 GB", license: "Apache-2.0", badges: ["Recommended", "Fits"], status: "ready", progress: 100 },
+        { id: "qwen3.5-4b-q4", name: "Qwen 3.5 4B (Q4_K_M)", size: "2.55 GB", license: "Apache-2.0", badges: ["Fits"], status: "available", progress: 0 },
+        { id: "gemma-4-e4b-it-q2xl", name: "Gemma 4 E4B IT (UD-Q2_K_XL)", size: "3.50 GB", license: "Apache-2.0", badges: ["Tight RAM"], status: "ready", progress: 100 },
+        { id: "bge-small-en-v1.5", name: "BGE Small EN v1.5 (F16)", size: "64.2 MB", license: "MIT", badges: ["Embeddings", "Fits"], status: "available", progress: 0 },
       ],
       keys: {
         cerebras: { saved: false, editing: false, draft: "" },
@@ -325,6 +325,10 @@ function renderSignInView(S) {
       ${ui.button({ label: "Confirm second factor", full: true, act: "acct-signin-complete", id: "acct-signin-confirm-2fa" })}
     `}`,
   });
+}
+
+function canActivateModel(model) {
+  return model?.status === "ready" && !model.badges.includes("Embeddings") && !model.badges.includes("Needs more RAM");
 }
 
 function activeChatModel(ai) {
@@ -567,7 +571,7 @@ function renderAccountAi(S) {
           ${m.status === "active"
             ? ui.button({ label: "Unload", size: "sm", variant: "secondary", act: "acct-model-unload", attrs: { "data-id": m.id }, id: `ai-model-unload-${m.id}` })
             : m.status === "ready"
-              ? `${ui.button({ label: "Activate", disabled: m.badges.includes("Embeddings"), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
+              ? `${ui.button({ label: "Activate", disabled: !canActivateModel(m), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
               : m.status === "downloading"
                 ? ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-model-cancel", attrs: { "data-id": m.id }, id: `ai-model-cancel-${m.id}` })
                 : ui.button({ label: "Download", disabled: m.badges.includes("Needs more RAM"), size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
@@ -1938,7 +1942,17 @@ P.registerDomain("settings-account", {
     },
 
     /* Account AI & Models & Keys */
-    "acct-ai-mode": (S, el) => { S.account.ai.modelMode = el.dataset.mode || "cloud"; },
+    "acct-ai-mode": (S, el) => {
+      const ai = S.account.ai;
+      const mode = el.dataset.mode;
+      if (!["cloud", "key", "local"].includes(mode) || ai.modelMode === mode) return;
+      if (mode !== "local") {
+        const active = activeChatModel(ai);
+        if (active) active.status = "ready";
+        ai.activeModelId = null;
+      }
+      ai.modelMode = mode;
+    },
     "acct-voice-mode": (S, el) => { S.account.ai.voiceMode = el.dataset.mode || "cloud"; },
     "acct-model-download": (S, el, ctx) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
@@ -1954,11 +1968,11 @@ P.registerDomain("settings-account", {
     },
     "acct-model-cancel": (S, el) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (m) { m.status = "available"; m.progress = 0; }
+      if (m?.status === "downloading") { m.status = "available"; m.progress = 0; }
     },
     "acct-model-activate": (S, el, ctx) => {
       const target = S.account.ai.models.find(m => m.id === el.dataset.id);
-      if (!target || target.status !== "ready" || target.badges.includes("Embeddings")) return;
+      if (!canActivateModel(target)) return;
       S.account.ai.modelMode = "local";
       S.account.ai.models.forEach((m) => {
         if (m.status === "active") m.status = "ready";
@@ -2011,7 +2025,12 @@ P.registerDomain("settings-account", {
           description: "Key verified and saved. Switch language model from Alpha Cloud to your key?",
           confirmLabel: "Use key",
           cancelLabel: "Save without switching",
-          onConfirm: () => { S.account.ai.modelMode = "key"; ctx.showToast("Switched to Own API Key"); },
+          onConfirm: () => {
+            const ai = S.account.ai;
+            if (ai.keys.cerebras !== slot || !slot.saved || ai.modelMode !== "cloud") return;
+            ai.modelMode = "key";
+            ctx.showToast("Switched to Own API Key");
+          },
         });
       } else {
         ctx.showToast("Key verified and saved");

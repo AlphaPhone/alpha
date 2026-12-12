@@ -26,6 +26,7 @@ import { interimLiveness } from "../voice/voice.vibe";
 import { DictationControls } from "../voice/DictationControls.tsx";
 import type { DictationKeyboard } from "../voice/useTalkKeyboard.ts";
 import { Assistant, type AssistantProps } from "./Assistant.tsx";
+import { InferenceNotice } from "./InferenceNotice.tsx";
 import type { MessageActions } from "./history.tsx";
 import { assistantBack, assisting, spokenScreen } from "./assistant.vibe";
 import { copyMessage, emailDestination, emailMessage } from "./message-actions.vibe";
@@ -136,6 +137,7 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
   }, [available, canDictate, canTalk, dictating, interim, network, previewPlaying, previewing, runtime, talking]);
   return <ShownAssistant
     runtime={runtime}
+    inferenceNotice={<InferenceNotice runtime={alpha.runtime} />}
     canReadAloud={readingAllowed}
     onBack={onBack}
     messageActions={messageActions}

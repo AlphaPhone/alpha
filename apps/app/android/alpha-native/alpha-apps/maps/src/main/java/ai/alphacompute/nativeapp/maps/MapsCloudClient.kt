@@ -18,6 +18,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ interface MapsCloudBrokerProbe {
 
 class AndroidMapsPlatformBrokerProbe(
     private val context: Context,
+    private val isCurrent: () -> Boolean = { true },
 ) : MapsCloudBrokerProbe {
     private val lock = Any()
     private var connection: Binding? = null
@@ -148,7 +150,7 @@ class AndroidMapsPlatformBrokerProbe(
             binder = binding.binder ?: return null
         }
         fun current() = synchronized(lock) {
-            connection === binding && binding.binder === binder && binder.isBinderAlive
+            connection === binding && binding.binder === binder && binder.isBinderAlive && isCurrent()
         }
 
         val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
@@ -248,10 +250,46 @@ class AndroidMapsHttpGateway(
     }
 }
 
+/** An explicit search area constrains both provider requests and the places the user sees. */
+class MapsSearchArea(val center: GeoPoint, val query: String) {
+    private val amenity = amenityFor(query)
+    val categorySearch: Boolean get() = amenity != null
+    val nominatimQuery: String get() = amenity?.let { "[$it]" } ?: query
+    /** Nominatim requires a small bounded viewbox for amenity searches. */
+    val halfSpan: Double get() = if (categorySearch) 0.01 else DEFAULT_HALF_SPAN
+
+    fun contains(point: GeoPoint): Boolean =
+        center.valid() && point.valid() &&
+            abs(point.latitude - center.latitude) <= halfSpan &&
+            abs(MapsProjection.normalizeLongitude(point.longitude - center.longitude)) <= halfSpan
+
+    fun constrain(result: MapsSearchOutcome) = result.copy(places = result.places.filter { contains(it.point) })
+
+    companion object {
+        const val DEFAULT_HALF_SPAN = 0.25
+
+        internal fun amenityFor(query: String): String? = when (
+            query.trim().lowercase(Locale.ROOT).removeSuffix(" near me").removeSuffix(" nearby")
+        ) {
+            "coffee", "cafe", "café" -> "cafe"
+            "food", "restaurant" -> "restaurant"
+            "gas station" -> "fuel"
+            "pharmacy" -> "pharmacy"
+            "groceries" -> "supermarket"
+            "gym" -> "fitness_centre"
+            else -> null
+        }
+    }
+}
+
 interface MapsRemoteService {
     fun connect()
     fun disconnect()
     suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome
+
+    /** A supplied search area is a constraint. The map or phone position alone is only a hint. */
+    suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome =
+        area.constrain(searchPlaces(area.query, area.center))
     suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan?
 }
 
@@ -259,6 +297,7 @@ class HybridMapsRemoteService(
     private val cloudProbe: MapsCloudBrokerProbe,
     private val httpGateway: MapsHttpGateway = AndroidMapsHttpGateway(),
     private val connectAwaitTimeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS,
+    private val isCurrent: () -> Boolean = { true },
 ) : MapsRemoteService {
 
     @Volatile private var visit = Any()
@@ -270,12 +309,16 @@ class HybridMapsRemoteService(
         cloudProbe.disconnect()
     }
 
-    private suspend fun requestCloud(prefix: String, path: String, body: String): String? {
-        val started = visit
+    private suspend fun requireCurrent(started: Any) {
+        currentCoroutineContext().ensureActive()
+        if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
+    }
+
+    private suspend fun requestCloud(started: Any, prefix: String, path: String, body: String): String? {
+        requireCurrent(started)
         val response = try {
             if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
-                currentCoroutineContext().ensureActive()
-                if (visit !== started) throw CancellationException("Maps closed")
+                requireCurrent(started)
                 val request = CloudProxyRequest(nextCallId(prefix), "POST", path, bodyJson = body)
                 cloudProbe.request(request)?.takeIf { it.callId == request.callId && it.isSuccess }
             } else null
@@ -284,39 +327,49 @@ class HybridMapsRemoteService(
         } catch (_: Exception) {
             null
         }
-        currentCoroutineContext().ensureActive()
-        if (visit !== started) throw CancellationException("Maps closed")
+        requireCurrent(started)
         return response?.bodyText
     }
 
-    override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+    override suspend fun searchPlaces(query: String, near: GeoPoint?) = search(query, near, area = null)
+
+    override suspend fun searchAround(area: MapsSearchArea) = search(area.query, area.center, area)
+
+    private suspend fun search(query: String, near: GeoPoint?, area: MapsSearchArea?): MapsSearchOutcome {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) {
             return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
         }
 
-        requestCloud("maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
-            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { return it }
+        val started = visit
+        requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
+            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { cloud ->
+                if (area == null || cloud.places.isEmpty()) return cloud
+                val local = area.constrain(cloud)
+                if (local.places.isNotEmpty()) return local
+            }
 
-        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near)
+        val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, area)
+        requireCurrent(started)
         val nominatimJson = httpGateway.getText(url)
+        requireCurrent(started)
         if (!nominatimJson.isNullOrBlank()) {
-            val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson)
-            return MapsSearchOutcome(
-                places = places,
-                source = MapsDataSource.OPENSTREETMAP,
-                attribution = "OpenStreetMap Nominatim",
-            )
+            val places = MapsJsonCodec.parseNominatimSearchResponse(nominatimJson, near)
+            val result = MapsSearchOutcome(places, MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
+            return area?.constrain(result) ?: result
         }
         return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
     }
 
     override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
-        requestCloud("maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
+        val started = visit
+        requestCloud(started, "maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
             ?.let { MapsJsonCodec.parseCloudRouteResponse(it, mode) }?.let { return it }
 
+        requireCurrent(started)
         val osrmJson = if (mode == TravelMode.TRANSIT) null
             else httpGateway.getText(MapsJsonCodec.buildOsrmRouteUrl(from, to, mode))
+        requireCurrent(started)
         if (!osrmJson.isNullOrBlank()) {
             val parsed = MapsJsonCodec.parseOsrmRouteResponse(osrmJson, mode)
             if (parsed != null) return parsed
@@ -357,16 +410,19 @@ object MapsJsonCodec {
         return """{"from":{"latitude":${String.format(Locale.US, "%.6f", from.latitude)},"longitude":${String.format(Locale.US, "%.6f", from.longitude)}},"to":{"latitude":${String.format(Locale.US, "%.6f", to.latitude)},"longitude":${String.format(Locale.US, "%.6f", to.longitude)}},"mode":"${mode.wireName}"}"""
     }
 
-    fun buildNominatimSearchUrl(query: String, near: GeoPoint?): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+    fun buildNominatimSearchUrl(query: String, near: GeoPoint?, area: MapsSearchArea? = null): String {
+        val delta = area?.halfSpan ?: MapsSearchArea.DEFAULT_HALF_SPAN
+        val center = near?.takeIf { it.valid() && it.longitude - delta >= -180.0 && it.longitude + delta <= 180.0 }
+        val term = if (center != null && area != null) area.nominatimQuery else query.trim()
+        val encoded = URLEncoder.encode(term, StandardCharsets.UTF_8.name())
         val base = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=$encoded"
-        if (near == null) return base
-        val delta = 0.25
-        val left = MapsProjection.normalizeLongitude(near.longitude - delta)
-        val right = MapsProjection.normalizeLongitude(near.longitude + delta)
-        val top = MapsProjection.clampLatitude(near.latitude + delta)
-        val bottom = MapsProjection.clampLatitude(near.latitude - delta)
-        return String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
+        if (center == null) return base
+        val left = center.longitude - delta
+        val right = center.longitude + delta
+        val top = (center.latitude + delta).coerceAtMost(90.0)
+        val bottom = (center.latitude - delta).coerceAtLeast(-90.0)
+        val url = String.format(Locale.US, "%s&viewbox=%.5f,%.5f,%.5f,%.5f", base, left, top, right, bottom)
+        return if (area != null) "$url&bounded=1" else url
     }
 
     fun buildOsrmRouteUrl(from: GeoPoint, to: GeoPoint, mode: TravelMode): String {
@@ -390,6 +446,7 @@ object MapsJsonCodec {
             val coordObj = extractObjectBlock(obj, "coordinate") ?: return@mapNotNull null
             val lat = extractNumberField(coordObj, "latitude") ?: return@mapNotNull null
             val lng = extractNumberField(coordObj, "longitude") ?: return@mapNotNull null
+            val point = GeoPoint(lat, lng).takeIf { it.valid() } ?: return@mapNotNull null
             val id = BinderJsonCodec.extractStringField(obj, "id")
                 ?: "cloud-${lat.hashCode()}-${lng.hashCode()}"
             val address = BinderJsonCodec.extractStringField(obj, "address").orEmpty()
@@ -400,7 +457,7 @@ object MapsJsonCodec {
                 name = name,
                 address = address,
                 category = categories.firstOrNull().orEmpty(),
-                point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng)),
+                point = point,
                 providerId = providerId,
                 phone = BinderJsonCodec.extractStringField(obj, "phone"),
                 website = BinderJsonCodec.extractStringField(obj, "website"),
@@ -415,16 +472,17 @@ object MapsJsonCodec {
         )
     }
 
-    fun parseNominatimSearchResponse(json: String): List<MapPlace> {
-        return splitTopLevelObjects(json).mapNotNull { obj ->
+    fun parseNominatimSearchResponse(json: String, near: GeoPoint?): List<MapPlace> {
+        val places = splitTopLevelObjects(json).mapNotNull { obj ->
             val lat = (BinderJsonCodec.extractStringField(obj, "lat")?.toDoubleOrNull()
                 ?: extractNumberField(obj, "lat")) ?: return@mapNotNull null
             val lon = (BinderJsonCodec.extractStringField(obj, "lon")?.toDoubleOrNull()
                 ?: extractNumberField(obj, "lon")) ?: return@mapNotNull null
+            val point = GeoPoint(lat, lon).takeIf { it.valid() } ?: return@mapNotNull null
             val displayName = BinderJsonCodec.extractStringField(obj, "display_name").orEmpty()
             val name = BinderJsonCodec.extractStringField(obj, "name")
                 ?.takeIf { it.isNotBlank() }
-                ?: displayName.substringBefore(',').trim().ifBlank { MapsProjection.formatCoordinates(GeoPoint(lat, lon)) }
+                ?: displayName.substringBefore(',').trim().ifBlank { MapsProjection.formatCoordinates(point) }
             val address = if (displayName.startsWith("$name,")) {
                 displayName.removePrefix("$name,").trim()
             } else {
@@ -439,11 +497,17 @@ object MapsJsonCodec {
                 name = name,
                 address = address,
                 category = category.replace('_', ' '),
-                point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lon)),
+                point = point,
                 providerId = "osm-nominatim",
                 source = MapsDataSource.OPENSTREETMAP,
             )
         }
+        if (near == null || !near.valid()) return places
+        val (local, distant) = places.partition {
+            abs(it.point.latitude - near.latitude) <= MapsSearchArea.DEFAULT_HALF_SPAN &&
+                abs(MapsProjection.normalizeLongitude(it.point.longitude - near.longitude)) <= MapsSearchArea.DEFAULT_HALF_SPAN
+        }
+        return local + distant
     }
 
     fun parseCloudRouteResponse(json: String, requestedMode: TravelMode): RoutePlan? {
