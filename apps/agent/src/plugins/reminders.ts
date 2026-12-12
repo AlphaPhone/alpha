@@ -813,6 +813,25 @@ export function remindersProvider(store: AlphaAppsStore, timeZone: string): Agen
   };
 }
 
+function createListRoute(store: AlphaAppsStore): AgentRoute {
+  return {
+    method: "POST",
+    path: "/api/alpha/reminders/lists",
+    handler: (input) => {
+      const body = asRecord(input.body);
+      const name = readString(body, "name");
+      if (name === undefined) return { status: 400, body: { error: "invalid_list_name" } };
+      const list = store.createList({
+        id: readString(body, "id"),
+        name,
+        color: normalizeListColor(body.color),
+        icon: normalizeListIcon(body.icon),
+      });
+      return { status: 201, body: { list, snapshot: store.getReminders() } };
+    },
+  };
+}
+
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
 export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
   return [
@@ -824,22 +843,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: store.getReminders() };
       },
     },
-    {
-      method: "POST",
-      path: "/api/alpha/reminders/lists",
-      handler: (input) => {
-        const body = asRecord(input.body);
-        const name = readString(body, "name");
-        if (name === undefined) return { status: 400, body: { error: "invalid_list_name" } };
-        const list = store.createList({
-          id: readString(body, "id"),
-          name,
-          color: normalizeListColor(body.color),
-          icon: normalizeListIcon(body.icon),
-        });
-        return { status: 201, body: { list, snapshot: store.getReminders() } };
-      },
-    },
+    createListRoute(store),
     {
       method: "PATCH",
       path: "/api/alpha/reminders/lists/{id}",
