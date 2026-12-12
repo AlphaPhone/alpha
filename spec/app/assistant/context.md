@@ -912,7 +912,11 @@ This phone's calendar can offer its Video link switch. The owner completes
 the event or opens it in Android Calendar.
 Photos can switch between its Library and Albums. On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
-clip and confirm when its new editor is ready. Settings can open
+clip and confirm when its new editor is ready. On a paused library clip,
+the signed Photos viewer can offer **Video position** as a field. The
+offer omits the time and file details. Photos accepts seconds to the
+nearest tenth and confirms the seek on that same player and slider.
+Settings can open
 General, Display, Sound, Battery, Notifications, About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
 search. On their General route, the standalone Sound, Battery and
@@ -994,6 +998,14 @@ event details are drawn in the same visit. Changing the view or moving the
 row out of sight retires its offer. The visible Day button in Schedule returns
 to the selected day's timeline.
 
+In a new or edited alarm draft, native Clock names the seven repeat buttons
+by full day, such as **Repeat on Monday**. A press changes that one day in
+the same unsaved draft and confirms the redrawn choice. It never schedules
+an alarm. Native Contacts distinguishes the visible phone and email type
+choices on a new contact, including **Phone Work** and **Email Work**.
+Each group reports its selected type. A press changes only its own group
+in that draft. The owner saves the contact.
+
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
@@ -1001,6 +1013,9 @@ Camera can switch lenses or zoom on the live preview without publishing
 a scan or media path. Photos can search, switch tabs, open a visible
 item by position, navigate the viewer, operate playback and inspect or
 close the information panel without disclosing the media or its details.
+In the native viewer, **Video position** takes seconds to one decimal
+place on a paused, ready video. The slider and player must confirm the
+same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
 filter panels, and navigate a preview. Private paths, filenames and
 drafts stay off the offer. Wallet offers the section, manual pass and

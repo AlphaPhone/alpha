@@ -208,6 +208,7 @@
     {"id":"photos.album-back","area":"photos","kind":"button","what":"Return from the current standalone album to the loaded Albums list","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-close-pending-video-editor","area":"photos","kind":"flow","what":"Close a pending Photos video editor and return to the same paused clip","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-play-video","area":"photos","kind":"flow","what":"Play and pause the current original video in standalone Photos","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
+    {"id":"photos.seek-video","area":"photos","kind":"field","what":"Fill Video position in seconds on a paused library clip in the launcher and standalone Photos and confirm the player and slider agree","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-crop-video","area":"photos","kind":"button","what":"Toggle Crop video in the live standalone Photos editor and confirm the same unsaved clip changes","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-rotate-video","area":"photos","kind":"button","what":"Rotate the open standalone video and confirm the same player shows the new angle","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-preview-trim","area":"photos","kind":"flow","what":"Play and pause the current unsaved Photos video trim","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},

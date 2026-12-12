@@ -1488,6 +1488,21 @@ public final class AlphaFloatingOverlayControllerTest {
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
+        for (String layer : List.of("clock-new-alarm", "clock-edit-alarm")) {
+            var mounted = new ArrayList<DirectAction>();
+            mounted.add(nativeAction("clock", layer, "field", "Alarm label"));
+            for (String label : List.of("Cancel", "Increase hour", "Decrease hour", "Increase minute", "Decrease minute",
+                "PM", "Vibrate", "Weekdays", "Weekends", "Every day", "One-time", "Repeat on Monday", "Repeat on Tuesday",
+                "Repeat on Wednesday", "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday", "Repeat on Sunday")) {
+                mounted.add(nativeAction("clock", layer, "button", label));
+            }
+            var fullDraft = AlphaNativeScreen.Offer.parse(clock, mounted, 3);
+            assertNotNull(fullDraft);
+            assertTrue(fullDraft.summary().contains("Repeat on Sunday"));
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(mounted.get(6),
+                nativeAction("clock", layer, "button", "AM")), 4));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-alarms", "button", "Repeat on Monday")), 4));
     }
 
     // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
@@ -1510,6 +1525,15 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
         assertFalse(metadata.toString().contains("private phone value"));
         assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(phoneField, nativeAction("contacts", contactDraft, "button", "Save")), 2));
+        var mobile = nativeAction("contacts", contactDraft, "selected", "Phone Mobile");
+        var work = nativeAction("contacts", contactDraft, "button", "Phone Work");
+        var kinds = AlphaNativeScreen.Offer.parse(contacts, List.of(mobile, work,
+            nativeAction("contacts", contactDraft, "selected", "Email Work")), 3);
+        assertNotNull(kinds);
+        assertTrue(kinds.summary().contains("Phone Mobile (selected), Phone Work, Email Work (selected)"));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(mobile,
+            nativeAction("contacts", contactDraft, "selected", "Phone Work")), 4));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-edit", "button", "Phone Work")), 4));
 
         var reminders = new ComponentName("ai.alphacompute.native.reminders", "ai.alphacompute.nativeapp.reminders.RemindersActivity");
         var overview = nativeAction("reminders", "reminders-overview", "field", "Search reminders");
@@ -1741,6 +1765,18 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(item), 3));
         assertNotNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-info", "button", "Close info")), 4));
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-viewer", "button", "Share")), 5));
+        var position = nativeAction("photos", "photos-viewer", "field", "Video position");
+        var play = nativeAction("photos", "photos-viewer", "button", "Play");
+        var paused = AlphaNativeScreen.Offer.parse(photos, List.of(play, position), 6);
+        assertNotNull(paused);
+        var seek = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "field").put("label", "Video position");
+        assertNotNull(paused.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.2"))));
+        assertNull(paused.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.23"))));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(position), 7));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position, nativeAction("photos", "photos-viewer", "button", "Pause")), 7));
+        position.getExtras().putString("value", "1.2");
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position), 8));
     }
 
     @Test public void bindsSlackDraftReviewToTheLoadedConversationOrThread() throws Exception {
