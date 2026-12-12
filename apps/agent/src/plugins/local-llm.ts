@@ -1375,7 +1375,7 @@ function screenTitles(screen: ScreenDescription) {
 }
 
 const menuTitles = new Set([
-  "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
+  "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
   "Mail options", "Note options", "Telegram options", "Slack options", "City options",
 ]);
 

@@ -231,7 +231,7 @@ class PhoneVoicemailAndBlockingTest {
         val provider = FakeVoicemailProvider()
         val store = createStore(provider)
         val assistant = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        val mounts = PhoneScreenMounts({ Float.POSITIVE_INFINITY }, store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
 
         val replies = mutableListOf<Pair<Boolean, String?>>()

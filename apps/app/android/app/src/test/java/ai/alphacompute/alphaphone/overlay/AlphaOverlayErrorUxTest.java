@@ -298,6 +298,7 @@ public final class AlphaOverlayErrorUxTest {
     }
 
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test
     public void failedDraftKeepsQuoteAndAttachmentTogetherAndRequiresSameResidentAndChat() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -336,7 +337,13 @@ public final class AlphaOverlayErrorUxTest {
             assertEquals("Earlier message", input.getText().toString());
             assertFalse(controller.isTurnInFlight());
             assertFalse(client.isVoiceActivityActive());
+            serving.set(new AlphaAgentService.Session(1L, "other"));
             assertTrue(send.performClick());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("Earlier message", input.getText().toString());
+            serving.set(owner);
+            assertTrue(send.performClick());
+            assertTrue(controller.isTurnInFlight());
             assertFalse(client.isSpokenTurnPending());
             controller.cancelChatClientTurnForTest();
             controller.onAssistantDone("Earlier reply", false);
@@ -373,7 +380,16 @@ public final class AlphaOverlayErrorUxTest {
             assertEquals(failed, client.draftRoute());
             assertFalse(controller.isTurnInFlight());
 
+            input.setText("Added and then removed");
+            input.setText("");
+            serving.set(new AlphaAgentService.Session(2L, "owner"));
             assertTrue(send.performClick());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("Earlier reply", controller.currentQuotedText());
+            assertEquals(1, controller.pendingAttachmentCount());
+            serving.set(owner);
+            assertTrue(send.performClick());
+            assertTrue(controller.isTurnInFlight());
             controller.cancelChatClientTurnForTest();
             controller.onAssistantError(AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
             drainFrame();
@@ -383,6 +399,85 @@ public final class AlphaOverlayErrorUxTest {
             retry.performClick();
             assertEquals("", controller.currentQuotedText());
             assertEquals(0, controller.pendingAttachmentCount());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void queuedSpeechStaysWithItsChatAndAChoiceNeverTakesTheOwnersDraft() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        var serving = new AtomicReference<>(owner);
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        try {
+            var client = controller.chatClientForTest();
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+
+            controller.onVoiceTranscript("Old speech");
+            controller.onVoiceDraft("Old draft");
+            client.adoptConversation("replacement");
+            drainFrame();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+
+            controller.onVoiceTranscript("Other owner's speech");
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            drainFrame();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+            serving.set(owner);
+
+            input.setText("Find coffee");
+            assertTrue(send.performClick());
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantDone("Choose\n[CHOICE:maps-share id=coffee]\nShare=Share once\nNo thanks=Decline\n[/CHOICE]", false);
+            drainFrame();
+            View choice = findByContentDescription(root, "Decline");
+            assertNotNull(choice);
+            input.setText("My newer words");
+            choice.performClick();
+            assertEquals("My newer words", input.getText().toString());
+            input.setText("");
+            controller.addPendingAttachmentForTest(
+                new AlphaOverlayAttachments.AttachmentItem("one", "private.txt", "text/plain", "eA==", false));
+            choice.performClick();
+            assertEquals(1, controller.pendingAttachmentCount());
+            assertFalse(controller.isTurnInFlight());
+            assertTrue(findByContentDescription(root, "Remove private.txt").performClick());
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            choice.performClick();
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("", input.getText().toString());
+
+            serving.set(owner);
+            assertTrue(choice.performClick());
+            assertTrue(controller.isTurnInFlight());
+            assertNotNull(findTextView(root, "No thanks"));
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantDone("Done", false);
+            drainFrame();
+            choice.performClick();
             assertFalse(controller.isTurnInFlight());
         } finally {
             controller.collapseToPill();

@@ -35,7 +35,7 @@ internal const val FILES_LIST_LABEL = "List view"
 internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
 private const val FILES_CONTROL_LIMIT = 16
-private const val FOLDER_PREFIX = "Open folder in position "
+internal const val FOLDER_PREFIX = "Open folder in position "
 
 internal fun FileEntry.folderLabel(index: Int): String? =
     if (isDirectory && path != null && index + 1 in screenRowPositions) "$FOLDER_PREFIX${index + 1}" else null

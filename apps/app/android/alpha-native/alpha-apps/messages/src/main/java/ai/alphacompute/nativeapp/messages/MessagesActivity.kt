@@ -156,7 +156,7 @@ internal class MessagesScreenAccess(private val mounts: MessagesScreenMounts) {
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
-    private val mounts = MessagesScreenMounts()
+    private val mounts = MessagesScreenMounts(::rowViewportBottom)
     private val access = MessagesScreenAccess(mounts)
     private val task by viewModels<MessagesTask>()
     private val transport get() = task.transport

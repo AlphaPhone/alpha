@@ -1351,20 +1351,22 @@ private class MessageListLayout(private val view: View) {
     val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val mount = MountedMessageList(content.mount, startChat.mount)
 
-    fun showsRow(row: LayoutCoordinates): Boolean {
+    fun showsRow(row: LayoutCoordinates, bottom: Float): Boolean {
         if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
         val bounds = row.boundsInWindow()
         val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
         val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
         return bounds.left >= window.left - 1 && bounds.top >= window.top - 1 &&
             bounds.right <= window.right + 1 && bounds.bottom <= window.bottom + 1 &&
-            (button == null || !button.overlaps(bounds))
+            bounds.bottom <= bottom && (button == null || !button.overlaps(bounds))
     }
 }
 
 private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
     var coordinates: LayoutCoordinates? = null
-    val mount = MountedMessageRow(list.mount, thread, position) { coordinates?.let(list::showsRow) == true }
+    val mount = MountedMessageRow(list.mount, thread, position) { bottom ->
+        coordinates?.let { list.showsRow(it, bottom) } == true
+    }
 }
 
 private class ReadThreadLayout(visit: ReadConversationVisit, view: View, hasDrawnMessages: () -> Boolean) {

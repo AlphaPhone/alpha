@@ -24,6 +24,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.signal.libsignal.protocol.IdentityKeyPair;
 import org.signal.libsignal.protocol.NoSessionException;
+import org.signal.libsignal.protocol.SessionBuilder;
 import org.signal.libsignal.protocol.SessionCipher;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.ecc.ECKeyPair;
@@ -32,6 +33,7 @@ import org.signal.libsignal.protocol.kem.KEMKeyType;
 import org.signal.libsignal.protocol.message.CiphertextMessage;
 import org.signal.libsignal.protocol.message.PreKeySignalMessage;
 import org.signal.libsignal.protocol.message.SignalMessage;
+import org.signal.libsignal.protocol.state.IdentityKeyStore;
 import org.signal.libsignal.protocol.state.KyberPreKeyRecord;
 import org.signal.libsignal.protocol.state.PreKeyBundle;
 import org.signal.libsignal.protocol.state.SignalProtocolStore;
@@ -261,7 +263,78 @@ public final class SignalPniSessionIsolationTest {
         assertArrayEquals(bytes("outbound sync or chat message"), decryptAtBob(bob, ownAciAddress, outbound));
     }
 
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    private IdentityKeyPair reproduceReversedBuilder() throws Exception {
+        IdentityKeyPair peer = IdentityKeyPair.generate();
+        SignalProtocolAddress peerAddress = new SignalProtocolAddress(BOB_ACI, OWN_DEVICE_ID);
+        new SessionBuilder(store, ownAciAddress, peerAddress).process(publishBundle(peer, 3307));
+        assertTrue(store.containsSession(ownAciAddress));
+        assertEquals(peer.getPublicKey(), store.getIdentity(ownAciAddress));
+        return peer;
+    }
+
+    @Test
+    public void legacyReversedBuilderSelfSlotRepairsFromLocalIdentityOnly() throws Exception {
+        IdentityKeyPair peer = reproduceReversedBuilder();
+        SignalProtocolAddress primary = new SignalProtocolAddress(OWN_ACI, 1);
+        store.saveIdentity(bobAddress, peer.getPublicKey());
+        assertFalse(store.isTrustedIdentity(primary, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertFalse(store.containsSession(ownAciAddress));
+        assertTrue(store.isTrustedIdentity(primary, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+        assertFalse(store.isTrustedIdentity(primary, peer.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+        assertEquals(peer.getPublicKey(), store.getIdentity(bobAddress));
+        assertEquals("unverified", store.getSafetyState(OWN_ACI));
+        assertFalse(store.containsSession(bobAddress));
+
+        SignalClientEngine.LibSignalClientEngine.establishSession(store, ownAciAddress, primary, publishBundle(aciPair, 3308, 1));
+        assertTrue(store.containsSession(primary));
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertFalse(store.containsSession(ownAciAddress));
+        assertTrue(store.containsSession(primary));
+        assertEquals(aciPair.getPublicKey(), store.getIdentity(primary));
+        assertEquals(peer.getPublicKey(), store.getIdentity(bobAddress));
+    }
+
+    @Test
+    public void selfMismatchWithoutSessionEvidenceCannotResetTrust() throws Exception {
+        IdentityKeyPair other = IdentityKeyPair.generate();
+        store.saveIdentity(ownAciAddress, other.getPublicKey());
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertEquals(other.getPublicKey(), store.getIdentity(ownAciAddress));
+        assertFalse(store.isTrustedIdentity(ownAciAddress, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+    }
+
+    @Test
+    public void changedKeyIsNeverRepairedEvenIfTheWrongSlotAlsoExists() throws Exception {
+        IdentityKeyPair peer = reproduceReversedBuilder();
+        store.saveIdentity(ownAciAddress, aciPair.getPublicKey());
+        store.saveIdentity(ownAciAddress, peer.getPublicKey());
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertTrue(store.containsSession(ownAciAddress));
+        assertEquals("changed", store.getSafetyState(OWN_ACI));
+        assertEquals(peer.getPublicKey(), store.getIdentity(ownAciAddress));
+        assertFalse(store.isTrustedIdentity(ownAciAddress, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+    }
+
+    @Test
+    public void anotherDeviceSessionLeavesAnAmbiguousSelfSlotUntouched() throws Exception {
+        IdentityKeyPair peer = reproduceReversedBuilder();
+        SignalProtocolAddress primary = new SignalProtocolAddress(OWN_ACI, 1);
+        store.storeSession(primary, store.loadSession(ownAciAddress));
+        store = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        assertTrue(store.containsSession(ownAciAddress));
+        assertTrue(store.containsSession(primary));
+        assertEquals(peer.getPublicKey(), store.getIdentity(primary));
+        assertFalse(store.isTrustedIdentity(primary, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+    }
+
     private PreKeyBundle publishBundle(IdentityKeyPair identity, int registrationId) throws Exception {
+        return publishBundle(identity, registrationId, OWN_DEVICE_ID);
+    }
+
+    private PreKeyBundle publishBundle(IdentityKeyPair identity, int registrationId, int deviceId) throws Exception {
         long now = System.currentTimeMillis();
         ECKeyPair signedPair = ECKeyPair.generate();
         byte[] signedSignature = identity.getPrivateKey().calculateSignature(signedPair.getPublicKey().serialize());
@@ -273,7 +346,7 @@ public final class SignalPniSessionIsolationTest {
         store.storeLastResortKyberPreKey(lastResort.getId(), lastResort);
         return new PreKeyBundle(
             registrationId,
-            OWN_DEVICE_ID,
+            deviceId,
             PreKeyBundle.NULL_PRE_KEY_ID,
             null,
             signed.getId(),
