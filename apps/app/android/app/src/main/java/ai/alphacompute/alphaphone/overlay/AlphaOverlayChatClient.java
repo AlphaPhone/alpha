@@ -4176,10 +4176,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return conversationId;
     }
 
-    record DraftRoute(long turn, long epoch, String conversation, String handed, boolean fresh) {}
+    record DraftRoute(long turn, long epoch, String conversation, String room, String handed, boolean fresh, boolean forked) {}
 
     DraftRoute draftRoute() {
-        return new DraftRoute(activeTurnGeneration.get(), conversationEpoch, conversationId, handedConversation, freshConversation);
+        return new DraftRoute(activeTurnGeneration.get(), conversationEpoch, conversationId, conversationRoom,
+            handedConversation, freshConversation, !pendingForkContext.isEmpty());
     }
 
     /** Resets conversation state so the next message opens a fresh chat thread. */
@@ -4247,79 +4248,64 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    /** Fetches saved conversations from the resident agent via {@code GET /api/conversations}. */
-    void fetchConversationHistory(Consumer<List<ConversationSummary>> onLoaded, Consumer<String> onError) {
+    private JSONObject readHistory(long epoch, String path) throws Exception {
+        AgentChannel channel = channelSupplier.get();
+        if (closed.get() || channel == null || epoch <= 0L) return null;
+        CompletableFuture<AgentChannel.Response> pending;
+        synchronized (channel.policy()) {
+            if (epoch != channel.policy().servingEpoch()) return null;
+            pending = channel.request(CallerKind.RENDERER, "GET", path, null);
+        }
+        var response = pending.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        if (closed.get() || epoch != channel.policy().servingEpoch() || response == null
+            || response.status() < 200 || response.status() >= 300 || response.body() == null) return null;
+        String raw = new String(response.body(), StandardCharsets.UTF_8);
+        return raw.isBlank() ? new JSONObject() : new JSONObject(raw);
+    }
+
+    void fetchConversationHistory(long epoch, Consumer<List<ConversationSummary>> onLoaded, Consumer<String> onError) {
         if (closed.get()) return;
         worker.execute(() -> {
-            if (closed.get()) return;
             try {
-                AgentChannel channel = channelSupplier.get();
-                if (channel == null) {
-                    if (onError != null) onError.accept("Alpha is still starting up.");
+                JSONObject listing = readHistory(epoch, "/api/conversations");
+                if (listing != null) {
+                    onLoaded.accept(parseConversationList(listing));
                     return;
                 }
-                JSONObject listing = conversationRequest(channel, "GET", null);
-                if (listing == null) {
-                    if (onError != null) onError.accept("Could not load chat history.");
-                    return;
-                }
-                if (onLoaded != null) onLoaded.accept(parseConversationList(listing));
-            } catch (Exception failed) {
-                Log.w(TAG, "Failed to load conversation history: " + failed.getMessage());
-                if (onError != null) onError.accept("Could not load chat history.");
+            } catch (Exception unavailable) {
+                Log.w(TAG, "Conversation list unavailable");
             }
+            onError.accept("Could not load chat history.");
         });
     }
 
-    /** Loads messages for a saved conversation and switches the overlay chat to it. */
-    void openConversation(
-        String targetConversationId,
-        String targetRoomId,
-        Consumer<List<StoredMessage>> onLoaded,
-        Consumer<String> onError
+    void fetchConversationMessages(
+        ConversationSummary target, long epoch, Consumer<List<StoredMessage>> onLoaded, Consumer<String> onError
     ) {
         if (closed.get()) return;
-        String cleanId = targetConversationId == null ? "" : targetConversationId.trim();
-        if (cleanId.isEmpty()) {
-            if (onError != null) onError.accept("Conversation unavailable.");
-            return;
-        }
-        cancelActiveTurn();
-        long requested = activeTurnGeneration.get();
         worker.execute(() -> {
-            if (closed.get() || requested != activeTurnGeneration.get()) return;
             try {
-                AgentChannel channel = channelSupplier.get();
-                if (channel == null) {
-                    if (onError != null) onError.accept("Alpha is still starting up.");
+                String id = java.net.URLEncoder.encode(target.id(), StandardCharsets.UTF_8.name()).replace("+", "%20");
+                JSONObject messages = readHistory(epoch, "/api/conversations/" + id + "/messages");
+                if (messages != null) {
+                    onLoaded.accept(parseConversationMessages(messages));
                     return;
                 }
-                long epoch = channel.policy().servingEpoch();
-                String encodedId = java.net.URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
-                    .replace("+", "%20");
-                AgentChannel.Response response = channel
-                    .request(CallerKind.RENDERER, "GET", "/api/conversations/" + encodedId + "/messages", null)
-                    .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                if (response == null || response.status() < 200 || response.status() >= 300 || response.body() == null) {
-                    if (onError != null) onError.accept("Could not open conversation.");
-                    return;
-                }
-                String raw = new String(response.body(), StandardCharsets.UTF_8);
-                JSONObject payload = raw.isBlank() ? new JSONObject() : new JSONObject(raw);
-                List<StoredMessage> messages = parseConversationMessages(payload);
-                if (closed.get() || requested != activeTurnGeneration.get() || epoch != channel.policy().servingEpoch()) return;
-                clearCachedConversation();
-                conversationId = cleanId;
-                conversationRoom = targetRoomId == null ? "" : targetRoomId.trim();
-                conversationEpoch = epoch;
-                handedConversation = "";
-                pendingForkContext = "";
-                freshConversation = false;
-                if (onLoaded != null) onLoaded.accept(messages);
-            } catch (Exception failed) {
-                Log.w(TAG, "Failed to open conversation " + cleanId + ": " + failed.getMessage());
-                if (onError != null) onError.accept("Could not open conversation.");
+            } catch (Exception unavailable) {
+                Log.w(TAG, "Conversation messages unavailable");
             }
+            onError.accept("Could not open conversation.");
         });
+    }
+
+    void activateConversation(ConversationSummary selected, long epoch) {
+        cancelActiveTurn();
+        clearCachedConversation();
+        conversationId = selected.id();
+        conversationRoom = selected.roomId();
+        conversationEpoch = epoch;
+        handedConversation = "";
+        pendingForkContext = "";
+        freshConversation = false;
     }
 }

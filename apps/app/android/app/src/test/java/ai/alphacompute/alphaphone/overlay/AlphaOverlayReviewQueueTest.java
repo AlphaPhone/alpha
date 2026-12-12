@@ -12,6 +12,7 @@ import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 import static org.robolectric.util.ReflectionHelpers.setField;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.R;
 import ai.eliza.os.agent.AgentChannel;
 import android.app.Activity;
@@ -42,6 +43,114 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaOverlayReviewQueueTest {
+
+    private static AlphaOverlayChatClient.ConversationSummary chat(String id, String room) {
+        return new AlphaOverlayChatClient.ConversationSummary(id, room, "Chat", 1);
+    }
+
+    private static void chooseSavedChat(AlphaFloatingOverlayController overlay, String id, String room) {
+        callInstanceMethod(overlay, "requestChatSwitch",
+            from(AlphaOverlayChatClient.ConversationSummary.class, chat(id, room)), from(List.class, List.of()));
+    }
+
+    @Test public void anUnsentDraftAndSelectionStayWithOnlyTheirExactRoomOwnerAndEpoch() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var serving = new AtomicReference<>(new AlphaAgentService.Session(5, "owner"));
+            var overlay = new AlphaFloatingOverlayController(activity.get(), serving::get);
+            reopenSheetOverlay(overlay, activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            EditText editor = getField(overlay, "inputField");
+            View start = getField(overlay, "sheetNewChatButton");
+            client.activateConversation(chat("one", "room"), 5);
+            editor.setText("  exact words  ");
+            editor.setSelection(2, 7);
+            start.performClick();
+            assertEquals("", editor.getText().toString());
+            assertEquals("", client.activeConversationId());
+            editor.setText("new chat draft");
+            chooseSavedChat(overlay, "one", "other-room");
+            assertEquals("", editor.getText().toString());
+            chooseSavedChat(overlay, "one", "room");
+            assertEquals("  exact words  ", editor.getText().toString());
+            assertEquals(2, editor.getSelectionStart());
+            assertEquals(7, editor.getSelectionEnd());
+            start.performClick();
+            assertEquals("new chat draft", editor.getText().toString());
+
+            for (var other : List.of(new AlphaAgentService.Session(5, "other"), new AlphaAgentService.Session(6, "owner"))) {
+                serving.set(other);
+                overlay.onResidentChanged();
+                shadowOf(Looper.getMainLooper()).idle();
+                reopenSheetOverlay(overlay, activity.get());
+                chooseSavedChat(overlay, "one", "room");
+                EditText replacement = getField(overlay, "inputField");
+                assertEquals("", replacement.getText().toString());
+                assertEquals("one", client.activeConversationId());
+            }
+            client.close();
+        }
+    }
+
+    @Test public void onlyAnExplicitCurrentDiscardMayDropTheMessageAndAttachment() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = mountedSheetOverlay(activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.activateConversation(chat("one", "room"), 5);
+            EditText editor = getField(overlay, "inputField");
+            View start = getField(overlay, "sheetNewChatButton");
+            editor.setText("keep this");
+            overlay.addPendingAttachmentForTest(new AlphaOverlayAttachments.AttachmentItem(
+                "id", "file.txt", "text/plain", "YQ==", false));
+            for (String decision : List.of("cancel", "edit", "approve")) {
+                start.performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                View card = getField(overlay, "screenReviewRow");
+                assertNotNull(card);
+                TextView discard = findTextView(card, "Discard");
+                TextView keep = findTextView(card, "Keep editing");
+                assertNotNull(discard);
+                assertNotNull(keep);
+                if (decision.equals("edit")) editor.setText("edited");
+                assertTrue((decision.equals("cancel") ? keep : discard).performClick());
+                if (!decision.equals("approve")) {
+                    assertEquals("one", client.activeConversationId());
+                    assertEquals(decision.equals("cancel") ? "keep this" : "edited", editor.getText().toString());
+                    assertEquals(1, overlay.pendingAttachmentCount());
+                }
+            }
+            assertEquals("", editor.getText().toString());
+            assertEquals("", client.activeConversationId());
+            assertEquals(0, overlay.pendingAttachmentCount());
+            client.close();
+        }
+    }
+
+    @Test public void failedHistoryReadAndAnActiveTurnKeepTheOldDestinationAndEdits() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = new AlphaFloatingOverlayController(activity.get(), () -> new AlphaAgentService.Session(5, "owner"));
+            reopenSheetOverlay(overlay, activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.configureAgentForTest(() -> null, null, null, 1000L, 20L);
+            client.activateConversation(chat("one", "room"), 5);
+            EditText editor = getField(overlay, "inputField");
+            editor.setText("one");
+            callInstanceMethod(overlay, "selectHistoryConversation",
+                from(AlphaOverlayChatClient.ConversationSummary.class, chat("two", "second")));
+            editor.setText("newer words");
+            ExecutorService worker = getField(client, "worker");
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("one", client.activeConversationId());
+            assertEquals("newer words", editor.getText().toString());
+            overlay.beginAssistantTurnForTest();
+            View start = getField(overlay, "sheetNewChatButton");
+            start.performClick();
+            assertEquals("one", client.activeConversationId());
+            assertEquals("newer words", editor.getText().toString());
+            assertTrue(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            client.close();
+        }
+    }
 
     @Test public void losingAnOverlayHostRetiresEveryDecisionAndDoesNotStrandTheReply() {
         for (boolean success : List.of(true, false)) {
