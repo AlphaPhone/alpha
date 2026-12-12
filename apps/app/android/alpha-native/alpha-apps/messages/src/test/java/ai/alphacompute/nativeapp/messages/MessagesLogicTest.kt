@@ -615,6 +615,45 @@ class MessagesLogicTest {
     }
 
     @Test
+    fun unresolvedNameCannotBecomeAShortCodeAndReopeningDoesNotClearTyping() {
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+        )
+        val original = fixtureThreads().first()
+        val sharedName = "Studio 1234"
+        val threads = listOf(
+            original.copy(senderName = sharedName),
+            original.copy(id = "other", senderName = sharedName, phoneNumber = "+16505550142"),
+        )
+        val store = MessagesStore(smsProvider = provider, initialThreads = threads)
+        for (recipient in listOf(sharedName, "Shop 1234")) {
+            store.openNewChatWithDraft(recipient = recipient, message = "Keep this")
+            store.startOrOpenChat(recipient, "", initialMessage = "Keep this", userInitiatedSend = true)
+            assertTrue(provider.carrierSent.isEmpty())
+            assertNull(store.uiState.value.activeThreadId)
+            assertEquals(threads.size, store.uiState.value.threads.size)
+            assertEquals("Keep this", store.uiState.value.newChatDraft?.message)
+            assertNotNull(store.uiState.value.lastSendError)
+        }
+        store.startOrOpenChat(sharedName, original.phoneNumber, "Already typed")
+        store.startOrOpenChat("", "+14155550142")
+        assertEquals(original.id, store.uiState.value.activeThreadId)
+        assertEquals("Already typed", store.uiState.value.composerText)
+        assertTrue(provider.carrierSent.isEmpty())
+    }
+
+    @Test
+    fun recipientValidationKeepsExplicitShortCodesButRejectsNamesAndMultipleNumbers() {
+        for (invalid in listOf("Studio 1234", "+1+456", "555;1234", "123 / 456", "+12")) {
+            assertEquals(SmsSendGateDecision.BLOCKED_INVALID_INPUT, SmsSendGate.evaluate(true, true, invalid, "Test"))
+            assertNull(SmsPersistencePlanner.buildSentRecord(invalid, "Test", 1L))
+        }
+        for (valid in listOf("1234", " (415) 555-0142 ", "+1 415 555 0142")) {
+            assertEquals(SmsSendGateDecision.ALLOW_CARRIER_SEND, SmsSendGate.evaluate(true, true, valid, "Test"))
+        }
+    }
+
+    @Test
     fun smsSendGateStrictlyBlocksNonUserInitiatedAutoSend() {
         assertEquals(
             SmsSendGateDecision.BLOCKED_NON_USER_INITIATED,
@@ -874,7 +913,12 @@ class MessagesLogicTest {
             unreadCount = 0,
             messages = listOf(MessageBubble("sms-1", true, "On my way", "Now")),
         )
-        provider.systemThreads = listOf(syncedThread)
+        val differentArea = syncedThread.copy(id = "sys-thread-41", phoneNumber = "+16505550199")
+        provider.systemThreads = listOf(differentArea)
+        store.refreshFromSystemTelephony()
+        assertEquals("+14155550199", store.uiState.value.activeThread?.phoneNumber)
+        assertEquals("On my way", store.uiState.value.composerText)
+        provider.systemThreads = listOf(differentArea, syncedThread)
         store.refreshFromSystemTelephony()
         assertEquals("sys-thread-42", store.uiState.value.activeThreadId)
 
@@ -1026,7 +1070,9 @@ class MessagesLogicTest {
             userInitiatedSend = true,
         )
         assertTrue(provider.carrierSent.isEmpty())
-        assertEquals("Check in", store.uiState.value.composerText)
+        assertNull(store.uiState.value.activeThreadId)
+        assertEquals("Alex", store.uiState.value.newChatDraft?.recipient)
+        assertEquals("Check in", store.uiState.value.newChatDraft?.message)
         assertNotNull(store.uiState.value.lastSendError)
 
         val nowMs = 1_764_750_000_000L

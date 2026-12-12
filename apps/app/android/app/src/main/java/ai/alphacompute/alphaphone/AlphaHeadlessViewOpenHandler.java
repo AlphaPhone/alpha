@@ -197,11 +197,11 @@ public final class AlphaHeadlessViewOpenHandler {
             boolean isSearch = "MAPS_PLACE".equals(action);
             String segment = startNavigation ? "navigate" : (isSearch ? "search" : "place");
             List<String> params = new ArrayList<>();
-            boolean hasCoords = !isSearch && latitude != null && longitude != null
+            boolean hasCoords = latitude != null && longitude != null
                 && Double.isFinite(latitude) && Double.isFinite(longitude)
                 && latitude >= -90.0 && latitude <= 90.0
                 && longitude >= -180.0 && longitude <= 180.0;
-            if (hasCoords) {
+            if (hasCoords && !isSearch) {
                 params.add("lat=" + latitude);
                 params.add("lng=" + longitude);
                 if (name != null && !name.isBlank()) {
@@ -219,6 +219,10 @@ public final class AlphaHeadlessViewOpenHandler {
                     : (address != null ? address.trim() : "");
                 if (query.isEmpty()) return "";
                 params.add("q=" + encodeQueryValue(query));
+                if (isSearch && hasCoords) {
+                    params.add("lat=" + latitude);
+                    params.add("lng=" + longitude);
+                }
             }
             if (startNavigation && travelMode != null && !travelMode.isBlank()) {
                 params.add("mode=" + encodeQueryValue(travelMode.trim()));
@@ -1603,10 +1607,19 @@ public final class AlphaHeadlessViewOpenHandler {
                 JSONObject values = data.optJSONObject("values");
                 if (values != null) scope = values;
             }
+            JSONObject card = scope.optJSONObject("card");
             String query = blankToNull(scope.optString("query", ""));
-            if (query == null) {
-                JSONObject cardObj = scope.optJSONObject("card");
-                if (cardObj != null) query = blankToNull(cardObj.optString("query", ""));
+            if (query == null && card != null) query = blankToNull(card.optString("query", ""));
+            // Only the named search anchor is a center. The returned places are results.
+            Double lat = null;
+            Double lng = null;
+            if (card != null && "places".equals(card.optString("kind")) && !card.isNull("near")) {
+                JSONObject near = card.optJSONObject("near");
+                lat = extractCoordinate(near, true);
+                lng = extractCoordinate(near, false);
+                if (lat == null || lng == null || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+                    continue;
+                }
             }
             if (query == null) {
                 JSONObject placeObj = scope.optJSONObject("place");
@@ -1621,7 +1634,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             if (query == null) continue;
             PreparedMapsHandoff provisional = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, null, null, null, ""
+                "MAPS_PLACE", false, query, null, null, lat, lng, null, ""
             );
             String deepUri = provisional.buildAlphaUri();
             if (deepUri.isEmpty()) continue;
@@ -1631,7 +1644,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
             String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
             matched = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, null, null, null, requestKey
+                "MAPS_PLACE", false, query, null, null, lat, lng, null, requestKey
             );
         }
         return matched;

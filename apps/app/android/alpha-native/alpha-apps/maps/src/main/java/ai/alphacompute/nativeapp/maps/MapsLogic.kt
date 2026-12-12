@@ -110,7 +110,10 @@ class MapsStore(
         statusMessage = null,
     )
 
-    suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> {
+    suspend fun submitSearch(
+        explicitQuery: String = _uiState.value.searchQuery,
+        searchCenter: GeoPoint? = null,
+    ): List<MapPlace> {
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -137,7 +140,7 @@ class MapsStore(
                 statusMessage = null,
             )
         }
-        val near = _uiState.value.userLocation ?: _uiState.value.cameraCenter
+        val near = searchCenter ?: _uiState.value.userLocation ?: _uiState.value.cameraCenter
         val outcome = try {
             remoteService.searchPlaces(trimmed, near)
         } catch (e: CancellationException) {
@@ -334,7 +337,7 @@ class MapsStore(
             if (parsed.targetPoint != null) {
                 focusCamera(parsed.targetPoint, zoom = parsed.zoom)
             }
-            val results = submitSearch(parsed.query)
+            val results = submitSearch(parsed.query, searchCenter = parsed.targetPoint)
             if (parsed.startNavigation) {
                 val first = results.firstOrNull() ?: return
                 selectPlace(first)
@@ -821,8 +824,17 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                ensureInitialLocation(store, awaitLocation)
-                val found = store.submitSearch(searchQuery)
+                // A named landmark biases this search only. It is never the phone's location.
+                val searchCenter = if (lat == null && lng == null) {
+                    ensureInitialLocation(store, awaitLocation)
+                    null
+                } else if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    GeoPoint(lat, lng)
+                } else {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                val found = store.submitSearch(searchQuery, searchCenter)
                 verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }

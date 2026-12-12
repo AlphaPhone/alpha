@@ -2116,7 +2116,8 @@ private fun CalendarFormPage(
                     onPlaced = onControlPlaced,
                 )
 
-                if (writableCalendars.size > 1) {
+                if (!draft.isEditing && writableCalendars.isNotEmpty() &&
+                    (writableCalendars.size > 1 || !draft.matchesCalendar(writableCalendars.first()))) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

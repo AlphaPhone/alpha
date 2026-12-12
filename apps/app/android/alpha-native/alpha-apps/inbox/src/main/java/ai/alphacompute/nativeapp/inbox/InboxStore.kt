@@ -141,7 +141,16 @@ class InboxStore(
                         ?.takeIf { id -> connected.any { it.connectionId == id } }
                         ?: connected.first().connectionId
                     val previous = _uiState.value
-                    val connectedState = previous.copy(connectionStatus = InboxConnectionStatus.CONNECTED, accounts = connected)
+                    // A compose handoff can arrive on cold start before the first account list.
+                    // Never reassign a draft which already has a sender.
+                    val initialSender = if (previous.composeDraft != null && previous.activeAccountId == null) {
+                        connected.singleOrNull()?.connectionId
+                    } else null
+                    val connectedState = previous.copy(
+                        connectionStatus = InboxConnectionStatus.CONNECTED,
+                        accounts = connected,
+                        composeAccountId = previous.composeAccountId ?: initialSender,
+                    )
                     _uiState.value = if (chosenId == previous.activeAccountId) connectedState else connectedState.forAccount(chosenId)
                     refreshFolderList()
                 }
@@ -426,6 +435,7 @@ class InboxStore(
                     _uiState.update {
                         it.copy(
                             isOperating = false,
+                            composeAccountId = account.connectionId,
                             composeDraft = ComposeDraft(
                                 mode = detail.mode,
                                 toText = detail.to.joinToString(", "),
@@ -812,26 +822,42 @@ class InboxStore(
         return false
     }
 
-    fun openCompose(initial: ComposeDraft = ComposeDraft(), forceReplace: Boolean = false): Boolean {
+    fun openCompose(initial: ComposeDraft = ComposeDraft(), forceReplace: Boolean = false): Boolean =
+        tryOpenCompose(initial, forceReplace) == ComposeOpen.OPENED
+
+    internal enum class ComposeOpen { OPENED, PRESERVED, BLOCKED }
+
+    internal fun tryOpenCompose(initial: ComposeDraft, forceReplace: Boolean = false): ComposeOpen {
         invalidateListRead()
-        var opened = false
+        var outcome = ComposeOpen.BLOCKED
         _uiState.update { state ->
             val current = state.composeDraft
-            if (forceReplace || current == null || !current.hasUnsavedContent) {
-                opened = true
-                state.copy(composeDraft = initial, pendingComposeDraft = null, menuOpen = false)
+            if (state.isSending) {
+                outcome = ComposeOpen.BLOCKED
+                state.copy(statusNotice = "Wait for this email to finish sending.")
+            } else if (forceReplace || current == null || !current.hasUnsavedContent) {
+                outcome = ComposeOpen.OPENED
+                state.copy(
+                    composeDraft = initial,
+                    composeAccountId = state.activeAccountId,
+                    pendingComposeDraft = null,
+                    menuOpen = false,
+                )
+            } else if (state.composeAccountId != state.activeAccountId) {
+                outcome = ComposeOpen.BLOCKED
+                state.copy(statusNotice = "Finish the draft on its original account first.")
             } else if (current == initial) {
-                opened = true
+                outcome = ComposeOpen.OPENED
                 state.copy(pendingComposeDraft = null, menuOpen = false)
             } else if (!initial.hasUnsavedContent) {
-                opened = false
+                outcome = ComposeOpen.PRESERVED
                 state.copy(
                     pendingComposeDraft = null,
                     menuOpen = false,
                     statusNotice = "Kept your unsaved draft",
                 )
             } else {
-                opened = false
+                outcome = ComposeOpen.PRESERVED
                 state.copy(
                     pendingComposeDraft = initial,
                     menuOpen = false,
@@ -839,12 +865,13 @@ class InboxStore(
                 )
             }
         }
-        return opened
+        return outcome
     }
 
     fun confirmReplaceComposeDraft(): Boolean {
         var replaced = false
         _uiState.update { state ->
+            if (state.isSending || state.composeAccountId != state.activeAccountId) return@update state
             val pending = state.pendingComposeDraft ?: return@update state
             replaced = true
             state.copy(
@@ -877,7 +904,10 @@ class InboxStore(
             emptyList()
         }
         _uiState.update {
+            if (it.isSending) return@update it
             it.copy(
+                composeAccountId = it.activeAccountId,
+                pendingComposeDraft = null,
                 composeDraft = ComposeDraft(
                     mode = if (replyAll) ComposeMode.REPLY_ALL else ComposeMode.REPLY,
                     toText = senderEmail,
@@ -909,7 +939,10 @@ class InboxStore(
             "Fwd: ${message.subject}"
         }
         _uiState.update {
+            if (it.isSending) return@update it
             it.copy(
+                composeAccountId = it.activeAccountId,
+                pendingComposeDraft = null,
                 composeDraft = ComposeDraft(
                     mode = ComposeMode.FORWARD,
                     toText = "",
@@ -932,15 +965,31 @@ class InboxStore(
     }
 
     fun closeCompose() {
-        _uiState.update { it.copy(composeDraft = null, pendingComposeDraft = null, isSending = false) }
+        _uiState.update { if (it.isSending) it else it.copy(composeDraft = null, composeAccountId = null, pendingComposeDraft = null) }
+    }
+
+    // A request to open the list or search is not consent to discard a draft.
+    internal fun leaveEmptyComposer(): Boolean {
+        while (true) {
+            val state = _uiState.value
+            val blocked = state.isSending || state.composeDraft?.hasUnsavedContent == true ||
+                state.pendingComposeDraft != null
+            val next = when {
+                state.isSending -> state.copy(statusNotice = "Wait for this email to finish sending.")
+                blocked -> state.copy(statusNotice = "Finish or discard your current draft first")
+                else -> state.copy(composeDraft = null, composeAccountId = null)
+            }
+            if (_uiState.compareAndSet(state, next)) return !blocked
+        }
     }
 
     suspend fun sendCurrentDraft(): Boolean {
         val state = _uiState.value
+        if (state.isSending || state.pendingComposeDraft != null) return false
         val draft = state.composeDraft ?: return false
-        val account = state.activeAccount
+        val account = state.composeAccount
         if (account == null) {
-            _uiState.update { it.copy(statusNotice = "Connect a Google account to send mail") }
+            _uiState.update { it.copy(statusNotice = "Reconnect the original account to send this draft") }
             return false
         }
         val toList = MailTextUtils.parseAddressList(draft.toText)
@@ -950,43 +999,54 @@ class InboxStore(
             _uiState.update { it.copy(statusNotice = "Enter at least one valid recipient email") }
             return false
         }
-        _uiState.update { it.copy(isSending = true) }
-        val res = cloudClient.sendMessage(
-            grantId = account.connectionId,
-            mode = draft.mode,
-            to = toList,
-            cc = ccList,
-            bcc = bccList,
-            subject = draft.subject.trim(),
-            bodyText = draft.bodyText,
-            replyMessageId = draft.replyMessageId,
-            draftId = draft.draftId,
-            expectedDigest = draft.expectedDigest,
-            forwardAttachments = draft.forwardAttachments,
-        )
+        if (!_uiState.compareAndSet(state, state.copy(isSending = true))) return false
+        val res = try {
+            cloudClient.sendMessage(
+                grantId = account.connectionId,
+                mode = draft.mode,
+                to = toList,
+                cc = ccList,
+                bcc = bccList,
+                subject = draft.subject.trim(),
+                bodyText = draft.bodyText,
+                replyMessageId = draft.replyMessageId,
+                draftId = draft.draftId,
+                expectedDigest = draft.expectedDigest,
+                forwardAttachments = draft.forwardAttachments,
+            )
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSending = false) }
+            throw e
+        }
         return when (res) {
             is CloudCallResult.Ok -> {
                 _uiState.update { cur ->
-                    val updatedMessages = if (!draft.draftId.isNullOrBlank() && cur.folder == MailFolder.DRAFTS) {
+                    val sameAccount = cur.activeAccountId == account.connectionId
+                    val sentDraft = cur.composeAccountId == account.connectionId && cur.composeDraft == draft
+                    val updatedMessages = if (sameAccount && !draft.draftId.isNullOrBlank() && cur.folder == MailFolder.DRAFTS) {
                         cur.messages.filterNot { it.draftId == draft.draftId }
                     } else {
                         cur.messages
                     }
                     cur.copy(
                         messages = updatedMessages,
-                        composeDraft = null,
+                        composeDraft = if (sentDraft) null else cur.composeDraft,
+                        composeAccountId = if (sentDraft) null else cur.composeAccountId,
                         isSending = false,
-                        statusNotice = "Message sent",
+                        statusNotice = if (sameAccount) "Message sent" else cur.statusNotice,
                     )
                 }
-                if (!draft.draftId.isNullOrBlank()) {
-                    persistCurrentFolderCache()
+                val current = _uiState.value
+                if (!draft.draftId.isNullOrBlank() && current.activeAccountId == account.connectionId &&
+                    current.folder == MailFolder.DRAFTS && current.searchQuery.isBlank() && !current.unreadOnly
+                ) {
+                    cache.saveFolderMessages(account.connectionId, current.folder, current.messages)
                 }
                 true
             }
             else -> {
                 _uiState.update { it.copy(isSending = false) }
-                handleOperationFailure(res)
+                if (_uiState.value.activeAccountId == account.connectionId) handleOperationFailure(res)
                 false
             }
         }
@@ -1073,7 +1133,7 @@ object InboxContextBuilder {
                 ),
                 metadata = buildMap {
                     put("mode", draft.mode.wire)
-                    state.activeAccount?.email?.let { put("account", it) }
+                    state.composeAccount?.email?.let { put("account", it) }
                 },
             )
         }
@@ -1120,7 +1180,12 @@ object InboxAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        when (target.firstSegment()?.lowercase()) {
+        val route = target.firstSegment()?.lowercase()
+        if (route != "compose" && route != "new" && route != "message" && !store.leaveEmptyComposer()) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
+        when (route) {
             "compose", "new" -> {
                 val draft = ComposeDraft(
                     mode = ComposeMode.COMPOSE,
@@ -1129,8 +1194,12 @@ object InboxAgentOpenHandler {
                     subject = target.queryOrPayload("subject").orEmpty(),
                     bodyText = target.queryOrPayload("body").orEmpty(),
                 )
-                val opened = store.openCompose(draft)
-                val replyBody = if (opened) {
+                val result = store.tryOpenCompose(draft)
+                if (result == InboxStore.ComposeOpen.BLOCKED) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
+                val replyBody = if (result == InboxStore.ComposeOpen.OPENED) {
                     """{"screen":"inbox-compose"}"""
                 } else {
                     """{"screen":"inbox-compose","preservedDraft":true}"""
@@ -1140,7 +1209,6 @@ object InboxAgentOpenHandler {
             }
             "search" -> {
                 val q = target.queryOrPayload("q", "query").orEmpty()
-                store.closeCompose()
                 store.closeMessage()
                 store.updateSearchQuery(q)
                 verified.reply(true, """{"query":"${BinderJsonCodec.escape(q)}"}""")
@@ -1152,12 +1220,15 @@ object InboxAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
+                if (!store.leaveEmptyComposer()) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
                 onOpenMessage(msgId)
                 verified.reply(true, """{"messageId":"${BinderJsonCodec.escape(msgId)}"}""")
                 return true
             }
             else -> {
-                store.closeCompose()
                 store.closeMessage()
                 verified.reply(true, """{"screen":"inbox-list"}""")
                 return true

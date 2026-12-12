@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
@@ -383,15 +384,26 @@ class InboxLogicTest {
 
         var openedMsg: String? = null
         var replied = false
-        val verified = VerifiedAgentOpen(
+        var failure: String? = null
+        fun message(ticket: Int) = VerifiedAgentOpen(
             uri = "alpha://inbox/message/g99",
-            claimId = "c-2",
-            ticket = 2,
-            nonce = "n-2",
+            claimId = "c-$ticket",
+            ticket = ticket,
+            nonce = "n-$ticket",
             payload = null,
-            replySink = AgentOpenReplySink { _, switched, _, _ -> replied = switched },
+            replySink = AgentOpenReplySink { _, switched, _, reason ->
+                replied = switched
+                failure = reason
+            },
         )
-        assertTrue(InboxAgentOpenHandler.apply(store, verified) { openedMsg = it })
+        val before = store.uiState.value.composeDraft
+        assertFalse(InboxAgentOpenHandler.apply(store, message(2)) { openedMsg = it })
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, failure)
+        assertFalse(replied)
+        assertNull(openedMsg)
+        assertEquals(before, store.uiState.value.composeDraft)
+        store.closeCompose()
+        assertTrue(InboxAgentOpenHandler.apply(store, message(3)) { openedMsg = it })
         assertTrue(replied)
         assertEquals("g99", openedMsg)
     }
@@ -549,6 +561,146 @@ class InboxLogicTest {
             "Literal &lt;tag&gt;",
             MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
         )
+    }
+
+    @Test
+    fun agentSearchAndListDoNotDiscardAnOpenDraftOrPendingReplacement() {
+        val probe = FakeCloudProbe { null }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        val original = ComposeDraft(subject = "Unsent", bodyText = "Keep this")
+        val incoming = ComposeDraft(toText = "next@example.test")
+        assertTrue(store.openCompose(original))
+        assertFalse(store.openCompose(incoming))
+        for (route in listOf("search?q=invoice", "")) {
+            var refusal: String? = null
+            val target = VerifiedAgentOpen(
+                uri = "alpha://inbox/$route",
+                claimId = "unsent-$route",
+                ticket = 14,
+                nonce = null,
+                payload = null,
+                replySink = AgentOpenReplySink { _, _, _, error -> refusal = error },
+            )
+            assertFalse(InboxAgentOpenHandler.apply(store, target) { error("unexpected message") })
+            assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, refusal)
+            assertEquals(original, store.uiState.value.composeDraft)
+            assertEquals(incoming, store.uiState.value.pendingComposeDraft)
+            assertTrue(store.uiState.value.searchQuery.isBlank())
+        }
+        assertTrue(probe.requests.isEmpty())
+    }
+
+    @Test
+    fun inFlightEmailCannotBeSentTwiceOrReplacedByASecondHandoff() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        cache.saveAccounts(listOf(GoogleMailAccount("fixture", "sender@example.test", true, listOf("google.gmail.triage"))))
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val probe = FakeCloudProbe { frame ->
+            started.complete(Unit)
+            release.await()
+            CloudResponseFrame(frame.callId, 503, "{}")
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        val original = ComposeDraft(toText = "recipient@example.test", subject = "One attempt")
+        assertTrue(store.openCompose(original))
+        val attempt = async { store.sendCurrentDraft() }
+        try {
+            started.await()
+            assertTrue(store.uiState.value.isSending)
+            var refusal: String? = null
+            val target = VerifiedAgentOpen(
+                uri = "alpha://inbox/compose?subject=Second",
+                claimId = "send-busy",
+                ticket = 15,
+                nonce = null,
+                payload = null,
+                replySink = AgentOpenReplySink { _, _, _, error -> refusal = error },
+            )
+            assertFalse(InboxAgentOpenHandler.apply(store, target) { error("unexpected message") })
+            assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, refusal)
+            assertFalse(store.openCompose(ComposeDraft(subject = "Second")))
+            assertNull(store.uiState.value.pendingComposeDraft)
+            store.closeCompose()
+            assertEquals(original, store.uiState.value.composeDraft)
+            assertFalse(store.sendCurrentDraft())
+            assertEquals(1, probe.requests.size)
+        } finally {
+            release.complete(Unit)
+        }
+        assertFalse(attempt.await())
+        assertFalse(store.uiState.value.isSending)
+        assertEquals(original, store.uiState.value.composeDraft)
+    }
+
+    @Test
+    fun losingTheSenderDuringRefreshCannotMoveADraftToAnotherAccount() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        cache.saveAccounts(listOf(GoogleMailAccount("a", "a@example.test", true, emptyList())))
+        val probe = FakeCloudProbe { frame ->
+            val response = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    """[{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage"]}]"""
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[]}"""
+                else -> error("Unexpected operation")
+            }
+            CloudResponseFrame(frame.callId, 200, response)
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        val original = ComposeDraft(toText = "recipient@example.test", bodyText = "For the first account")
+        val next = ComposeDraft(toText = "other@example.test")
+        assertTrue(store.openCompose(original))
+        assertFalse(store.openCompose(next))
+        assertTrue(store.refreshAll())
+        assertEquals("b", store.uiState.value.activeAccountId)
+        assertEquals("a", store.uiState.value.composeAccountId)
+        assertNull(store.uiState.value.composeAccount)
+        assertFalse(store.confirmReplaceComposeDraft())
+        assertEquals(next, store.uiState.value.pendingComposeDraft)
+        store.dismissPendingComposeDraft()
+        assertFalse(store.sendCurrentDraft())
+        assertEquals(original, store.uiState.value.composeDraft)
+        assertTrue(probe.requests.none { it.method == "POST" })
+        store.closeCompose()
+        assertTrue(store.openCompose(next))
+        assertEquals("b", store.uiState.value.composeAccount?.connectionId)
+    }
+
+    @Test
+    fun lateSuccessDoesNotRemoveADifferentAccountsDraftWithTheSameId() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        cache.saveAccounts(listOf("a", "b").map { GoogleMailAccount(it, "$it@example.test", true, emptyList()) })
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val probe = FakeCloudProbe { frame ->
+            val response = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS ->
+                    """{"drafts":[{"draftId":"same","subject":"Separate draft"}]}"""
+                AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
+                    started.complete(Unit)
+                    release.await()
+                    """{"receipt":{"requestId":"fixture","kind":"send","state":"succeeded"}}"""
+                }
+                else -> error("Unexpected operation")
+            }
+            CloudResponseFrame(frame.callId, 200, response)
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.selectFolder(MailFolder.DRAFTS))
+        assertTrue(store.openCompose(ComposeDraft(toText = "recipient@example.test", draftId = "same", expectedDigest = "v1")))
+        val attempt = async { store.sendCurrentDraft() }
+        try {
+            started.await()
+            store.selectAccount("b")
+            assertEquals("b", store.uiState.value.activeAccountId)
+        } finally {
+            release.complete(Unit)
+        }
+        assertTrue(attempt.await())
+        assertFalse(store.uiState.value.isSending)
+        assertNull(store.uiState.value.composeDraft)
+        assertEquals("same", store.uiState.value.messages.single().draftId)
+        assertEquals("same", cache.loadFolderMessages("b", MailFolder.DRAFTS).single().draftId)
     }
 
     @Test

@@ -987,6 +987,30 @@ class MapsLogicTest {
         assertEquals(seattle, observedNear.last())
         assertEquals(seattle, store.uiState.value.userLocation)
 
+        val ferryBuilding = GeoPoint(37.7955, -122.3937)
+        val anchored = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=coffee&lat=37.7955&lng=-122.3937",
+            claimId = "m-search-landmark",
+            ticket = 4,
+            nonce = "nm-4",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, anchored) { error("No phone fix needed") })
+        assertEquals("coffee", observedQueries.last())
+        assertEquals(ferryBuilding, observedNear.last())
+        assertEquals(seattle, store.uiState.value.userLocation)
+
+        val tapped = requireNotNull(MapsIntentParser.parseUri("geo:37.795500,-122.393700?q=coffee%20%26%20tea"))
+        store.handleParsedIntent(tapped)
+        assertEquals("coffee & tea", observedQueries.last())
+        val center = requireNotNull(observedNear.last())
+        assertEquals(ferryBuilding.latitude, center.latitude, 0.000001)
+        assertEquals(ferryBuilding.longitude, center.longitude, 0.000001)
+        assertEquals(seattle, store.uiState.value.userLocation)
+        store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("geo:0,0?q=tea")))
+        assertEquals("tea", observedQueries.last())
+        assertEquals(seattle, observedNear.last())
+
         val nameOnlySearch = VerifiedAgentOpen(
             uri = "alpha://maps/search?name=Blue%20Bottle",
             claimId = "m-search-2",
@@ -996,6 +1020,7 @@ class MapsLogicTest {
         )
         assertTrue(MapsAgentOpenHandler.apply(store, nameOnlySearch) { seattle })
         assertEquals("Blue Bottle", observedQueries.last())
+        assertEquals(seattle, observedNear.last())
 
         val nameOnlyNavigate = VerifiedAgentOpen(
             uri = "alpha://maps/navigate?name=Victrola%20Coffee",

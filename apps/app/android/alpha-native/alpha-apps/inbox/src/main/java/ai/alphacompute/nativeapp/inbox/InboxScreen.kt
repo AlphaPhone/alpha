@@ -209,7 +209,7 @@ internal fun InboxScreen(
             InboxComposeView(
                 draft = uiState.composeDraft,
                 pendingReplacement = uiState.pendingComposeDraft,
-                fromEmail = uiState.activeAccount?.email,
+                fromEmail = uiState.composeAccount?.email,
                 isSending = uiState.isSending,
                 snackbarHostState = snackbarHostState,
                 onUpdateDraft = onUpdateDraft,
@@ -1980,7 +1980,7 @@ private fun InboxComposeView(
                     actions = {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = !isSending && draft.toText.isNotBlank(),
+                            enabled = !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,
@@ -2019,7 +2019,13 @@ private fun InboxComposeView(
                 .imePadding()
                 .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
         ) {
-            if (!fromEmail.isNullOrBlank()) {
+            if (fromEmail.isNullOrBlank()) {
+                Text(
+                    text = "The sending account is unavailable. Reconnect it to send this draft.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                )
+            } else {
                 Text(
                     text = "From $fromEmail",
                     style = MaterialTheme.typography.bodyMedium,

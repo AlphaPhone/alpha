@@ -181,6 +181,8 @@ data class InboxUiState(
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
+    // A proposed replacement stays with the same sender until explicitly accepted or dismissed.
+    val composeAccountId: String? = null,
 ) {
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
@@ -190,6 +192,9 @@ data class InboxUiState(
 
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()
+
+    val composeAccount: GoogleMailAccount?
+        get() = activeAccount?.takeIf { it.connectionId == activeAccountId && it.connectionId == composeAccountId }
 
     val unreadCount: Int
         get() = messages.count { it.isUnread }

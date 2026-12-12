@@ -79,6 +79,9 @@ class MessagesNotificationsTest {
         val idDashed = MessagesNotificationContract.notificationIdForAddress("415-555-0142")
         val idOther = MessagesNotificationContract.notificationIdForAddress("+16505550199")
 
+        assertNotEquals(idE164, MessagesNotificationContract.notificationIdForAddress("+44 415 555 0142"))
+        assertNotEquals(MessagesNotificationContract.notificationIdForAddress("125550142"),
+            MessagesNotificationContract.notificationIdForAddress("225550142"))
         assertEquals(idE164, idFormatted)
         assertEquals(idE164, idDashed)
         assertNotEquals(idE164, idOther)
@@ -223,6 +226,8 @@ class MessagesNotificationsTest {
             unreadCount = 1,
             messages = listOf(MessageBubble("sms-2", false, "Door code", "2:10 PM")),
         )
+        val otherArea = mayaThread.copy(id = "sys-thread-12", phoneNumber = "+16505550142")
+        val sameName = mayaThread.copy(id = "sys-thread-13", phoneNumber = "+14155550143")
         val provider = NotificationTestSmsProvider(threads = listOf(mayaThread, samThread))
         val store = MessagesStore(smsProvider = provider, notificationController = helper)
 
@@ -262,6 +267,21 @@ class MessagesNotificationsTest {
             sink.cancelledIds,
         )
         assertEquals(1, sink.cancelAllCount)
+
+        for (other in listOf(otherArea, sameName)) {
+            provider.threads = listOf(mayaThread, other)
+            store.refreshFromSystemTelephony()
+            store.startOrOpenChat(other.senderName, other.phoneNumber, "Draft only")
+            assertEquals(other.id, store.uiState.value.activeThreadId)
+            assertEquals("Draft only", store.uiState.value.composerText)
+            assertEquals(other.id, provider.markedRead.last())
+            assertEquals(2, store.uiState.value.threads.first { it.id == mayaThread.id }.unreadCount)
+            assertEquals(MessagesNotificationContract.notificationIdForAddress(other.phoneNumber), sink.cancelledIds.last())
+            assertEquals(1, sink.cancelAllCount)
+            assertTrue(provider.sent.isEmpty())
+        }
+        store.startOrOpenChat("", otherArea.phoneNumber, "Test", userInitiatedSend = true)
+        assertEquals(listOf(otherArea.phoneNumber to "Test"), provider.sent)
     }
 
     @Test
