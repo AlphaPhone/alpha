@@ -44,6 +44,7 @@ data class MapsLocationFix(
     val point: GeoPoint,
     val accuracyMeters: Float?,
     val isApproximate: Boolean,
+    val capturedAtMs: Long = 0L,
 )
 
 internal object MapsNetworkLocationCodec {
@@ -152,7 +153,8 @@ internal object MapsNetworkLocationCodec {
 
 class AndroidMapsLocationTracker(
     private val context: Context,
-    private val onLocationFix: (point: GeoPoint, accuracyMeters: Float?, isApproximate: Boolean) -> Unit,
+    private val onLocationFix: (MapsLocationFix) -> Unit,
+    private val onLocationLost: () -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val locationManager: LocationManager? =
@@ -161,7 +163,7 @@ class AndroidMapsLocationTracker(
     private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val fixLock = Any()
-    private var latestFix: GeoPoint? = null
+    private var latestFix: MapsLocationFix? = null
     private var latestPreciseFixElapsedMs: Long = Long.MIN_VALUE
     private var pendingFixWaiters = mutableListOf<CompletableDeferred<GeoPoint?>>()
 
@@ -192,7 +194,7 @@ class AndroidMapsLocationTracker(
     }
 
     @SuppressLint("MissingPermission")
-    fun readLastKnownLocation(maxAgeMs: Long = MAX_LAST_KNOWN_AGE_MS): MapsLocationFix? {
+    private fun readLastKnownLocation(): MapsLocationFix? {
         if (!hasLocationPermission() || !isLocationEnabled()) return null
         val lm = locationManager ?: return null
         val fine = hasFineLocationPermission()
@@ -212,7 +214,7 @@ class AndroidMapsLocationTracker(
         for (provider in providers) {
             val candidate = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
             val ageMs = locationAgeMs(candidate)
-            if (ageMs < -MAX_FUTURE_SKEW_MS || ageMs > maxAgeMs) continue
+            if (ageMs !in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS) continue
             if (bestLast == null || ageMs < bestAgeMs) {
                 bestLast = candidate
                 bestAgeMs = ageMs
@@ -227,29 +229,31 @@ class AndroidMapsLocationTracker(
             ),
             accuracyMeters = if (chosen.hasAccuracy()) chosen.accuracy else null,
             isApproximate = isApproximate,
+            capturedAtMs = SystemClock.elapsedRealtime() - bestAgeMs,
         )
-        recordFix(sample.point, isApproximate = isApproximate)
-        return sample
+        return sample.takeIf { fine == hasFineLocationPermission() && it.fresh(SystemClock.elapsedRealtime()) }
+    }
+
+    private fun currentPoint(): GeoPoint? {
+        val fine = hasFineLocationPermission()
+        if ((!fine && !hasCoarseLocationPermission()) || !isLocationEnabled()) return null
+        return synchronized(fixLock) {
+            latestFix?.takeIf { (fine || it.isApproximate) && it.fresh(SystemClock.elapsedRealtime()) }?.point
+        }
     }
 
     suspend fun awaitInitialLocation(timeoutMs: Long = 1_500L): GeoPoint? {
         if (!hasLocationPermission() || !isLocationEnabled()) return null
-        synchronized(fixLock) {
-            latestFix?.let { return it }
-        }
-        readLastKnownLocation()?.point?.let { return it }
-        start()
+        currentPoint()?.let { return it }
         requestFreshFix(allowNetworkFallback = false)
-        val waiter = synchronized(fixLock) {
-            latestFix?.let { return it }
-            CompletableDeferred<GeoPoint?>().also { pendingFixWaiters.add(it) }
-        }
+        currentPoint()?.let { return it }
+        val waiter = CompletableDeferred<GeoPoint?>()
+        synchronized(fixLock) { pendingFixWaiters.add(waiter) }
         return try {
             withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) { waiter.await() }
+            currentPoint()
         } finally {
-            synchronized(fixLock) {
-                pendingFixWaiters.remove(waiter)
-            }
+            synchronized(fixLock) { pendingFixWaiters.remove(waiter) }
         }
     }
 
@@ -282,7 +286,7 @@ class AndroidMapsLocationTracker(
 
     @SuppressLint("MissingPermission")
     fun requestFreshFix(
-        allowNetworkFallback: Boolean = true,
+        allowNetworkFallback: Boolean,
         networkGraceMs: Long = NETWORK_GRACE_MS,
     ): Boolean {
         if (!hasLocationPermission() || !isLocationEnabled()) return false
@@ -295,7 +299,7 @@ class AndroidMapsLocationTracker(
         val generation = freshFixGeneration.incrementAndGet()
         gpsReceivedForRequest.set(false)
 
-        readLastKnownLocation(maxAgeMs = FRESH_LAST_KNOWN_AGE_MS)?.let { fresh ->
+        readLastKnownLocation()?.let { fresh ->
             if (!fresh.isApproximate) {
                 gpsReceivedForRequest.set(true)
             }
@@ -315,7 +319,7 @@ class AndroidMapsLocationTracker(
                         synchronized(activeSignals) {
                             activeSignals.remove(signal)
                         }
-                        if (location != null) {
+                        if (location != null && generation == freshFixGeneration.get() && fine == hasFineLocationPermission()) {
                             deliverLocation(location, providerHint = provider)
                         }
                     }
@@ -334,12 +338,12 @@ class AndroidMapsLocationTracker(
                 delay(networkGraceMs.coerceAtLeast(0L))
                 if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
                 if (!hasLocationPermission() || !isLocationEnabled()) return@launch
-                val fallbackFix = queryBeaconDbNetworkLocation() ?: return@launch
+                val fallbackFix = queryBeaconDbNetworkLocation(generation, fine) ?: return@launch
                 if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
                 if (hasRecentPreciseFix()) return@launch
                 mainHandler.post {
                     if (freshFixGeneration.get() == generation && !gpsReceivedForRequest.get() && !hasRecentPreciseFix()) {
-                        deliverFix(fallbackFix)
+                        deliverFix(fallbackFix.copy(capturedAtMs = SystemClock.elapsedRealtime()))
                     }
                 }
             }
@@ -371,6 +375,8 @@ class AndroidMapsLocationTracker(
         }
         providerListeners.clear()
         synchronized(fixLock) {
+            latestFix = null
+            latestPreciseFixElapsedMs = Long.MIN_VALUE
             pendingFixWaiters.forEach { it.complete(null) }
             pendingFixWaiters.clear()
         }
@@ -394,7 +400,14 @@ class AndroidMapsLocationTracker(
     }
 
     private fun createProviderListener(provider: String): LocationListener = object : LocationListener {
+        private val preciseGranted = hasFineLocationPermission()
+
         override fun onLocationChanged(location: Location) {
+            if (providerListeners[provider] !== this) return
+            if (!hasLocationPermission() || !isLocationEnabled() || preciseGranted != hasFineLocationPermission()) {
+                onLocationLost()
+                return
+            }
             deliverLocation(location, providerHint = provider)
         }
 
@@ -404,11 +417,15 @@ class AndroidMapsLocationTracker(
 
         override fun onProviderEnabled(provider: String) = Unit
 
-        override fun onProviderDisabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) {
+            if (providerListeners[provider] === this && !isLocationEnabled()) onLocationLost()
+        }
     }
 
     private fun deliverLocation(location: Location, providerHint: String? = null) {
         val fine = hasFineLocationPermission()
+        val age = locationAgeMs(location)
+        if (age !in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS) return
         val isApproximate = !isPreciseLocation(location, fine, providerHint)
         if (!isApproximate) {
             gpsReceivedForRequest.set(true)
@@ -422,31 +439,31 @@ class AndroidMapsLocationTracker(
             ),
             accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
             isApproximate = isApproximate,
+            capturedAtMs = SystemClock.elapsedRealtime() - age,
         )
         deliverFix(sample)
     }
 
     private fun deliverFix(sample: MapsLocationFix) {
-        recordFix(sample.point, isApproximate = sample.isApproximate)
-        onLocationFix(sample.point, sample.accuracyMeters, sample.isApproximate)
-    }
-
-    private fun recordFix(point: GeoPoint, isApproximate: Boolean) {
-        val nowElapsed = SystemClock.elapsedRealtime()
-        synchronized(fixLock) {
-            latestFix = point
-            if (!isApproximate) {
-                latestPreciseFixElapsedMs = nowElapsed
-            }
-            pendingFixWaiters.forEach { it.complete(point) }
-            pendingFixWaiters.clear()
+        if (!hasLocationPermission() || !isLocationEnabled() || !sample.isApproximate && !hasFineLocationPermission()) {
+            onLocationLost()
+            return
         }
+        if (!sample.fresh(SystemClock.elapsedRealtime())) return
+        val waiting = synchronized(fixLock) {
+            if (latestFix?.let { it.capturedAtMs > sample.capturedAtMs } == true) return
+            latestFix = sample
+            if (!sample.isApproximate) latestPreciseFixElapsedMs = sample.capturedAtMs
+            pendingFixWaiters.toList().also { pendingFixWaiters.clear() }
+        }
+        onLocationFix(sample)
+        waiting.forEach { it.complete(sample.point) }
     }
 
     private fun hasRecentPreciseFix(): Boolean {
         val lastPrecise = synchronized(fixLock) { latestPreciseFixElapsedMs }
         if (lastPrecise == Long.MIN_VALUE) return false
-        return (SystemClock.elapsedRealtime() - lastPrecise) <= FRESH_LAST_KNOWN_AGE_MS
+        return SystemClock.elapsedRealtime() - lastPrecise in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS
     }
 
     private fun isPreciseLocation(location: Location, fine: Boolean, providerHint: String? = null): Boolean {
@@ -470,7 +487,7 @@ class AndroidMapsLocationTracker(
     }
 
     @SuppressLint("MissingPermission")
-    private fun queryBeaconDbNetworkLocation(): MapsLocationFix? {
+    private fun queryBeaconDbNetworkLocation(generation: Long, fine: Boolean): MapsLocationFix? {
         val builder = MapsNetworkLocationCodec.QueryBuilder()
         runCatching { collectWifiObservations(builder) }
         runCatching { collectCellObservations(builder) }
@@ -488,6 +505,9 @@ class AndroidMapsLocationTracker(
                 setRequestProperty("User-Agent", MapsNetworkLocationCodec.USER_AGENT)
                 setFixedLengthStreamingMode(payload.size)
             }
+            if (generation != freshFixGeneration.get() || !hasLocationPermission() || !isLocationEnabled() ||
+                fine != hasFineLocationPermission() || gpsReceivedForRequest.get()
+            ) return null
             connection.outputStream.use { it.write(payload) }
             if (connection.responseCode != 200) return null
             val responseText = connection.inputStream.use { readBounded(it) }
@@ -577,9 +597,6 @@ class AndroidMapsLocationTracker(
     companion object {
         const val MIN_UPDATE_TIME_MS = 1_000L
         const val MIN_UPDATE_DISTANCE_METERS = 0f
-        const val FRESH_LAST_KNOWN_AGE_MS = 30_000L
-        const val MAX_LAST_KNOWN_AGE_MS = 120_000L
-        const val MAX_FUTURE_SKEW_MS = 5_000L
         const val NETWORK_GRACE_MS = 4_000L
         private const val WIFI_MAX_AGE_MS = 360_000L
     }

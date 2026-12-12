@@ -121,6 +121,7 @@ fun MapsScreen(
     onCopyPhone: (String) -> Unit = {},
     onOpenWebsite: (String) -> Unit = {},
     onDismissStatus: () -> Unit,
+    onTryNetwork: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
@@ -206,6 +207,7 @@ fun MapsScreen(
                     isLoading = uiState.isLocatingUser,
                     surfaceColor = floatingSurface,
                     onDismiss = onDismissStatus,
+                    onTryNetwork = onTryNetwork.takeIf { uiState.canTryNetwork },
                 )
             }
         }
@@ -643,6 +645,7 @@ private fun MapsStatusCard(
     isLoading: Boolean,
     surfaceColor: Color,
     onDismiss: () -> Unit,
+    onTryNetwork: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -674,7 +677,10 @@ private fun MapsStatusCard(
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+            if (onTryNetwork != null) {
+                TextButton(onClick = onTryNetwork) { Text("Network options") }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss",
@@ -857,6 +863,7 @@ private fun MapsBottomSheetContainer(
                 travelMode = uiState.travelMode,
                 isLoading = uiState.isLoadingRoute,
                 route = uiState.activeRoute,
+                routeFromFix = uiState.routeFromFix,
                 isNavigating = uiState.isNavigating,
                 activeStepIndex = uiState.activeStepIndex,
                 onSelectMode = onRequestDirections,
@@ -1220,6 +1227,7 @@ private fun DirectionsSheet(
     travelMode: TravelMode,
     isLoading: Boolean,
     route: RoutePlan?,
+    routeFromFix: Boolean,
     isNavigating: Boolean,
     activeStepIndex: Int,
     onSelectMode: (TravelMode) -> Unit,
@@ -1249,7 +1257,11 @@ private fun DirectionsSheet(
                 )
                 if (route != null) {
                     Text(
-                        text = "${MapsProjection.formatDuration(route.durationSeconds)} | ${MapsProjection.formatDistance(route.distanceMeters)}",
+                        text = if (route.source == MapsDataSource.DIRECT_GEODESIC) {
+                            "Straight-line distance ${MapsProjection.formatDistance(route.distanceMeters)}"
+                        } else {
+                            "${MapsProjection.formatDuration(route.durationSeconds)} | ${MapsProjection.formatDistance(route.distanceMeters)}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
@@ -1313,13 +1325,21 @@ private fun DirectionsSheet(
                 Text("Calculating route...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
         } else if (route != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            if (!route.supportsGuidance || !routeFromFix) {
+                Text(
+                    text = when {
+                        route.source == MapsDataSource.DIRECT_GEODESIC ->
+                            "No route available. The line shows distance only."
+                        !routeFromFix -> "Preview from the selected starting point. Use your current location for guidance."
+                        else -> "Route preview only. Turn guidance is unavailable."
+                    },
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
                 Button(
                     onClick = if (isNavigating) onStopNavigation else onStartNavigation,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = AlphaElectricBlue, contentColor = Color.White),
                 ) {
                     Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))

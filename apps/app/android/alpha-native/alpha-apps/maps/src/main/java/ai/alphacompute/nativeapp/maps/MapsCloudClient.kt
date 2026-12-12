@@ -319,7 +319,13 @@ data class RoutePlan(
     val steps: List<RouteStep>,
     val attribution: String,
     val source: MapsDataSource,
-)
+) {
+    val supportsGuidance = source != MapsDataSource.DIRECT_GEODESIC &&
+        (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
+        distanceMeters.isFinite() && distanceMeters > 0 && durationSeconds.isFinite() && durationSeconds > 0 &&
+        geometry.size >= 2 && geometry.all { it.valid() } && steps.isNotEmpty() &&
+        steps.all { it.point.valid() && it.instruction.isNotBlank() && it.distanceMeters.isFinite() && it.distanceMeters >= 0 }
+}
 
 data class MapsSearchOutcome(
     val places: List<MapPlace>,
@@ -427,8 +433,8 @@ class HybridMapsRemoteService(
             }
         }
 
-        val osrmUrl = MapsJsonCodec.buildOsrmRouteUrl(from, to, mode)
-        val osrmJson = httpGateway.getText(osrmUrl)
+        val osrmJson = if (mode == TravelMode.TRANSIT) null
+            else httpGateway.getText(MapsJsonCodec.buildOsrmRouteUrl(from, to, mode))
         if (!osrmJson.isNullOrBlank()) {
             val parsed = MapsJsonCodec.parseOsrmRouteResponse(osrmJson, mode)
             if (parsed != null) return parsed
@@ -441,20 +447,7 @@ class HybridMapsRemoteService(
             distanceMeters = straightMeters,
             durationSeconds = estSeconds,
             geometry = listOf(from, to),
-            steps = listOf(
-                RouteStep(
-                    instruction = "Head toward destination (direct line estimate; routing server unreachable)",
-                    maneuver = "depart",
-                    distanceMeters = straightMeters,
-                    point = from,
-                ),
-                RouteStep(
-                    instruction = "Arrive at destination",
-                    maneuver = "arrive",
-                    distanceMeters = 0.0,
-                    point = to,
-                ),
-            ),
+            steps = emptyList(),
             attribution = "Offline geodesic estimate",
             source = MapsDataSource.DIRECT_GEODESIC,
         )
@@ -609,12 +602,7 @@ object MapsJsonCodec {
             distanceMeters = distance,
             durationSeconds = duration,
             geometry = geometry,
-            steps = steps.ifEmpty {
-                listOf(
-                    RouteStep("Follow highlighted route", "depart", distance, geometry.first()),
-                    RouteStep("Arrive at destination", "arrive", 0.0, geometry.last()),
-                )
-            },
+            steps = steps,
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
         )
@@ -657,12 +645,7 @@ object MapsJsonCodec {
             distanceMeters = distance,
             durationSeconds = duration,
             geometry = geometry,
-            steps = parsedSteps.ifEmpty {
-                listOf(
-                    RouteStep("Start route", "depart", distance, geometry.first()),
-                    RouteStep("Arrive at destination", "arrive", 0.0, geometry.last()),
-                )
-            },
+            steps = parsedSteps,
             attribution = "Routing by OSRM / OpenStreetMap",
             source = MapsDataSource.OPENSTREETMAP,
         )

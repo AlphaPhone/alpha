@@ -84,14 +84,6 @@ internal fun MapsStore.mapsScreenSurface(frame: MapsScreenFrame): ScreenSurface 
                 },
             )
         }
-        if (state.activeRoute != null && !state.isNavigating) {
-            add(
-                ScreenControl.Button("Start navigation") {
-                    startNavigation()
-                    uiState.value.isNavigating
-                },
-            )
-        }
         if (state.isNavigating) {
             add(
                 ScreenControl.Button("Next step") {
