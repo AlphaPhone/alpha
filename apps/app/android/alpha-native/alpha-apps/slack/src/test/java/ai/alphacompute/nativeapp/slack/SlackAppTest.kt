@@ -52,6 +52,7 @@ class SlackAppTest {
         var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var onSignOut: () -> Unit = {}
         var threadReply: suspend () -> String = { "Added dark mode slides" }
+        var threadPage: String? = null
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
@@ -136,7 +137,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/conversations/C1/replies" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """
+                    threadPage ?: """
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?","threadTs":"1700000002.000100","replyCount":1,"reactions":[],"edited":false,"own":false},
@@ -598,6 +599,31 @@ class SlackAppTest {
         assertEquals("Owner draft", store.uiState.value.composerText)
         store.updateComposer("")
         clipped = setOf(own.threadAnchor)
+        val root = """{"ts":"${parent.ts}","user":"U2","userName":"ana","text":"Review","replyCount":0,"reactions":[],"edited":false,"own":false}"""
+        for (page in listOf("""{"messages":[]}""", """{"messages":[$root]}""")) {
+            probe.threadPage = page
+            assertNull(act(SLACK_OPEN_THREAD_LABEL))
+            assertTrue(store.uiState.value.repliesLoaded)
+            assertEquals(parent.ts, store.uiState.value.activeThreadTs)
+            assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
+        }
+        val reply = """{"ts":"1700000003.000100","threadTs":"${parent.ts}","user":"U2","userName":"ana","text":"Reply","replyCount":0,"reactions":[],"edited":false,"own":false}"""
+        for (page in listOf(
+            "{}",
+            """{"messages":[$reply,null]}""",
+            """{"messages":[$reply,{}]}""",
+            """{"messages":[{"ts":"1700000003.000100","threadTs":"${parent.ts}"}]}""",
+            """{"messages":[$reply,$reply]}""",
+            """{"messages":[$root,${reply.replace(parent.ts, own.ts)}]}""",
+        )) {
+            probe.threadPage = page
+            assertNull(act(SLACK_OPEN_THREAD_LABEL))
+            assertFalse(store.uiState.value.repliesLoaded)
+            assertTrue(store.uiState.value.threadReplies.isEmpty())
+            assertNull(offer())
+            store.closeThread()
+        }
+        probe.threadPage = null
         probe.threadReply = { "Verification code 123456" }
         assertNull(act(SLACK_OPEN_THREAD_LABEL))
         assertTrue(store.uiState.value.repliesLoaded)

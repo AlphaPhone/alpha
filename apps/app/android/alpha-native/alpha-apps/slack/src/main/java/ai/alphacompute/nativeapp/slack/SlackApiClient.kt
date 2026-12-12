@@ -136,13 +136,24 @@ class SlackApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed thread replies response.")
-                val messages = json.arrayOrNull("messages")
-                    ?.objects()
-                    ?.mapNotNull(::parseMessage)
-                    .orEmpty()
-                    .sortedBy { it.ts.toDoubleOrNull() ?: 0.0 }
-                SlackApiResult.Ok(messages)
+                val malformed = SlackApiResult.Error("Malformed thread replies response.")
+                val rows = res.json?.arrayOrNull("messages")?.items ?: return malformed
+                val seen = mutableSetOf<String>()
+                val messages = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val message = parseMessage(row) ?: return malformed
+                    if (row.stringOrNull("ts") != message.ts || !seen.add(message.ts) ||
+                        row.stringOrNull("user") == null || row.stringOrNull("userName") == null ||
+                        row.stringOrNull("text") == null || row.boolOrNull("edited") == null || row.boolOrNull("own") == null ||
+                        row.doubleOrNull("replyCount") != message.replyCount.toDouble() ||
+                        row.arrayOrNull("reactions")?.items?.size != message.reactions.size
+                    ) return malformed
+                    if (message.ts != threadTs || "threadTs" in row.fields) {
+                        if (row.stringOrNull("threadTs") != threadTs) return malformed
+                    }
+                    message
+                }
+                SlackApiResult.Ok(messages.sortedBy { it.ts.toDoubleOrNull() ?: 0.0 })
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
