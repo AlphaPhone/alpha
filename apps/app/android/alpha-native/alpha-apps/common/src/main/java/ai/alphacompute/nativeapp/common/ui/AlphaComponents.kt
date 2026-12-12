@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.common.ui
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.dockInsetPx
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,13 +16,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
@@ -86,6 +90,15 @@ fun rememberOwnerIme(visit: Any): WindowInsets {
     val bottom = ime.getBottom(LocalDensity.current)
     SideEffect { lastBottom.intValue = bottom }
     return ime
+}
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+@Composable
+fun rememberAppBarOwnerInsets(visit: Any): WindowInsets {
+    val density = LocalDensity.current
+    val nav = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout).getBottom(density)
+    val bottom = dockInsetPx(nav, density.density, aboveAppBar = true)
+    return rememberOwnerIme(visit).union(WindowInsets(bottom = bottom))
 }
 
 // spec/app/account/session.md, "Story: Hold the account signed in"

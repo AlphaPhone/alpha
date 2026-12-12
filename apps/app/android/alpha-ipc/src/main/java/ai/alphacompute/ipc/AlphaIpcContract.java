@@ -14,6 +14,9 @@ import java.util.regex.Pattern;
 public final class AlphaIpcContract {
     public static final int DOCK_NAV_MIN_DP = 24;
     public static final int DOCK_BOTTOM_MARGIN_DP = 8;
+    public static final int DOCK_APP_BAR_CLEARANCE_DP = 64;
+    public static final int DOCK_STOWED_TOUCH_HEIGHT_DP = 40;
+    public static final int DOCK_SHADOW_TOP_DP = 8;
     public static final int DOCK_SHADOW_BOTTOM_DP = 10;
     public static final int DOCK_RING_DP = 2;
     public static final int DOCK_BAR_HEIGHT_DP = 58;

@@ -171,12 +171,18 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 }
 
-internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float): Float {
+internal fun dockInsetPx(nav: Int, density: Float, aboveAppBar: Boolean): Int {
     fun dp(value: Int) = (value * density).roundToInt()
-    val dock = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) +
-        dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
-    return minOf(height - dock, keyboardBottom).toFloat()
+    val base = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) +
+        dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP)
+    val bar = dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
+    if (!aboveAppBar) return base + bar
+    val stowed = dp(AlphaIpcContract.DOCK_APP_BAR_CLEARANCE_DP) + dp(AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP)
+    return base + maxOf(stowed, bar) + dp(AlphaIpcContract.DOCK_SHADOW_TOP_DP)
 }
+
+internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float): Float =
+    minOf(height - dockInsetPx(nav, density, aboveAppBar = false), keyboardBottom).toFloat()
 
 internal suspend fun resolveDirectActionStatus(
     canExecute: Boolean,

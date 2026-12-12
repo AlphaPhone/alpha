@@ -134,7 +134,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int STOWED_PILL_WIDTH_DP = 64;
     private static final int STOWED_PILL_HEIGHT_DP = 20;
     private static final int STOWED_PILL_TOUCH_WIDTH_DP = 88;
-    private static final int STOWED_PILL_TOUCH_HEIGHT_DP = 40;
+    private static final int STOWED_PILL_TOUCH_HEIGHT_DP = AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP;
     private static final int STOWED_PILL_BORDER = 0x26000000;
     private static final int STOWED_CENTER_KIND = 6;
     private static final int DOCK_WINDOW_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -155,7 +155,6 @@ public final class AlphaFloatingOverlayController implements
     private static final int COLOR_SCRIM_DARK = 0x80000000;
     private static final int COLOR_SCRIM_LIGHT = 0x26000000;
     private static final int PILL_SHADOW_INSET_H_DP = 10;
-    private static final int PILL_SHADOW_INSET_TOP_DP = 8;
     private static final int FALLBACK_STATUS_BAR_HEIGHT_DP = 32;
     private static final int WIDE_DOCK_MIN_WIDTH_DP = 296;
     private static final int WIDE_DOCK_MAX_WIDTH_DP = 388;
@@ -4077,7 +4076,7 @@ public final class AlphaFloatingOverlayController implements
         );
         pillLp.setMargins(
             dp(PILL_SHADOW_INSET_H_DP),
-            dp(PILL_SHADOW_INSET_TOP_DP),
+            dp(AlphaIpcContract.DOCK_SHADOW_TOP_DP),
             dp(PILL_SHADOW_INSET_H_DP),
             dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP)
         );
