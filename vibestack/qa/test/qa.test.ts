@@ -738,6 +738,8 @@ describe("qa CLI commands", () => {
     expect((await inspect()).next).toContain("`pnpm exec vibestack qa trace`");
     writeFile(root, "vibestack/spec.ts", "export {};");
     expect((await inspect()).next).toContain("`node vibestack/spec.ts qa trace`");
+    writeFile(root, "package.json", JSON.stringify({ name: "qa-fixture", scripts: { qa: false } }));
+    expect((await inspect()).next).toContain("`node vibestack/spec.ts qa trace`");
     writeFile(root, "package.json", JSON.stringify({ name: "qa-fixture", type: "module", scripts: {
       check: "node --import ./vibestack/ci-check-phase.ts vibestack/spec.ts check",
       qa: "node vibestack/spec.ts qa",
