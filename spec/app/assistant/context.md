@@ -1253,7 +1253,9 @@ draws, its controls disabled, since nothing a press does lowers Talk. A
 sensitive screen sends no description. Passwords and Approvals withhold the
 view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
-names nothing on it. On the unobstructed Wallet page, the description is
+names nothing on it. Asked what the agenda card on Home says, the phone
+reads only the current card's shared label. It opens nothing and reports
+when the card is missing. On the unobstructed Wallet page, the description is
 **Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and
 their selection. When asked to name this view and two controls or to list
 its tabs, the launcher reads the two mounted tabs and their selection

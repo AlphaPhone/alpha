@@ -2313,6 +2313,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const maps = { view: "maps", displayed: [{ role: "field", label: "Search Maps" }] } as const;
+        const tapAndType = "Tap the search bar and type coffee";
+        expect(await ask(tapAndType, maps)).toMatchObject(proposal({ type: "screen_fill", label: "Search Maps", value: "coffee" }));
+        expect(await ask(tapAndType, { ...maps, hosted: true })).toMatchObject(hostedFill("Search Maps", "coffee"));
+        for (const result of [
+          await ask(tapAndType, { ...maps, hosted: true, displayed: [...maps.displayed, { role: "field", label: "Search routes" }] }),
+          await ask(tapAndType, { ...maps, hosted: true, reading: { layer: "Places", text: "Places", truncated: true } }),
+          await ask(tapAndType + " and press Go", { ...maps, hosted: true }),
+        ]) {
+          expect(result).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(result)).not.toContain("coffee");
+        }
+        const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
+        for (const words of ["Put Wallet on my Home screen", "Move the Camera tile to the first spot on my Home screen", "Remove Notes from Home"]) {
+          expect(await ask(words, home)).toMatchObject({ text: expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u), toolCalls: [] });
+          expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
+        }
+        expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
+        expect(await ask("Tap Camera", home)).toMatchObject(proposal({ type: "screen_press", label: "Camera" }));
         const reviewedField = { role: "field", label: "Message", consequence: "destructive" } as const;
         const reviewedDone = { role: "button", label: "Done", consequence: "destructive" } as const;
         const draftWords = "Bring a jacket, then meet at the station";
