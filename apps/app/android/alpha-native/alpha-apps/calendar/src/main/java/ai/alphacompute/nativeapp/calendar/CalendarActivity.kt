@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
@@ -28,12 +29,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class CalendarTask(application: Application) : AndroidViewModel(application) {
     val agentProbe = AndroidBinderBrokerProbe(application)
@@ -75,6 +80,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private var isActivityResumed by mutableStateOf(false)
     private var feedRead: Job? = null
+    private var agentOpen: Job? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -222,6 +228,8 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onPause() {
         isActivityResumed = false
+        agentOpen?.cancel()
+        agentOpen = null
         feedRead?.cancel()
         feedRead = null
         store.cancelDeleteEvent()
@@ -278,9 +286,31 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        agentOpen?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            CalendarAgentOpenHandler.apply(store, verified)
+            val initial = store.uiState.value
+            agentOpen = lifecycleScope.launch {
+                try {
+                    val session = withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
+                        snapshotFlow { isActivityResumed }.first { it }
+                        task.agentProbe.ownerSession.first { it != null }
+                    }
+                    if (session == null || !verified.matchesSession(session) || !isActivityResumed ||
+                        !store.stillOnPage(initial)
+                    ) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        return@launch
+                    }
+                    task.setSession(session)
+                    CalendarAgentOpenHandler.apply(store, verified) {
+                        isActivityResumed && task.agentProbe.ownerSession.value === session
+                    }
+                } catch (e: CancellationException) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    throw e
+                }
+            }
             return
         }
         val state = store.uiState.value

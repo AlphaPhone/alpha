@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -221,6 +222,8 @@ private fun rememberOgCalendarPalette(): OgCalendarPalette {
     return if (isDark) OgDarkPalette else OgLightPalette
 }
 
+internal fun shouldCalendarHomeConsumeBack(searchOpen: Boolean): Boolean = searchOpen
+
 @Composable
 fun CalendarScreen(
     uiState: CalendarUiState,
@@ -320,6 +323,11 @@ fun CalendarScreen(
     var monthPanelOpen by rememberSaveable { mutableStateOf(uiState.viewMode == CalendarViewMode.MONTH) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    BackHandler(enabled = shouldCalendarHomeConsumeBack(searchOpen)) {
+        searchQuery = ""
+        searchOpen = false
+    }
 
     LaunchedEffect(uiState.viewMode) {
         if (uiState.viewMode == CalendarViewMode.MONTH) {

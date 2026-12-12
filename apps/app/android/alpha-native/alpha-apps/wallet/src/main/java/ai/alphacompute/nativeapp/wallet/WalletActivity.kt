@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -128,7 +129,10 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: WalletStore
     private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private var pendingIntent: Intent? = null
+    private val pendingOpen = PendingWalletOpen<Intent> { intent, owner ->
+        val current = owner?.takeIf { isCurrent(it) && AlphaCrossAppIntents.isUnlocked(this) }
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, current)
+    }
     private var loaded = false
     private lateinit var sessionScope: CoroutineScope
     private var isActivityResumed by mutableStateOf(false)
@@ -146,7 +150,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "wallet")
-        if (savedInstanceState == null) pendingIntent = intent
+        if (savedInstanceState == null) pendingOpen.replace(intent)
         lifecycleScope.launch {
             task.account.collect { account ->
                 if (activeSession === account?.owner) return@collect
@@ -162,7 +166,9 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     wallet.refresh()
                     if (activeSession === session && session === transport.ownerSession.value) {
                         loaded = true
-                        deliverPending()
+                        wallet.uiState.collect { state ->
+                            if (!state.isLoading) deliverPending()
+                        }
                     }
                 }
             }
@@ -296,8 +302,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        rejectPending()
-        pendingIntent = intent
+        pendingOpen.replace(intent)
         deliverPending()
     }
 
@@ -321,6 +326,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        pendingOpen.cancel()
         applyScreenBrightnessBoost(false)
         contextPublisher.clear()
         super.onPause()
@@ -332,7 +338,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     override fun onDestroy() {
-        rejectPending()
+        pendingOpen.cancel()
         closeSession()
         contextPublisher.close()
         super.onDestroy()
@@ -422,7 +428,10 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     private fun closeSession() {
         if (::sessionScope.isInitialized) sessionScope.cancel()
-        if (activeSession != null) store.detachCrypto()
+        if (activeSession != null) {
+            pendingOpen.cancel()
+            store.detachCrypto()
+        }
         applyScreenBrightnessBoost(false)
         activeSession = null
         loaded = false
@@ -431,17 +440,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         currentScreen()
     }
 
-    private fun rejectPending() {
-        AlphaNativeAgentOpenActivity.consumeHandoff(pendingIntent, null)
-        pendingIntent = null
-    }
-
     private fun deliverPending() {
-        val intent = pendingIntent ?: return
-        if (!loaded || !isActivityResumed || activeSession == null || activeSession !== transport.ownerSession.value) return
-        pendingIntent = null
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
-            WalletAgentOpenHandler.apply(store, verified)
-        }
+        val owner = activeSession ?: return
+        pendingOpen.deliver(store, owner, transport.ownerSession.value, loaded, isActivityResumed)
     }
 }

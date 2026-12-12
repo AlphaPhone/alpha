@@ -65,7 +65,11 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             remote.connect()
         }
         if (!syncLocation()) return
-        if (store.currentLocation() == null) tracker.requestFreshFix(allowNetworkFallback = false)
+        if (store.currentLocation() == null) {
+            val policy = MapsInitialLocationPolicy.forStartupSync(tracker.hasLocationPermission(), tracker.isLocationEnabled())
+                ?: return
+            tracker.requestFreshFix(policy)
+        }
     }
 
     fun syncLocation(): Boolean {
@@ -120,12 +124,12 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
                 store.onLocationWaitSlow()
             }
         }
-        tracker.requestFreshFix(allowNetworkFallback = false)
+        tracker.requestFreshFix(MapsLocationFixPolicy(true, AndroidMapsLocationTracker.NETWORK_GRACE_MS))
     }
 
     fun tryNetwork(shown: MapsUiState) {
         if (store.uiState.value !== shown || !shown.canTryNetwork || !syncLocation() || !store.beginNetworkLookup(shown)) return
-        tracker.requestFreshFix(allowNetworkFallback = true, networkGraceMs = 0L)
+        tracker.requestFreshFix(MapsLocationFixPolicy(true, 0L, shareWithBeaconDb = true))
         waiting?.cancel()
         waiting = scope?.launch {
             delay(15_000L)
@@ -163,7 +167,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             val route = verified.parseTarget()?.firstSegment()?.lowercase() in setOf("directions", "navigate")
             current.launch {
                 MapsAgentOpenHandler.apply(store, verified) {
-                    tracker.awaitInitialLocation(if (route) 15_000L else 1_500L)
+                    if (route) tracker.awaitInitialLocation(15_000L) else tracker.awaitInitialLocation()
                 }
             }
             return

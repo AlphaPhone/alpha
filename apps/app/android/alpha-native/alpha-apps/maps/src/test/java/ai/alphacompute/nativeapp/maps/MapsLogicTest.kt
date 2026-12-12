@@ -1033,4 +1033,65 @@ class MapsLogicTest {
         assertTrue(store.startNavigation())
         assertEquals("Victrola Coffee", store.uiState.value.selectedPlace?.name)
     }
+
+    @Test
+    fun initialLocationPolicyEnablesBoundedNetworkFallbackOnlyWhenPermittedAndEnabled() = runTest {
+        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = false, isLocationEnabled = true))
+        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = false))
+        assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = false, isLocationEnabled = true))
+        assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = false))
+
+        val searchPolicy = requireNotNull(
+            MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = true),
+        )
+        assertTrue(searchPolicy.allowNetworkFallback)
+        assertFalse(searchPolicy.shareWithBeaconDb)
+        assertEquals(AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS, searchPolicy.networkGraceMs)
+
+        val startupPolicy = requireNotNull(
+            MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = true),
+        )
+        assertTrue(startupPolicy.allowNetworkFallback)
+        assertFalse(startupPolicy.shareWithBeaconDb)
+        assertEquals(AndroidMapsLocationTracker.NETWORK_GRACE_MS, startupPolicy.networkGraceMs)
+
+        val austinIndoorFix = GeoPoint(30.2672, -97.7431)
+        val observedNear = mutableListOf<GeoPoint?>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                observedNear += near
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "austin-coffee",
+                            name = "Houndstooth Coffee",
+                            address = "401 Congress Ave, Austin",
+                            category = "Cafe",
+                            point = austinIndoorFix,
+                            source = MapsDataSource.ALPHA_CLOUD,
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        store.setLocationPermissionGranted(true)
+        val indoorSearchUri = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=coffee",
+            claimId = "m-indoor-1",
+            ticket = 1,
+            nonce = "nm-indoor-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, indoorSearchUri) { austinIndoorFix })
+        assertEquals(austinIndoorFix, observedNear.single())
+        assertEquals(austinIndoorFix, store.uiState.value.userLocation)
+        assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
+    }
 }

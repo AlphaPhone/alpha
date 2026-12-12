@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.wallet
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import java.util.UUID
@@ -1144,15 +1145,50 @@ object WalletContextBuilder {
     }
 }
 
+/** Hold only the one-use token until the live account and its wallet state can be checked together. */
+internal class PendingWalletOpen<T : Any>(
+    private val consume: (T, ResidentSession?) -> VerifiedAgentOpen?,
+) {
+    private var pending: T? = null
+
+    fun replace(token: T) {
+        cancel()
+        pending = token
+    }
+
+    fun cancel() {
+        val token = pending ?: return
+        pending = null
+        consume(token, null)
+    }
+
+    fun deliver(
+        store: WalletStore,
+        owner: ResidentSession,
+        current: ResidentSession?,
+        loaded: Boolean,
+        resumed: Boolean,
+    ) {
+        val token = pending ?: return
+        if (owner !== current) return cancel()
+        if (!loaded || !resumed || store.uiState.value.isLoading) return
+        pending = null
+        consume(token, owner)?.let { WalletAgentOpenHandler.apply(store, it) }
+    }
+}
+
 object WalletAgentOpenHandler {
     fun apply(store: WalletStore, verified: VerifiedAgentOpen): Boolean {
         val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "wallet")) {
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "wallet") ||
+            target.pathSegments.size > 1
+        ) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
         val state = store.uiState.value
-        if (state.activeSheet == WalletSheet.ADD_PASS || state.isDeciding || state.isImportingPass ||
+        if (state.isLoading || state.isMutatingCustody || state.isReviewLoading ||
+            state.activeSheet == WalletSheet.ADD_PASS || state.isDeciding || state.isImportingPass ||
             state.isSavingPass || state.activeSheet == WalletSheet.REVIEW_TRANSFER ||
             (state.activeSheet == WalletSheet.SEND && (state.sendDraft.isSubmitting ||
                 state.sendDraft.recipient.isNotEmpty() || state.sendDraft.amount.isNotEmpty()))
@@ -1161,6 +1197,12 @@ object WalletAgentOpenHandler {
             return false
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        val familyName = target.queryOrPayload("family", "chain")
+        val family = WalletFamily.fromWire(familyName)
+        if (familyName != null && family == null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
         when (segment) {
             null, "overview", "activity", "approvals" -> {
                 store.selectTab(WalletSectionTab.CRYPTO)
@@ -1175,8 +1217,7 @@ object WalletAgentOpenHandler {
                 return true
             }
             "receive" -> {
-                val family = WalletFamily.fromWire(target.queryOrPayload("family", "chain"))
-                if (!store.uiState.value.canReceive) {
+                if (!state.canReceive || (family != null && state.accounts.none { it.family == family })) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     return false
                 }
@@ -1186,12 +1227,14 @@ object WalletAgentOpenHandler {
                 return true
             }
             "send" -> {
-                if (!store.uiState.value.canSend) {
+                val holding = state.sendableHoldings.firstOrNull { family == null || it.family == family }
+                if (!state.canSend || holding == null) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     return false
                 }
                 store.selectTab(WalletSectionTab.CRYPTO)
                 store.openSendSheet()
+                store.selectSendHolding(holding)
                 target.queryOrPayload("recipient", "to")?.let(store::updateSendRecipient)
                 target.queryOrPayload("amount")?.let(store::updateSendAmount)
                 verified.reply(true, """{"view":"wallet","sheet":"send"}""", null)

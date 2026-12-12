@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 interface LocalCalendarEventStore {
     fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
+    fun readEventById(eventId: String): CalendarEvent? = null
     fun upsertEvent(event: CalendarEvent): CalendarEvent?
     fun deleteEvent(eventId: String): Boolean
 }
@@ -21,6 +22,12 @@ class InMemoryLocalCalendarEventStore : LocalCalendarEventStore {
                 ev.startEpochMs < windowEndMs && effectiveEnd > windowStartMs
             }
             .sortedBy { it.startEpochMs }
+    }
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return null
+        return events.values.singleOrNull { it.id == cleaned || it.eventId == cleaned }
     }
 
     override fun upsertEvent(event: CalendarEvent): CalendarEvent {
@@ -70,17 +77,27 @@ class AndroidLocalCalendarEventStore(
         onCreate(db)
     }
 
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? {
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? =
+        query("start_epoch_ms < ? AND end_epoch_ms > ?", arrayOf(windowEndMs.toString(), windowStartMs.toString()))
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return null
+        return query("id = ? OR event_id = ?", arrayOf(cleaned, cleaned), limit = "2")?.singleOrNull()
+    }
+
+    private fun query(selection: String, args: Array<String>, limit: String? = null): List<CalendarEvent>? {
         val result = mutableListOf<CalendarEvent>()
         runCatching {
             readableDatabase.query(
                 TABLE_LOCAL_EVENTS,
                 COLUMNS,
-                "start_epoch_ms < ? AND end_epoch_ms > ?",
-                arrayOf(windowEndMs.toString(), windowStartMs.toString()),
+                selection,
+                args,
                 null,
                 null,
                 "start_epoch_ms ASC",
+                limit,
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val startMs = cursor.getLong(7)

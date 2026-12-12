@@ -146,6 +146,7 @@ interface CalendarSystemProvider {
     fun permissionsSnapshot(): CalendarPermissionsSnapshot
     fun readCalendars(): List<CalendarAccount>?
     fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>?
+    fun readEventById(eventId: String): CalendarEvent? = null
     fun insertEvent(event: CalendarEvent, zone: ZoneId): String?
     suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean
     suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview?
@@ -208,7 +209,15 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         return CalendarProviderMappers.mapCalendars(rows)
     }
 
-    override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
+    override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? =
+        readInstances(windowStartMs, windowEndMs, calendars)
+
+    private fun readInstances(
+        windowStartMs: Long,
+        windowEndMs: Long,
+        calendars: List<CalendarAccount>,
+        eventId: Long? = null,
+    ): List<CalendarEvent>? {
         if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
         if (calendars.isEmpty()) return emptyList()
         val rows = mutableListOf<RawCalendarInstanceRow>()
@@ -235,8 +244,9 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
             appContext.contentResolver.query(
                 uriBuilder.build(),
                 projection,
-                "${CalendarContract.Instances.VISIBLE} = 1",
-                null,
+                "${CalendarContract.Instances.VISIBLE} = 1" +
+                    if (eventId == null) "" else " AND ${CalendarContract.Instances.EVENT_ID} = ?",
+                eventId?.let { arrayOf(it.toString()) },
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { cursor ->
                 val instIdx = cursor.getColumnIndex(CalendarContract.Instances._ID)
@@ -279,6 +289,29 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         }.getOrElse { return null }
         if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
         return CalendarProviderMappers.mapInstances(rows, calendars)
+    }
+
+    override fun readEventById(eventId: String): CalendarEvent? {
+        if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
+        val key = eventId.trim().removePrefix("dev-")
+        val numericId = key.substringBefore('-').toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val calendars = readCalendars()?.takeIf { it.isNotEmpty() } ?: return null
+        val occurrence = key.contains('-')
+        val start = if (occurrence) key.substringAfter('-').toLongOrNull() else runCatching {
+            appContext.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, numericId),
+                arrayOf(CalendarContract.Events.DTSTART),
+                "${CalendarContract.Events.VISIBLE} = 1 AND ${CalendarContract.Events.DELETED} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        }.getOrNull()
+        if (start == null || !CalendarDateMath.supportsEpoch(start)) return null
+        return readInstances(start, start + 1, calendars, numericId)?.singleOrNull {
+            it.eventId == numericId.toString() && it.startEpochMs == start && (occurrence || !it.repeating)
+        }
     }
 
     override fun insertEvent(event: CalendarEvent, zone: ZoneId): String? {

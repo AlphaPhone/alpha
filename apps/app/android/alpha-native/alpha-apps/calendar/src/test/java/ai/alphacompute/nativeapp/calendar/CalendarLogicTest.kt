@@ -317,7 +317,7 @@ class CalendarLogicTest {
     }
 
     @Test
-    fun invalidAgentDatesRefuseExactlyOnceWithoutNavigatingOrStartingADraft() {
+    fun invalidAgentDatesRefuseExactlyOnceWithoutNavigatingOrStartingADraft() = runTest {
         val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
         val initial = store.uiState.value
         for (path in listOf(
@@ -1238,5 +1238,198 @@ class CalendarLogicTest {
         assertTrue(store.adjustDraftStartTime(visit, 15))
         assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.startDate)
         assertEquals(15, store.uiState.value.draft?.endMinute)
+    }
+
+    @Test
+    fun delayedColdOpenCannotOverrideANewDraftOrFollowAnOwnerSwitch() = runTest {
+        val start = fixedToday.atStartOfDay(utc).toInstant().toEpochMilli()
+        val target = CalendarEvent("agent-target", "target", "primary", "Remote", CalendarSource.AGENT, "Private",
+            startEpochMs = start, endEpochMs = start + 60_000L)
+        for (switch in listOf(true, false)) {
+            val delayed = CompletableDeferred<CalendarRemoteSnapshot>()
+            val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+                override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = delayed.await()
+            }
+            val store = CalendarStore(remoteSyncClient = client, zoneProvider = { utc }, todayProvider = { fixedToday })
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.openEventEnsuringLoaded("target") }
+            if (switch) store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+            else store.openNewEventDraft(prefillTitle = "Keep this draft")
+            delayed.complete(CalendarRemoteSnapshot(events = listOf(target)))
+            assertFalse(pending.await())
+            assertNull(store.uiState.value.selectedEvent)
+            assertTrue(store.uiState.value.events.isEmpty())
+            if (!switch) assertEquals("Keep this draft", store.uiState.value.draft?.title)
+        }
+    }
+
+    @Test
+    fun ambiguousRemoteEventIdAndWrongLocalLookupCannotPickAnArbitraryRow() = runTest {
+        val start = fixedToday.atStartOfDay(utc).toInstant().toEpochMilli()
+        val target = CalendarEvent("agent-target", "target", "primary", "Remote", CalendarSource.AGENT, "Private",
+            startEpochMs = start, endEpochMs = start + 60_000L)
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(events = listOf(target, target.copy(grantId = "other")))
+        }
+        val store = CalendarStore(remoteSyncClient = client, zoneProvider = { utc }, todayProvider = { fixedToday })
+        assertFalse(store.openEventEnsuringLoaded("target"))
+        assertFalse(store.openEventEnsuringLoaded("agent-target"))
+        assertTrue(store.uiState.value.events.isEmpty())
+        val provider = object : CalendarSystemProvider by NoOpCalendarSystemProvider() {
+            override fun readEventById(eventId: String) = target.copy(source = CalendarSource.DEVICE, id = "dev-41", eventId = "41")
+        }
+        val local = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
+        assertFalse(local.openEventEnsuringLoaded("42"))
+        assertFalse(local.openEventEnsuringLoaded("41"))
+        assertTrue(local.uiState.value.events.isEmpty())
+    }
+
+    @Test
+    fun coldOpenEventAwaitsRemoteSyncFindsCrossMonthEventsAndSearchBackPolicyWorks() = runTest {
+        assertTrue(shouldCalendarHomeConsumeBack(searchOpen = true))
+        assertFalse(shouldCalendarHomeConsumeBack(searchOpen = false))
+
+        val remoteDate = LocalDate.of(2026, 12, 22)
+        val remoteStartMs = remoteDate.atTime(15, 0).atZone(utc).toInstant().toEpochMilli()
+        val futureRemoteDate = LocalDate.of(2027, 2, 14)
+        val futureRemoteStartMs = futureRemoteDate.atTime(10, 0).atZone(utc).toInstant().toEpochMilli()
+        val futureLocalDate = LocalDate.of(2027, 3, 5)
+        val futureLocalStartMs = futureLocalDate.atTime(11, 0).atZone(utc).toInstant().toEpochMilli()
+
+        val remoteEvent = CalendarEvent(
+            id = "cloud-ext-77",
+            eventId = "ext-77",
+            calendarId = "google-primary",
+            calendarName = "Google Calendar",
+            source = CalendarSource.GOOGLE_CLOUD,
+            title = "Board Sync",
+            startEpochMs = remoteStartMs,
+            endEpochMs = remoteStartMs + 3_600_000L,
+        )
+        val futureRemoteEvent = CalendarEvent(
+            id = "agent-future-88",
+            eventId = "future-88",
+            calendarId = "agent-primary",
+            calendarName = "Alpha Calendar",
+            source = CalendarSource.AGENT,
+            title = "Q1 Summit",
+            startEpochMs = futureRemoteStartMs,
+            endEpochMs = futureRemoteStartMs + 3_600_000L,
+            backedByLifeOps = true,
+        )
+        val futureLocalEvent = CalendarEvent(
+            id = "dev-909",
+            eventId = "909",
+            calendarId = "1",
+            calendarName = "Primary",
+            source = CalendarSource.DEVICE,
+            title = "Dentist Followup",
+            startEpochMs = futureLocalStartMs,
+            endEpochMs = futureLocalStartMs + 3_600_000L,
+        )
+
+        val localProvider = object : CalendarSystemProvider by NoOpCalendarSystemProvider() {
+            override fun permissionsSnapshot() = CalendarPermissionsSnapshot(readCalendar = true, writeCalendar = true)
+            override fun readCalendars() = listOf(CalendarAccount("1", "Primary", "local", CalendarSource.DEVICE, true, true))
+            override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent> =
+                listOf(futureLocalEvent).filter { it.startEpochMs < windowEndMs && it.endEpochMs > windowStartMs }
+            override fun readEventById(eventId: String): CalendarEvent? =
+                if (eventId == "909" || eventId == "dev-909") futureLocalEvent else null
+        }
+
+        var connected = false
+        var awaitCalls = 0
+        val remoteClient = object : CalendarRemoteSyncClient {
+            override fun connect() {
+                connected = true
+            }
+            override fun disconnect() {
+                connected = false
+            }
+            override suspend fun awaitConnected(timeoutMs: Long): Boolean {
+                awaitCalls += 1
+                connected = true
+                return true
+            }
+            override suspend fun fetchRemoteSnapshot(
+                windowStartMs: Long,
+                windowEndMs: Long,
+                zone: ZoneId,
+            ): CalendarRemoteSnapshot {
+                if (!connected) return CalendarRemoteSnapshot()
+                assertTrue(windowEndMs - windowStartMs in 1..370L * 86_400_000L)
+                val all = listOf(remoteEvent, futureRemoteEvent)
+                val inWindow = all.filter { it.startEpochMs < windowEndMs && it.endEpochMs > windowStartMs }
+                return CalendarRemoteSnapshot(
+                    events = inWindow,
+                    agentConnected = true,
+                    cloudConnected = true,
+                )
+            }
+        }
+
+        val store = CalendarStore(
+            systemProvider = localProvider,
+            remoteSyncClient = remoteClient,
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        assertTrue(store.uiState.value.events.isEmpty())
+
+        val remoteReplies = mutableListOf<Pair<Boolean, String?>>()
+        val openColdRemote = VerifiedAgentOpen(
+            uri = "alpha://calendar/event?id=ext-77",
+            claimId = "cal-cold-remote",
+            ticket = 1,
+            nonce = "n-cold-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> remoteReplies += switched to err },
+        )
+        assertTrue(CalendarAgentOpenHandler.apply(store, openColdRemote, utc))
+        assertEquals(1, awaitCalls)
+        assertEquals("cloud-ext-77", store.uiState.value.selectedEventId)
+        assertEquals(remoteDate, store.uiState.value.selectedDate)
+        assertEquals(true to null, remoteReplies.single())
+
+        val futureRemoteReplies = mutableListOf<Pair<Boolean, String?>>()
+        val openFutureRemote = VerifiedAgentOpen(
+            uri = "alpha://calendar/event?id=future-88",
+            claimId = "cal-future-remote",
+            ticket = 2,
+            nonce = "n-cold-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> futureRemoteReplies += switched to err },
+        )
+        assertTrue(CalendarAgentOpenHandler.apply(store, openFutureRemote, utc))
+        assertEquals("agent-future-88", store.uiState.value.selectedEventId)
+        assertEquals(futureRemoteDate, store.uiState.value.selectedDate)
+        assertEquals(true to null, futureRemoteReplies.single())
+
+        val futureLocalReplies = mutableListOf<Pair<Boolean, String?>>()
+        val openFutureLocal = VerifiedAgentOpen(
+            uri = "alpha://calendar/event?id=909",
+            claimId = "cal-future-local",
+            ticket = 3,
+            nonce = "n-cold-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> futureLocalReplies += switched to err },
+        )
+        assertTrue(CalendarAgentOpenHandler.apply(store, openFutureLocal, utc))
+        assertEquals("dev-909", store.uiState.value.selectedEventId)
+        assertEquals(futureLocalDate, store.uiState.value.selectedDate)
+        assertEquals(true to null, futureLocalReplies.single())
+
+        val missingReplies = mutableListOf<Pair<Boolean, String?>>()
+        val openMissing = VerifiedAgentOpen(
+            uri = "alpha://calendar/event?id=nonexistent-999",
+            claimId = "cal-missing",
+            ticket = 4,
+            nonce = "n-cold-4",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> missingReplies += switched to err },
+        )
+        assertFalse(CalendarAgentOpenHandler.apply(store, openMissing, utc))
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, missingReplies.single())
     }
 }

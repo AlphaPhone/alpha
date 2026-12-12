@@ -151,6 +151,36 @@ internal object MapsNetworkLocationCodec {
     }
 }
 
+internal data class MapsLocationFixPolicy(
+    val allowNetworkFallback: Boolean,
+    val networkGraceMs: Long,
+    val shareWithBeaconDb: Boolean = false,
+)
+
+internal object MapsInitialLocationPolicy {
+    fun forInitialSearch(
+        hasLocationPermission: Boolean,
+        isLocationEnabled: Boolean,
+    ): MapsLocationFixPolicy? {
+        if (!hasLocationPermission || !isLocationEnabled) return null
+        return MapsLocationFixPolicy(
+            allowNetworkFallback = true,
+            networkGraceMs = AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS,
+        )
+    }
+
+    fun forStartupSync(
+        hasLocationPermission: Boolean,
+        isLocationEnabled: Boolean,
+    ): MapsLocationFixPolicy? {
+        if (!hasLocationPermission || !isLocationEnabled) return null
+        return MapsLocationFixPolicy(
+            allowNetworkFallback = true,
+            networkGraceMs = AndroidMapsLocationTracker.NETWORK_GRACE_MS,
+        )
+    }
+}
+
 class AndroidMapsLocationTracker(
     private val context: Context,
     private val onLocationFix: (MapsLocationFix) -> Unit,
@@ -242,14 +272,14 @@ class AndroidMapsLocationTracker(
         }
     }
 
-    suspend fun awaitInitialLocation(timeoutMs: Long = 1_500L): GeoPoint? {
-        if (!hasLocationPermission() || !isLocationEnabled()) return null
+    suspend fun awaitInitialLocation(timeoutMs: Long = DEFAULT_INITIAL_LOCATION_TIMEOUT_MS): GeoPoint? {
+        val policy = MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission(), isLocationEnabled()) ?: return null
         currentPoint()?.let { return it }
-        requestFreshFix(allowNetworkFallback = false)
-        currentPoint()?.let { return it }
+        if (!requestFreshFix(policy)) return null
         val waiter = CompletableDeferred<GeoPoint?>()
         synchronized(fixLock) { pendingFixWaiters.add(waiter) }
         return try {
+            currentPoint()?.let { return it }
             withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) { waiter.await() }
             currentPoint()
         } finally {
@@ -285,10 +315,7 @@ class AndroidMapsLocationTracker(
     }
 
     @SuppressLint("MissingPermission")
-    fun requestFreshFix(
-        allowNetworkFallback: Boolean,
-        networkGraceMs: Long = NETWORK_GRACE_MS,
-    ): Boolean {
+    internal fun requestFreshFix(policy: MapsLocationFixPolicy): Boolean {
         if (!hasLocationPermission() || !isLocationEnabled()) return false
         val lm = locationManager ?: return false
         val fine = hasFineLocationPermission()
@@ -333,17 +360,24 @@ class AndroidMapsLocationTracker(
             }
         }
 
-        if (allowNetworkFallback && !gpsReceivedForRequest.get()) {
+        if (policy.allowNetworkFallback && !gpsReceivedForRequest.get()) {
             networkFallbackJob = fallbackScope.launch {
-                delay(networkGraceMs.coerceAtLeast(0L))
+                delay(policy.networkGraceMs.coerceAtLeast(0L))
                 if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
                 if (!hasLocationPermission() || !isLocationEnabled()) return@launch
-                val fallbackFix = queryBeaconDbNetworkLocation(generation, fine) ?: return@launch
+                if (fine != hasFineLocationPermission()) return@launch
+                val fallbackFix = if (policy.shareWithBeaconDb) {
+                    queryBeaconDbNetworkLocation(generation, fine)?.copy(capturedAtMs = SystemClock.elapsedRealtime())
+                } else {
+                    readLastKnownLocation()
+                } ?: return@launch
                 if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
                 if (hasRecentPreciseFix()) return@launch
                 mainHandler.post {
-                    if (freshFixGeneration.get() == generation && !gpsReceivedForRequest.get() && !hasRecentPreciseFix()) {
-                        deliverFix(fallbackFix.copy(capturedAtMs = SystemClock.elapsedRealtime()))
+                    if (freshFixGeneration.get() == generation && !gpsReceivedForRequest.get() && !hasRecentPreciseFix() &&
+                        fine == hasFineLocationPermission() && fallbackFix != synchronized(fixLock) { latestFix }
+                    ) {
+                        deliverFix(fallbackFix)
                     }
                 }
             }
@@ -598,6 +632,8 @@ class AndroidMapsLocationTracker(
         const val MIN_UPDATE_TIME_MS = 1_000L
         const val MIN_UPDATE_DISTANCE_METERS = 0f
         const val NETWORK_GRACE_MS = 4_000L
+        const val INITIAL_SEARCH_NETWORK_GRACE_MS = 150L
+        const val DEFAULT_INITIAL_LOCATION_TIMEOUT_MS = 2_000L
         private const val WIFI_MAX_AGE_MS = 360_000L
     }
 }
