@@ -7,6 +7,11 @@ internal const val REMINDERS_SEARCH_LABEL = "Search reminders"
 internal const val REMINDERS_CLEAR_SEARCH_LABEL = "Clear"
 internal const val REMINDERS_QUICK_ADD_LABEL = "New reminder..."
 internal const val REMINDERS_NEW_LABEL = "New reminder"
+internal const val REMINDERS_NEW_LIST_LABEL = "New list"
+internal const val REMINDERS_NEW_LIST_LAYER = "reminders-new-list"
+internal const val REMINDERS_LIST_HEADING = "reminders-new-list-heading"
+internal const val REMINDERS_LIST_NAME_LABEL = "List name"
+internal const val REMINDERS_CLOSE_LIST_LABEL = "Close list editor"
 internal const val REMINDERS_BACK_LABEL = "Back"
 internal const val REMINDERS_FILTERS_LABEL = "Sort and filter"
 internal const val REMINDERS_TITLE_LABEL = "Title"
@@ -34,6 +39,32 @@ internal fun ReminderEditorDraft.withTime(on: Boolean, today: String) = if (on) 
     copy(dueDate = dueDate ?: today, dueMinute = DEFAULT_MORNING_MINUTE, alertMinutes = alertMinutes ?: 0)
 } else {
     copy(dueMinute = null)
+}
+
+internal data class AlertChoice(val minutes: Int?, val label: String)
+
+internal val reminderAlertChoices = listOf(
+    AlertChoice(null, "No alert"),
+    AlertChoice(0, "At due time"),
+    AlertChoice(5, "5 minutes before"),
+    AlertChoice(15, "15 minutes before"),
+    AlertChoice(30, "30 minutes before"),
+    AlertChoice(60, "1 hour before"),
+)
+
+internal class ReminderEditorChoice(val label: String, val applyTo: (ReminderEditorDraft) -> ReminderEditorDraft)
+
+internal fun ReminderEditorPage.fixedChoices(): List<ReminderEditorChoice> = when (this) {
+    ReminderEditorPage.REPEAT -> ReminderRecurrence.entries.map { recurrence ->
+        ReminderEditorChoice(recurrence.ogLabel) { it.copy(recurrence = recurrence) }
+    }
+    ReminderEditorPage.ALERT -> reminderAlertChoices.map { alert ->
+        ReminderEditorChoice(alert.label) { it.copy(alertMinutes = alert.minutes) }
+    }
+    ReminderEditorPage.PRIORITY -> ReminderPriority.entries.map { priority ->
+        ReminderEditorChoice(priority.label) { it.copy(priority = priority) }
+    }
+    ReminderEditorPage.LIST, ReminderEditorPage.FORM -> emptyList()
 }
 
 internal enum class RemindersCover { FILTERS, OWNER }
@@ -77,10 +108,28 @@ internal fun RemindersStore.remindersScreenSurface(
         if (label in frame.visibleControls) controls += ScreenControl.Field(label, multiline, fill)
     }
     fun sameList(candidate: RemindersUiState) =
-        candidate.editorDraft == null && candidate.navView == state.navView
+        candidate.listDraft == null && candidate.editorDraft == null && candidate.navView == state.navView
 
     val draft = state.editorDraft
-    val layer = if (draft != null) {
+    val listDraft = state.listDraft
+    val layer = if (listDraft != null) {
+        if (listDraft.editingListId != null || draft != null || state.sortMenuOpen ||
+            state.navView != ReminderNavView.Overview || state.searchQuery.isNotBlank()
+        ) return null
+        field(REMINDERS_LIST_NAME_LABEL) { value ->
+            if (uiState.value !== state) return@field false
+            updateListDraft(listDraft.visit) { it.copy(name = value) }
+            confirm {
+                it.state.listDraft == listDraft.copy(name = value) && REMINDERS_LIST_NAME_LABEL in it.visibleControls
+            }
+        }
+        button(REMINDERS_CLOSE_LIST_LABEL) {
+            if (uiState.value !== state) return@button false
+            closeListEditor(listDraft)
+            confirm { sameList(it.state) && REMINDERS_NEW_LIST_LABEL in it.visibleControls }
+        }
+        REMINDERS_NEW_LIST_LAYER
+    } else if (draft != null) {
         fun sameDraft(candidate: RemindersUiState) = candidate.editorDraft?.visit == draft.visit
         if (state.editorPage == ReminderEditorPage.FORM) {
             fun timing(label: String, next: ReminderEditorDraft) {
@@ -136,6 +185,20 @@ internal fun RemindersStore.remindersScreenSurface(
                 setEditorPage(ReminderEditorPage.FORM)
                 confirm { sameDraft(it.state) && it.state.editorPage == ReminderEditorPage.FORM && REMINDERS_BACK_LABEL in it.visibleControls }
             }
+            if (draft.dueDate != null || state.editorPage == ReminderEditorPage.PRIORITY) {
+                for (choice in state.editorPage.fixedChoices()) {
+                    button(choice.label) {
+                        if (uiState.value !== state) return@button false
+                        val expected = choice.applyTo(draft)
+                        updateEditorDraft(choice.applyTo)
+                        setEditorPage(ReminderEditorPage.FORM)
+                        confirm {
+                            it.state.editorDraft == expected && it.state.editorPage == ReminderEditorPage.FORM &&
+                                REMINDERS_BACK_LABEL in it.visibleControls
+                        }
+                    }
+                }
+            }
             "reminders-editor-${state.editorPage.name.lowercase()}"
         }
     } else if (state.sortMenuOpen) {
@@ -178,6 +241,14 @@ internal fun RemindersStore.remindersScreenSurface(
             if (state.searchQuery.isNotBlank()) {
                 "reminders-search"
             } else {
+                button(REMINDERS_NEW_LIST_LABEL) {
+                    if (uiState.value !== state) return@button false
+                    openListEditor(null)
+                    val opened = uiState.value.listDraft ?: return@button false
+                    confirm {
+                        it.state.listDraft === opened && REMINDERS_LIST_NAME_LABEL in it.visibleControls
+                    }
+                }
                 for (view in ReminderSmartView.entries) {
                     button(view.label) {
                         openSmartView(view)

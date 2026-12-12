@@ -327,6 +327,7 @@ function carryTabs(fx: TabsOut): Job<TabsEvent, TabHost | Pages | Tabs.Machine, 
       try (try Pages).end(tab)
     });
     when { tag: "Save", let write }: answer("save", written(write), { type: "saved", ticket: write, ok: false, now: untimed });
+    // spec/app/browser/index.md, "Story: Clear all browsing data"
     when { tag: "Erase" }: answer("erase", erased(), { type: "erased", ok: false });
   }
 }

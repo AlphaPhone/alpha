@@ -36,8 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -244,6 +245,7 @@ fun FilesScreen(
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
+    onFolderNameChange: (String) -> Unit,
     onConfirmNewFolder: (String) -> Unit,
     onDismissNewFolder: () -> Unit,
     onScanDocument: () -> Unit,
@@ -292,6 +294,7 @@ fun FilesScreen(
             onRequestDelete = onRequestDelete,
             onConfirmDelete = onConfirmDelete,
             onDismissDelete = onDismissDelete,
+            onFolderNameChange = onFolderNameChange,
             onConfirmNewFolder = onConfirmNewFolder,
             onDismissNewFolder = onDismissNewFolder,
         )
@@ -438,6 +441,7 @@ fun FilesScreen(
         onRequestDelete = onRequestDelete,
         onConfirmDelete = onConfirmDelete,
         onDismissDelete = onDismissDelete,
+        onFolderNameChange = onFolderNameChange,
         onConfirmNewFolder = onConfirmNewFolder,
         onDismissNewFolder = onDismissNewFolder,
     )
@@ -1176,10 +1180,11 @@ private fun FilesDirectoryContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(uiState.visibleEntries, key = { it.id }) { entry ->
+                itemsIndexed(uiState.visibleEntries, key = { _, entry -> entry.id }) { index, entry ->
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
+                        modifier = entry.folderLabel(index)?.let { Modifier.fileTarget(it) } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
                         onClick = { onClickEntry(entry) },
                         onLongClick = { onOpenInfo(entry) },
@@ -1192,10 +1197,11 @@ private fun FilesDirectoryContent(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
             ) {
-                items(uiState.visibleEntries, key = { it.id }) { entry ->
+                itemsIndexed(uiState.visibleEntries, key = { _, entry -> entry.id }) { index, entry ->
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
+                        modifier = entry.folderLabel(index)?.let { Modifier.fileTarget(it) } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
                         placeProportions = false,
                         onClick = { onClickEntry(entry) },
@@ -1300,6 +1306,7 @@ private fun FilesItemRow(
     palette: FilesPalette,
     entry: FileEntry,
     thumbnailLoader: FilesThumbnailLoader?,
+    modifier: Modifier = Modifier,
     placeProportions: Boolean,
     onClick: () -> Unit,
     onOpenInfo: () -> Unit,
@@ -1313,7 +1320,7 @@ private fun FilesItemRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(18.dp))
@@ -1383,11 +1390,12 @@ private fun FilesGridTile(
     palette: FilesPalette,
     entry: FileEntry,
     thumbnailLoader: FilesThumbnailLoader?,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
@@ -1481,6 +1489,7 @@ private fun RenderFilesDialogs(
     onRequestDelete: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
+    onFolderNameChange: (String) -> Unit,
     onConfirmNewFolder: (String) -> Unit,
     onDismissNewFolder: () -> Unit,
 ) {
@@ -1526,9 +1535,11 @@ private fun RenderFilesDialogs(
         )
     }
 
-    if (uiState.isNewFolderDialogOpen) {
+    uiState.newFolderDraft?.let { draft ->
         NewFolderDialog(
             palette = palette,
+            draft = draft,
+            onNameChange = onFolderNameChange,
             onConfirm = onConfirmNewFolder,
             onDismiss = onDismissNewFolder,
         )
@@ -2116,7 +2127,8 @@ private fun FilesCardDialog(
     palette: FilesPalette,
     title: String,
     message: String? = null,
-    cancelLabel: String = "Cancel",
+    cancelLabel: String = FILES_CANCEL_LABEL,
+    draft: NewFolderDraft? = null,
     confirmLabel: String,
     confirmEnabled: Boolean = true,
     destructive: Boolean = false,
@@ -2130,7 +2142,10 @@ private fun FilesCardDialog(
             color = palette.popover,
             border = BorderStroke(1.dp, palette.border),
             shadowElevation = 16.dp,
-            modifier = Modifier.fileTarget(title.takeIf { it == FILES_NEW_FOLDER_LABEL } ?: confirmLabel, FilesControlGroup.OWNER).fillMaxWidth(),
+            modifier = Modifier.fileTarget(
+                if (draft != null) title else confirmLabel,
+                draft?.group ?: FilesControlGroup.OWNER,
+            ).fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier
@@ -2167,7 +2182,7 @@ private fun FilesCardDialog(
                 ) {
                     TextButton(
                         onClick = onDismiss,
-                        modifier = Modifier.height(44.dp),
+                        modifier = (draft?.let { Modifier.fileTarget(cancelLabel, it.group) } ?: Modifier).height(44.dp),
                     ) {
                         Text(
                             text = cancelLabel,
@@ -2250,15 +2265,18 @@ private fun RenameEntryDialog(
 @Composable
 private fun NewFolderDialog(
     palette: FilesPalette,
+    draft: NewFolderDraft,
+    onNameChange: (String) -> Unit,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
+    val text = draft.name
     val error = if (text.isEmpty()) null else FilesOrganizer.validateFileName(text)
 
     FilesCardDialog(
         palette = palette,
-        title = "New folder",
+        title = FILES_NEW_FOLDER_LABEL,
+        draft = draft,
         confirmLabel = "Create",
         confirmEnabled = text.trim().isNotEmpty() && FilesOrganizer.validateFileName(text) == null,
         onDismiss = onDismiss,
@@ -2267,10 +2285,10 @@ private fun NewFolderDialog(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = onNameChange,
                 singleLine = true,
                 isError = error != null,
-                placeholder = { Text("Folder name", color = palette.muted) },
+                placeholder = { Text(FILES_FOLDER_NAME_LABEL, color = palette.muted) },
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = palette.foreground,
@@ -2279,7 +2297,7 @@ private fun NewFolderDialog(
                     unfocusedTextColor = palette.foreground,
                     cursorColor = palette.foreground,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fileTarget(FILES_FOLDER_NAME_LABEL, draft.group).fillMaxWidth(),
             )
             if (error != null) {
                 Text(

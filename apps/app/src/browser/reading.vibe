@@ -441,6 +441,7 @@ const phoneApproval = started(effect {
     const review = holder.held
     if (review?.purpose !== "OnPhone" || review.approval === undefined || !Reader.canConfirm(state, true)) return
     if (!(try current(review))) { try cancelReading(); return }
+    // spec/app/browser/reading.md, "Story: Hear the page read aloud"
     try contained(reader.send({ type: "confirm", safe: true }, (before) => before.review.revision === state.review.revision), "speaking the page approved on the phone")
   })
 }, "following the phone's page approval")

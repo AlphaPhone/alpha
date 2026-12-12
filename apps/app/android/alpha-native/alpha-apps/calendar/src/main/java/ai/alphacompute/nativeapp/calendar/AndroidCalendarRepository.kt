@@ -311,8 +311,8 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
 
     private fun resolveWritableCalendarId(preferredId: String): Long? {
         val calendars = readCalendars().orEmpty()
-        preferredId.toLongOrNull()?.let { parsed ->
-            if (calendars.any { it.id == parsed.toString() && it.writable }) return parsed
+        if (preferredId != "local-primary") {
+            return calendars.singleOrNull { it.id == preferredId && it.writable }?.id?.toLongOrNull()
         }
         val primary = calendars.firstOrNull { it.writable && it.isPrimary }
             ?: calendars.firstOrNull { it.writable }

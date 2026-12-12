@@ -151,6 +151,13 @@ The selected option is confirmed by the form when it returns. The List page
 offers Back and keeps the owner's list names private. The owner uses Save
 directly in the standalone editor.
 
+In the signed native app the same choices are available on fully visible
+rows in a new or edited reminder. Choosing even the current option returns
+to the form. Ask Alpha confirms only after that form shows the same draft
+with the chosen setting. The offer includes neither the current selection
+nor list names. The owner saves the reminder. Choosing a setting alone
+never changes stored reminders or schedules an alert.
+
 ```quint
 pure def canOpenPage(e: Editor, page: EditorPage): bool =
   e.open and e.page == FormPage and page != FormPage

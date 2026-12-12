@@ -147,6 +147,7 @@ object OverlayRichTextParser {
         }
         if (card.latitude != null && card.longitude != null) {
             val coords = String.format(Locale.US, "%.6f,%.6f", card.latitude, card.longitude)
+            if (card.kind == "places" && query.isNotEmpty()) return "geo:$coords?q=${urlEncode(query)}"
             val label = query.ifEmpty { card.title.trim() }
             return if (label.isNotEmpty()) {
                 "geo:$coords?q=${urlEncode("$coords($label)")}"
@@ -621,7 +622,8 @@ object OverlayRichTextParser {
             }
             "places" -> {
                 val query = obj.optString("query")
-                val nearName = obj.optObject("near")?.optString("name").orEmpty()
+                val near = obj.optObject("near")
+                val nearName = near?.optString("name").orEmpty()
                 val title = when {
                     query.isNotEmpty() && nearName.isNotEmpty() -> "\"$query\" near $nearName"
                     query.isNotEmpty() -> "Places for \"$query\""
@@ -647,6 +649,8 @@ object OverlayRichTextParser {
                     attribution = attribution,
                     actionLabel = "Open in Maps",
                     mapsQuery = query,
+                    latitude = near?.optDouble("latitude", "lat")?.takeIf { it in -90.0..90.0 },
+                    longitude = near?.optDouble("longitude", "lng", "lon")?.takeIf { it in -180.0..180.0 },
                 )
             }
             "route" -> {

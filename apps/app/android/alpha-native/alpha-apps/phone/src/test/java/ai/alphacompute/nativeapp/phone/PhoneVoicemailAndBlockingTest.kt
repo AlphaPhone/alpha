@@ -130,6 +130,7 @@ class PhoneVoicemailAndBlockingTest {
         assertEquals("4155550142", PhoneBlockingUtils.normalizeDigits("14155550142"))
         assertTrue(PhoneBlockingUtils.numbersMatch("+1 415-555-0142", "(415) 555-0142"))
         assertFalse(PhoneBlockingUtils.numbersMatch("4155550142", "4155550199"))
+        assertFalse(PhoneBlockingUtils.numbersMatch("+44 415 555 0142", "+1 415 555 0142"))
         assertEquals("1:05", PhoneBlockingUtils.formatPlaybackMs(65_400L))
 
         val entries = listOf(

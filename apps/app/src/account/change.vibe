@@ -211,6 +211,7 @@ effect function submit(attempt: number): Change.Event!!(Inputs | Attempts) {
   const verdict = try sendPlanAction((request) => cloud.callBillingFor(request, owner.credentialId), work.action, key, binding)
   const after = try reviewedBuyer(cloud)
   const current = try machine.get()
+  // spec/app/account/outside.md, "Story: Stop waiting for an answer"
   if ((try shelf.get()).selection !== select || !Change.canConcluded(current, attempt) || !sameBuyer(owner, after)) return { ...missing, result: "NotKnown" }
   if (verdict.result === "NotAuthorized") try (try BillingSession).retire()
   if (verdict.result === "PayNeeded" && verdict.command !== undefined) {

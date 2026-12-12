@@ -285,10 +285,16 @@ class WorkflowsLogicTest {
                 displayName = "Evening wrap",
                 instructions = "Summarize unresolved tasks.",
                 preset = SchedulePreset.DAILY,
-                hour = 19,
-                minute = 0,
+                timeInput = "7:00 PM",
             )
         }
+        val evening = requireNotNull(store.uiState.value.editorDraft)
+        store.updateEditorDraft { it.copy(timeInput = "7:") }
+        assertFalse(store.saveEditorDraft())
+        store.updateEditorDraft { evening.copy(preset = SchedulePreset.ONCE, onceDate = "2030-02-29") }
+        assertFalse(store.saveEditorDraft())
+        assertTrue(probe.requests.isEmpty())
+        store.updateEditorDraft { evening }
         assertTrue(store.saveEditorDraft())
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/triggers" && it.bodyJson!!.contains("\"cronExpression\":\"0 19 * * *\"") })
@@ -299,8 +305,7 @@ class WorkflowsLogicTest {
                 displayName = "Evening wrap v2",
                 instructions = "Summarize unresolved tasks and mail.",
                 preset = SchedulePreset.WEEKDAYS,
-                hour = 19,
-                minute = 30,
+                timeInput = "19:30",
             )
         }
         assertTrue(store.saveEditorDraft())
@@ -310,7 +315,7 @@ class WorkflowsLogicTest {
         assertTrue(probe.requests.any { it.method == "DELETE" && it.path == "/api/triggers/evening-wrap?expectedRevision=2" })
     }
 
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     @Test
     fun screenActionsContextAndAgentOpenSupportMountedPanelsAndLocalDrafts() = runTest {
         val probe = FakeWorkflowsProbe(isConnected = false) { null }
@@ -444,15 +449,62 @@ class WorkflowsLogicTest {
         assertEquals("First line\nNext line", store.uiState.value.editorDraft?.instructions)
         assertEquals(setOf("Name", "Instructions", "Close editor"), offer().targets.map { it.label }.toSet())
         assertTrue(probe.requests.isEmpty())
+        val date = "Date (YYYY-MM-DD)"
+        val time = "Time (e.g. 09:00 or 8:30 AM)"
+        val timing = editor + setOf(date, time)
+        render(timing)
+        assertEquals(setOf("Name", "Instructions", "Close editor", time), offer().targets.map { it.label }.toSet())
+        val daily = requireNotNull(store.uiState.value.editorDraft)
+        for (invalid in listOf("", "25:00", "12:60", "13:15 PM", "8:30\nAM")) {
+            assertEquals(false, act(time, ScreenInput.Fill(invalid)).await())
+            assertEquals(daily, store.uiState.value.editorDraft)
+        }
+        val timed = act(time, ScreenInput.Fill("8:30 AM"))
+        assertFalse(timed.isCompleted)
+        render(timing)
+        assertEquals(true, timed.await())
+        assertEquals(daily.copy(timeInput = "8:30 AM"), store.uiState.value.editorDraft)
+        val staleTime = offer().targets.single { it.label == time }.id
+        store.updateEditorDraft { it.copy(timeInput = "08:30") }
+        render(timing)
+        assertEquals(false, actions.perform(assistant, frame(), staleTime, ScreenInput.Fill("18:00")))
+        store.updateEditorDraft { it.copy(preset = SchedulePreset.ONCE) }
+        render(editor + time)
+        assertFalse(offer().targets.any { it.label == date })
+        render(timing)
+        assertEquals(setOf("Name", "Instructions", "Close editor", date, time), offer().targets.map { it.label }.toSet())
+        val once = requireNotNull(store.uiState.value.editorDraft)
+        for (invalid in listOf("", "2030-02-29", "2030-3-1")) {
+            assertEquals(false, act(date, ScreenInput.Fill(invalid)).await())
+            assertEquals(once, store.uiState.value.editorDraft)
+        }
+        val dated = act(date, ScreenInput.Fill("2032-02-29"))
+        assertFalse(dated.isCompleted)
+        render(timing)
+        assertEquals(true, dated.await())
+        assertEquals(once.copy(onceDate = "2032-02-29"), store.uiState.value.editorDraft)
+        val interrupted = act(time, ScreenInput.Fill("18:45"))
+        frames.leave()
+        render(timing)
+        assertNull(interrupted.await())
+        assertTrue(probe.requests.isEmpty())
         val ctx = WorkflowsContextBuilder.fromState(store.uiState.value)
         assertEquals("workflows", ctx.view)
         assertEquals("workflows-editor", ctx.screen)
         assertFalse(ctx.summary.contains("Revised routine"))
+        assertFalse(ctx.toBoundedSnapshotJson().contains("2032-02-29"))
+        assertFalse(ctx.toBoundedSnapshotJson().contains("18:45"))
         val discard = act("Close editor")
         render(home)
         assertEquals(true, discard.await())
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.isEmpty())
+
+        assertTrue(store.openEditTriggerEditor("prompt"))
+        render(timing)
+        assertNull(actions.offer(assistant, frame()))
+        store.closeEditor()
+        render(home)
 
         var openedId: String? = null
         var replied = false

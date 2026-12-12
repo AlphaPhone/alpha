@@ -42,6 +42,7 @@ export function DriveBottomNav({ activeTab, onSelectTab, clearDock = false, clas
             key={id}
             type="button"
             aria-current={active ? "page" : undefined}
+            data-alpha-drive-navigation=""
             onClick={() => onSelectTab(id)}
             className={cn(focusRing, "flex h-full flex-col items-center justify-center gap-1 text-drive-muted")}
           >
@@ -102,6 +103,7 @@ export function DriveCreateFab({ open, onOpenChange, onSelect, clearDock = false
     return (
       <button
         type="button"
+        data-alpha-drive-navigation=""
         aria-label="Create new"
         aria-expanded={false}
         onClick={() => onOpenChange(true)}
@@ -163,6 +165,7 @@ export function DriveCreateFab({ open, onOpenChange, onSelect, clearDock = false
       </div>
       <button
         type="button"
+        data-alpha-drive-navigation=""
         aria-label="Close create menu"
         onClick={(event) => {
           event.stopPropagation();
@@ -242,6 +245,8 @@ export function DriveNavigationDrawer({ open, activeSection, storageUsedGb, stor
                 key={id}
                 type="button"
                 aria-current={active ? "page" : undefined}
+                data-alpha-drive-navigation=""
+                data-consequence={id === "trash" ? "none" : undefined}
                 onClick={() => onSelectSection(id)}
                 className={cn(
                   focusRing,
@@ -258,6 +263,8 @@ export function DriveNavigationDrawer({ open, activeSection, storageUsedGb, stor
         <div className="my-2.5 h-px bg-drive-border" />
         <button
           type="button"
+          data-alpha-drive-navigation=""
+          data-screen-label="Storage"
           aria-current={activeSection === "storage" ? "page" : undefined}
           onClick={() => onSelectSection("storage")}
           className={cn(

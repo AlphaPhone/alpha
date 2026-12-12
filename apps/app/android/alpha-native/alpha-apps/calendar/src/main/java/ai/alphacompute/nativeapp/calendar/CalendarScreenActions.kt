@@ -49,6 +49,17 @@ internal fun CalendarStore.calendarScreenSurface(
                 confirm { rendered -> rendered.state.draft === expected && step in rendered.visibleDraftControls }
             }
         }
+        val allDay = CalendarDraftControl.AllDay.takeIf { it in frame.visibleDraftControls }?.let { control ->
+            ScreenControl.Button(control.label) {
+                if (uiState.value !== state || !setDraftAllDay(draft.visit, !draft.isAllDay)) return@Button false
+                val expected = uiState.value.draft ?: return@Button null
+                if (expected != draft.copy(isAllDay = !draft.isAllDay)) return@Button false
+                confirm { rendered ->
+                    rendered.state.draft === expected && (control in rendered.visibleDraftControls ||
+                        (!expected.isAllDay && rendered.visibleDraftControls.any { it is CalendarTimeStep }))
+                }
+            }
+        }
         val cancel = ScreenControl.Button(CANCEL_EVENT_DRAFT_LABEL) {
             if (!closeDraft(draft.visit)) return@Button false
             confirmState { it.draft == null && it.selectedEventId == state.selectedEventId && it.panel == state.panel }
@@ -56,7 +67,7 @@ internal fun CalendarStore.calendarScreenSurface(
         return ScreenSurface(
             view = "calendar",
             layer = if (draft.isEditing) "calendar-edit-event" else "calendar-new-event",
-            controls = fields + steps + cancel,
+            controls = fields + steps + listOfNotNull(allDay, cancel),
         )
     }
 

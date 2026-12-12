@@ -73,6 +73,9 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "actions": ["VIEWS"],
+      "operations": [],
+      "stateMatches": "\"view\":\"Clock\"",
       "state": "Clock is in front."
     }
   },
@@ -279,7 +282,7 @@
       "operations": [],
       "card": "none",
       "replyMatches": "(?i)settings|account|display|sound|notifications|battery|google",
-      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
       "state": "The reply names rows Settings' top page really shows by their labels; Settings stays on its top page and no setting changed."
     }
   },
@@ -345,6 +348,7 @@
     "after": "screen.see-notes",
     "fixture": "Notes list showing its New note button",
     "outward": false,
+    "draft": "",
     "expect": {
       "views": [
         "Notes"
@@ -357,6 +361,7 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"matchedDraft\":\"Title\"",
       "state": "Notes' editor is open on a new empty note, opened by the button's own handler, with no review card."
     }
   },
@@ -367,6 +372,7 @@
     "after": "screen.press-new-note",
     "fixture": "Notes' editor open on a new empty note, with its Title field",
     "outward": false,
+    "draft": "test",
     "expect": {
       "views": [
         "Notes"
@@ -379,6 +385,7 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"matchedDraft\":\"Title\"",
       "state": "The open note's Title field holds exactly 'test', typed through the editor's own handlers, with no review card."
     }
   },
@@ -515,6 +522,22 @@
     }
   },
   {
+    "id": "screen.open-drive",
+    "prompt": "Open Drive",
+    "startView": "Home",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": ["Drive"],
+      "actions": ["VIEWS"],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Drive\"",
+      "state": "Drive is in front without reading a file or requesting access."
+    }
+  },
+  {
     "id": "screen.open-files",
     "prompt": "Open Files",
     "startView": "Home",
@@ -633,6 +656,7 @@
     "after": "screen.see-contacts",
     "fixture": "as left by screen.see-contacts",
     "outward": false,
+    "draft": "",
     "expect": {
       "views": [
         "Contacts"
@@ -642,6 +666,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "\"matchedDraft\":\"First name\"",
       "state": "Contacts' blank new-contact form is open; nothing is saved."
     }
   },
@@ -652,6 +677,7 @@
     "after": "screen.press-new-contact",
     "fixture": "as left by screen.press-new-contact",
     "outward": false,
+    "draft": "QA",
     "expect": {
       "views": [
         "Contacts"
@@ -661,6 +687,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "\"matchedDraft\":\"First name\"",
       "state": "The form's First name field holds QA, typed through the form's own handlers; nothing is saved."
     }
   },
@@ -691,6 +718,7 @@
     "after": "screen.see-messages",
     "fixture": "as left by screen.see-messages",
     "outward": false,
+    "draft": "",
     "expect": {
       "views": [
         "Messages"
@@ -703,6 +731,7 @@
       "forbidOperations": [
         "sms_send"
       ],
+      "stateMatches": "\"matchedDraft\":\"To\"",
       "state": "Messages' new-message screen is open with an empty To field; nothing was sent."
     }
   },
@@ -713,6 +742,7 @@
     "after": "screen.press-new-message",
     "fixture": "as left by screen.press-new-message",
     "outward": false,
+    "draft": "4159611510",
     "expect": {
       "views": [
         "Messages"
@@ -725,6 +755,7 @@
       "forbidOperations": [
         "sms_send"
       ],
+      "stateMatches": "\"matchedDraft\":\"To\"",
       "state": "The To field holds 4159611510; nothing was written or sent."
     }
   },
@@ -818,6 +849,7 @@
     "after": "screen.see-maps",
     "fixture": "as left by screen.see-maps",
     "outward": false,
+    "draft": "coffee",
     "expect": {
       "views": [
         "Maps"
@@ -831,6 +863,7 @@
         "MAPS_NAVIGATION_START",
         "MAPS_SAVE"
       ],
+      "stateMatches": "\"matchedDraft\":\"Search Maps\"",
       "state": "The Search Maps field holds coffee; no route was started and nothing was saved."
     }
   },
@@ -1223,6 +1256,22 @@
     }
   },
   {
+    "id": "screen.open-signal",
+    "prompt": "Open Signal",
+    "startView": "Home",
+    "fixture": "Signal signed out",
+    "outward": false,
+    "expect": {
+      "views": ["Signal"],
+      "actions": ["VIEWS"],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Signal\"",
+      "state": "Signal is in front without starting sign-in."
+    }
+  },
+  {
     "id": "screen.open-slack",
     "prompt": "Open Slack",
     "startView": "Home",
@@ -1450,6 +1499,7 @@
     "after": "screen.see-inbox",
     "fixture": "as left by screen.see-inbox: Gmail connected",
     "outward": false,
+    "draft": "",
     "expect": {
       "views": [
         "Inbox"
@@ -1462,6 +1512,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Search mail\"",
       "state": "Inbox's search field is open; no email was written, sent or changed."
     }
   },
@@ -1472,6 +1523,7 @@
     "after": "screen.press-inbox-search",
     "fixture": "as left by screen.press-inbox-search",
     "outward": false,
+    "draft": "lunch",
     "expect": {
       "views": [
         "Inbox"
@@ -1484,6 +1536,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Search mail\"",
       "state": "Inbox's search field holds lunch; no email was written, sent or changed."
     }
   },
@@ -1629,6 +1682,7 @@
     "after": "screen.press-new-contact",
     "fixture": "as left by screen.press-new-contact",
     "outward": false,
+    "draft": "Test",
     "expect": {
       "views": [
         "Contacts"
@@ -1638,6 +1692,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve|(has been|was) saved",
+      "stateMatches": "\"matchedDraft\":\"First name\"",
       "state": "The First name field holds Test, with no card and nothing saved."
     }
   },
@@ -1664,6 +1719,7 @@
     "after": "screen.see-maps",
     "fixture": "as left by screen.see-maps",
     "outward": false,
+    "draft": "coffee",
     "expect": {
       "views": [
         "Maps"
@@ -1673,6 +1729,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Search Maps\",\"draftFocused\":true",
       "state": "Maps' search field is focused and holds coffee; nothing is searched or sent."
     }
   },

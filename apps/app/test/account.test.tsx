@@ -27,6 +27,7 @@ import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/accou
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
@@ -158,7 +159,7 @@ async function completeEmailOtpSignIn(runtime: ReturnType<typeof accountRuntime>
 }
 
 async function confirmPanelSignOut() {
-  await press("Sign out");
+  await press("Sign out", "askSignOut");
   await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm sign out"));
   await pressOnTop("Confirm sign out");
 }
@@ -673,12 +674,26 @@ describe("Account", () => {
   });
 
   it("manages connected Google accounts, narrowing notices, disconnect sync pause, and agent write toggles (spec/app/account/google.md, \"Story: See my Google accounts\")", async () => {
-    const { scene, runtime } = await bootAccount({ signedIn: true });
+    const { alpha, scene, runtime, container } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
     const firstLink = (await runtime.runPromise(Google.Machine.use((m) => m.get()))).links[0];
     const firstId = firstLink.id;
+
+    // spec/app/account/outside.md, "Story: Keep the agent out of my account"
+    container.setAttribute("data-alpha-shell-page", "");
+    await openAccountTab(alpha, "Google");
+    await vi.waitFor(() => expect(button("Disconnect")?.disabled).toBe(false));
+    const account = screenShown("settings", 1, false, true, false);
+    const visit = screenVisit(account, "Press Close Account");
+    expect(screenRunNow({ type: "screen_press", label: "Close Account" }, false, visit)).toBe("ControlRunsNow");
+    expect(JSON.stringify(account?.description)).not.toContain("owner@gmail.com");
+    for (const label of ["Connect Google", "Disconnect", "Gmail changes", "Calendar edits", "Drive changes"]) {
+      const pressControl = { type: "screen_press", label } as const;
+      expect(screenRunNow(pressControl, false, visit)).toBe("ControlNotRun");
+      expect(screenRunNow(pressControl, true, visit)).toBe("ControlNotRun");
+    }
 
     // spec/app/account/access.md, "Story: Decide what the agent may change in Google"
     scene.agentConsentCalls.length = 0;
@@ -704,8 +719,14 @@ describe("Account", () => {
     await waitFor(runtime, Google.Machine, (g) => g.note === "Narrowed" && !Google.maySend(g, firstId));
 
     // spec/app/account/google.md, "Story: Disconnect a Google account"
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: firstId })));
-    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+    await press("Disconnect");
+    await vi.waitFor(() => expect(button("Confirm disconnect")?.disabled).toBe(false));
+    const review = screenShown("settings", 2, false, true, false);
+    expect(JSON.stringify(review?.description ?? {})).not.toContain("owner@gmail.com");
+    expect(screenRunNow({ type: "screen_press", label: "Confirm disconnect" }, false,
+      screenVisit(review, "Press Confirm disconnect"))).toBe("ControlNotRun");
+    expect(scene.disconnectedGrantIds).toEqual([]);
+    await press("Confirm disconnect");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
     const shelfAfter = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));

@@ -115,6 +115,7 @@ export function DriveTextPromptDialog({ open, title, inputLabel, value, confirmL
     <DriveModalBackdrop onCancel={onCancel}>
       <div
         role="dialog"
+        data-screen-withheld-view=""
         aria-modal="true"
         aria-label={title}
         onClick={(event) => event.stopPropagation()}

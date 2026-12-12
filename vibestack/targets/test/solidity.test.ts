@@ -15,6 +15,7 @@ import {
   solidityTarget,
 } from "../solidity.ts";
 import {
+  HAS_FORGE,
   compileSpecMarkdown,
   createTempTracker,
   fixtureCitation,
@@ -462,7 +463,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     expect(() => emitSolidityModule(badParam.ir)).toThrow(/transition add parameter delta.*std\/num\.md/);
   });
 
-  it("compiles emitted IVault.sol + ConformanceBase + implementing Vault contract with real forge build and forge test", async () => {
+  it.skipIf(!HAS_FORGE)("compiles emitted IVault.sol + ConformanceBase + implementing Vault contract with real forge build and forge test", async () => {
     const fx = await prepareVaultFoundryFixture("vs-sol-forge-", 'fs_permissions = [{ access = "read", path = "./test/counterexamples" }]');
     const tc = await solidityTarget.typecheck({
       root: fx.root,
@@ -479,7 +480,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     expect(tests?.summary).toContain("passed");
   }, 120_000);
 
-  it("detects wagmi ABI drift and parses forge test + Halmos output", async () => {
+  it.skipIf(!HAS_FORGE)("detects wagmi ABI drift and parses forge test + Halmos output", async () => {
     const root = makeTempDir("vs-sol-wagmi-");
     const contractsDir = path.join(root, "contracts");
     const webDir = path.join(root, "apps", "web");
@@ -603,7 +604,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     }
   });
 
-  it("enforces forge fmt --check, wires verify: kontrol, and honors nightly mode in verify", async () => {
+  it.skipIf(!HAS_FORGE)("enforces forge fmt --check, wires verify: kontrol, and honors nightly mode in verify", async () => {
     const { root, contractsDir } = makeMinimalFoundryProject("vs-sol-fmt-kontrol-");
     fs.writeFileSync(
       path.join(contractsDir, "src", "Unformatted.sol"),
@@ -686,7 +687,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     }
   });
 
-  it("replays Quint traces natively via Foundry VaultReplay.t.sol, runs deploy script dry-run, and audits with Aderyn/Slither", async () => {
+  it.skipIf(!HAS_FORGE)("replays Quint traces natively via Foundry VaultReplay.t.sol, runs deploy script dry-run, and audits with Aderyn/Slither", async () => {
     const fx = await prepareVaultFoundryFixture("vs-sol-replay-audit-", "fs_permissions = []");
     const { root, contractsDir, specs, models, model, emittedFiles, owner, mem } = fx;
     fs.mkdirSync(path.join(contractsDir, "script"), { recursive: true });
@@ -1005,7 +1006,7 @@ pure def stepComplex(before: State, after: State): bool = after.items.foldl(0, (
     expect(checkWagmiAbiSync(root, contractsDir).ok).toBe(true);
   });
 
-  it.concurrent("invokes the live user contract in Foundry replay and detects stateSnapshot divergence", async () => {
+  it.skipIf(!HAS_FORGE)("invokes the live user contract in Foundry replay and detects stateSnapshot divergence", async () => {
     const counterSpec = `# Counter
 
 ## Types

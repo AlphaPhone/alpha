@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaApplication;
 import ai.alphacompute.alphaphone.BuildConfig;
 import android.Manifest;
 import android.content.BroadcastReceiver;
@@ -44,6 +45,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             return;
         }
         Context appContext = context.getApplicationContext();
+        AlphaApplication.ensureUnlockedInit(context);
         if (imageGrantsSecureSettings(appContext) && phonesFirstBoot(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             bootstrapHeadlessCore(appContext, action);
@@ -56,6 +58,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void restartLocalAgent(Context context, String trigger) {
         if (context == null || BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
+        AlphaAgentService.clearOwnerStopped(appContext);
         try {
             AlphaAgentService.startAgent(appContext);
             Log.i(TAG, "Started zero-cloud local agent (" + trigger + ")");
@@ -68,6 +71,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void bootstrapHeadlessCore(Context context, String trigger) {
         if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
+        AlphaAgentService.clearOwnerStopped(appContext);
         try {
             AlphaAgentService.startAgent(appContext);
         } catch (RuntimeException unavailable) {

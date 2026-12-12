@@ -141,9 +141,13 @@ export function InboxListScreen({
   const withheldOptions = thinOptions === undefined ? undefined : "";
   const actions = (
     <>
-      <Button variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
+      <Button
+        data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="openSearch"
+        variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
         disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
-      {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
+      {!asksSignIn ? <Button
+        data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="compose"
+        variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options" ref={thinOptions?.open}

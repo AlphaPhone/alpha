@@ -271,6 +271,52 @@ without an authorization header. Use synthetic data since QA records
 model output and tool arguments. Leave `ALPHA_DEV_MODEL` unset for scripted
 journeys.
 
+For a live launcher check, run the following against that server. The
+launcher mounts over the QA phone boundary. Check the recorded operations
+and resulting field value, since the model's reply alone cannot establish
+that a control worked.
+
+```sh
+ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
+```
+
+On a disposable API 36 emulator, install matching Core and Clock APKs.
+Select Core as the assistant, enable See screen, and start a fresh chat
+with an on-device model ready. Leave Clock on Alarms with no alarms or
+world cities. Replace the example serial with the emulator's serial.
+
+```sh
+pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
+```
+
+The driver types only in Ask Alpha. It checks the reply about Alarms,
+the transitions to World and Add city, the panel and field the model
+identifies, and the separate London field and result. It stops before
+selecting the city. The resident can answer explicit control listings
+and handle literal commands locally without model generation.
+
+The same command accepts one of the following journeys in place of
+`live-clock-city`. Put the named native app in front on the same disposable
+emulator and start with a fresh Ask Alpha chat. Use empty test accounts
+and the English UI. The draft checks open the editor, ask Core to name its
+visible controls, then compare the Android text fields before and after
+the fill. The draft stays open. The checks never press Save, Start or Allow.
+
+| Journey | Starting screen | Expected change |
+| --- | --- | --- |
+| `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
+| `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
+| `live-calendar-draft` | Empty day | New event with Title set to Planning |
+| `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar |
+| `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
+| `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
+| `live-photos-albums` | Empty Library | Albums shows No albums |
+
+These checks stop if Ask Alpha presents a review or retry. A missing
+control, a successful reply without the expected app state, or an edit
+to another visible field fails the journey.
+
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
 With signed Workflows and Core from `48d039997d`, Ask Alpha opened **Add

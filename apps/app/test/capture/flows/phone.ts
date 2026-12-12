@@ -1282,11 +1282,12 @@ export const phone: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await phoneDetails(capture);
-        const row = page.getByRole("button", { name: /Make Alpha your phone app/ });
+        const row = page.getByRole("button", { name: /Set as default phone app/ });
         await row.scrollIntoViewIfNeeded();
         await shot("another app handles calls, Alpha offered back");
         await row.click();
-        await page.waitForTimeout(1500);
+        await row.waitFor({ state: "hidden" });
+        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).nth(1).waitFor();
         await shot("Alpha handles calls again");
       },
     },

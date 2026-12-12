@@ -139,6 +139,14 @@ data class ScheduledReminderTask(
     val priority: ReminderPriority,
 )
 
+data class ReminderListDraft(
+    val visit: Long,
+    val editingListId: String?,
+    val name: String,
+    val color: String,
+    val icon: String,
+)
+
 data class ReminderEditorDraft(
     val visit: Long,
     val editingItemId: String? = null,
@@ -203,6 +211,7 @@ data class RemindersUiState(
     val priorityFilter: ReminderPriority = ReminderPriority.NONE,
     val searchQuery: String = "",
     val quickTitle: String = "",
+    val listDraft: ReminderListDraft? = null,
     val editorDraft: ReminderEditorDraft? = null,
     val editorPage: ReminderEditorPage = ReminderEditorPage.FORM,
     val sortMenuOpen: Boolean = false,

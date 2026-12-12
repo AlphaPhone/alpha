@@ -559,6 +559,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
     else tell({ type: "listChoices", op });
   };
   const canRename = builder.can({ type: "rename", chars: draft.name.length });
+  // spec/app/workflows/schedule.md, "Story: Say when it runs"
   const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const capturePromptPress = (button: HTMLButtonElement, action: PromptAction): PromptPress | undefined => {
     const discarding = action.type === "discardGenerated";
@@ -648,6 +649,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         <legend className="mb-2 text-sm text-muted-foreground">When</legend>
         <div className="flex flex-wrap gap-2">
           {presets.map(({ key, label }) => {
+            // spec/app/workflows/builder.md, "Story: Choose when a workflow runs"
             const event = { type: "setPreset", preset: key } as const;
             const offersPreset = thinSchedule && builder.can(event);
             return <Button key={key} size="sm" variant={state.when.preset === key ? "primary" : "secondary"} aria-pressed={state.when.preset === key}

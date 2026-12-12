@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.securestore.nativeonly.JsonCredentialSlots;
 import android.content.Context;
+import android.util.Log;
 import androidx.work.WorkManager;
 import java.io.File;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.regex.Pattern;
 final class AlphaEarlier {
  private AlphaEarlier() {}
 
+ private static final String TAG = "AlphaEarlier";
  private static final String DIRECTORY = "connection-credentials";
  private static final String KEY = "alpha.connection.aes.v1";
  private static final String DIGEST = "[a-f0-9]{64}";
@@ -76,7 +78,14 @@ final class AlphaEarlier {
 
  /** Cancels the work the earlier Alpha queued under a worker this Alpha does not ship, in the work manager both share, and nothing of this Alpha's own. */
  static void retireWork(Context context) {
-  WorkManager work = WorkManager.getInstance(context);
+  if (context == null) return;
+  WorkManager work;
+  try {
+   work = WorkManager.getInstance(context);
+  } catch (IllegalStateException unavailable) {
+   Log.w(TAG, "Skipping earlier work retirement while WorkManager is unavailable: " + unavailable.getMessage());
+   return;
+  }
   for (String worker : EARLIER_WORKERS) work.cancelAllWorkByTag(worker);
  }
 }

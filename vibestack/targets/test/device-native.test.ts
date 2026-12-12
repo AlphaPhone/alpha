@@ -68,14 +68,12 @@ describe("std/kinds/nativeBridge.md", () => {
     fs.writeFileSync(path.join(workDir, `${bridgeSpec!.name}.qnt`), bridgeSpec!.qnt, "utf8");
 
     const bridgeInput = path.join(workDir, `${bridgeSpec!.name}.qnt`);
-    const bridgeOut = path.join(workDir, "nativeBridge.ir.json");
-    const loaded = await quintCli.load({ input: bridgeInput, out: bridgeOut });
+    const loaded = await quintCli.load({ input: bridgeInput, verbosity: 0 });
     const parsed = await loaded.asyncChain(quintCli.parse);
     const typed = await parsed.asyncChain(quintCli.typecheck);
-    quintReporting.writeOutputToJson(bridgeOut, typed.isRight() ? typed.value : typed.value.stage);
     expect(typed.isRight()).toBe(true);
 
-    const ir = parseIrJson(fs.readFileSync(bridgeOut, "utf8"));
+    const ir = parseIrJson(quintReporting.outputJson(typed.unwrap()));
     const kind = kindOf(bridgeSpec!, ir);
     expect(kind.types).toEqual(["NativeCall"]);
     expect(kind.rules.map((rule) => rule.name)).toEqual([

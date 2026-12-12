@@ -210,6 +210,7 @@ public final class AlphaAgentBrokerService extends Service {
             String callingPkg = requireAuthorizedPackage();
             recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
+            triggerAgentStartAsyncIfStopped();
             return AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
         }
 
@@ -533,6 +534,27 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    private void triggerAgentStartAsyncIfStopped() {
+        if (destroyed) return;
+        AgentChannel channel = agentChannel();
+        if (channel != null && channel.policy().servingEpoch() != 0L) {
+            return;
+        }
+        try {
+            ioWorkers.execute(this::triggerAgentStartQuietly);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    String getStatusJsonForTest() {
+        triggerAgentStartAsyncIfStopped();
+        return AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
+    }
+
+    void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {
+        subscribeStatus(owner, subId, cb);
+    }
+
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
         AgentChannel channel,
         String method,
@@ -792,6 +814,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private void subscribeStatus(String owner, String subId, IAlphaEventCallback cb) {
+        triggerAgentStartAsyncIfStopped();
         String key = scopedKey(owner, subId);
         if (!trackHandle(activeSubs, key, owner, subId, cb.asBinder(), () -> cleanupSubscription(owner, subId))) {
             return;

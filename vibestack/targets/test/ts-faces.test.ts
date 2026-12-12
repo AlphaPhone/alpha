@@ -218,6 +218,23 @@ async function emitAndTypecheckGen(dir: string, files: Record<string, string>): 
 }
 
 describe("Wave 1C TypeScript & VibeLang faces", () => {
+  it("compiles the generated adapter for a prose-only index without forced module detection", async () => {
+    const dir = makeWorkspace("vibestack-prose-index-");
+    try {
+      fs.mkdirSync(path.join(dir, "spec"));
+      fs.writeFileSync(path.join(dir, "spec/index.md"), "# Counter\n");
+      fs.writeFileSync(path.join(dir, "vibestack.json"), JSON.stringify({ mode: "typescript", defaults: { lang: "ts", runtime: "effect" } }));
+      writeTsConfig(dir, ["gen/*.ts"]);
+      const generated = await execAsync(process.execPath, [path.join(REPO_ROOT, "vibestack/spec.ts"), "gen", dir]);
+      expect(generated.status, generated.stderr).toBe(0);
+      expect(fs.existsSync(path.join(dir, "gen/index.effect.ts"))).toBe(true);
+      const tsc = await execAsync(TSC_BIN, ["--noEmit", "--moduleDetection", "legacy", "-p", path.join(dir, "tsconfig.json")]);
+      expect(tsc.status, tsc.stdout + tsc.stderr).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it.concurrent("ships conformance.ts and machine.ts, which gen/ copies into a project, compiling under noUncheckedIndexedAccess", async () => {
     const dir = makeWorkspace("vibestack-shipped-ts-");
     fs.copyFileSync(path.join(REPO_ROOT, "vibestack/conformance.ts"), path.join(dir, "gen/_conformance.ts"));

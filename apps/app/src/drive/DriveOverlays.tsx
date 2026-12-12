@@ -332,7 +332,7 @@ function DriveConfirmOverlays({ runtime }: { readonly runtime: DriveRuntime }) {
   const d = drive.state;
   const s = sharing.state;
   const a = agent.state;
-  const sensitive = Boolean(s?.secret || a?.stage === "AgentAwaitingApproval");
+  const sensitive = Boolean(s?.secret || a?.stage === "AgentAwaitingApproval" || d?.transferStatus === "AbusePrompt" || d?.transferStatus === "ExportLimitHit");
 
   const sharingDialog = (() => {
     if (!s || !s.confirmReview.showing || s.pending === "NoDanger") return null;

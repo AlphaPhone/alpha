@@ -78,7 +78,7 @@ internal class WorkflowsScreenFrames {
     }
 }
 
-// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, frames: WorkflowsScreenFrames): ScreenSurface? {
     val state = frame.state
     val controls = mutableListOf<ScreenControl>()
@@ -86,14 +86,6 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
         if (label in frame.visible) controls.add(ScreenControl.Button(label) {
             frames.confirm(frame, this, null) {
                 press()
-                uiState.value
-            }
-        })
-    }
-    fun field(label: String, multiline: Boolean, update: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft) {
-        if (label in frame.visible) controls.add(ScreenControl.Field(label, multiline) { value ->
-            frames.confirm(frame, this, label) {
-                updateEditorDraft { update(it, value) }
                 uiState.value
             }
         })
@@ -146,8 +138,19 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
         }
         WorkflowLayer.EDITOR -> {
             button("Close editor", ::closeEditor)
-            field("Name", false) { draft, value -> draft.copy(displayName = value) }
-            field("Instructions", true) { draft, value -> draft.copy(instructions = value) }
+            val draft = state.editorDraft?.takeIf { it.editingTriggerId == null } ?: return null
+            for (field in WorkflowEditorField.entries) {
+                if (field.label !in frame.visible || !field.available(draft)) continue
+                controls.add(ScreenControl.Field(field.label, field.multiline) { value ->
+                    val edited = field.edit(draft, value)
+                    if (field == WorkflowEditorField.DATE && !edited.validDate) return@Field false
+                    if (field == WorkflowEditorField.TIME && (edited.time == null || value != value.trim())) return@Field false
+                    frames.confirm(frame, this, field.label) {
+                        updateEditorDraft { if (it === draft) edited else it }
+                        uiState.value.takeIf { it.editorDraft === edited && field.text(edited) == value }
+                    }
+                })
+            }
         }
     }
     return ScreenSurface("workflows", frame.layer.id, controls).takeIf { controls.isNotEmpty() }
