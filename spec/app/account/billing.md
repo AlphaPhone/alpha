@@ -16,7 +16,9 @@ two machines.
 
 > As the owner, I want to see the plans and their prices, buy Plus or Pro
 > or add funds on Stripe's page, and find Alpha up to date when I come
-> back, or when I give up waiting.
+> back, or when I give up waiting. If the browser cannot open or the
+> payment cannot be confirmed, I want Alpha to check that same checkout
+> without opening another one.
 
 ### Billing holds the plans offered, the browser visit and what it is for, the checkout waiting to be confirmed, and what to tell the owner
 
@@ -240,7 +242,7 @@ pure val visitLimit = 1800000
 
 pure def confirming(now: int, b: Billing): Moved =
   if (not(b.pending) or b.unsettled or b.confirm.outcome == A::Sent) { state: b, out: List(CheckPlan) }
-  else if (now >= b.pendingEnds) { state: { ...b, pending: false, checkout: noCheckout, notice: CheckoutExpired }, out: List(CheckPlan) }
+  else if (now >= b.pendingEnds) { state: { ...b, visit: O::back(b.visit), pending: false, checkout: noCheckout, notice: CheckoutExpired }, out: List(CheckPlan) }
   else if (b.checkout.session == "") { state: b, out: List(CheckPlan) }
   else
     { state: { ...b, confirm: A::dispatch(A::record(A::plan(b.confirm.id + 1))) },
@@ -328,7 +330,11 @@ pure val fair_visitTimedOut = "weak"
 ### Cloud's answer to a confirmation is told as it is: paid ends the checkout, not yet paid keeps it for the next return, and an unknown answer holds every new payment until the plan has been checked
 
 A page that did not open stays said: only Cloud's word that the checkout
-was paid takes its place.
+was paid takes its place. The phone keeps the checkout after an unknown
+answer and checks the plan for the same sign-in before asking again.
+A paid or expired checkout closes the visit even if the phone checked
+when it resumed and the browser has yet to return. A later return can
+neither confirm that checkout again nor start another payment.
 
 ```quint
 pure def canCheckoutConfirmed(b: Billing, attempt: int, signIn: int, command: str): bool =
@@ -338,10 +344,16 @@ pure def canCheckoutConfirmed(b: Billing, attempt: int, signIn: int, command: st
 pure def checkoutConfirmed(b: Billing, attempt: int, signIn: int, command: str, result: Paid): Moved =
   val keep = b.pending and (result == NotPaid or result == NotKnown)
   { state: { ...b, confirm: A::conclude(b.confirm, result == Settled, result != NotKnown),
-      pending: keep, checkout: if (keep) b.checkout else noCheckout, unsettled: b.unsettled or result == NotKnown,
+      visit: if (keep) b.visit else O::back(b.visit), pending: keep,
+      checkout: if (keep) b.checkout else noCheckout, unsettled: b.unsettled or result == NotKnown,
       notice: if (result == Settled) PlanActive else if (b.notice == BrowserUnopened) BrowserUnopened
         else if (result == NotPaid) NotYetPaid else if (result == Expired) CheckoutExpired else ConfirmUnknown },
     out: List(CheckPlan) }
+
+pure def lawATerminalAnswerEndsTheVisit(b: Billing, attempt: int, signIn: int, command: str, result: Paid): bool =
+  val after = checkoutConfirmed(b, attempt, signIn, command, result).state
+  val terminal = canCheckoutConfirmed(b, attempt, signIn, command) and (result == Settled or result == Expired)
+  terminal implies (not(after.visit.open) and not(after.pending) and after.checkout == noCheckout)
 
 pure def canPlanAnswered(b: Billing): bool = b.unsettled
 
@@ -383,7 +395,7 @@ Cloud's earlier deadline also drops the checkout.
 ```quint
 pure def canCheckoutExpired(b: Billing, now: int): bool = b.pending and b.confirm.outcome != A::Sent and now >= b.pendingEnds
 
-pure def checkoutExpired(b: Billing, now: int): Billing = { ...b, pending: false, checkout: noCheckout, notice: CheckoutExpired }
+pure def checkoutExpired(b: Billing, now: int): Billing = { ...b, visit: O::back(b.visit), pending: false, checkout: noCheckout, notice: CheckoutExpired }
 
 pure def canDismissNotice(b: Billing): bool = b.notice != Quiet
 
@@ -418,6 +430,16 @@ pure val eval_witness_sometimesResumedWhileAway = (
   ("choosePlan", P::Pro, 1, 1, P::Unfunded, O::ByOwner, false, 10),
   ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
   ("resumed", 5000)
+)
+
+pure def sometimesConfirmedOnResume(b: Billing): bool =
+  b.notice == PlanActive and b.resumedFor == b.visit.number and not(b.pending) and not(b.visit.open)
+
+pure val eval_witness_sometimesConfirmedOnResume = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Pro, 1),
+  ("choosePlan", P::Pro, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
+  ("resumed", 5000), ("checkoutConfirmed", 1, 1, "command1", Settled)
 )
 ```
 
