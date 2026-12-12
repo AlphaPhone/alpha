@@ -960,4 +960,134 @@ class CalendarLogicTest {
         assertFalse(CalendarAgentOpenHandler.apply(store, openMissing, utc))
         assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, missingReplies.single())
     }
+
+    @Test
+    fun duplicatePrimaryCalendarsAcrossGrantsUseUniqueCompositeKeysAndSaveToChosenGrant() = runTest {
+        val createdBodies = mutableListOf<String>()
+        val agentProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+
+            override fun unbind() = Unit
+
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                return when {
+                    frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"state":"complete","events":[]}""",
+                    )
+                    frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_LIST) -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"calendars":[{"id":"primary","summary":"Primary","accountEmail":"personal@example.com","provider":"google","grantId":"grant-personal","primary":true},{"id":"primary","summary":"Primary","accountEmail":"work@example.com","provider":"google","grantId":"grant-work","primary":true},{"id":"primary","summary":"Primary","accountEmail":"work@example.com","provider":"google","grantId":"grant-work","primary":true}]}""",
+                    )
+                    frame.method == "POST" && frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS -> {
+                        val body = frame.bodyJson.orEmpty()
+                        createdBodies += body
+                        BrokerResponseFrame(
+                            callId = frame.callId,
+                            status = 200,
+                            bodyJson = """{"event":{"id":"ev-work-1","calendarId":"primary","calendarSummary":"Primary","provider":"google","grantId":"grant-work","title":"Tomorrow Sync","startAt":"2026-12-09T09:00:00Z","endAt":"2026-12-09T10:00:00Z","isAllDay":false,"metadata":{"etag":"etag-work-1"}}}""",
+                        )
+                    }
+                    else -> BrokerResponseFrame(frame.callId, 404, "{}")
+                }
+            }
+        }
+
+        val syncClient = BinderCalendarRemoteSyncClient(agentProbe, NoOpCloudBrokerProbe)
+        syncClient.connect()
+        val store = CalendarStore(
+            systemProvider = NoOpCalendarSystemProvider(),
+            remoteSyncClient = syncClient,
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+
+        val tomorrow = fixedToday.plusDays(1)
+        val visit = store.openNewEventDraft(date = tomorrow, prefillTitle = "Tomorrow Sync")
+        assertNull(store.uiState.value.draft?.targetCalendarId)
+
+        store.syncRemoteSources()
+
+        val writable = store.uiState.value.writableCalendars
+        val primaryCalendars = writable.filter { it.id == "primary" }
+        assertEquals(3, writable.size)
+        assertEquals(2, primaryCalendars.size)
+        assertEquals(writable.size, writable.map { it.selectionKey }.toSet().size)
+
+        val personalCal = primaryCalendars.single { it.grantId == "grant-personal" }
+        val workCal = primaryCalendars.single { it.grantId == "grant-work" }
+        assertEquals("Primary (personal@example.com)", formatCalendarPickerLabel(personalCal, writable))
+        assertEquals("Primary (work@example.com)", formatCalendarPickerLabel(workCal, writable))
+
+        val backfilledDraft = requireNotNull(store.uiState.value.draft)
+        assertTrue(backfilledDraft.matchesCalendar(personalCal))
+        assertFalse(backfilledDraft.matchesCalendar(workCal))
+
+        assertTrue(store.selectDraftCalendar(visit, workCal))
+        val selectedDraft = requireNotNull(store.uiState.value.draft)
+        assertFalse(selectedDraft.matchesCalendar(personalCal))
+        assertTrue(selectedDraft.matchesCalendar(workCal))
+        assertEquals("grant-work", selectedDraft.targetGrantId)
+
+        val saved = requireNotNull(store.saveDraft(visit))
+        assertEquals("grant-work", saved.grantId)
+        assertEquals("primary", saved.calendarId)
+        assertEquals(1, createdBodies.size)
+        assertTrue(createdBodies.single().contains(""""grantId":"grant-work""""))
+        assertTrue(createdBodies.single().contains(""""calendarId":"primary""""))
+
+        val editVisit = requireNotNull(store.openEditEventDraft(saved.id))
+        val editDraft = requireNotNull(store.uiState.value.draft)
+        assertEquals(editVisit, editDraft.visit)
+        assertTrue(editDraft.matchesCalendar(workCal))
+        assertFalse(editDraft.matchesCalendar(personalCal))
+    }
+
+    @Test
+    fun duplicatePrimaryCalendarsWithoutGrantIdDistinguishByAccountNameAndSource() = runTest {
+        val devicePrimary = CalendarAccount(
+            id = "primary",
+            displayName = "Calendar",
+            accountName = "owner@device",
+            source = CalendarSource.DEVICE,
+            writable = true,
+            isPrimary = true,
+        )
+        val agentPrimaryA = CalendarAccount(
+            id = "primary",
+            displayName = "Calendar",
+            accountName = "alpha@example.com",
+            source = CalendarSource.AGENT,
+            writable = true,
+            isPrimary = true,
+        )
+        val agentPrimaryB = CalendarAccount(
+            id = "primary",
+            displayName = "Calendar",
+            accountName = "beta@example.com",
+            source = CalendarSource.AGENT,
+            writable = true,
+            isPrimary = false,
+        )
+        val duplicateAgentB = agentPrimaryB.copy(writable = false)
+        val deduped = dedupeCalendars(listOf(devicePrimary, agentPrimaryA, duplicateAgentB, agentPrimaryB))
+        assertEquals(3, deduped.size)
+        assertEquals(3, deduped.map { it.selectionKey }.toSet().size)
+        assertTrue(deduped.single { it.accountName == "beta@example.com" }.writable)
+
+        val state = CalendarUiState(
+            calendars = listOf(devicePrimary, agentPrimaryA, agentPrimaryB, duplicateAgentB),
+        )
+        assertEquals(3, state.writableCalendars.size)
+        assertEquals(3, state.writableCalendars.map { it.selectionKey }.toSet().size)
+        assertEquals("Calendar (owner@device)", formatCalendarPickerLabel(devicePrimary, state.writableCalendars))
+        assertEquals("Calendar (alpha@example.com)", formatCalendarPickerLabel(agentPrimaryA, state.writableCalendars))
+        assertEquals("Calendar (beta@example.com)", formatCalendarPickerLabel(agentPrimaryB, state.writableCalendars))
+    }
 }
