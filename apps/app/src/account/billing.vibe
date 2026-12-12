@@ -3,7 +3,7 @@ import { type Account as CloudProfile, checkoutFromResponse, CloudError, isCrede
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import type { AccountIdentity } from "./bridge.vibe"
 import { billingReauthStatus } from "../../gen/app__platform.effect.vibe"
-import { changeIsOpen, requestPortalVerification } from "./change.vibe"
+import { changeIsOpen, checkPlanChange, openPlanInvoice, requestPortalVerification } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import type { Tier } from "../../gen/app__account__plan.effect.vibe"
 import { type Account, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, Refused, registered, stripePage } from "../platform/index.vibe"
@@ -260,19 +260,18 @@ effect function openBillingPortal(visit: number, signIn: number, shelf: ProfileS
 function effects(shelf: ProfileShelf) {
   const { refresh, publishCatalog } = shelf
   const displayed = (moved: Billing.Moved) => () => shelf.catalog()?.ticket === moved.state.offers.ticket
-  return (fx: Billing.Effect, moved: Billing.Moved): Job<Billing.Event, Billing.Machine | Cloud | Purchases | Attempts | Effect.Services<ReturnType<typeof requestPortalVerification>>, []> => match (fx) {
+  return (fx: Billing.Effect, moved: Billing.Moved): Job<Billing.Event, Billing.Machine | Cloud | Purchases | Attempts | Effect.Services<ReturnType<typeof openPlanInvoice>>, []> => match (fx) {
     when { tag: "OpenCheckout", let visit, let tier }: run("open paid checkout", openCheckout(visit, tier, displayed(moved)));
     when { tag: "ConfirmCheckout", let attempt }: run("confirm paid checkout", checkCheckout(attempt));
     when { tag: "CheckPlan" }: run("check Cloud plan", effect {
       try sync(refresh)
-      try recheckPlan()
+      if (moved.state.goal === "Pay") try checkPlanChange(refresh)
+      else try recheckPlan()
     });
     when { tag: "ReadOffers", let check }: run("read offered plans", readCatalog(check, publishCatalog));
     when { tag: "OpenPortal", let visit, let signIn }: run("open billing portal", openBillingPortal(visit, signIn, shelf, displayed(moved)));
     // spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
-    when { tag: "OpenInvoice", let visit }: run("decline an unbound invoice", effect {
-      try contained((try Billing.Machine).send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "invoice unavailable")
-    });
+    when { tag: "OpenInvoice", let visit }: run("open invoice", openPlanInvoice(visit, displayed(moved)));
   }
 }
 
