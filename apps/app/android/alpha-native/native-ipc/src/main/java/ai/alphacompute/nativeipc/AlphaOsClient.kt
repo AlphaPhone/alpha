@@ -337,12 +337,6 @@ class AlphaOsClient(
             // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
             readPlayAudit()
 
-            // Real PackageManager installed user apps for per-app notification toggles.
-            val installedApps = queryInstalledLauncherApps(ctx)
-            if (installedApps.isNotEmpty()) {
-                notificationEngine.updateInstalledApps(installedApps)
-            }
-
             // Real ActivityManager RAM refresh.
             val liveRam = detectDeviceRamGb(ctx)
             notificationEngine.updateDeviceRamGb(liveRam)
@@ -532,6 +526,16 @@ class AlphaOsClient(
     }
 
     // ---- Notification Summaries ----
+
+    fun refreshNotificationApps(): Job = scope.launch {
+        publishNotificationApps(emptyList())
+        publishNotificationApps(withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() })
+    }
+
+    private fun publishNotificationApps(apps: List<InstalledAppDescriptor>) {
+        notificationEngine.updateInstalledApps(apps)
+        _state.update { it.copy(notifications = notificationEngine.currentState()) }
+    }
 
     fun setShadeSummariesEnabled(enabled: Boolean) {
         val next = notificationEngine.setShadeSummariesEnabled(enabled)
@@ -1613,23 +1617,15 @@ class AlphaOsClient(
         return runCatching {
             val pm = ctx.packageManager
             val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
-            val ownPkg = ctx.packageName
-            resolved.mapNotNull { info ->
+            val seen = mutableSetOf(ctx.packageName)
+            pm.queryIntentActivities(launcherIntent, 0).mapNotNull { info ->
                 val activityInfo = info.activityInfo ?: return@mapNotNull null
                 val pkg = activityInfo.packageName ?: return@mapNotNull null
-                if (pkg == ownPkg) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-                val isSystem = ((activityInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-                val category = if (isSystem) "System app" else "User app"
-                InstalledAppDescriptor(
-                    packageName = pkg,
-                    appName = label,
-                    categoryLabel = category,
-                )
+                if (!seen.add(pkg)) return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty().ifBlank { pkg }
+                val system = (activityInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0
+                InstalledAppDescriptor(pkg, label, if (system) "System app" else "User app")
             }
-                .distinctBy { it.packageName }
-                .take(24)
         }.getOrDefault(emptyList())
     }
 

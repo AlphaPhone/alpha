@@ -1,5 +1,7 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeipc.InMemorySettingsPreferenceStore
+import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.AlphaOobeStatusProvider
@@ -75,6 +77,37 @@ class SettingsProviderReaderTest {
         assertArrayEquals(arrayOf(screen), AlphaThemeProvider.readableProjection(caller, arrayOf(screen)))
         assertNull(AlphaOobeStatusProvider.readableProjection(caller, null))
         assertNull(AlphaOobeStatusProvider.readableProjection(caller, arrayOf(configured)))
+    }
+
+    @Test
+    fun digestRepliesOnlyToTheSignedOverlayAndOnlyForRequestedPackages() {
+        val overlay = requireNotNull(reader("ai.alphacompute.os.overlay"))
+        val candidates = listOf("org.example.muted", "ai.alphacompute.native.calendar")
+        val prefs = InMemorySettingsPreferenceStore()
+        prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, setOf(" org.example.muted ", "unrequested.private"))
+        for (caller in SettingsProviderReader.entries.filter { it != overlay }) {
+            assertNull(AlphaThemeProvider.digestDecisions(caller, candidates, prefs))
+        }
+        assertArrayEquals(booleanArrayOf(false, true), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, false)
+        assertArrayEquals(booleanArrayOf(false, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)
+        prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, setOf(candidates.last()))
+        assertArrayEquals(booleanArrayOf(true, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+    }
+
+    @Test
+    fun malformedOrUnavailableDigestPolicyNeverGrantsAccess() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val overlay = SettingsProviderReader.OVERLAY
+        for (packages in listOf(
+            emptyList(), listOf(""), listOf("org.a", "org.a"), listOf("org.name/secret"),
+            listOf("a".repeat(256)), List(257) { "org.a$it" },
+        )) assertNull(AlphaThemeProvider.digestDecisions(overlay, packages, prefs))
+        val broken = object : SettingsPreferenceStore by prefs {
+            override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> = error("unreadable")
+        }
+        assertNull(AlphaThemeProvider.digestDecisions(overlay, listOf("org.a"), broken))
     }
 
     @Test

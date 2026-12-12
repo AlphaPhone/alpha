@@ -958,7 +958,7 @@ object AlphaOverlayBrokerProtocol {
             return null
         }
         val array = root.optJSONArray("notifications") ?: return null
-        parseNotificationRows(array, nowMs, deviceLocked, userUnlocked, optedOutPackages)
+        parseNotificationRows(array, nowMs, deviceLocked, userUnlocked) { optedOutPackages }
     }.getOrNull()
 
     internal fun parseNotificationRows(
@@ -966,18 +966,26 @@ object AlphaOverlayBrokerProtocol {
         nowMs: Long,
         deviceLocked: Boolean,
         userUnlocked: Boolean,
-        optedOutPackages: Set<String>,
+        policy: (List<String>) -> Set<String>?,
     ): List<NotificationDigestEntry>? = runCatching {
         val clearGroups = LinkedHashMap<DigestGroupKey, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
 
         val scanCount = minOf(array.length(), MAX_SCAN_NOTIFICATIONS)
+        val sources = mutableMapOf<Int, Set<String>>()
         for (index in 0 until scanCount) {
             val item = array.optJSONObject(index) ?: continue
             if (isNotificationRead(item)) continue
             val expiresAt = item.optLong("expiresAt", 0L)
             if (expiresAt > 0L && expiresAt <= nowMs) continue
-
+            if (listOf("title", "body", "text", "summary", "bigText").none { item.optString(it, "").isNotBlank() }) continue
+            sources[index] = digestSources(item)
+        }
+        if (sources.isEmpty()) return emptyList()
+        val optedOutPackages = policy(sources.values.flatten().distinct()) ?: return null
+        for ((index, packages) in sources) {
+            if (packages.any { it in optedOutPackages }) continue
+            val item = array.getJSONObject(index)
             val id = item.optString("id", "").trim().ifEmpty { "notice-$index" }
             val data = item.optJSONObject("data")
             val rawTitle = item.optString("title", "").trim()
@@ -987,14 +995,9 @@ object AlphaOverlayBrokerProtocol {
                 item.optString("summary", ""),
             )
             val rawBigText = item.optString("bigText", "").trim()
-            if (rawTitle.isEmpty() && rawBody.isEmpty() && rawBigText.isEmpty()) continue
 
             val category = item.optString("category", "general").trim().lowercase(Locale.ROOT)
-            val packageName = firstNonBlank(
-                item.optString("packageName", ""),
-                data?.optString("packageName", "").orEmpty(),
-                data?.optString("sourcePackage", "").orEmpty(),
-            )
+            val packageName = packages.firstOrNull { it != CORE_PACKAGE }.orEmpty()
             val appName = firstNonBlank(
                 item.optString("appName", ""),
                 data?.optString("appName", "").orEmpty(),
@@ -1323,6 +1326,35 @@ object AlphaOverlayBrokerProtocol {
             return "Protected app"
         }
         return cleaned
+    }
+
+    /** Native pages strip producer names. Use only known route and grouping hints for app attribution. */
+    private fun digestSources(item: JSONObject): Set<String> = buildSet {
+        add(CORE_PACKAGE)
+        val data = item.optJSONObject("data")
+        val explicit = listOfNotNull(item, data).flatMap { source ->
+            listOf("packageName", "sourcePackage").mapNotNull { key ->
+                if (source.isNull(key)) null else (source.get(key) as String).trim()
+            }
+        }.distinct()
+        require(explicit.size <= 1)
+        addAll(explicit)
+        val route = item.optString("deepLink", "").removePrefix("/").substringBefore("/")
+        val group = item.optString("groupKey", "").substringBefore(":")
+        val owner = data?.optString("ownerType", "")
+        val category = item.optString("category", "")
+        for (hint in listOfNotNull(route, group, owner, category.takeIf { it == "workflow" || it == "agent" })) {
+            val app = when (hint.lowercase(Locale.ROOT)) {
+                "slack", "telegram", "signal", "calendar", "clock", "notes", "inbox", "reminders" -> hint.lowercase(Locale.ROOT)
+                "workflow", "workflow-approval", "workflow-run", "automations" -> "workflows"
+                "reminder" -> "reminders"
+                "occurrence" -> "calendar"
+                "gmail", "mail" -> "inbox"
+                "chat", "agent", "assistant" -> "assistant"
+                else -> continue
+            }
+            add("ai.alphacompute.native.$app")
+        }
     }
 
     private fun isNotificationRead(item: JSONObject): Boolean {

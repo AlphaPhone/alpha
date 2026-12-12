@@ -22,6 +22,7 @@ import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShortText
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -311,20 +312,24 @@ internal fun NotificationsScreen(
             SettingsSectionHeader(title = appsTitle)
         }
 
-        item(key = "apps_group") {
+        if (state.appPolicies.isEmpty()) {
+            item(key = "apps_unavailable") {
+                SettingsInfoBanner(
+                    icon = Icons.Rounded.Info,
+                    text = "Installed apps are unavailable. Your saved choices still apply.",
+                )
+            }
+        }
+        items(state.appPolicies, key = { "summary_" + it.packageName }) { app ->
             SettingsCardGroup {
-                state.appPolicies.forEach { app ->
-                    item {
-                        val appSummary = app.privacyReason
-                            ?: if (app.categoryLabel.equals("System app", ignoreCase = true)) "System" else null
-                        SettingsSwitchRow(
-                            title = app.appName,
-                            summary = appSummary,
-                            checked = app.summarizeEnabled,
-                            enabled = !app.lockedByPrivacyShield && state.shadeSummariesEnabled,
-                            onCheckedChange = { checked -> onAppToggle(app.packageName, checked) },
-                        )
-                    }
+                item {
+                    SettingsSwitchRow(
+                        title = app.appName,
+                        summary = listOfNotNull(app.privacyReason, app.packageName).joinToString(" · "),
+                        checked = app.summarizeEnabled,
+                        enabled = !app.lockedByPrivacyShield && state.shadeSummariesEnabled,
+                        onCheckedChange = { checked -> onAppToggle(app.packageName, checked) },
+                    )
                 }
             }
         }

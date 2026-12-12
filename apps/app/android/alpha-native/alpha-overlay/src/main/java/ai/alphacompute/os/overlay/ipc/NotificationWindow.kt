@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -54,9 +55,13 @@ internal class NotificationWindow {
         true
     }.getOrDefault(false)
 
-    fun digest(locked: Boolean, unlocked: Boolean) = AlphaOverlayBrokerProtocol.parseNotificationRows(
-        entries, System.currentTimeMillis(), locked, unlocked, emptySet(),
-    )
+    fun digest(locked: Boolean, unlocked: Boolean, policy: (List<String>) -> BooleanArray?) =
+        AlphaOverlayBrokerProtocol.parseNotificationRows(entries, System.currentTimeMillis(), locked, unlocked) { packages ->
+            if (!NotificationDigestPolicy.valid(packages)) return@parseNotificationRows null
+            val allowed = policy(packages) ?: return@parseNotificationRows null
+            if (allowed.size != packages.size) return@parseNotificationRows null
+            packages.filterIndexed { index, _ -> !allowed[index] }.toSet()
+        }
 
     private fun JSONObject.sequence(key: String): Long = when (val value = get(key)) {
         is Int -> value.toLong()

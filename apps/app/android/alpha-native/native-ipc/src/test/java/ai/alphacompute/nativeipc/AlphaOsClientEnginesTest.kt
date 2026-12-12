@@ -233,6 +233,35 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
+    fun appDiscoveryKeepsLargeListsAndRetainsOptOutAcrossEmptyOrStaleRefresh() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val engine = NotificationPolicyEngine(prefs = prefs)
+        assertTrue(engine.currentState().appPolicies.isEmpty())
+        assertFalse(engine.currentState().livePackagesDiscovered)
+        val apps = List(83) { InstalledAppDescriptor("org.example.app$it", "Same name") }
+        val target = apps.last().packageName
+        val loaded = engine.updateInstalledApps(apps + apps.reversed())
+        assertEquals(83, loaded.installedUserAppsCount)
+        assertEquals(apps.map { it.packageName }.sorted(), loaded.appPolicies.map { it.packageName })
+        engine.setAppSummarizeEnabled(target, false)
+        val empty = engine.updateInstalledApps(emptyList())
+        assertTrue(empty.appPolicies.isEmpty())
+        assertEquals(0, empty.installedUserAppsCount)
+        assertFalse(empty.livePackagesDiscovered)
+        engine.setAppSummarizeEnabled(target, true)
+        assertFalse(engine.evaluateNotification(target, "Updates", "Hello").allowed)
+        val restored = NotificationPolicyEngine(prefs = prefs, initialApps = apps.reversed())
+        assertFalse(restored.currentState().appPolicies.single { it.packageName == target }.summarizeEnabled)
+        restored.setShadeSummariesEnabled(false)
+        assertFalse(restored.evaluateNotification(apps.first().packageName, "Updates", "Hello").allowed)
+        restored.setAppSummarizeEnabled(target, true)
+        restored.setShadeSummariesEnabled(true)
+        assertFalse(restored.evaluateNotification(target, "Updates", "Hello").allowed)
+        restored.setAppSummarizeEnabled(target, true)
+        assertTrue(restored.evaluateNotification(target, "Updates", "Hello").allowed)
+    }
+
+    @Test
     fun ramGuardrailCalculationAndInstalledAppsPrivacyShieldClassification() {
         assertEquals(3.0, NotificationPolicyEngine.bytesToRamGb(3L * 1024L * 1024L * 1024L), 0.01)
         assertEquals(7.2, NotificationPolicyEngine.bytesToRamGb(7_682_899_968L), 0.01)

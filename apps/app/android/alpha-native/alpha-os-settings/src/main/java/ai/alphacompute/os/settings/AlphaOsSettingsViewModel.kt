@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
@@ -238,14 +239,25 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun restoreActiveProfile() = client.restoreActiveProfile()
 
-    fun setShadeSummariesEnabled(enabled: Boolean) = client.setShadeSummariesEnabled(enabled)
+    fun refreshNotificationApps() = client.refreshNotificationApps()
+
+    fun setShadeSummariesEnabled(enabled: Boolean) {
+        client.setShadeSummariesEnabled(enabled)
+        notifyDigestPolicyChanged()
+    }
 
     fun setSmartBundlesEnabled(enabled: Boolean) = client.setSmartBundlesEnabled(enabled)
 
     fun setNotificationSummaryMode(mode: NotificationSummaryMode) = client.setNotificationSummaryMode(mode)
 
-    fun setAppNotificationSummarize(packageName: String, enabled: Boolean) =
+    fun setAppNotificationSummarize(packageName: String, enabled: Boolean) {
         client.setAppNotificationSummarize(packageName, enabled)
+        notifyDigestPolicyChanged()
+    }
+
+    private fun notifyDigestPolicyChanged() {
+        runCatching { appContext.contentResolver.notifyChange(NotificationDigestPolicy.uri, null, 0) }
+    }
 
     fun refreshSandboxedPlay() = client.refreshSandboxedPlay()
 

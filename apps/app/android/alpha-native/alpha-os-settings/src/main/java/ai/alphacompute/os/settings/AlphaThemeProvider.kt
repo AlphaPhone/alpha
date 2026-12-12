@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
 import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
@@ -10,6 +11,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
+import android.os.UserManager
 
 /**
  * Read-only ContentProvider exposing the active [AlphaThemeMode] and shared overlay
@@ -19,6 +22,19 @@ import android.net.Uri
  */
 class AlphaThemeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method != NotificationDigestPolicy.METHOD || arg != null) return null
+        val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        if (reader != SettingsProviderReader.OVERLAY) return null
+        return runCatching {
+            if (ctx.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
+            val packages = extras?.getStringArray(NotificationDigestPolicy.PACKAGES)?.asList() ?: return null
+            val allowed = digestDecisions(reader, packages, AndroidSettingsPreferenceStore(ctx)) ?: return null
+            Bundle().apply { putBooleanArray(NotificationDigestPolicy.ALLOWED, allowed) }
+        }.getOrNull()
+    }
 
     override fun query(
         uri: Uri,
@@ -124,6 +140,18 @@ class AlphaThemeProvider : ContentProvider() {
                 runCatching { resolver.notifyChange(uri, null) }
             }
         }
+
+        internal fun digestDecisions(
+            reader: SettingsProviderReader,
+            packages: List<String>,
+            prefs: SettingsPreferenceStore,
+        ): BooleanArray? = runCatching {
+            if (reader != SettingsProviderReader.OVERLAY || !NotificationDigestPolicy.valid(packages)) return null
+            if (!prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)) return BooleanArray(packages.size)
+            val excluded = prefs.getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
+                .mapTo(mutableSetOf()) { it.trim() }
+            BooleanArray(packages.size) { packages[it] !in excluded }
+        }.getOrNull()
 
         internal fun readableProjection(
             reader: SettingsProviderReader,

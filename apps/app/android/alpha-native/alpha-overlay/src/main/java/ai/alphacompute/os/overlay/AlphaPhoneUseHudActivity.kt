@@ -1,9 +1,12 @@
 package ai.alphacompute.os.overlay
 
 import android.content.Intent
+import android.database.ContentObserver
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -14,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
@@ -45,6 +49,12 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
     private var brokerPollJob: Job? = null
     private var screenOff: AutoCloseable? = null
     private var digestVersion = 0L
+    private val digestPolicyObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            digestVersion++
+            updateHud(PhoneUseHudReducer.clearDigest(hudState))
+        }
+    }
     private var owner: ResidentSession? = null
     private var actionSequence = 0L
     private var actionJob: Job? = null
@@ -114,6 +124,7 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
     override fun onStart() {
         super.onStart()
         agentClient.bind()
+        runCatching { contentResolver.registerContentObserver(NotificationDigestPolicy.uri, false, digestPolicyObserver) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             leaveHud()
             finish()
@@ -168,6 +179,7 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
     }
 
     override fun onStop() {
+        runCatching { contentResolver.unregisterContentObserver(digestPolicyObserver) }
         screenOff?.close()
         screenOff = null
         actionJob?.cancel()

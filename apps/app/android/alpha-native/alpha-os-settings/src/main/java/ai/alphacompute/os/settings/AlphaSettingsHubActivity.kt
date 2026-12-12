@@ -478,7 +478,11 @@ private fun AlphaSettingsNavApp(
             val policy by notifications.state.collectAsStateWithLifecycle()
             LifecycleResumeEffect(entry, accountState.signIn.credentialId, accountState.signIn.signedIn) {
                 notifications.refresh()
-                onPauseOrDispose { notifications.retire() }
+                val apps = viewModel.refreshNotificationApps()
+                onPauseOrDispose {
+                    apps.cancel()
+                    notifications.retire()
+                }
             }
             SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(

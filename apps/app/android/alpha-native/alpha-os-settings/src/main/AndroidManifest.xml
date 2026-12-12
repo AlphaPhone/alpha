@@ -15,6 +15,7 @@
 
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="proton.android.pass" />
         <intent>
             <action android:name="android.settings.LOCALE_SETTINGS" />

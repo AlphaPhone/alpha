@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
@@ -662,9 +663,16 @@ class AlphaOverlayAgentClient internal constructor(
                 )
             }
         }
-        val visible = AlphaIpcContract.isInteractiveAndUnlocked(appContext)
-        val entries = window.digest(!visible, visible)
-            ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(200, "Could not read notifications.")
+        val unavailable = AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
+            "Notification privacy settings unavailable.",
+        )
+        val context = appContext ?: return unavailable
+        fun current() = session != null && session === ownerSession.value && AlphaIpcContract.isInteractiveAndUnlocked(context)
+        if (!current()) return unavailable
+        val entries = window.digest(locked = false, unlocked = true) { packages ->
+            NotificationDigestPolicy.read(context, packages)
+        } ?: return unavailable
+        if (!current()) return unavailable
         return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries, window.partial)
     }
 
