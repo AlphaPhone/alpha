@@ -247,6 +247,15 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const disabled = liveNode("Continue", 'enabled="false"', "Button");
   expect(messages.review).toBeUndefined();
   expect(messages.after(dialog(disabled))).toBe(true);
+  const caption = liveNode("Continue", 'enabled="true" clickable="false"', "TextView");
+  const container = (enabled: boolean, content: string) =>
+    `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" enabled="${enabled}">${content}</node>`;
+  const compose = container(false, caption + liveNode("", 'enabled="true" clickable="false"', "Button"));
+  expect(messages.after(dialog(compose))).toBe(true);
+  expect(messages.after(dialog(container(true, caption)))).toBe(false);
+  expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
+  expect(messages.after(dialog(container(false, container(true, caption))))).toBe(false);
+  expect(messages.after(dialog(compose + caption))).toBe(false);
   for (const choice of [liveNode("Start"), liveNode("Continue"), liveNode("Continue", 'enabled="true"', "Button"), disabled + disabled]) {
     expect(messages.after(dialog(choice))).toBe(false);
   }

@@ -112,8 +112,14 @@ function frameNamed(text: string, name: string): Frame | undefined {
 }
 
 function* windowNodes(xml: string) {
-  for (const node of xml.matchAll(/<node [^>]*>/g)) {
-    const attrs = node[0];
+  const ancestors: string[] = [];
+  for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
+    if (attrs === "</node>") {
+      ancestors.pop();
+      continue;
+    }
+    const parent = ancestors.at(-1);
+    if (!attrs.endsWith("/>")) ancestors.push(attrs);
     const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
@@ -121,7 +127,7 @@ function* windowNodes(xml: string) {
     const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, sized: r > l && b > t };
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
   }
 }
 
@@ -660,7 +666,16 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const has = (label: string) => labels.includes(label);
   const disabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);
-    return matches.length === 1 && matches[0]?.attrs.includes('enabled="false"') === true;
+    const match = matches[0];
+    if (matches.length !== 1 || !match) return false;
+    // Compose can expose an enabled TextView inside the disabled, clickable button container.
+    if (match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"')) {
+      const parent = match.parent;
+      return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
+        && parent.includes('enabled="false"');
+    }
+    return match.attrs.includes('enabled="false"') && (match.attrs.includes('clickable="true"')
+      || match.attrs.includes('class="android.widget.Button"'));
   };
   const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
   const button = (label: "Send" | "Minimize chat") => {
