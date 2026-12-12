@@ -22,16 +22,18 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
-  let notesEditor = false;
+  let notesPanel: "list" | "editor" | "folder" = "list";
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = {
+    notes: { label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
     slack: { label: "Message", layer: "slack-composer", noun: "message" },
     telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
     maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
     messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
   } as const;
-  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" || view === "messages" ? draftThrough[view] : undefined;
+  const currentDraft = () => view === "files" || view === "workflows" || (view === "notes" && notesPanel !== "folder")
+    ? undefined : draftThrough[view];
   let draft: string;
   let prompts = false;
   const draftName = "Reviewed Core folder";
@@ -85,7 +87,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
-        } : notesEditor ? {
+        } : notesPanel === "editor" ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
         } : layout === "Grid view" ? {
@@ -102,7 +104,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
-        else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
+        else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "List view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return Promise.resolve({ applied: false });
@@ -197,7 +199,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     for (const privateValue of [draftName, ...prepared]) expect(reviewTurn?.asked).not.toContain(privateValue);
 
     view = "notes";
-    notesEditor = true;
+    notesPanel = "editor";
     askFirst = false;
     const existingTitle = noteTitle;
     const title = "Draft from Ask Alpha";
@@ -218,7 +220,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    for (const app of ["slack", "telegram", "maps", "messages"] as const) {
+    notesPanel = "folder";
+    for (const app of ["notes", "slack", "telegram", "maps", "messages"] as const) {
       view = app;
       card = undefined;
       const previous = `Private ${app} draft`;
