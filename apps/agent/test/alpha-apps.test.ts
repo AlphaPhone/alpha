@@ -2463,6 +2463,32 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Go home", { ...timers, renderer: false })).toMatchObject(inference);
         expect(await ask("Go home", { ...timers, displayed: [{ role: "button", label: "Home" }] })).toMatchObject(inference);
         expect(await ask("Go home and start a timer", timers)).toMatchObject(inference);
+        expect(await ask("Open my Clock", linked)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
+        });
+        const draftTool = { name: "INBOX_COMPOSE_EMAIL", parameters: {
+          type: "object", required: ["cue"], additionalProperties: false,
+          properties: { cue: { type: "string" }, to: { type: "array", items: { type: "string" } }, body: { type: "string" } },
+        } };
+        const inbox = { view: "inbox", renderer: true, secretSwapSession, tools: [proposalTool, draftTool],
+          displayed: [{ role: "button", label: "Compose" }] } as const;
+        const newMail = "Create a new email to " + email;
+        configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name, draftTool.name] });
+        expect(await ask(newMail, inbox)).toMatchObject({ toolCalls: [{ name: draftTool.name, arguments: { cue: "", to: [emailReference] } }] });
+        const prepared = await ask(newMail, { ...inbox, hosted: true });
+        expect(prepared).toMatchObject({ toolChoice: "required", tools: [{ name: draftTool.name, parameters: {
+          required: ["cue", "to"], properties: { to: { minItems: 1, maxItems: 1, items: { enum: [emailReference] } } },
+        } }] });
+        expect(JSON.stringify(prepared)).not.toContain(email);
+        for (const unsafe of [{ signed: false }, { sensitive: true }, { displayed: [] }, { shownPrefix: newMail },
+          { shownPrefix: "Create a new email to " + phoneReference }, { reading: { layer: "Compose", text: "Draft" } }]) {
+          expect(await ask(newMail, { ...inbox, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
+        }
+        const composing = { view: "inbox", displayed: [{ role: "field", label: "Subject" }, { role: "field", label: "Message" }] } as const;
+        expect(await ask('Edit the email title to be "Site visit"', composing)).toMatchObject(proposal({ type: "screen_fill", label: "Subject", value: "Site visit" }));
+        expect(await ask('Draft email text "Tuesday works"', { ...composing, hosted: true })).toMatchObject(hostedFill("Message", "Tuesday works"));
+        expect(await ask('Draft email text "Tuesday works" and press Send', composing)).toMatchObject(inference);
+        configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
         const before = emitted.length;
