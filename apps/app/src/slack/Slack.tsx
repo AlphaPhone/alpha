@@ -60,6 +60,8 @@ import {
   formatSlackStatusEmoji,
   formatSlackText,
   formatSlackTitle,
+  slackMentionLabel,
+  slackSender,
   parseSlackSlashCommand,
   type SlackMentionText,
   slackMessageSummary,
@@ -153,8 +155,9 @@ function directoryUserOf(directory: Directory, member: string): SlackUserView | 
 }
 
 // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
-function mentionOf(person: SlackPerson | undefined, label: string | undefined, open: (user: SlackUserView) => void): MessageMention {
-  const labelled = label?.replace(/^@+/u, "") || undefined;
+function mentionOf(directory: Directory, member: string, label: string | undefined, open: (user: SlackUserView) => void): MessageMention {
+  const person = directory[member];
+  const labelled = slackMentionLabel(member, label?.replace(/^@+/u, ""));
   const user = person?.kind === "found" ? person.user : undefined;
   const [answered, found] = [person !== undefined, user !== undefined];
   const reads = slackMentionReads(answered, found, labelled !== undefined);
@@ -170,12 +173,12 @@ function mentionOf(person: SlackPerson | undefined, label: string | undefined, o
 }
 
 function mentionText(directory: Directory): SlackMentionText {
-  return (member, label) => mentionOf(directory[member], label, () => undefined).name;
+  return (member, label) => mentionOf(directory, member, label, () => undefined).name;
 }
 
 /** A message's body: Slack mrkdwn and directory-resolved mentions as pure React nodes, or plain text when unformatted. */
 function bodyOf(text: string, directory: Directory, open: (user: SlackUserView) => void): string | readonly MessageBodyPart[] {
-  return slackMrkdwnParts(text, (member, label) => mentionOf(directory[member], label, open));
+  return slackMrkdwnParts(text, (member, label) => mentionOf(directory, member, label, open));
 }
 
 /** A message being edited: the draft it starts from, with each mention written as it reads, and the Slack token each of those stands for, in order. */
@@ -540,7 +543,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
   const dateLabels = ordered.map((one) => formatDateDivider(tsToMs(one.ts), nowMs));
   const named = mentionText(directory);
   const resolveMention = useCallback(
-    (member: string, label: string | undefined) => mentionOf(directory[member], label, onProfile),
+    (member: string, label: string | undefined) => mentionOf(directory, member, label, onProfile),
     [directory, onProfile],
   );
   const rows = ordered.flatMap((message, index): ChatTimelineMessage[] => {
@@ -557,7 +560,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
     const summary = slackMessageSummary(message, named);
     return [{
       id: thread,
-      sender: message.userName,
+      sender: slackSender(message),
       avatarSrc: message.userImage && message.userImage !== "" ? message.userImage : author === undefined ? undefined : pictureOf(author),
       grouped: !isThread && canGroupSlack(previous, message, prevDate, dateLabel),
       groupedAfter: !isThread && canGroupSlack(message, next, dateLabel, nextDate),
@@ -1395,11 +1398,12 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
             const channel = desk.numberShown("channel", match.channel);
             const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
             const channelLabel = formatSlackSearchChannel(match.channel, match.channelName, shown.conversations);
+            const sender = slackSender(match);
             const rowTitle = channelLabel === ""
-              ? match.userName
-              : channelLabel === match.userName
+              ? sender
+              : channelLabel === sender
                 ? channelLabel
-                : `${channelLabel} · ${match.userName}`;
+                : `${channelLabel} · ${sender}`;
             return (
               <ListRow
                 key={`${match.channel}:${match.ts}`}

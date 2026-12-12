@@ -220,9 +220,12 @@ Slack writes a mention as the member's id, sometimes with a label. A
 mention reads as the name the agent's directory of that workspace gives,
 with the person's picture where the directory has one and their initials
 where it has none; no other mention shows a picture. A mention the
-directory has not named reads as the label Slack wrote with it, and
-without one as a mention still being looked up until the directory
-answers, then as an unknown member if it does not know them. Tapping a
+directory has not named reads as the label Slack wrote with it. For
+Slack's own member ids `USLACK` and `USLACKBOT`, a missing label defaults
+to Slack and Slackbot respectively. The same fallback applies to an
+unnamed sender or direct conversation with that member. With no label,
+a mention reads as still being looked up until the directory answers,
+then as an unknown member if it does not know them. Tapping a
 mention the directory found opens that person's profile: their picture,
 their name and handle, and, unless the owner is already in their direct
 conversation, a way to message them directly. No other mention opens

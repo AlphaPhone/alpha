@@ -13,7 +13,7 @@ import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Re
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
-import { formatSlackTitle, slackMentionedMembers, slackMessageMentionedMembers } from "./format.ts"
+import { formatSlackTitle, slackMentionedMembers, slackMessageMentionedMembers, slackSender } from "./format.ts"
 
 /** What the agent's directory of a workspace answered about one member: the person it found, or that it does not know them. */
 export type SlackPerson = { readonly kind: "found"; readonly user: SlackUserView } | { readonly kind: "unknown" }
@@ -170,7 +170,7 @@ function contextOf(shown: SlackShown, account: SlackAccountView | undefined): Me
     ...(screen.channel === 0 || open === undefined ? {} : { conversation: { id: open.id, title: formatSlackTitle(open), kind: open.kind, muted: open.muted, unreadCount: open.unread } }),
     ...(parent === undefined ? {} : { thread: { parentTs: parent.ts, parentText: parent.text, replyCount: parent.replyCount } }),
     recentMessages: [...messages].sort((a, b) => Number(a.ts) - Number(b.ts)).map((message) => ({
-      id: message.ts, sender: message.userName, at: Math.trunc(Number(message.ts) * 1000), text: message.text, isOwn: message.own,
+      id: message.ts, sender: slackSender(message), at: Math.trunc(Number(message.ts) * 1000), text: message.text, isOwn: message.own,
       ...(message.threadTs === undefined || message.threadTs === message.ts ? {} : { replyToId: message.threadTs }),
     })),
   }

@@ -169,18 +169,20 @@ const SLACK_MENTION = /<@([UW][A-Z0-9]+)(?:\|([^<>]*))?>/gu;
 /** How a mention reads in plain text: given the member's id and the label Slack wrote with it, if any. */
 export type SlackMentionText = (member: string, label: string | undefined) => string;
 
-const KNOWN_SYSTEM_USERS: Readonly<Record<string, string>> = {
-  USLACK: "Slack",
-  USLACKBOT: "Slackbot",
-};
+const systemUsers: ReadonlyMap<string, string> = new Map([
+  ["USLACK", "Slack"],
+  ["USLACKBOT", "Slackbot"],
+]);
 
-function knownSystemUserName(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  return KNOWN_SYSTEM_USERS[value.trim()];
+export function slackMentionLabel(member: string, label: string | undefined): string | undefined {
+  return label || systemUsers.get(member);
 }
 
-const labelOrMember: SlackMentionText = (member, label) =>
-  label !== undefined && label !== "" ? label : (knownSystemUserName(member) ?? "member");
+export function slackSender({ user, userName }: Pick<SlackMessageView, "user" | "userName">): string {
+  return userName === user || userName === "" ? systemUsers.get(user) ?? userName : userName;
+}
+
+const labelOrMember: SlackMentionText = (member, label) => slackMentionLabel(member, label) ?? "member";
 
 /** A Slack message as text between the members it mentions, each with the label Slack wrote for it. */
 export type SlackTextPart =
@@ -521,12 +523,8 @@ export function formatSlackTitle(conversation: SlackConversationView | undefined
   if (conversation === undefined) return "Conversation";
   if (conversation.kind === "channel" || conversation.kind === "private") return `#${conversation.name.replace(/^#+/u, "")}`;
   if (conversation.kind === "group" && conversation.title.startsWith("mpdm-")) return formatMpdmSlug(conversation.title);
-  if (conversation.kind === "direct") {
-    const resolved = knownSystemUserName(conversation.title)
-      ?? (conversation.title.trim() === "" || conversation.title.trim() === conversation.peer?.trim()
-        ? knownSystemUserName(conversation.peer)
-        : undefined);
-    if (resolved !== undefined) return resolved;
+  if (conversation.kind === "direct" && conversation.peer !== undefined) {
+    return slackSender({ user: conversation.peer, userName: conversation.title });
   }
   return conversation.title;
 }
@@ -541,6 +539,6 @@ export function formatSlackSearchChannel(
   if (matched !== undefined) return formatSlackTitle(matched);
   const cleaned = channelName.replace(/^#+/u, "");
   if (cleaned.startsWith("mpdm-")) return formatMpdmSlug(cleaned);
-  if (channelId.startsWith("D")) return knownSystemUserName(cleaned) ?? cleaned;
+  if (channelId.startsWith("D")) return cleaned;
   return `#${cleaned}`;
 }
