@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -397,6 +398,22 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
     runCatching { context.startActivity(Intent.createChooser(intent, "Share note")) }
 }
 
+internal enum class NotesHomeBackAction {
+    CLEAR_SELECTION,
+    CLOSE_SEARCH,
+    PASS_THROUGH,
+}
+
+internal fun resolveNotesHomeBackAction(
+    isSelecting: Boolean,
+    searchExpanded: Boolean,
+    searchQuery: String,
+): NotesHomeBackAction = when {
+    isSelecting -> NotesHomeBackAction.CLEAR_SELECTION
+    searchExpanded || searchQuery.isNotEmpty() -> NotesHomeBackAction.CLOSE_SEARCH
+    else -> NotesHomeBackAction.PASS_THROUGH
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesHomeScreen(
@@ -438,6 +455,26 @@ private fun NotesHomeScreen(
     var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
 
     val showSearchBar = searchExpanded || uiState.searchQuery.isNotEmpty()
+    val homeBackAction = resolveNotesHomeBackAction(
+        isSelecting = isSelecting,
+        searchExpanded = searchExpanded,
+        searchQuery = uiState.searchQuery,
+    )
+    BackHandler(enabled = homeBackAction != NotesHomeBackAction.PASS_THROUGH) {
+        when (homeBackAction) {
+            NotesHomeBackAction.CLEAR_SELECTION -> {
+                isSelecting = false
+                selectedIds = emptySet()
+            }
+            NotesHomeBackAction.CLOSE_SEARCH -> {
+                if (uiState.searchQuery.isNotEmpty()) {
+                    onSearchChange("")
+                }
+                searchExpanded = false
+            }
+            NotesHomeBackAction.PASS_THROUGH -> Unit
+        }
+    }
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {
         if (recentlyDeleted != null) {

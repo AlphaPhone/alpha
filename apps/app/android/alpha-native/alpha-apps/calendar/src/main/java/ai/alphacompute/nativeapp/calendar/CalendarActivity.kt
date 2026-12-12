@@ -203,7 +203,12 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            CalendarAgentOpenHandler.apply(store, verified)
+            remoteSyncClient.connect {
+                lifecycleScope.launch { store.syncRemoteSources() }
+            }
+            lifecycleScope.launch {
+                CalendarAgentOpenHandler.apply(store, verified)
+            }
             return
         }
         val beginExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)) {

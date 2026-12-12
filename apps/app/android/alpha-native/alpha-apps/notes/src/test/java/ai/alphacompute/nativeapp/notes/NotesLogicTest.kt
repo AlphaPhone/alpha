@@ -1116,4 +1116,28 @@ class NotesLogicTest {
         assertTrue(NotesAgentOpenHandler.apply(store, restoreNote))
         assertTrue(store.uiState.value.notes.any { it.id == "note-packing" })
     }
+
+    @Test
+    fun notesHomeBackActionPrioritizesMultiSelectThenSearchBeforeExiting() {
+        assertEquals(
+            NotesHomeBackAction.CLEAR_SELECTION,
+            resolveNotesHomeBackAction(isSelecting = true, searchExpanded = true, searchQuery = "trip"),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLEAR_SELECTION,
+            resolveNotesHomeBackAction(isSelecting = true, searchExpanded = false, searchQuery = ""),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLOSE_SEARCH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = true, searchQuery = ""),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLOSE_SEARCH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = false, searchQuery = "groceries"),
+        )
+        assertEquals(
+            NotesHomeBackAction.PASS_THROUGH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = false, searchQuery = ""),
+        )
+    }
 }

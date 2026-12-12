@@ -103,6 +103,21 @@ data class WalletUiState(
         }
 }
 
+internal sealed interface PendingWalletAgentOpen {
+    val verified: VerifiedAgentOpen
+
+    data class Receive(
+        override val verified: VerifiedAgentOpen,
+        val family: WalletFamily?,
+    ) : PendingWalletAgentOpen
+
+    data class Send(
+        override val verified: VerifiedAgentOpen,
+        val recipient: String?,
+        val amount: String?,
+    ) : PendingWalletAgentOpen
+}
+
 class WalletStore(
     private val apiClient: WalletApiClient,
     private val biometricAuthenticator: WalletBiometricAuthenticator,
@@ -116,11 +131,14 @@ class WalletStore(
     private var refreshGeneration: Long = 0L
     private val passMutex = Mutex()
     private var passesLoaded = false
+    private var hasCompletedLiveRefresh = false
+    private var pendingAgentOpen: PendingWalletAgentOpen? = null
 
     suspend fun refresh() {
         val generation = ++refreshGeneration
         val bioAvailable = biometricAuthenticator.isDeviceBiometricAvailable()
         if (!apiClient.isAgentLinked) {
+            hasCompletedLiveRefresh = false
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -138,8 +156,12 @@ class WalletStore(
             when (val statusResult = apiClient.getStatus()) {
                 is WalletApiResult.Unavailable -> {
                     if (generation != refreshGeneration) return
+                    val stillLinked = apiClient.isAgentLinked
+                    if (!stillLinked) {
+                        hasCompletedLiveRefresh = false
+                    }
                     _uiState.update { state ->
-                        val nextCustody = if (!apiClient.isAgentLinked) WalletCustody.UNLINKED else state.custody
+                        val nextCustody = if (!stillLinked) WalletCustody.UNLINKED else state.custody
                         val suppressUninitializedError =
                             nextCustody == WalletCustody.UNLINKED || nextCustody == WalletCustody.NONE
                         state.copy(
@@ -148,16 +170,21 @@ class WalletStore(
                             errorMessage = if (suppressUninitializedError) null else statusResult.message,
                         )
                     }
+                    if (stillLinked) {
+                        drainPendingAgentOpen()
+                    }
                     return
                 }
                 is WalletApiResult.Refused -> {
                     if (generation != refreshGeneration) return
+                    hasCompletedLiveRefresh = true
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             errorMessage = statusResult.message,
                         )
                     }
+                    drainPendingAgentOpen()
                     return
                 }
                 is WalletApiResult.Ok -> {
@@ -192,6 +219,10 @@ class WalletStore(
                                 errorMessage = null,
                             )
                         }
+                    }
+                    if (generation == refreshGeneration) {
+                        hasCompletedLiveRefresh = true
+                        drainPendingAgentOpen()
                     }
                 }
             }
@@ -591,6 +622,75 @@ class WalletStore(
                 passBrightnessBoosted = false,
                 copiedPassCode = null,
             )
+        }
+    }
+
+    internal fun cancelPendingAgentOpen(errorCode: String = AlphaAgentOpenContract.FAIL_NOT_READY) {
+        val pending = pendingAgentOpen ?: return
+        pendingAgentOpen = null
+        pending.verified.reply(false, null, errorCode)
+    }
+
+    internal fun requestAgentOpenReceive(
+        verified: VerifiedAgentOpen,
+        family: WalletFamily?,
+    ): Boolean {
+        return enqueueOrApplyAgentOpen(PendingWalletAgentOpen.Receive(verified, family))
+    }
+
+    internal fun requestAgentOpenSend(
+        verified: VerifiedAgentOpen,
+        recipient: String?,
+        amount: String?,
+    ): Boolean {
+        return enqueueOrApplyAgentOpen(PendingWalletAgentOpen.Send(verified, recipient, amount))
+    }
+
+    private fun enqueueOrApplyAgentOpen(pending: PendingWalletAgentOpen): Boolean {
+        cancelPendingAgentOpen()
+        val state = _uiState.value
+        val readyToEvaluate = hasCompletedLiveRefresh &&
+            !state.isLoading &&
+            state.custody != WalletCustody.UNLINKED
+        if (readyToEvaluate) {
+            return applyPendingAgentOpen(pending)
+        }
+        pendingAgentOpen = pending
+        return true
+    }
+
+    private fun drainPendingAgentOpen() {
+        val pending = pendingAgentOpen ?: return
+        pendingAgentOpen = null
+        applyPendingAgentOpen(pending)
+    }
+
+    private fun applyPendingAgentOpen(pending: PendingWalletAgentOpen): Boolean {
+        return when (pending) {
+            is PendingWalletAgentOpen.Receive -> {
+                if (_uiState.value.canReceive) {
+                    selectTab(WalletSectionTab.CRYPTO)
+                    openReceiveSheet(pending.family)
+                    pending.verified.reply(true, """{"view":"wallet","sheet":"receive"}""", null)
+                    true
+                } else {
+                    pending.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    false
+                }
+            }
+            is PendingWalletAgentOpen.Send -> {
+                if (_uiState.value.canSend) {
+                    selectTab(WalletSectionTab.CRYPTO)
+                    openSendSheet()
+                    pending.recipient?.let(::updateSendRecipient)
+                    pending.amount?.let(::updateSendAmount)
+                    pending.verified.reply(true, """{"view":"wallet","sheet":"send"}""", null)
+                    true
+                } else {
+                    pending.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    false
+                }
+            }
         }
     }
 
@@ -1008,12 +1108,14 @@ object WalletAgentOpenHandler {
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         when (segment) {
             null, "overview", "activity", "approvals" -> {
+                store.cancelPendingAgentOpen()
                 store.selectTab(WalletSectionTab.CRYPTO)
                 store.closeSheet()
                 verified.reply(true, """{"view":"wallet"}""", null)
                 return true
             }
             "passes", "cards" -> {
+                store.cancelPendingAgentOpen()
                 store.closeSheet()
                 store.selectTab(WalletSectionTab.PASSES)
                 verified.reply(true, """{"view":"wallet","tab":"passes"}""", null)
@@ -1021,20 +1123,14 @@ object WalletAgentOpenHandler {
             }
             "receive" -> {
                 val family = WalletFamily.fromWire(target.queryOrPayload("family", "chain"))
-                if (store.uiState.value.canReceive) {
-                    store.openReceiveSheet(family)
-                }
-                verified.reply(true, """{"view":"wallet","sheet":"receive"}""", null)
-                return true
+                return store.requestAgentOpenReceive(verified, family)
             }
             "send" -> {
-                if (store.uiState.value.canSend) {
-                    store.openSendSheet()
-                    target.queryOrPayload("recipient", "to")?.let(store::updateSendRecipient)
-                    target.queryOrPayload("amount")?.let(store::updateSendAmount)
-                }
-                verified.reply(true, """{"view":"wallet","sheet":"send"}""", null)
-                return true
+                return store.requestAgentOpenSend(
+                    verified = verified,
+                    recipient = target.queryOrPayload("recipient", "to"),
+                    amount = target.queryOrPayload("amount"),
+                )
             }
             else -> {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class CalendarViewMode(val label: String) {
     MONTH("Month"),
@@ -730,6 +731,90 @@ class CalendarStore(
         return true
     }
 
+    suspend fun openEventEnsuringLoaded(
+        eventId: String,
+        brokerWaitTimeoutMs: Long = COLD_OPEN_BROKER_WAIT_MS,
+        syncTimeoutMs: Long = COLD_OPEN_SYNC_TIMEOUT_MS,
+    ): Boolean {
+        val cleaned = eventId.trim()
+        if (cleaned.isEmpty()) return false
+        if (openEvent(cleaned)) return true
+
+        val localMatch = localEventStore.readEventById(cleaned) ?: systemProvider.readEventById(cleaned)
+        if (localMatch != null) {
+            adoptAndOpenEvent(localMatch, isRemote = false)
+            return true
+        }
+
+        val waitMs = brokerWaitTimeoutMs.coerceAtLeast(0L)
+        if (waitMs > 0L) {
+            withTimeoutOrNull(waitMs) {
+                remoteSyncClient.awaitConnected(waitMs)
+            }
+        }
+        val syncMs = syncTimeoutMs.coerceAtLeast(0L)
+        if (syncMs > 0L) {
+            withTimeoutOrNull(syncMs) {
+                syncRemoteSources()
+            }
+        } else {
+            syncRemoteSources()
+        }
+        if (openEvent(cleaned)) return true
+
+        val zone = zoneProvider()
+        val today = todayProvider()
+        val wideStart = today.minusDays(30).atStartOfDay(zone).toInstant().toEpochMilli()
+        val wideEnd = today.plusDays(365).atStartOfDay(zone).toInstant().toEpochMilli()
+        val wideSnapshot = try {
+            if (syncMs > 0L) {
+                withTimeoutOrNull(syncMs) {
+                    remoteSyncClient.fetchRemoteSnapshot(wideStart, wideEnd, zone)
+                }
+            } else {
+                remoteSyncClient.fetchRemoteSnapshot(wideStart, wideEnd, zone)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val wideMatch = wideSnapshot?.events?.firstOrNull { it.id == cleaned || it.eventId == cleaned }
+            ?: return false
+        adoptAndOpenEvent(wideMatch, isRemote = true)
+        return true
+    }
+
+    private fun adoptAndOpenEvent(event: CalendarEvent, isRemote: Boolean) {
+        val eventDate = if (event.isAllDay) {
+            Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+        } else {
+            Instant.ofEpochMilli(event.startEpochMs).atZone(zoneProvider()).toLocalDate()
+        }
+        selectDate(eventDate)
+        if (isRemote) {
+            if (remoteEventsCache.none { it.id == event.id }) {
+                remoteEventsCache = remoteEventsCache + event
+            }
+        } else {
+            if (deviceEventsCache.none { it.id == event.id }) {
+                deviceEventsCache = deviceEventsCache + event
+            }
+        }
+        val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        _uiState.update { state ->
+            state.copy(
+                selectedDate = eventDate,
+                visibleMonth = YearMonth.from(eventDate),
+                events = merged,
+                selectedEventId = event.id,
+                draft = null,
+                pendingDeleteEventId = null,
+                dataSource = CalendarDataSource.READY,
+            )
+        }
+    }
+
     fun closeEventDetail() {
         _uiState.update { it.copy(selectedEventId = null, pendingDeleteEventId = null) }
     }
@@ -1094,6 +1179,11 @@ class CalendarStore(
             list + item
         }
     }
+
+    companion object {
+        const val COLD_OPEN_BROKER_WAIT_MS = 2_500L
+        const val COLD_OPEN_SYNC_TIMEOUT_MS = 5_000L
+    }
 }
 
 object CalendarContextBuilder {
@@ -1146,10 +1236,12 @@ object CalendarContextBuilder {
 }
 
 object CalendarAgentOpenHandler {
-    fun apply(
+    suspend fun apply(
         store: CalendarStore,
         verified: VerifiedAgentOpen,
         zone: ZoneId = ZoneId.systemDefault(),
+        brokerWaitTimeoutMs: Long = CalendarStore.COLD_OPEN_BROKER_WAIT_MS,
+        syncTimeoutMs: Long = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "calendar")) {
@@ -1207,7 +1299,21 @@ object CalendarAgentOpenHandler {
             }
             "event", "view" -> {
                 val id = target.secondSegment() ?: target.queryOrPayload("id", "eventId")
-                if (id != null) store.openEvent(id) else false
+                if (id == null) {
+                    false
+                } else {
+                    parsedDate?.let(store::selectDate)
+                    try {
+                        store.openEventEnsuringLoaded(
+                            eventId = id,
+                            brokerWaitTimeoutMs = brokerWaitTimeoutMs,
+                            syncTimeoutMs = syncTimeoutMs,
+                        )
+                    } catch (e: CancellationException) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        throw e
+                    }
+                }
             }
             else -> false
         }
