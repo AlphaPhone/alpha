@@ -62,10 +62,11 @@ module node {
     if (compiled.status !== 0) {
       throw new Error(`vibelang sandbox compile failed (${String(compiled.status)}): ${compiled.stdout}\n${compiled.stderr}`)
     }
-    fs.symlinkSync(
+    // The bundler copies pages and writes its profile into that copy. A symlink would redirect the write into the shared cache.
+    fs.cpSync(
       path.join(packageDir, ".cache", "public-pages"),
       path.join(distDir, "pages"),
-      "dir",
+      { recursive: true },
     )
     return path.join(distDir, "src", "main.js")
   }
@@ -295,7 +296,11 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const stagingBundle = runCloudCli(mainEntry, sandboxDir, [
       "bundle", "--environment", "staging", "--profile", priorFile, "--out", stagingOut,
     ])
+    try holds(() => assert.strictEqual(stagingBundle.status, 0, stagingBundle.combined))
     const renderedProfileFile = path.join(stagingOut, "assets.staging", PROFILE_ASSET)
+    const outputRoot = try files.realPath(stagingOut)
+    const writtenProfile = try files.realPath(renderedProfileFile)
+    try holds(() => assert.strictEqual(writtenProfile, path.join(outputRoot, "assets.staging", PROFILE_ASSET)))
     const renderedProfileText = try files.readFileString(renderedProfileFile)
     const renderedProfile = try Effect.try(() => JSON.parse(renderedProfileText) as CloudProfile)
     const renderedWranglerText = try files.readFileString(path.join(stagingOut, "wrangler.staging.json"))
@@ -305,7 +310,6 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const priorTextAfter = try files.readFileString(priorFile)
 
     try holds(() => {
-      assert.strictEqual(stagingBundle.status, 0, stagingBundle.combined)
       assert.strictEqual(renderedProfile.environments.staging.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedProfile.environments.production.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedWrangler.vars?.CLOUD_PROFILE_SHA256, sha256Hex(renderedProfileText))
