@@ -56,6 +56,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void restartLocalAgent(Context context, String trigger) {
         if (context == null || BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
+        AlphaAgentService.clearOwnerStopped(appContext);
         try {
             AlphaAgentService.startAgent(appContext);
             Log.i(TAG, "Started zero-cloud local agent (" + trigger + ")");
@@ -68,6 +69,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
     public static void bootstrapHeadlessCore(Context context, String trigger) {
         if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
+        AlphaAgentService.clearOwnerStopped(appContext);
         try {
             AlphaAgentService.startAgent(appContext);
         } catch (RuntimeException unavailable) {
