@@ -116,9 +116,13 @@ internal class CarrierComposer(val draft: MessageDraftEditor) {
 internal fun rememberCarrierComposer(
     thread: MessageThread, text: String, revision: Long, owner: String, visit: Long,
     current: () -> Boolean, submitted: () -> Unit, changeText: (String) -> Unit,
+    handoff: NewChatHandoff?,
 ): CarrierComposer = key(owner, visit, thread.phoneNumber) {
     val context = LocalContext.current.applicationContext
-    val draft = remember { MessageDraftEditor(context, DraftIdentity(owner, thread.phoneNumber)) }
+    val draft = remember {
+        val id = DraftIdentity(owner, thread.phoneNumber)
+        MessageDraftEditor(context, id, handoff?.forConversation(id, visit))
+    }
     val supported = remember { CarrierSend.recipients(thread.phoneNumber) != null }
     val editor = remember { CarrierComposer(draft) }
     val scope = rememberCoroutineScope()
