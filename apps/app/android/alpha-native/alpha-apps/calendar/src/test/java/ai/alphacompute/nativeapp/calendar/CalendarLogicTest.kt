@@ -784,6 +784,30 @@ class CalendarLogicTest {
         assertFalse(snapshot.sensitive)
     }
 
+    // spec/app/calendar/index.md, "Story: Look at an event"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun contextNamesTheCalendarScreenWithoutEventOrDraftContents() {
+        val event = CalendarEvent(
+            id = "private-event", eventId = "42", calendarId = "1", calendarName = "Personal",
+            source = CalendarSource.DEVICE, title = "Appointment", startEpochMs = 1_800_000L, endEpochMs = 3_600_000L,
+        )
+        val detail = CalendarUiState(selectedDate = fixedToday, events = listOf(event), selectedEventId = event.id)
+        val draft = CalendarDraft(visit = 1L, startDate = fixedToday, endDate = fixedToday, title = event.title)
+        val contexts = listOf(
+            CalendarContextBuilder.fromState(detail, utc),
+            CalendarContextBuilder.fromState(detail.copy(draft = draft.copy(editingEvent = event)), utc),
+            CalendarContextBuilder.fromState(CalendarUiState(draft = draft), utc),
+        )
+        assertEquals(listOf("event_detail", "edit_event", "new_event"), contexts.map { it.screen })
+        assertEquals(listOf("Calendar event details", "Editing calendar event", "Creating calendar event"), contexts.map { it.summary })
+        for (context in contexts) {
+            assertNull(context.focusedEntityId)
+            assertFalse(context.route.contains(event.id))
+            assertTrue(context.metadata.isEmpty())
+        }
+    }
+
     @Test
     fun providerMappersMapAccessLevelsAndExpandAgendaGroupsCleanly() {
         val calendars = CalendarProviderMappers.mapCalendars(

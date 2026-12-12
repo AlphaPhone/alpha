@@ -26,6 +26,12 @@ class ScreenActionStatusTest {
         assertFalse(list.copy(bottom = 872f).containsScreenRow(card, gesture))
         assertFalse(list.containsScreenRow(card, rowViewportBottomPx(1000, 48, 800, 1f)))
         assertEquals(868f, rowViewportBottomPx(1000, 0, 1000, 1.25f), 0f)
+        val contact = Rect(28f, 948f, 512f, 1026f)
+        val editor = Rect(0f, 225f, 540f, 1167f)
+        val pillTop = 1200f - dockInsetPx(nav = 33, density = 1.375f, aboveAppBar = true)
+        assertEquals(993f, pillTop, 0f)
+        assertFalse(editor.containsScreenRow(contact, pillTop))
+        assertTrue(editor.containsScreenRow(contact.translate(0f, -40f), pillTop))
     }
 
     @Test

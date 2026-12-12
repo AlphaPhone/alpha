@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
@@ -1449,7 +1450,7 @@ private fun ContactEditorScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .windowInsetsPadding(rememberOwnerIme(draft.visit)),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(draft.visit)),
         ) {
             Row(
                 modifier = Modifier

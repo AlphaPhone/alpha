@@ -796,6 +796,16 @@ class ClockLogicTest {
         assertTrue(scheduler.canceledAlarmIds.contains(saved.id))
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun alarmEditorContextDoesNotRevealDraftValues() {
+        val draft = AlarmDraft(visit = 1L, hour = 6, minute = 40, label = "Private appointment")
+        val context = ClockContextBuilder.fromState(ClockUiState(alarmDraft = draft))
+        assertEquals("alarm_editor", context.screen)
+        assertEquals("Editing alarm", context.summary)
+        assertTrue(context.metadata.isEmpty())
+    }
+
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Test
     fun ringingContextWithholdsAlarmAndTimerDetails() {

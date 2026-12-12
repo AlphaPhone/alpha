@@ -2482,7 +2482,7 @@ object ClockContextBuilder {
                 view = "clock",
                 route = "alpha://clock/alarm-editor",
                 screen = "alarm_editor",
-                summary = "Editing alarm ${AlarmScheduleCalculator.formatAlarmTime(state.alarmDraft.hour, state.alarmDraft.minute)}",
+                summary = "Editing alarm",
                 sensitive = false,
             )
             else -> ForegroundContextSnapshot(

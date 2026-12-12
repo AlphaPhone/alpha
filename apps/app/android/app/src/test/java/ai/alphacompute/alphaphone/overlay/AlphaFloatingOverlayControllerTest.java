@@ -95,6 +95,75 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     // spec/app/shell/index.md, "Story: Move between Home and the apps"
+    @Test public void lateAttachmentAndWakeRecheckAccessibilityWithoutTrustingAnOldForeground() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        var handler = shadowOf(Looper.getMainLooper());
+        var retired = Robolectric.buildService(AlphaAccessibilityService.class).create();
+        var current = Robolectric.buildService(AlphaAccessibilityService.class).create();
+        AlphaAccessibilityService.setOverlayLifecycleListener(null);
+        callInstanceMethod(retired.get(), "onServiceConnected");
+        setField(retired.get(), "activePackage", "example.app");
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            ExecutorService first = getField(retired.get(), "overlayEnvExecutor");
+            first.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            handler.idle();
+            AtomicReference<?> initial = getField(retired.get(), "latestForegroundCheck");
+            assertNotNull(initial.get());
+            assertSame(retired.get(), getField(overlay, "accessibilityHost"));
+            assertFalse((boolean) getField(overlay, "foregroundConfirmed"));
+            overlay.onForegroundWindowChanged("example.app", "Main", true, false);
+            handler.idle();
+            assertTrue((boolean) getField(overlay, "foregroundConfirmed"));
+            assertTrue(overlay.isSensitiveHidden());
+
+            setField(current.get(), "activePackage", "example.app");
+            callInstanceMethod(current.get(), "onServiceConnected");
+            ExecutorService worker = getField(current.get(), "overlayEnvExecutor");
+            worker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            handler.idle();
+            retired.destroy();
+            handler.idle();
+            assertSame(current.get(), getField(overlay, "accessibilityHost"));
+            assertFalse((boolean) getField(overlay, "foregroundConfirmed"));
+            assertTrue(overlay.isSensitiveHidden());
+            AtomicReference<?> requests = getField(current.get(), "latestForegroundCheck");
+            Object registration = requests.get();
+            assertNotNull(registration);
+
+            android.content.BroadcastReceiver receiver = getField(overlay, "screenReceiver");
+            users.setUserUnlocked(false);
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+            handler.idle();
+            assertSame(registration, requests.get());
+            users.setUserUnlocked(true);
+            handler.idleFor(java.time.Duration.ofMillis(1040));
+            worker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            handler.idle();
+            assertNotNull(requests.get());
+            org.junit.Assert.assertNotSame(registration, requests.get());
+            assertTrue(overlay.isSensitiveHidden());
+            assertNull(getField(overlay, "rootView"));
+            overlay.onForegroundWindowChanged("example.app", "Main", false, false);
+            handler.idle();
+            assertFalse(overlay.isSensitiveHidden());
+        } finally {
+            users.setUserUnlocked(true);
+            current.destroy();
+            handler.idle();
+            AlphaAccessibilityService.setOverlayLifecycleListener(null);
+            overlay.chatClientForTest().close();
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/shell/index.md, "Story: Move between Home and the apps"
     @Test public void fallbackRechecksDeviceStateWhenTheOwnerUnlocksDuringServiceStartup() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
