@@ -1816,7 +1816,6 @@ export class AlphaLocalLlmController {
   async activate(modelId: string, signal?: AbortSignal): Promise<{ readonly ok: boolean; readonly activeModelId: string; readonly activeStatus: "idle" | "ready" | "failed" }> {
     const entry = catalogEntryById(modelId);
     if (entry === undefined) throw new Error(`Unknown model: ${modelId}`);
-    // Once Android owns provider selection, a late activation can only warm that selection.
     if (signal?.aborted || (this.selectedRevision > 0 && (this.currentMode !== "local" || this.currentModelId !== entry.id))) {
       return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
     }

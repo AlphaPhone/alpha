@@ -367,6 +367,37 @@ it('Keeps unverified scratch separate when the resident owner returns (spec/app/
   expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
 });
 
+it('Restoring an existing chat never adopts the draft from a vanished one (spec/app/assistant/composer.md, "Story: Write in the conversation showing")', async () => {
+  const world = { ...scene(), phone: true };
+  world.ask.kept.set("c1", { roomId: "r1", title: "Weekend", messages: [] });
+  world.ask.kept.set("c2", { roomId: "r2", title: "Dinner", messages: [] });
+  const { alpha, runtime } = await openAssistant(world);
+  const choose = async (title: string) => {
+    await chatsList(alpha);
+    await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded");
+    await restore(title);
+    await until(alpha, runtime, Chats, (s) => s.chosen > 0 && s.page.status === "Loaded");
+    await until(alpha, runtime, Composer, (s) => s.binding.conversation > 0 && s.slot === "Open");
+  };
+  const keep = async (text: string) => {
+    write(text);
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+  };
+  await choose("Dinner");
+  await keep("Table for two");
+  await choose("Weekend");
+  await keep("Book the cabin");
+  world.ask.kept.delete("c1");
+  await chatsList(alpha);
+  await until(alpha, runtime, Chats, (s) => s.chosen === 0 && s.list.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 0 && s.slot === "Open" && s.editor.text && s.draft.sync === "Kept");
+  expect(composerText()).toBe("Book the cabin");
+  await restore("Dinner");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation > 0 && s.slot === "Open" && s.draft.sync === "Kept");
+  expect(composerText()).toBe("Table for two");
+  expect(world.ask.said).toEqual([]);
+});
+
 it('Keeps my phone draft through restart and leaves it with my account (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const world = { ...scene(), phone: true };
   const firstOwner = world.notes.ownerIdentity;

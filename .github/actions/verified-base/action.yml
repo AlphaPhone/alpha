@@ -1,0 +1,33 @@
+name: Verified comparison base
+description: Compare a pull request with its base or a develop push with the last successful ancestor checked by this workflow. An empty base requires all checks.
+outputs:
+  sha:
+    description: Git revision to compare against HEAD
+    value: ${{ steps.select.outputs.sha }}
+runs:
+  using: composite
+  steps:
+    - id: select
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+        workflow=${workflow%@*}
+        if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+          base=HEAD^1
+        elif [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/develop ]]; then
+          if ! green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?branch=develop&event=push&status=success&per_page=100" |
+            jq -r --arg path "$workflow" '.workflow_runs[] | select(
+              .path == $path and .head_repository.id == .repository.id and
+              .head_branch == "develop" and .event == "push" and .status == "completed" and .conclusion == "success"
+            ) | .head_sha'); then
+            echo "::warning::Cannot confirm earlier checks. Running in full."
+            exit 0
+          fi
+          base=$(git rev-list --first-parent --skip=1 HEAD | grep -Fxm1 -f <(printf '%s\n' "$green")) || exit 0
+        else
+          exit 0
+        fi
+        git diff --quiet "$base" HEAD -- .github/actions/verified-base "$workflow" || exit 0
+        echo "sha=$base" >> "$GITHUB_OUTPUT"

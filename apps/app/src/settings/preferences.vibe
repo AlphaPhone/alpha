@@ -7,7 +7,7 @@ import { Device, type SavedAppearance as Appearance, appearanceDocument, choices
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 import { canWriteSharedAccountPreferences } from "../surface.ts"
-import { accountShelfSnapshot, authorityOf, googleAccessKey, googleAccessOf } from "../account/bridge.vibe"
+import { type AccountIdentity, accountShelfSnapshot, authorityOf, googleAccessKey, googleAccessOf } from "../account/bridge.vibe"
 
 module web {
   /** @throws {never} */
@@ -63,12 +63,11 @@ effect function keepTheme(keep: number, chosen: Theme, legible: boolean): Event!
 }
 
 // spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing"; spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight"
-effect function readChoices(): (Chosen | undefined)!KeyValueStore.KeyValueStoreError!KeyValueStore.KeyValueStore {
+effect function readChoices(owner: AccountIdentity | undefined): (Chosen | undefined)!KeyValueStore.KeyValueStoreError!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const own = try store.get(keys.choices)
   const previous = own === undefined ? try store.get(keys.previousChoices) : undefined
   const choices = choicesDocument(own, previous)
-  const owner = accountShelfSnapshot().identity
   if (choices === undefined || owner === undefined) return choices
   const access = try googleAccessOf(owner)
   const other = choices.shares.filter((share) => share !== "GmailChanges" && share !== "CalendarEdits" && share !== "DriveChanges")
@@ -80,9 +79,8 @@ effect function readChoices(): (Chosen | undefined)!KeyValueStore.KeyValueStoreE
   ] }
 }
 
-function currentAuthority(): string {
-  const identity = accountShelfSnapshot().identity
-  return identity === undefined ? "" : authorityOf(identity)
+function currentAuthority(identity = accountShelfSnapshot().identity): string {
+  return identity?.organizationId && identity.userId && identity.credentialId ? authorityOf(identity) : ""
 }
 
 /**
@@ -91,23 +89,26 @@ function currentAuthority(): string {
  */
 service PrefsTurn {
   readonly lock: Semaphore.Semaphore
-  readonly reviewed: Ref.Ref<string>
+  readonly reviewed: Ref.Ref<{ ticket: number; authority: string }>
+  readonly restoreFor: Ref.Ref<string>
 }
 
 const prefsTurn = Layer.effect(PrefsTurn, effect {
-  const reviewed = try Ref.make("")
-  return { lock: Semaphore.makeUnsafe(1), reviewed }
+  const reviewed = try Ref.make({ ticket: 0, authority: "" })
+  const restoreFor = try Ref.make("")
+  return { lock: Semaphore.makeUnsafe(1), reviewed, restoreFor }
 })
 
 effect function documentRead(docRead: number): Event!!(KeyValueStore.KeyValueStore | PrefsTurn) {
   const { lock, reviewed } = try PrefsTurn
+  const owner = accountShelfSnapshot().identity
+  const authority = currentAuthority(owner)
+  try Ref.set(reviewed, { ticket: docRead, authority })
   return try lock.withPermits(1)(effect {
-    const authority = currentAuthority()
-    const choices = readChoices() catch () => undefined
-    try Ref.set(reviewed, authority)
+    const choices = readChoices(owner) catch () => undefined
     const read: Event = choices === undefined || authority !== currentAuthority()
-      ? { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }
-      : { type: "documentRead", docRead, readable: true, askFirst: choices.askFirst, images: choices.images, shares: [...choices.shares] }
+      ? { type: "documentRead", docRead, readable: false, accountReviewed: false, askFirst: true, images: false, shares: [] }
+      : { type: "documentRead", docRead, readable: true, accountReviewed: authority !== "", askFirst: choices.askFirst, images: choices.images, shares: [...choices.shares] }
     return read
   })
 }
@@ -121,7 +122,7 @@ effect function saved(save: number, choices: Chosen, consent: AgentGoogle): Even
     const store = try KeyValueStore.KeyValueStore
     const rejected = { type: "documentSaved", save, ok: false } satisfies Event
     if (!canWriteSharedAccountPreferences()) return rejected
-    if (consent.tag === "Consents" && (authority !== currentAuthority() || authority !== (try Ref.get(reviewed)))) return rejected
+    if (authority !== currentAuthority() || authority !== (try Ref.get(reviewed)).authority) return rejected
     const before = store.get(keys.choices) catch () => undefined
     const ok = effect { try store.set(keys.choices, JSON.stringify(choices)); return true } catch () => false
     if (!ok || consent.tag !== "Consents") return { type: "documentSaved", save, ok } satisfies Event
@@ -175,7 +176,7 @@ function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | Prefs
     when { tag: "KeepTheme", let keep, let chosen, let chosenLegible }: answer("keep", keepTheme(keep, chosen, chosenLegible), { type: "themeKept", keep, ok: false }, From.phone);
     when { tag: "SetTextSize", let sizeAsk, let percent }: answer("size", sizeApplied(sizeAsk, percent), { type: "sizeApplied", sizeAsk, result: "NotConfirmed", percent, at: untimed }, From.phone);
     when { tag: "ReadTextSize", let sizeRead }: answer("size", sizeAsked(sizeRead), { type: "sizeReported", sizeAsk: sizeRead, percent: 0 }, From.phone);
-    when { tag: "ReadDocument", let docRead }: answer("document", documentRead(docRead), { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }, From.phone);
+    when { tag: "ReadDocument", let docRead }: answer("document", documentRead(docRead), { type: "documentRead", docRead, readable: false, accountReviewed: false, askFirst: true, images: false, shares: [] }, From.phone);
     when { tag: "SaveDocument", let save, let saveAskFirst, let saveImages, let saveShares, let saveConsent }: answer("save", saved(save, { askFirst: saveAskFirst, images: saveImages, shares: saveShares }, saveConsent), { type: "documentSaved", save, ok: false }, From.phone);
     when { tag: "RecoverDocument", let recovery }: answer("recover", recovered(recovery), { type: "recovered", recovery, ok: false, at: untimed }, From.phone);
   }
@@ -271,15 +272,31 @@ const large = applying(Prefs.Machine, Prefs.largeText, effect (on) => {
  */
 const consented = applying(Prefs.Machine, (state) => ({ read: state.document.read, consent: state.agentGoogle }), effect (fact) => {
   if (!canWriteSharedAccountPreferences() || (fact.read.status !== "Loaded" && fact.read.status !== "Failed")) return
-  const { lock } = try PrefsTurn
+  const { lock, reviewed, restoreFor } = try PrefsTurn
   try lock.withPermits(1)(effect {
-    const said = (try (try Prefs.Machine).get()).agentGoogle
+    const state = try (try Prefs.Machine).get()
+    const read = state.document.read
+    const request = try Ref.get(reviewed)
     const identity = accountShelfSnapshot().identity
-    if (identity !== undefined && fact.read.status === "Loaded") return
-    if (said.tag === "Consents") try ignore((try Device).agentConsent({
-      gmailChanges: said.gmailChanges, calendarEdits: said.calendarEdits, driveChanges: said.driveChanges,
-      ...(identity === undefined ? {} : { expectedCredentialId: identity.credentialId }),
-    }))
+    const authority = currentAuthority(identity)
+    if (read.ticket !== fact.read.ticket || read.status !== fact.read.status || read.ticket !== request.ticket || authority !== request.authority) return
+    const said = state.agentGoogle
+    if (said.tag !== "Consents") return
+    const device = try Device
+    if (identity === undefined) {
+      try ignore(device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false }))
+      return
+    }
+    if (authority === "") return
+    const expectedCredentialId = identity.credentialId
+    if (read.status === "Failed") {
+      if (try device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId })) try Ref.set(restoreFor, authority)
+      return
+    }
+    if (!state.accountReviewed || (try Ref.get(restoreFor)) !== authority) return
+    const access = try googleAccessOf(identity)
+    if (authority !== currentAuthority() || said.gmailChanges !== access.mail || said.calendarEdits !== access.calendar || said.driveChanges !== access.drive) return
+    if (try device.agentConsent({ gmailChanges: access.mail, calendarEdits: access.calendar, driveChanges: access.drive, expectedCredentialId })) try Ref.set(restoreFor, "")
   })
 })
 

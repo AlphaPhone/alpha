@@ -15,6 +15,7 @@ on:
       - 'packages/**'
       - 'scripts/ci/**'
       - '.github/actions/setup/**'
+      - '.github/actions/verified-base/**'
       - '.github/actions/native-messages/**'
       - '.nvmrc'
       - 'eliza.lock.json'
@@ -51,29 +52,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.ref == 'refs/heads/develop' && 64 || 2 }}
           filter: blob:none
           sparse-checkout: |
             .github/workflows/android.yml
+            .github/actions/verified-base
           persist-credentials: false
+      - id: base
+        uses: ./.github/actions/verified-base
       - id: scope
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-          BEFORE_SHA: ${{ github.event.before }}
+          BASE: ${{ steps.base.outputs.sha }}
         run: |
           run_build=true
           run_native_suite=true
-          can_diff=false
-          if [[ $EVENT_NAME == pull_request ]]; then
-            can_diff=true
-          elif [[ $EVENT_NAME == push && $IS_DEFAULT_BRANCH == true && -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]]; then
-            parent=$(git rev-parse --verify HEAD^1 2>/dev/null || true)
-            if [[ $parent == "$BEFORE_SHA" ]]; then
-              can_diff=true
-            fi
-          fi
-          if [[ $can_diff == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD) && [[ -n $changed ]]; then
+          if [[ -n $BASE ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD) && [[ -n $changed ]]; then
             if ! awk '
               /^"/ { found = 1; next }
               /^apps\/app\/(test|spec)\// { next }

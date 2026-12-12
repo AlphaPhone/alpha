@@ -365,10 +365,20 @@ pure def alwaysADisconnectNamesItsAccount(g: Google): bool = and {
 
 ### Only a disconnect the readback confirmed leaves an account's sync paused
 
+This is the result of a completed, valid readback. While the result is
+unknown, an unavailable or malformed account list keeps sync paused. A
+later valid list resumes the paused account if it is still linked; if the
+account is absent, there is nothing to resume.
+
 ```quint
-pure def stepOnlyAConfirmedDisconnectLeavesSyncPaused(before: Google, after: Google, out: List[Effect]): bool =
-  (before.paused > 0 and after.paused != before.paused and holds(after.links, before.paused))
-    implies out.some(e => match e { | ResumeSync(r) => r.account == before.paused | _ => false })
+pure def stepOnlyAConfirmedDisconnectLeavesSyncPaused(before: Google, via: str, after: Google, out: List[Effect]): bool =
+  val resumed = out.some(e => match e { | ResumeSync(r) => r.account == before.paused | _ => false })
+  val checking = via == "listed" and before.paused > 0
+  and {
+    (before.paused > 0 and after.paused != before.paused and holds(after.links, before.paused)) implies resumed,
+    (checking and after.list.status == R::Failed) implies (after.paused == before.paused and not(resumed)),
+    (checking and after.list.status == R::Loaded) implies (after.paused == 0 and (resumed iff holds(after.links, before.paused))),
+  }
 ```
 
 ### A disconnect left still connected resumes the account's sync
