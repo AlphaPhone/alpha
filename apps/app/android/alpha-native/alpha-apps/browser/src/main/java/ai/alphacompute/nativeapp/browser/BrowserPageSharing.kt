@@ -92,8 +92,9 @@ internal class BrowserPageSharing(
 
     fun permitsReview(page: BrowserTab): Boolean {
         val owner = approved ?: return false
+        val previousNavigation = previousTabs[page.id]
         return owner === sessions.value && pages.value.activeTab === page && page.canReviewForChat &&
-            previousTabs[page.id] != page.pageTextRevision
+            (previousNavigation == null || !page.isPrivate && previousNavigation != page.navigationGeneration)
     }
 
     suspend fun freshPage(
@@ -162,7 +163,7 @@ internal class BrowserPageSharing(
         clear()
         if (owner == null || sessions.value !== owner) return
         if (ownerScope != null && ownerScope != owner.ownerScope) {
-            previousTabs = pages.value.tabs.associate { it.id to it.pageTextRevision }
+            previousTabs = pages.value.tabs.associate { it.id to it.navigationGeneration }
         }
         ownerScope = owner.ownerScope
         sharing = scope.launch {

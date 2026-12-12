@@ -54,6 +54,7 @@ data class BrowserTab(
     val pageTextRevision: Long = 0L,
     val pageTextSensitive: Boolean = false,
     val committed: Boolean = false,
+    val navigationGeneration: Long = 0L,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -391,6 +392,7 @@ class BrowserStore(
                         url = safeUrl,
                         isLoading = true,
                         committed = false,
+                        navigationGeneration = tab.navigationGeneration + 1L,
                         progress = tab.progress.coerceAtLeast(15),
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                         errorMessage = null,

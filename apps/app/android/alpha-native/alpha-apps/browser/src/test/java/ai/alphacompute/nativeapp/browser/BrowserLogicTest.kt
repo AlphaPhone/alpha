@@ -927,6 +927,40 @@ class BrowserLogicTest {
         assertNull(shown)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun anOldDocumentFinishingItsFieldCheckAfterAnOwnerChangeDoesNotBecomeShareable() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/page"
+        store.onWebPageStarted(id, url)
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, readChoice = { true },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        runCurrent()
+        sessions.value = session(2, "b")
+        runCurrent()
+        store.onWebPageFinished(id, url, "Old page", false, false)
+        store.onWebPageTextExtracted(id, url, "Delayed result")
+        runCurrent()
+        val prior = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(prior.canAskAlpha)
+        assertFalse(sharing.permitsReview(prior))
+        assertNull(shown?.browserPage)
+        assertFalse(requireNotNull(shown).toBoundedSnapshotJson().contains("Delayed result"))
+        store.onWebPageStarted(id, url)
+        store.onWebPageFinished(id, url, "New page", false, false)
+        store.onWebPageTextExtracted(id, url, "Fresh result")
+        runCurrent()
+        assertTrue(sharing.permits(requireNotNull(store.uiState.value.activeTab)))
+        assertTrue(requireNotNull(shown?.browserPage).text.contains("Fresh result"))
+        sharing.pause()
+    }
+
     @Test
     fun pageReadBudgetIncludesMainThreadDelayAndRejectsLateResultsAndClockRollback() = runTest {
         var now = 1_000L
@@ -1162,6 +1196,14 @@ class BrowserLogicTest {
         sessions.value = session(2L, "b")
         runCurrent()
         assertFalse(sharing.permitsReview(page))
+        store.onWebPageStarted(id, url)
+        store.onWebPageFinished(id, url, "Reloaded private tab", false, false)
+        runCurrent()
+        assertFalse(sharing.permitsReview(requireNotNull(store.uiState.value.activeTab)))
+        val newId = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(newId, url, "New private tab", false, false)
+        runCurrent()
+        assertTrue(sharing.permitsReview(requireNotNull(store.uiState.value.activeTab)))
         sharing.pause()
     }
 
