@@ -1,0 +1,564 @@
+// spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
+import {
+  DriveProtocolFailed,
+  DriveUnreachable,
+  type DriveFailure,
+  type DriveFile,
+  type DriveScopeContext,
+  type DriveTransportOptions,
+  type ManagedDriveClient,
+  type ManagedDriveTransport,
+  extractCloudRefusalDetails,
+  managedDriveClient,
+} from "@elizaos/plugin-drive-client"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { type Account, boundedSignal } from "./cloud.vibe"
+import { shareSystemText } from "./device.vibe"
+
+module web {
+  import createDOMPurify from "dompurify"
+  import { drawPdf } from "./browser-pdf.ts"
+
+  const maxHtmlBytes = 512 * 1024
+  const forbiddenHtmlTags = [
+    "script", "style", "form", "input", "button", "textarea", "select",
+    "iframe", "object", "embed", "video", "audio", "source", "link", "meta", "base", "template",
+    "svg", "math",
+  ]
+  const forbiddenHtmlAttrs = [
+    "srcdoc", "action", "formaction", "ping", "autofocus", "onerror", "onload", "onclick",
+  ]
+
+  const trackedUrls = new Map<string, Set<string>>()
+
+  /** Decode standard base64 into an immutable ArrayBuffer-backed Uint8Array. @throws {never} */
+  export function base64ToBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
+    if (dataBase64 === "") return new Uint8Array(new ArrayBuffer(0))
+    const normalized = dataBase64.replace(/-/gu, "+").replace(/_/gu, "/")
+    try {
+      const binary = atob(normalized)
+      const buffer = new ArrayBuffer(binary.length)
+      const bytes = new Uint8Array(buffer)
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+      return bytes
+    } catch {
+      return new Uint8Array(new ArrayBuffer(0))
+    }
+  }
+
+  /** Encode bytes into standard base64 without blowing the call stack on large payloads. @throws {never} */
+  export function bytesToBase64(bytes: Uint8Array): string {
+    if (bytes.byteLength === 0) return ""
+    const chunkSize = 0x8000
+    const parts: string[] = []
+    for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+      const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + chunkSize))
+      parts.push(String.fromCharCode(...slice))
+    }
+    return btoa(parts.join(""))
+  }
+
+  /** Decode base64 UTF-8 bytes into plain text. @throws {never} */
+  export function decodeUtf8Base64(dataBase64: string): string {
+    return new TextDecoder().decode(base64ToBytes(dataBase64))
+  }
+
+  /** Encode plain UTF-8 text into base64. @throws {never} */
+  export function encodeUtf8Base64(text: string): string {
+    return bytesToBase64(new TextEncoder().encode(text))
+  }
+
+  /** Allocate a blob URL tracked under `ownerKey` so closing or switching revokes it cleanly. @throws {never} */
+  export function createTrackedBlobUrl(ownerKey: string, bytes: Uint8Array<ArrayBuffer>, mimeType: string): string {
+    const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" })
+    const url = URL.createObjectURL(blob)
+    const bucket = trackedUrls.get(ownerKey) ?? new Set<string>()
+    bucket.add(url)
+    trackedUrls.set(ownerKey, bucket)
+    return url
+  }
+
+  /** Allocate a blob URL from an existing Blob tracked under `ownerKey`. @throws {never} */
+  export function trackExistingBlob(ownerKey: string, blob: Blob): string {
+    const url = URL.createObjectURL(blob)
+    const bucket = trackedUrls.get(ownerKey) ?? new Set<string>()
+    bucket.add(url)
+    trackedUrls.set(ownerKey, bucket)
+    return url
+  }
+
+  /** Revoke every blob URL registered to `ownerKey`. @throws {never} */
+  export function revokeTrackedBlobUrls(ownerKey: string): void {
+    const bucket = trackedUrls.get(ownerKey)
+    if (bucket === undefined) return
+    for (const url of bucket) {
+      try { URL.revokeObjectURL(url) } catch { continue }
+    }
+    trackedUrls.delete(ownerKey)
+  }
+
+  /** Revoke all tracked Drive blob URLs. @throws {never} */
+  export function revokeAllDriveBlobUrls(): void {
+    for (const key of [...trackedUrls.keys()]) revokeTrackedBlobUrls(key)
+  }
+
+  /** Rasterize one PDF page via Alpha's isolated PDF worker and track its resulting blob URL. @throws {never} */
+  export async function renderDrivePdfPage(
+    bytes: Uint8Array<ArrayBuffer>,
+    page: number,
+    ownerKey: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly ok: true; readonly page: number; readonly pageCount: number; readonly imageUrl: string }
+    | { readonly ok: false; readonly message: string }
+  > {
+    if (typeof Worker === "undefined") {
+      return { ok: false, message: "PDF rendering is unavailable in this environment." }
+    }
+    try {
+      const blob = new Blob([bytes], { type: "application/pdf" })
+      const raster = await drawPdf(blob, page, signal)
+      if (raster.status !== "rendered") {
+        return { ok: false, message: raster.message }
+      }
+      return {
+        ok: true,
+        page: raster.page,
+        pageCount: raster.pageCount,
+        imageUrl: trackExistingBlob(ownerKey, raster.image),
+      }
+    } catch {
+      return { ok: false, message: "This PDF could not be rendered." }
+    }
+  }
+
+  /** Sanitize untrusted HTML with DOMPurify directly (no post-sanitize re-parsing) and wrap it in a strict CSP document for `<iframe sandbox="">`. @throws {never} */
+  export function sanitizeDriveHtml(rawHtml: string): string {
+    const encodedLen = new TextEncoder().encode(rawHtml).length
+    if (encodedLen > maxHtmlBytes) {
+      return "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><p>HTML preview exceeds the 512 KiB safety limit.</p></body></html>"
+    }
+    const stripFallback = (input: string): string => {
+      if (typeof document === "undefined") {
+        return input.replace(/[<>&"]/gu, (ch) => ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === "&" ? "&amp;" : "&quot;")
+      }
+      const template = document.createElement("template")
+      template.innerHTML = input
+      for (const node of template.content.querySelectorAll(forbiddenHtmlTags.join(","))) node.remove()
+      for (const node of template.content.querySelectorAll("*")) {
+        for (const attr of [...node.attributes]) {
+          const lower = attr.name.toLowerCase()
+          if (lower.startsWith("on") || forbiddenHtmlAttrs.includes(lower)) {
+            node.removeAttribute(attr.name)
+          }
+        }
+      }
+      return template.innerHTML
+    }
+    const preStripped = stripFallback(rawHtml)
+    const purifier = typeof window !== "undefined" ? createDOMPurify(window) : createDOMPurify()
+    const clean = purifier.isSupported
+      ? purifier.sanitize(preStripped, {
+          USE_PROFILES: { html: true },
+          ALLOW_DATA_ATTR: false,
+          FORBID_TAGS: forbiddenHtmlTags,
+          FORBID_ATTR: forbiddenHtmlAttrs,
+        })
+      : preStripped
+    const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:16px;overflow-wrap:anywhere;font:1rem/1.6 system-ui,sans-serif;color:CanvasText;background:Canvas}img{max-width:100%;height:auto}</style></head><body>${clean}</body></html>`
+  }
+
+  /** Trigger a browser download for `bytes` and immediately revoke the temporary object URL. @throws {never} */
+  export function triggerBrowserDownload(filename: string, bytes: Uint8Array<ArrayBuffer>, mimeType: string): boolean {
+    if (typeof document === "undefined") return false
+    const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" })
+    const url = URL.createObjectURL(blob)
+    try {
+      const anchor = document.createElement("a")
+      anchor.href = url
+      anchor.download = filename || "download"
+      anchor.rel = "noopener noreferrer"
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      return true
+    } catch {
+      return false
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  /** Trigger the host print dialog when available. @throws {never} */
+  export function triggerPrint(): boolean {
+    if (typeof window === "undefined" || typeof window.print !== "function") return false
+    try {
+      window.print()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Open a local file picker for uploading files to Drive. @throws {never} */
+  export function pickLocalFiles(accept?: string): Promise<readonly { readonly name: string; readonly mimeType: string; readonly bytes: Uint8Array<ArrayBuffer> }[]> {
+    if (typeof document === "undefined") return Promise.resolve([])
+    return new Promise((resolve) => {
+      const input = document.createElement("input")
+      input.type = "file"
+      input.multiple = false
+      if (accept) input.accept = accept
+      const finish = async () => {
+        const list = input.files
+        if (!list || list.length === 0) {
+          resolve([])
+          return
+        }
+        const results: { readonly name: string; readonly mimeType: string; readonly bytes: Uint8Array<ArrayBuffer> }[] = []
+        for (const file of Array.from(list)) {
+          const buf = await file.arrayBuffer()
+          results.push({
+            name: file.name,
+            mimeType: file.type || "application/octet-stream",
+            bytes: new Uint8Array(buf),
+          })
+        }
+        resolve(results)
+      }
+      input.addEventListener("change", () => { void finish() }, { once: true })
+      input.addEventListener("cancel", () => resolve([]), { once: true })
+      input.click()
+    })
+  }
+
+  /** Parse raw HTTP JSON text safely. @throws {never} */
+  export function parseJsonSafe(raw: string): unknown {
+    if (raw.trim() === "") return undefined
+    try { return JSON.parse(raw) as unknown } catch { return undefined }
+  }
+}
+
+import {
+  base64ToBytes,
+  bytesToBase64,
+  createTrackedBlobUrl,
+  decodeUtf8Base64,
+  encodeUtf8Base64,
+  parseJsonSafe,
+  pickLocalFiles,
+  renderDrivePdfPage,
+  revokeAllDriveBlobUrls,
+  revokeTrackedBlobUrls,
+  sanitizeDriveHtml,
+  triggerBrowserDownload,
+  triggerPrint,
+} from web
+
+export {
+  base64ToBytes,
+  bytesToBase64,
+  createTrackedBlobUrl,
+  decodeUtf8Base64,
+  encodeUtf8Base64,
+  pickLocalFiles,
+  renderDrivePdfPage,
+  revokeAllDriveBlobUrls,
+  revokeTrackedBlobUrls,
+  sanitizeDriveHtml,
+  triggerBrowserDownload,
+  triggerPrint,
+}
+
+const drivePlaceholderOrigin = "https://cloud.invalid"
+const defaultDriveTimeoutMs = 15_000
+const multipartMaxBytes = 5 * 1024 * 1024
+const maxUploadTotalBytes = 512 * 1024 * 1024
+const defaultResumableChunkBytes = 256 * 1024
+const mediaRangeChunkBytes = 2 * 1024 * 1024
+const maxDirectMediaBlobBytes = 25 * 1024 * 1024
+const maxBufferedStreamBytes = 64 * 1024 * 1024
+
+/** Build `@elizaos/plugin-drive-client`'s `ManagedDriveClient` over Alpha's `Cloud` service. */
+export function cloudDriveClient(cloud: Account): ManagedDriveClient {
+  const transport: ManagedDriveTransport = {
+    effect request(path: string, options: DriveTransportOptions): unknown!DriveFailure {
+      const method = options.method ?? "GET"
+      const headers: Record<string, string> = { ...(options.headers ?? {}) }
+      if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey
+      if (options.ifMatch !== undefined) headers["if-match"] = options.ifMatch
+      let body: string | undefined
+      if (options.body !== undefined) {
+        headers["content-type"] = "application/json"
+        body = JSON.stringify(options.body)
+      }
+      const deadline = boundedSignal(undefined, options.timeoutMs ?? defaultDriveTimeoutMs)
+      const response = try Effect.tryPromise({
+        try: async (signal) => {
+          try {
+            return await cloud.fetch(`${drivePlaceholderOrigin}${path}`, {
+              method,
+              headers,
+              ...(body === undefined ? {} : { body }),
+              signal: deadline.signal ?? signal,
+            })
+          } finally {
+            deadline.release()
+          }
+        },
+        catch: (cause) => new DriveUnreachable({ cause }),
+      })
+      const text = try Effect.tryPromise({
+        try: () => response.text(),
+        catch: (cause) => new DriveUnreachable({ cause }),
+      })
+      const parsed = parseJsonSafe(text)
+      if (!response.ok) {
+        const details = extractCloudRefusalDetails(parsed)
+        const retryHeader = response.headers.get("retry-after")
+        const retryFromHeader = retryHeader !== null && /^\d+$/u.test(retryHeader.trim()) ? Number(retryHeader.trim()) : undefined
+        const retryAfterSeconds = details.retryAfterSeconds ?? retryFromHeader
+        throw new DriveProtocolFailed({
+          code: "http",
+          status: response.status,
+          errorCode: details.errorCode,
+          reason: details.reason,
+          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+        })
+      }
+      if (parsed === undefined && response.status !== 204) {
+        throw new DriveProtocolFailed({
+          code: "invalid-response",
+          status: response.status,
+          errorCode: "invalid_response",
+          reason: "empty_json_body",
+        })
+      }
+      return parsed
+    },
+  }
+  return managedDriveClient(transport)
+}
+
+/** Upload bytes using multipart <=5 MiB or 256 KiB-aligned resumable sessions >5 MiB. */
+export effect function uploadDriveBytes(
+  client: ManagedDriveClient,
+  input: {
+    readonly name: string
+    readonly mimeType: string
+    readonly bytes: Uint8Array
+    readonly parents?: readonly string[]
+    readonly description?: string
+    readonly idempotencyKey?: string
+    readonly existingSessionToken?: string
+    readonly startOffset?: number
+    readonly onSession?: (sessionToken: string) => void
+    readonly onProgress?: (percent: number, uploadedBytes: number) => void
+    readonly isCancelled?: () => boolean
+  },
+  scope?: DriveScopeContext,
+): DriveFile!DriveFailure {
+  const totalBytes = input.bytes.byteLength
+  if (totalBytes <= 0 || totalBytes > maxUploadTotalBytes) {
+    throw new DriveProtocolFailed({
+      code: "http",
+      status: 413,
+      errorCode: "upload_too_large",
+      reason: "exceeds_512_mib",
+    })
+  }
+  if (totalBytes <= multipartMaxBytes) {
+    const file = try client.uploadMultipart({
+      name: input.name,
+      mimeType: input.mimeType,
+      dataBase64: bytesToBase64(input.bytes),
+      byteLength: totalBytes,
+      ...(input.parents === undefined ? {} : { parents: input.parents }),
+      ...(input.description === undefined ? {} : { description: input.description }),
+      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+    }, scope)
+    input.onProgress?.(100, totalBytes)
+    return file
+  }
+  let sessionToken = input.existingSessionToken
+  let chunkSize = defaultResumableChunkBytes
+  if (sessionToken === undefined) {
+    const session = try client.beginResumableUpload({
+      name: input.name,
+      mimeType: input.mimeType,
+      totalBytes,
+      ...(input.parents === undefined ? {} : { parents: input.parents }),
+      ...(input.description === undefined ? {} : { description: input.description }),
+      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+    }, scope)
+    sessionToken = session.sessionToken
+    chunkSize = Math.max(defaultResumableChunkBytes, Math.min(session.maxChunkBytes, session.chunkQuantum * 4))
+    input.onSession?.(sessionToken)
+  }
+  let offset = input.startOffset ?? 0
+  let uploadedFile: DriveFile | null = null
+  while (offset < totalBytes) {
+    if (input.isCancelled?.() === true) {
+      throw new DriveUnreachable({ cause: "upload_cancelled" })
+    }
+    const remaining = totalBytes - offset
+    const size = Math.min(chunkSize, remaining)
+    const slice = input.bytes.subarray(offset, offset + size)
+    const result = try client.uploadResumableChunk({
+      sessionToken,
+      offset,
+      totalBytes,
+      chunkBytes: size,
+      dataBase64: bytesToBase64(slice),
+    }, scope)
+    offset = result.uploadedBytes > offset ? result.uploadedBytes : offset + size
+    const percent = Math.min(result.complete ? 100 : 99, Math.max(1, Math.round((offset / totalBytes) * 100)))
+    input.onProgress?.(percent, offset)
+    if (result.complete && result.file !== null) {
+      uploadedFile = result.file
+      break
+    }
+  }
+  if (uploadedFile === null) {
+    throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_file", reason: "resumable_upload_incomplete" })
+  }
+  return uploadedFile
+}
+
+/** Load media bytes via direct fetch (<=25 MiB) or bounded Range chunks (<=64 MiB) into a tracked Blob URL, refusing oversized media instead of truncating and never placing Bearer tokens in URLs. */
+export effect function loadMediaBlobUrl(
+  client: ManagedDriveClient,
+  fileId: string,
+  mimeType: string,
+  sizeBytes: number,
+  streaming: boolean,
+  ownerKey: string,
+  scope?: DriveScopeContext,
+): { readonly url: string; readonly bytes: Uint8Array<ArrayBuffer>; readonly mimeType: string }!DriveFailure {
+  if (!streaming) {
+    const payload = try client.getFileContent(fileId, { previewKind: "media" }, scope)
+    const bytes = base64ToBytes(payload.dataBase64)
+    if (bytes.byteLength > maxDirectMediaBlobBytes) {
+      throw new DriveProtocolFailed({ code: "http", status: 413, errorCode: "media_too_large", reason: "exceeds_25_mib_blob_limit" })
+    }
+    const resolvedMime = payload.mimeType || mimeType || "application/octet-stream"
+    return { url: createTrackedBlobUrl(ownerKey, bytes, resolvedMime), bytes, mimeType: resolvedMime }
+  }
+  if (sizeBytes > maxBufferedStreamBytes) {
+    throw new DriveProtocolFailed({ code: "http", status: 413, errorCode: "media_too_large", reason: "exceeds_buffered_stream_limit" })
+  }
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let resolvedMime = mimeType || "application/octet-stream"
+  let offset = 0
+  let totalKnown = Math.max(sizeBytes, mediaRangeChunkBytes)
+  while (offset < totalKnown) {
+    const end = Math.min(offset + mediaRangeChunkBytes - 1, totalKnown - 1)
+    const payload = try client.getFileContent(fileId, { rangeStart: offset, rangeEnd: end, previewKind: "media" }, scope)
+    resolvedMime = payload.mimeType || resolvedMime
+    if (payload.totalBytes > maxBufferedStreamBytes) {
+      throw new DriveProtocolFailed({ code: "http", status: 413, errorCode: "media_too_large", reason: "exceeds_buffered_stream_limit" })
+    }
+    const part = base64ToBytes(payload.dataBase64)
+    if (part.byteLength === 0) break
+    if (offset + part.byteLength > maxBufferedStreamBytes) {
+      throw new DriveProtocolFailed({ code: "http", status: 413, errorCode: "media_too_large", reason: "exceeds_buffered_stream_limit" })
+    }
+    chunks.push(part)
+    offset += part.byteLength
+    if (payload.totalBytes > 0) totalKnown = payload.totalBytes
+    if (!payload.partial) break
+  }
+  const combinedLength = chunks.reduce((sum, item) => sum + item.byteLength, 0)
+  const buffer = new ArrayBuffer(combinedLength)
+  const combined = new Uint8Array(buffer)
+  let writePos = 0
+  for (const part of chunks) {
+    combined.set(part, writePos)
+    writePos += part.byteLength
+  }
+  return { url: createTrackedBlobUrl(ownerKey, combined, resolvedMime), bytes: combined, mimeType: resolvedMime }
+}
+
+/** Hand off a Drive item link or text summary to the system share sheet. */
+export effect function handOffDriveItem(name: string, webViewLink: string | null, printMode: boolean): boolean!! {
+  if (printMode) return try sync(triggerPrint)
+  const text = webViewLink && webViewLink.trim() !== "" ? `${name}\n${webViewLink}` : name
+  return try shareSystemText(name, text)
+}
+
+/** One device-local offline cached Drive item stored under the owner's account-scoped cache key. */
+export interface OfflinePinnedEntry {
+  readonly file: DriveFile
+  readonly contentBase64: string
+  readonly mimeType: string
+  readonly cachedAt: number
+}
+
+const offlineIndexPrefix = "alpha/drive/offline-index/"
+const offlineBlobPrefix = "alpha/drive/offline-blob/"
+
+schema OfflineIndexDoc {
+  readonly ids: string[]
+}
+
+effect function readOfflineIndex(cacheKey: string): string[]!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const raw = store.get(`${offlineIndexPrefix}${cacheKey}`) catch () => undefined
+  if (raw === undefined) return []
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(OfflineIndexDoc))(raw)
+  return Option.isSome(decoded) ? [...decoded.value.ids] : []
+}
+
+/** Persist a file's metadata and bytes in the device-local offline pin cache for `cacheKey`. */
+export effect function saveOfflinePin(cacheKey: string, entry: OfflinePinnedEntry): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const ids = try readOfflineIndex(cacheKey)
+  const nextIds = ids.includes(entry.file.id) ? ids : [...ids, entry.file.id]
+  return effect {
+    try store.set(`${offlineBlobPrefix}${cacheKey}/${entry.file.id}`, JSON.stringify(entry))
+    try store.set(`${offlineIndexPrefix}${cacheKey}`, JSON.stringify({ ids: nextIds }))
+    return true
+  } catch () => false
+}
+
+/** Read one pinned offline entry for `cacheKey` and `fileId`. */
+export effect function readOfflinePin(cacheKey: string, fileId: string): (OfflinePinnedEntry | undefined)!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const raw = store.get(`${offlineBlobPrefix}${cacheKey}/${fileId}`) catch () => undefined
+  if (raw === undefined) return undefined
+  const parsed = parseJsonSafe(raw)
+  if (typeof parsed !== "object" || parsed === null) return undefined
+  const rec = parsed as Partial<OfflinePinnedEntry>
+  if (!rec.file || typeof rec.file.id !== "string" || typeof rec.contentBase64 !== "string") return undefined
+  return rec as OfflinePinnedEntry
+}
+
+/** List all locally pinned offline Drive files for `cacheKey`. */
+export effect function listOfflinePins(cacheKey: string): OfflinePinnedEntry[]!!KeyValueStore.KeyValueStore {
+  const ids = try readOfflineIndex(cacheKey)
+  const out: OfflinePinnedEntry[] = []
+  for (const id of ids) {
+    const entry = try readOfflinePin(cacheKey, id)
+    if (entry !== undefined) out.push(entry)
+  }
+  return out
+}
+
+/** Remove one file from the device-local offline pin cache. */
+export effect function removeOfflinePin(cacheKey: string, fileId: string): void!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const ids = try readOfflineIndex(cacheKey)
+  const nextIds = ids.filter((id) => id !== fileId)
+  try ignore(store.remove(`${offlineBlobPrefix}${cacheKey}/${fileId}`))
+  try ignore(store.set(`${offlineIndexPrefix}${cacheKey}`, JSON.stringify({ ids: nextIds })))
+}
+
+/** Drop every cached offline pin for `cacheKey` (called on sign-out, account switch, or revoked read grant). */
+export effect function clearOfflinePins(cacheKey: string): void!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const ids = try readOfflineIndex(cacheKey)
+  for (const id of ids) {
+    try ignore(store.remove(`${offlineBlobPrefix}${cacheKey}/${id}`))
+  }
+  try ignore(store.remove(`${offlineIndexPrefix}${cacheKey}`))
+}

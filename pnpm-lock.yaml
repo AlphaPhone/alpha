@@ -301,6 +301,9 @@ importers:
       '@elizaos/plugin-calendar-client':
         specifier: link:../../.eliza/packages/plugin-calendar-client
         version: link:../../.eliza/packages/plugin-calendar-client
+      '@elizaos/plugin-drive':
+        specifier: link:../../.eliza/packages/plugin-drive
+        version: link:../../.eliza/packages/plugin-drive
       '@elizaos/plugin-notes':
         specifier: link:../../.eliza/packages/plugin-notes
         version: link:../../.eliza/packages/plugin-notes
@@ -383,6 +386,9 @@ importers:
       '@elizaos/plugin-calendar-client':
         specifier: link:../../.eliza/packages/plugin-calendar-client
         version: link:../../.eliza/packages/plugin-calendar-client
+      '@elizaos/plugin-drive-client':
+        specifier: link:../../.eliza/packages/plugin-drive-client
+        version: link:../../.eliza/packages/plugin-drive-client
       '@elizaos/plugin-files-client':
         specifier: link:../../.eliza/packages/plugin-files-client
         version: link:../../.eliza/packages/plugin-files-client

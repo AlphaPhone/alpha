@@ -283,7 +283,7 @@ effect function navigationEnded(conversation: ConversationMachine.Shape, ticket:
 }
 
 export const voiceViews: ReadonlyArray<View> = [
-  "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Contacts", "Files", "Workflows", "Wallet", "Settings",
+  "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Contacts", "Files", "Drive", "Workflows", "Wallet", "Settings",
 ]
 
 export function placeOf(view: View | undefined): number {

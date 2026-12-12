@@ -1,0 +1,820 @@
+// @vitest-environment happy-dom
+// spec/app/drive/access.md, "Story: Connect and switch Google Drive accounts with explicit read/write grants"
+// spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely"
+// spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
+// spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/sharing.md, "Story: Two-step confirmation for public links, external sharing, access-proposal approval and permanent deletion"
+// spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+import { DRIVE_MIME_TYPES } from "@elizaos/plugin-drive-client";
+import { Effect } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Drive } from "../gen/app__drive.effect.vibe";
+import { Machine as AgentDrive } from "../gen/app__drive__agent.effect.vibe";
+import { canApproveAction } from "../gen/app__drive__agent.ts";
+import { Machine as Sharing } from "../gen/app__drive__sharing.effect.vibe";
+import { Machine as Viewer } from "../gen/app__drive__viewer.effect.vibe";
+import { isOpen } from "../gen/app__drive__viewer.ts";
+import { Machine as Home } from "../gen/app__home.effect.vibe";
+import { Machine as Prefs } from "../gen/app__settings__preferences.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { inFlight } from "../gen/kit__attempt.ts";
+import { openDriveTarget, proposeDriveAgentAction } from "../src/drive/agent-shell.vibe";
+import driveArea from "../src/drive/index.tsx";
+import { canonicalDriveApprovalDigest, frameUntrustedDriveData } from "../src/drive/mapping.ts";
+import { syncDriveAccounts } from "../src/drive/shell.vibe";
+import { DriveStore } from "../src/drive/store.vibe";
+import home from "../src/home/index.tsx";
+import { From, untimed } from "../src/runtime/index.vibe";
+import { closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
+import type { FakeDriveAccount } from "./fakes/drive.ts";
+import { type Scene, scene } from "./fakes/scene.ts";
+
+underAct();
+afterEach(closeAll);
+
+const driveMounts = only("home", "view:Drive", "view:Settings");
+
+const fullDriveAccount = (email = "owner@alpha.test", connectionId = "grant-drive-1"): FakeDriveAccount => ({
+  configured: true,
+  connected: true,
+  reason: "connected",
+  identity: { email, name: email.split("@")[0] },
+  grantedCapabilities: ["google.basic_identity", "google.drive.read", "google.drive.write"],
+  connectionId,
+});
+
+const readOnlyDriveAccount = (email = "reader@alpha.test", connectionId = "grant-drive-ro"): FakeDriveAccount => ({
+  configured: true,
+  connected: true,
+  reason: "connected",
+  identity: { email, name: "Reader" },
+  grantedCapabilities: ["google.basic_identity", "google.drive.read"],
+  connectionId,
+});
+
+const afterDraw = (check: () => void | Promise<void>) => vi.waitFor(async () => {
+  await drawn(() => undefined);
+  await check();
+}, { timeout: 3_000 });
+
+const clickByText = (text: string, root: ParentNode = document.querySelector("[data-alpha-drive]") ?? document) => drawn(() => {
+  const candidates = [...root.querySelectorAll<HTMLElement>("button, [role=tab], [role=menuitem], [role=option], [role=dialog] button")];
+  const found = candidates.find((el) => el.textContent?.trim() === text || el.getAttribute("aria-label") === text)
+    ?? candidates.find((el) => el.textContent?.trim().startsWith(text));
+  if (!found) throw new Error(`No control matching "${text}" in DOM`);
+  found.click();
+});
+
+const clickDialogButton = (label: string) => drawn(() => {
+  const found = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button, [role=alertdialog] button")]
+    .find((el) => el.textContent?.trim() === label || el.getAttribute("aria-label") === label);
+  if (!found) throw new Error(`No dialog button "${label}"`);
+  found.click();
+});
+
+async function openDriveWorld(configure?: (w: Scene) => void) {
+  const world = scene();
+  world.drive.accounts = [fullDriveAccount()];
+  configure?.(world);
+  const opened = await open(world, driveMounts);
+  const { alpha } = opened;
+  await afterDraw(async () => {
+    const state = await home.runtime(alpha).runPromise(Home.use((m) => m.get()));
+    expect(state.tiles.load.status).toBe("Loaded");
+    expect(document.querySelector("[data-home-tile='view:Drive']")).not.toBeNull();
+  });
+  await drawn(() => {
+    const tile = document.querySelector<HTMLButtonElement>("[data-home-tile='view:Drive']");
+    if (!tile) throw new Error("Missing Drive tile on Home");
+    tile.click();
+  });
+  await until(alpha, alpha.runtime, Shell, (sh) => sh.trail.at(-1) === "Drive");
+  const rt = driveArea.runtime(alpha);
+  await until(alpha, rt, Drive, (d) => d.account > 0 || (world.drive.accounts?.length ?? 0) === 0);
+  if ((world.drive.accounts?.length ?? 0) > 0 && !world.drive.offline) {
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded");
+  }
+  return { world, alpha, rt, close: opened.close };
+}
+
+describe("Alpha Phone Google Drive app", () => {
+  it(`Browses Home Suggested & Activity, Starred, Shared, Files (My Drive & Shared drives), breadcrumbs, sort, grid/list and multi-select (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Q4 Strategy Plan");
+      expect(document.body.textContent).toContain("Projects");
+    });
+
+    await clickByText("Activity");
+    await until(alpha, rt, Drive, (d) => d.homeSection === "ActivitySection" && d.listing.status === "Loaded");
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("requested Commenter access");
+      expect(document.body.textContent).toContain("Can we confirm the launch date?");
+    });
+
+    await clickByText("Starred");
+    await until(alpha, rt, Drive, (d) => d.tab === "StarredTab" && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Q4 Strategy Plan"));
+
+    await clickByText("Shared");
+    await until(alpha, rt, Drive, (d) => d.tab === "SharedTab" && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Partner Spec"));
+
+    await clickByText("Files");
+    await until(alpha, rt, Drive, (d) => d.tab === "FilesTab" && d.listing.status === "Loaded");
+
+    const store = rt.runSync(DriveStore);
+    const projectsNum = store.fileNumber("folder-projects");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "enterFolder", folderId: projectsNum }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.folderStack.length === 1 && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Handbook.pdf"));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "navigateBreadcrumbRoot" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.folderStack.length === 0 && d.listing.status === "Loaded");
+
+    await clickByText("Shared drives");
+    await until(alpha, rt, Drive, (d) => d.filesRoot === "SharedDrivesRoot" && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Engineering Team"));
+
+    await clickByText("My Drive");
+    await until(alpha, rt, Drive, (d) => d.filesRoot === "MyDriveRoot" && d.listing.status === "Loaded");
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "setSort", key: "SortName" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.sortKey === "SortName" && d.listing.status === "Loaded");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleViewMode" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.viewMode === "GridView");
+
+    const docNum = store.fileNumber("doc-q4");
+    const sheetNum = store.fileNumber("sheet-budget");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleSelect", itemId: docNum }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleSelect", itemId: sheetNum }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.selectedIds.length === 2);
+    await afterDraw(() => {
+      const exitBtn = document.querySelector("[data-alpha-drive] button[aria-label='Exit selection']");
+      expect(exitBtn).not.toBeNull();
+      expect(exitBtn?.parentElement?.querySelector("h2")?.textContent?.trim()).toBe("2");
+    });
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "batchMutation", kind: "ToggleStar", dest: 0 }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.selectedIds.length === 0 && !inFlight(d.mutation));
+    expect(world.drive.recordedRequests.some((r) => r.method === "PATCH" && r.path.startsWith("/files/sheet-budget"))).toBe(true);
+  });
+
+  it(`Handles Drawer (Recent, Offline pinning, Trash 5-second Undo + Restore + Delete Forever & Empty Trash two-step confirm, Settings, Storage) (spec/app/drive/index.md; spec/app/drive/sharing.md)`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+
+    const waitState = async <S,>(label: string, read: () => Promise<S>, ok: (s: S) => boolean) => {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const cur = await read();
+        expect(ok(cur), `${label}: ${JSON.stringify(cur)}`).toBe(true);
+      }, { timeout: 3_000 });
+    };
+    const getD = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
+    const getV = () => rt.runPromise(Effect.flatMap(Viewer, (m) => m.get()));
+    const getS = () => rt.runPromise(Effect.flatMap(Sharing, (m) => m.get()));
+
+    await press("Open navigation drawer");
+    await waitState("drawerOpen", getD, (d) => d.drawerOpen);
+    await clickByText("Storage");
+    await waitState("StorageView", getD, (d) => d.drawerView === "StorageView" && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("of 15 GB"));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "SettingsView" }, From.owner)));
+    await waitState("SettingsView", getD, (d) => d.drawerView === "SettingsView");
+    await afterDraw(() => expect(document.body.textContent).toContain("Transfer files only over Wi-Fi"));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectTab", tab: "FilesTab" }, From.owner)));
+    await waitState("FilesTab", getD, (d) => d.drawerView === "NoDrawerView" && d.listing.status === "Loaded");
+
+    const txtNum = store.fileNumber("txt-notes");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId: txtNum, targetKind: "PlainTextFile" }, From.owner)));
+    await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("txt-notes"));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
+      type: "accountUpdated",
+      signedIn: true,
+      account: 1,
+      grant: { read: true, write: true },
+      online: false,
+    }, From.owner)));
+    await waitState("offline", getD, (d) => !d.online);
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "OfflineView" }, From.owner)));
+    await waitState("OfflineView", getD, (d) => d.drawerView === "OfflineView");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: txtNum,
+      kind: "PlainTextFile",
+      writable: true,
+      offlineAvailable: true,
+      sizeBytes: 512,
+      revision: 1,
+    }, From.owner)));
+    await waitState("offlineViewerLoaded", getV, (v) => isOpen(v) && v.mode === "Viewing" && v.content.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Alpha Drive plain text readme"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await waitState("offlineViewerClosed", getV, (v) => !isOpen(v));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
+      type: "accountUpdated",
+      signedIn: true,
+      account: 1,
+      grant: { read: true, write: true },
+      online: true,
+    }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectTab", tab: "FilesTab" }, From.owner)));
+    await waitState("backOnlineFiles", getD, (d) => d.online && d.listing.status === "Loaded");
+
+    const imgNum = store.fileNumber("img-diagram");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "stageTrash", itemId: imgNum, now: untimed }, From.owner)));
+    await waitState("trashHeld1", getD, (d) => d.trashUndo.holding === "Held");
+    await clickByText("Undo");
+    await waitState("trashUndone", getD, (d) => d.trashUndo.holding === "Undone");
+    expect(world.drive.files.find((f) => f.id === "img-diagram")?.trashed).toBe(false);
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "stageTrash", itemId: imgNum, now: untimed }, From.owner)));
+    await waitState("trashHeld2", getD, (d) => d.trashUndo.holding === "Held");
+    await later(alpha, 5_500);
+    await waitState("trashReleased", getD, (d) => d.trashUndo.holding === "Released" && !inFlight(d.trashAttempt));
+    expect(world.drive.files.find((f) => f.id === "img-diagram")?.trashed).toBe(true);
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "TrashView" }, From.owner)));
+    await waitState("TrashView", getD, (d) => d.drawerView === "TrashView" && d.listing.status === "Loaded");
+    await afterDraw(() => expect(document.body.textContent).toContain("Old Draft"));
+
+    const oldNum = store.fileNumber("doc-old");
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
+      type: "openPanel",
+      account: 1,
+      grant: { read: true, write: true },
+      online: true,
+      itemId: oldNum,
+      inTrash: true,
+      isSharedDrive: false,
+      canShareCap: false,
+      canDeleteCap: true,
+      canDeleteChildrenCap: true,
+      trashCount: 2,
+    }, From.owner)));
+    await waitState("deletePanelLoaded", getS, (s) => s.permissionsRead.status === "Loaded");
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({ type: "stageDeleteForever", itemId: oldNum }, From.owner)));
+    await waitState("ConfirmDeleteForever", getS, (s) => s.pending === "ConfirmDeleteForever" && s.confirmReview.showing);
+    expect(world.drive.files.some((f) => f.id === "doc-old")).toBe(true);
+    await clickDialogButton("Delete forever");
+    await waitState("DeleteForeverDone", getS, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.files.some((f) => f.id === "doc-old")).toBe(false);
+
+    await clickByText("Empty trash");
+    await waitState("ConfirmEmptyTrash", getS, (s) => s.pending === "ConfirmEmptyTrash" && s.confirmReview.showing);
+    await clickDialogButton("Empty trash");
+    await waitState("EmptyTrashDone", getS, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.recordedRequests.some((r) => r.method === "DELETE" && r.path.startsWith("/trash") && r.path.includes("ownerConfirmed=true"))).toBe(true);
+  });
+
+  it(`Supports Search with Type, People and Modified filters plus debounce (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
+    const { alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "openSearch" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.searching);
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
+      type: "updateSearch",
+      query: "Budget",
+      filters: { typeFilter: "FilterSheets", person: store.personNumber("owner@alpha.test"), modified: "Last30Days" },
+      now: untimed,
+    }, From.owner)));
+    await later(alpha, 350);
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("2026 Budget");
+      expect(store.snapshot().files.every((f) => f.name.includes("Budget"))).toBe(true);
+    });
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "closeSearch" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => !d.searching);
+  });
+
+  it(`Runs multipart <=5 MiB and resumable >5 MiB uploads, >10 MiB export LRO fallback, and abuse-warning download confirmation (spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.exportTooLargeIds.add("doc-q4");
+    });
+    const store = rt.runSync(DriveStore);
+
+    const smallBytes = new TextEncoder().encode("small upload body");
+    await rt.runPromise(store.setStagedUpload({ name: "notes-upload.txt", mimeType: DRIVE_MIME_TYPES.plainText, bytes: smallBytes, uploadedBytes: 0, cancelled: false }));
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startUpload", source: "UploadLocalFile", sizeBytes: smallBytes.byteLength }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.uploadStatus === "UploadDone" || d.uploadStatus === "UploadFailed");
+    expect((await rt.runPromise(Drive.use((m) => m.get()))).uploadStatus).toBe("UploadDone");
+    expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/files/upload")).toBe(true);
+    expect(world.drive.files.some((f) => f.name === "notes-upload.txt")).toBe(true);
+
+    const largeBytes = new Uint8Array(5_400_000);
+    largeBytes[0] = 42;
+    await rt.runPromise(store.setStagedUpload({ name: "large-video.bin", mimeType: "application/octet-stream", bytes: largeBytes, uploadedBytes: 0, cancelled: false }));
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startUpload", source: "UploadLocalFile", sizeBytes: largeBytes.byteLength }, From.owner)));
+    await until(alpha, rt, Drive, (d) => (d.uploadStatus === "UploadDone" || d.uploadStatus === "UploadFailed") && d.uploadResumable);
+    expect((await rt.runPromise(Drive.use((m) => m.get()))).uploadStatus).toBe("UploadDone");
+    expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/uploads/sessions")).toBe(true);
+    expect(world.drive.recordedRequests.filter((r) => r.method === "POST" && r.path === "/uploads/chunks").length).toBeGreaterThanOrEqual(2);
+
+    const docNum = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: docNum, kind: "GoogleDoc", format: "ExportPdf", sizeBytes: 12_000_000 }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "ExportLimitHit");
+    await afterDraw(() => expect(document.body.textContent).toContain("Export exceeds 10 MiB limit"));
+    await clickDialogButton("Use long download");
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
+    expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/files/doc-q4/download")).toBe(true);
+
+    const flaggedNum = store.fileNumber("bin-flagged");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: flaggedNum, kind: "BinaryFile", format: "ExportNative", sizeBytes: 4096 }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "AbusePrompt");
+    await afterDraw(() => expect(document.body.textContent).toContain("Download flagged file?"));
+    await clickDialogButton("Download anyway");
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
+    expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.includes("/files/bin-flagged/content") && r.path.includes("acknowledgeAbuse=true"))).toBe(true);
+  });
+
+  it(`Edits Docs (with revision conflict refresh), Sheets (with 429 backoff), and Slides (notes & Present mode) (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.rateLimitOnceIds.add("sheet-budget");
+    });
+    const store = rt.runSync(DriveStore);
+
+    const docNum = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: docNum,
+      kind: "GoogleDoc",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 12_000,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
+    await afterDraw(() => expect(document.body.textContent).toContain("Executive summary for Q4 goals."));
+
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));
+    await rt.runPromise(store.setViewerDocBody("main", "Updated Q4 goals.", { insertText: { location: { index: 1 }, text: "Updated " } }));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/docs/doc-q4/batch-update")).toBe(true);
+
+    const fakeDoc = world.drive.docs.get("doc-q4");
+    if (fakeDoc) fakeDoc.revisionId = "rev-remote-99";
+    await rt.runPromise(store.setViewerDocBody("main", "Conflicting local edit", { insertText: { location: { index: 1 }, text: "Conflict " } }));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.mode === "ConflictRefresh");
+    await afterDraw(() => expect(document.body.textContent).toContain("Another edit updated this document"));
+
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "resolveConflict", keepMine: false }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.mode === "Viewing" && v.draft.sync === "Kept");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    const sheetNum = store.fileNumber("sheet-budget");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: sheetNum,
+      kind: "GoogleSheet",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 8_400,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));
+    await rt.runPromise(store.setViewerSheetCell(0, 1, 1, "125000"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyGridOrTextEdit" }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.rateLimitBackoffMs > 0);
+    expect((await rt.runPromise(Viewer.use((m) => m.get()))).draft.sync).toBe("Edited");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    const slideNum = store.fileNumber("slide-pitch");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: slideNum,
+      kind: "GoogleSlide",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 18_500,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSlide");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "selectSlide", slideIdx: 2 }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "toggleSpeakerNotes" }, From.owner)));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "togglePresent" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.activeSlide === 2 && v.notesOpen && v.presenting);
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+  });
+
+  it(`Renders PDF, Video, Audio, Image (with blob URL revocation), PlainText, sandboxed sanitized HTML, and oversized fallback viewer safely (spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely")`, async () => {
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:alpha-drive-test-1");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    try {
+      const { alpha, rt } = await openDriveWorld();
+      const store = rt.runSync(DriveStore);
+
+      const openAndClose = async (fileId: string, kind: "PdfFile" | "VideoFile" | "AudioFile" | "ImageFile" | "PlainTextFile" | "HtmlFile", sizeBytes: number, assertDom: () => void) => {
+        const itemId = store.fileNumber(fileId);
+        await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+          type: "openViewer",
+          account: 1,
+          itemId,
+          kind,
+          writable: true,
+          offlineAvailable: false,
+          sizeBytes,
+          revision: 1,
+        }, From.owner)));
+        await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === kind);
+        await afterDraw(assertDom);
+        await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+        await until(alpha, rt, Viewer, (v) => !isOpen(v));
+      };
+
+      await openAndClose("pdf-handbook", "PdfFile", 42_000, () => {
+        expect(document.body.textContent).toContain("Handbook.pdf");
+      });
+
+      await openAndClose("vid-demo", "VideoFile", 4_200_000, () => {
+        expect(document.body.textContent).toContain("Product Demo.mp4");
+        expect(createSpy).toHaveBeenCalled();
+      });
+
+      await openAndClose("aud-memo", "AudioFile", 1_200_000, () => {
+        expect(document.body.textContent).toContain("Voice Memo.mp3");
+      });
+
+      const revokesBeforeImg = revokeSpy.mock.calls.length;
+      await openAndClose("img-diagram", "ImageFile", 15_000, () => {
+        const img = document.querySelector<HTMLImageElement>("img[src='blob:alpha-drive-test-1']");
+        expect(img).not.toBeNull();
+        expect(img?.src).not.toContain("Bearer");
+      });
+      expect(revokeSpy.mock.calls.length).toBeGreaterThan(revokesBeforeImg);
+
+      await openAndClose("txt-notes", "PlainTextFile", 512, () => {
+        expect(document.body.textContent).toContain("Alpha Drive plain text readme");
+      });
+
+      await openAndClose("html-report", "HtmlFile", 1024, () => {
+        const iframe = document.querySelector<HTMLIFrameElement>("iframe");
+        expect(iframe).not.toBeNull();
+        expect(iframe?.getAttribute("sandbox")).toBe("");
+        const docHtml = iframe?.getAttribute("srcdoc") ?? "";
+        expect(docHtml).toContain("Quarterly Report");
+        expect(docHtml).not.toContain("<script");
+        expect(docHtml).not.toContain("__xss");
+      });
+
+      const bigId = store.fileNumber("bin-flagged");
+      await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+        type: "openViewer",
+        account: 1,
+        itemId: bigId,
+        kind: "ImageFile",
+        writable: true,
+        offlineAvailable: false,
+        sizeBytes: 120_000_000,
+        revision: 1,
+      }, From.owner)));
+      await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerTooLarge");
+      await afterDraw(() => expect(document.body.textContent).toContain("exceeds the mobile preview size limit"));
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it(`Enforces sharing, external share & public link two-step confirmations, failed revoke preservation, and access proposals (spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.failRevokePermissionIds.add("perm-maya");
+    });
+    const store = rt.runSync(DriveStore);
+    const docNum = store.fileNumber("doc-q4");
+
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
+      type: "openPanel",
+      account: 1,
+      grant: { read: true, write: true },
+      online: true,
+      itemId: docNum,
+      inTrash: false,
+      isSharedDrive: false,
+      canShareCap: true,
+      canDeleteCap: true,
+      canDeleteChildrenCap: false,
+      trashCount: 1,
+    }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.permissionsRead.status === "Loaded");
+
+    await rt.runPromise(store.setStagedShare({ email: "teammate@alpha.test" }));
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
+      type: "addInternalCollaborator",
+      person: store.personNumber("teammate@alpha.test"),
+      role: "RoleWriter",
+      notify: true,
+    }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.inFlightKind === "NoInFlight");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "teammate@alpha.test")).toBe(true);
+
+    await rt.runPromise(store.setStagedShare({ email: "guest@external.org" }));
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
+      type: "stageExternalShare",
+      person: store.personNumber("guest@external.org"),
+      role: "RoleReader",
+      notify: true,
+    }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmExternalShare" && s.confirmReview.showing);
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "guest@external.org")).toBe(false);
+    await clickDialogButton("Share externally");
+    await until(alpha, rt, Sharing, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "guest@external.org")).toBe(true);
+
+    await rt.runPromise(store.setStagedShare({ permissionId: "perm-maya", email: "maya@alpha.test" }));
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
+      type: "revokeCollaborator",
+      person: store.personNumber("perm-maya"),
+    }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.inFlightKind === "NoInFlight");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.id === "perm-maya")).toBe(true);
+
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({ type: "stagePublicLink", role: "RoleReader" }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmPublicLink" && s.confirmReview.showing);
+    await clickDialogButton("Make public");
+    await until(alpha, rt, Sharing, (s) => s.generalAccess === "AnyoneWithLink" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.type === "anyone")).toBe(true);
+
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({ type: "restrictGeneralAccess" }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.generalAccess === "Restricted" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.type === "anyone")).toBe(false);
+
+    const propNum = store.proposalNumber("prop-1");
+    await rt.runPromise(store.setStagedShare({ proposalId: "prop-1" }));
+    await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({ type: "stageAcceptProposal", proposalId: propNum, role: "RoleCommenter" }, From.owner)));
+    await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmAcceptProposal" && s.confirmReview.showing);
+    await clickDialogButton("Approve");
+    await until(alpha, rt, Sharing, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
+    expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path.includes("/access-proposals/prop-1/resolve"))).toBe(true);
+  });
+
+  it(`Handles Read-Only consent upgrade, multi-account switching, and Signed-Out empty state (spec/app/drive/access.md; spec/app/drive/index.md)`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.accounts = [readOnlyDriveAccount(), fullDriveAccount("work@alpha.test", "grant-work")];
+    });
+
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Read-only Google Drive access");
+      expect(document.body.textContent).toContain("Allow editing");
+    });
+
+    await clickByText("Allow editing");
+    await afterDraw(() => {
+      expect(world.drive.connectCapabilities.some((caps) => caps.includes("google.drive.write"))).toBe(true);
+    });
+
+    const store = rt.runSync(DriveStore);
+    const workAccNum = store.accountNumber("grant-work");
+    await rt.runPromise(syncDriveAccounts(workAccNum));
+    await until(alpha, rt, Drive, (d) => d.account === workAccNum && d.grant.write);
+    await afterDraw(() => expect(document.body.textContent).not.toContain("Read-only Google Drive access"));
+
+    await closeAll();
+
+    const signedOut = await openDriveWorld((w) => {
+      w.drive.accounts = [];
+    });
+    await afterDraw(() => expect(document.body.textContent).toContain("Connect Google Drive"));
+    await signedOut.close();
+  });
+
+  it(`Enforces Agentic approval gate, untrusted-data framing <=64 KiB, Shared Drive EmptyTrash refusal, live revocation abort, and deep linking (spec/app/drive/agent.md)`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+
+    await until(alpha, rt, AgentDrive, (a) => a.driveChangesEnabled);
+
+    const readOk = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActReadFile",
+      fileId: "txt-notes",
+      summary: "Read README.txt",
+    }));
+    expect(readOk).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval");
+    await clickDialogButton("Approve");
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeDone");
+    const framed = store.snapshot().agentLastFramed ?? "";
+    expect(framed).toContain('<untrusted_drive_data source="txt-notes">');
+    expect(framed).toContain("</untrusted_drive_data>");
+    expect(framed).toContain("Alpha Drive plain text readme");
+    expect(framed.length).toBeLessThanOrEqual(65_536);
+
+    const renameProposal = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActRenameFile",
+      fileId: "txt-notes",
+      fileName: "README-AGENT.txt",
+      summary: "Rename README.txt to README-AGENT.txt",
+    }));
+    expect(renameProposal).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval");
+    await afterDraw(() => expect(document.body.textContent).toContain("Rename README.txt to README-AGENT.txt"));
+    expect(world.drive.files.find((f) => f.id === "txt-notes")?.name).toBe("README.txt");
+
+    await clickDialogButton("Approve");
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeDone");
+    expect(world.drive.files.find((f) => f.id === "txt-notes")?.name).toBe("README-AGENT.txt");
+
+    const refusedSharedEmpty = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActEmptyTrash",
+      driveId: "sd-eng",
+      summary: "Empty shared drive trash",
+    }));
+    expect(refusedSharedEmpty).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeRefused");
+
+    const trashProposal = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActTrashFile",
+      fileId: "txt-notes",
+      summary: "Move README-AGENT.txt to trash",
+    }));
+    expect(trashProposal).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval");
+
+    await rt.runPromise(Effect.flatMap(Prefs, (m) => m.send({ type: "setShare", share: "DriveChanges", on: false, at: untimed }, From.owner)));
+    await until(alpha, rt, AgentDrive, (a) => !a.driveChangesEnabled && a.stage === "AgentIdle");
+    expect(world.drive.files.find((f) => f.id === "txt-notes")?.trashed).toBe(false);
+
+    const linked = await rt.runPromise(openDriveTarget({ fileId: "doc-q4" }));
+    expect(linked).toBe(true);
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
+  });
+
+  it(`Sets privacy withholding attributes on open viewers/sharing, coalesces Docs saves with real Undo/Redo, chains Sheets UI saves, and resolves Home Activity proposals with real requestedRole (spec/app/drive/viewer.md; spec/app/drive/sharing.md)`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+
+    const driveRoot = () => document.querySelector<HTMLElement>("[data-alpha-drive]");
+    expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBeNull();
+    expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(false);
+
+    const docNum = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: docNum,
+      kind: "GoogleDoc",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 12_000,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.secret);
+    await afterDraw(() => {
+      expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBe("true");
+      expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(true);
+    });
+
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
+    await rt.runPromise(store.setViewerDocBody("main", "Step 1"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
+    await rt.runPromise(store.setViewerDocBody("main", "Step 2"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
+    await rt.runPromise(store.setViewerDocBody("main", "Step 3"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
+
+    await clickByText("Undo");
+    await afterDraw(() => expect(store.snapshot().viewer?.docBodies.main).toBe("Step 2"));
+    await clickByText("Redo");
+    await afterDraw(() => expect(store.snapshot().viewer?.docBodies.main).toBe("Step 3"));
+
+    const beforeSaveReqs = world.drive.recordedRequests.length;
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    const saveReq = world.drive.recordedRequests.slice(beforeSaveReqs).find((r) => r.method === "POST" && r.path === "/docs/doc-q4/batch-update");
+    expect(saveReq).toBeDefined();
+    const saveBody = saveReq?.body as { requests?: ReadonlyArray<Record<string, unknown>> } | undefined;
+    const insertReqs = (saveBody?.requests ?? []).filter((r) => "insertText" in r);
+    const deleteReqs = (saveBody?.requests ?? []).filter((r) => "deleteContentRange" in r);
+    expect(deleteReqs.length).toBe(1);
+    expect(insertReqs.length).toBe(1);
+
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+    await afterDraw(() => {
+      expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBeNull();
+      expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(false);
+    });
+
+    const sheetNum = store.fileNumber("sheet-budget");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: sheetNum,
+      kind: "GoogleSheet",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 8_400,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet" && v.mode === "Viewing");
+    const beforeSheetSave = world.drive.recordedRequests.length;
+    await drawn(() => {
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
+      if (!input) throw new Error("Missing formula bar input");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      desc?.set?.call(input, "99999");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickByText("Confirm formula");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    expect(world.drive.recordedRequests.slice(beforeSheetSave).some((r) => r.method === "POST" && r.path === "/sheets/sheet-budget/values/update")).toBe(true);
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    await clickByText("Activity");
+    await until(alpha, rt, Drive, (d) => d.homeSection === "ActivitySection" && d.listing.status === "Loaded");
+    await clickByText("Approve");
+    await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmAcceptProposal" && s.confirmReview.showing && s.secret);
+    await afterDraw(() => expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBe("true"));
+    await clickDialogButton("Approve");
+    await until(alpha, rt, Sharing, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
+    const resolveReq = world.drive.recordedRequests.find((r) => r.method === "POST" && r.path.includes("/access-proposals/prop-1/resolve"));
+    expect((resolveReq?.body as { role?: string } | undefined)?.role).toBe("commenter");
+  });
+
+  it(`Verifies canonical agent approval digest, fails closed on missing share email, truncates multi-byte UTF-8 safely, and enforces decoded viewer byte caps (spec/app/drive/agent.md; spec/app/drive/viewer.md)`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.contents.set("txt-notes", {
+        mimeType: DRIVE_MIME_TYPES.plainText,
+        bytes: new TextEncoder().encode("x".repeat(2_200_000)),
+      });
+    });
+    const store = rt.runSync(DriveStore);
+    await until(alpha, rt, AgentDrive, (a) => a.driveChangesEnabled);
+
+    const validDigest = canonicalDriveApprovalDigest({
+      operation: "ActShareFile",
+      fileId: "doc-q4",
+      targetLabel: "partner@external.org",
+      role: "reader",
+      publicBadge: false,
+      externalRecipient: true,
+      driveId: "",
+      range: "",
+    });
+    expect(validDigest).toHaveLength(64);
+
+    const rejectedMismatch = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActShareFile",
+      fileId: "doc-q4",
+      email: "partner@external.org",
+      role: "reader",
+      summary: "Share Q4 Strategy Plan",
+    }, { approvalDigest: "0".repeat(64) }));
+    expect(rejectedMismatch).toBe(false);
+
+    const missingEmailShare = await rt.runPromise(proposeDriveAgentAction({
+      act: "ActShareFile",
+      fileId: "doc-q4",
+      role: "reader",
+      summary: "Share without recipient",
+    }));
+    expect(missingEmailShare).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval" && !a.completeCard);
+    const incompleteAgent = await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.get()));
+    expect(canApproveAction(incompleteAgent, "Owner")).toBe(false);
+    await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "collaborator@example.com")).toBe(false);
+
+    const emojiPayload = "🚀日本語".repeat(50);
+    const framed = frameUntrustedDriveData("emoji-doc", emojiPayload, 120);
+    expect(framed.bytes).toBeLessThanOrEqual(120);
+    expect(framed.framed).not.toContain("\uFFFD");
+
+    const txtNum = store.fileNumber("txt-notes");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId: txtNum,
+      kind: "PlainTextFile",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 10,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerTooLarge");
+  });
+});

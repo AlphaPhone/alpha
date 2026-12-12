@@ -219,14 +219,14 @@ under the package's name so public web search runs without a local Chromium
 profile or provider key.
 
 ```quint
-pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
+pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-drive", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
 pure val viewPlugins: List[str] = List("@elizaos/plugin-maps", "@elizaos/plugin-browser")
 pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal")
 pure val notesTrashDays = 3
-pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
-pure val bundledPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-web-search")
+pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-drive", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
+pure val bundledPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-drive", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-web-search")
 pure val agentModules: List[str] = List("@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
-pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
+pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-drive", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
 pure def lawPackListsAreConsistent(p: str): bool =
   (packedPlugins.includes(p) iff (corePlugins.includes(p) or viewPlugins.includes(p)))
     and (bundledPlugins.includes(p) iff (packedPlugins.includes(p) and not(hostedPlugins.includes(p))))
@@ -413,6 +413,11 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+  "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
+  "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
+  "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
+  "DRIVE_CREATE_FOLDER", "DRIVE_UPLOAD_FILE", "DRIVE_COPY_FILE", "DRIVE_RENAME_FILE", "DRIVE_MOVE_FILE", "DRIVE_STAR_FILE", "DRIVE_TRASH_FILE", "DRIVE_RESTORE_FILE", "DRIVE_DELETE_PERMANENTLY", "DRIVE_EMPTY_TRASH",
+  "DRIVE_SHARE_FILE", "DRIVE_UPDATE_PERMISSION", "DRIVE_REVOKE_PERMISSION", "DRIVE_RESOLVE_ACCESS_PROPOSAL",
   "WORKFLOW",
   "MAPS_PLACE", "MAPS_WHERE_AM_I", "MAPS_ROUTE", "MAPS_NAVIGATION_START", "MAPS_NAVIGATION_REROUTE", "MAPS_NAVIGATION_STOP",
   "MAPS_SELECT", "MAPS_SAVE", "MAPS_SHARE", "MAPS_COVERAGE", "MAPS_SAVED", "MAPS_SAVED_REMOVE",
@@ -735,6 +740,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "all-files", label: "All files", path: "/files/all", aliases: List() },
   { id: "documents", label: "Documents", path: "/files/documents", aliases: List() },
   { id: "files-trash", label: "Files Trash", path: "/files/trash", aliases: List("trash") },
+  { id: "drive", label: "Drive", path: "/drive", aliases: List("google drive") },
   { id: "workflows", label: "Workflows", path: "/workflows", aliases: List() },
   { id: "wallet", label: "Wallet", path: "/wallet", aliases: List() },
   { id: "assistant", label: "Assistant", path: "/assistant", aliases: List("ask alpha") },
@@ -1634,15 +1640,15 @@ pure val personalDetailSwap: bool = true
 pure def privacyAdmitted(secrets: bool, details: bool): bool = secrets == secretSwap and details == personalDetailSwap
 ```
 
-### The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither
+### The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none
 
-eliza's launch carries the owner's consent for the agent to change Gmail
-and to edit Google Calendar (`spec/agent/host/launch.md`, `google`), off
-unless named. The pack's host file consents to neither. The owner's own
+eliza's launch carries the owner's consent for the agent to change Gmail,
+edit Google Calendar, and change Google Drive (`spec/agent/host/launch.md`,
+`google`), off unless named. The pack's host file consents to none. The owner's own
 choice in Settings replaces it at each launch once the phone has read or
 saved it (`spec/app/settings/preferences.md`, "The agent is launched
-allowed to change Gmail and Calendar exactly as the phone last read or
-saved, allowed neither once it could not read them, and Alpha says nothing
+allowed to change Gmail, Calendar and Drive exactly as the phone last read or
+saved, allowed none once it could not read them, and Alpha says nothing
 of it before the first answer"): Alpha's agent service keeps that choice
 and gives it to eliza's, which launches with it in place of the host
 file's.
@@ -1650,7 +1656,9 @@ file's.
 ```quint
 pure val gmailChanges: bool = false
 pure val calendarEdits: bool = false
-pure def googleAdmitted(gmail: bool, calendar: bool): bool = gmail == gmailChanges and calendar == calendarEdits
+pure val driveChanges: bool = false
+pure def googleAdmitted(gmail: bool, calendar: bool, drive: bool): bool =
+  gmail == gmailChanges and calendar == calendarEdits and drive == driveChanges
 ```
 
 ### In cloud mode the agent asks the owner's cloud account for the model the old agent used
