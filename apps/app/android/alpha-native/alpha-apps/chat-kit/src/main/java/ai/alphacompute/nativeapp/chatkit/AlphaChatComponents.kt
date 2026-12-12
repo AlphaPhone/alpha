@@ -187,6 +187,7 @@ fun ChatListRow(
     isMuted: Boolean = false,
     mentionCount: Int = 0,
     isEncrypted: Boolean = false,
+    previewContent: (@Composable (Modifier) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val isUnread = unreadCount > 0
@@ -241,7 +242,7 @@ fun ChatListRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    if (previewContent != null) previewContent(Modifier.weight(1f)) else Text(
                         text = preview.ifBlank { "No messages yet" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal,

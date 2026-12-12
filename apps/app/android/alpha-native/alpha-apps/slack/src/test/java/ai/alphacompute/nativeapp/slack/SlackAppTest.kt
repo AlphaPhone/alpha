@@ -49,6 +49,8 @@ class SlackAppTest {
         var secondWorkspace = false
         var historyPage: String? = null
         var searchPage: suspend () -> String? = { null }
+        var userPage: suspend (String) -> String? = { null }
+        var directGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var userId = "U1"
         var sent = "sent"
         var markAccepted = true
@@ -78,6 +80,7 @@ class SlackAppTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
             if (path.endsWith("/history")) historyGate?.await()
+            if (path.endsWith("/direct")) directGate?.await()
             if (path == "/api/messages/reply-draft") replyDraftGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
@@ -174,7 +177,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/users" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """{"users":[{"id":"U1","name":"nubs","realName":"Nubs Carson"},{"id":"U2","name":"ana","realName":"Ana Lima"}]}""",
+                    userPage(frame.path.substringAfter("query=", "")) ?: """{"users":[{"id":"U1","name":"nubs","realName":"Nubs Carson"},{"id":"U2","name":"ana","realName":"Ana Lima"}]}""",
                 )
                 "/api/slack/accounts/T1/direct" -> BrokerResponseFrame(frame.callId, 200, """{"channel":"D1"}""")
                 "/api/slack/drafts" -> {
@@ -532,6 +535,94 @@ class SlackAppTest {
         }
         assertFalse(store.uiState.value.messages.any { it.text == "old message" })
         checkSend {}
+    }
+
+    // spec/app/slack/index.md, "Story: Know who a message mentions"
+    @Test
+    fun mentionNamesAndEditsPreserveOnlyRealUnchangedTokens() {
+        val dir = mapOf("U1" to SlackUser("U1", "ana", "Ana Lima"))
+        val raw = "Hi <@U1|Someone> and <@W123|Guest>"
+        val editor = SlackMentionEdit(raw, dir, emptySet())
+        assertEquals("Hi @Ana Lima and @Guest", editor.text)
+        assertEquals("New $raw", editor.edited("New ${editor.text}"))
+        assertEquals("Hi <@U1|Someone> and @Ana Lima", editor.edited("Hi @Ana Lima and @Ana Lima"))
+        assertEquals("@Slack @Slackbot", SlackTextFormatter.formatMessageText("<@USLACK|USLACK> <@USLACKBOT>"))
+        assertEquals("Slackbot", SlackTextFormatter.senderName("USLACKBOT", "USLACKBOT", dir))
+        assertEquals("Member", SlackTextFormatter.senderName("U123", "U123", dir))
+        assertNull(SlackTextFormatter.namedMember("U2", mapOf("U2" to dir.getValue("U1"))))
+        assertEquals("@Looking up…", SlackTextFormatter.formatMessageText("<@U123|U123>", dir))
+        assertEquals("@Unknown member", SlackTextFormatter.formatMessageText("<@U123>", dir, setOf("U123")))
+        assertTrue(SlackTextFormatter.memberTokens("@Ana Lima &lt;@U1&gt; <https://example.com|@Ana>").none())
+    }
+
+    @Test
+    fun threadAndSearchLookupsReuseOnlyExactAnswersAndRetryMalformedResults() = runTest {
+        val probe = FakeSlackProbe().apply {
+            connectedWorkspace = true
+            threadReply = { "<@U123|Sam> <@W987> <@U123> <@U777>" }
+        }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "mentions")))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.openThread("1700000002.000100")
+        val queries = mutableListOf<String>()
+        probe.userPage = { id ->
+            queries += id
+            when (id) {
+                "U123" -> """{"users":[{"id":"U123","name":"sam"}]}"""
+                "W987" -> """{"users":[{"id":"W988","name":"different"}]}"""
+                else -> "{}"
+            }
+        }
+        store.resolveVisibleMentions()
+        assertEquals(listOf("U123", "W987", "U777"), queries)
+        assertEquals(setOf("W987"), store.uiState.value.unknownMembers)
+        assertEquals("sam", store.uiState.value.directory["U123"]?.name)
+        assertNull(store.uiState.value.directory["W988"])
+        store.closeConversation()
+        probe.searchPage = { """{"matches":[{"channel":"C1","ts":"1700000002.000100","text":"<@U123> <@W987> <@U777>"}]}""" }
+        store.updateSearchQuery("sam")
+        assertTrue(store.runSearch())
+        store.resolveVisibleMentions()
+        assertEquals(listOf("U123", "W987", "U777", "U777"), queries)
+        val current = store.uiState.value
+        store.showMemberProfile(current, current.directory.getValue("U123"))
+        assertEquals("U123", store.uiState.value.memberProfile?.id)
+        store.setResumed(false)
+        assertNull(store.uiState.value.memberProfile)
+    }
+
+    @Test
+    fun profilesArePrivateAndBoundToTheDisplayedMemberAndVisit() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "member")))
+        store.refreshAll()
+        store.openConversation("C1")
+        val source = store.uiState.value
+        val person = source.directory.getValue("U1")
+        store.showMemberProfile(source, source.directory.getValue("U2"))
+        assertNull(store.uiState.value.memberProfile)
+        store.showMemberProfile(source, person)
+        val opened = store.uiState.value
+        val profile = requireNotNull(opened.memberProfile)
+        assertFalse(opened.canOfferScreen())
+        assertTrue(SlackContextBuilder.fromState(opened).sensitive)
+        assertTrue(opened.canMessageProfile(profile))
+        assertFalse(opened.copy(composerText = "unsent").canMessageProfile(profile))
+        val dm = SlackConversation("D2", "direct", "nubs", "Nubs Carson", peer = person.id)
+        assertFalse(opened.copy(activeChannelId = "D2", openedFromConversation = dm).canMessageProfile(profile))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.directGate = gate
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) { store.openDirectWithUser("U1", profile) }
+        store.showMemberProfile(opened, null)
+        gate.complete(Unit)
+        pending.join()
+        assertEquals("C1", store.uiState.value.activeChannelId)
+        store.closeConversation()
+        store.openConversation("C1")
+        store.showMemberProfile(source, person)
+        assertNull(store.uiState.value.memberProfile)
+        assertTrue(probe.postedMessages.isEmpty())
     }
 
     @Test

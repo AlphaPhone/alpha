@@ -195,6 +195,12 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             fun currentVisit() = isActivityResumed && store === residentStore &&
                 activeSession != null && activeSession === agentClient.ownerSession.value &&
                 accountRevision == store.accountRevision && visit == store.chatVisit && !store.uiState.value.checkingIdentity
+            LaunchedEffect(
+                store, isActivityResumed, uiState.panelVisit, uiState.activeThreadTs, uiState.messages,
+                uiState.threadReplies, uiState.searchMatches, uiState.ownerSheetOpen, uiState.unreachable,
+            ) {
+                if (currentVisit()) store.resolveVisibleMentions()
+            }
             val avatarLoader = remember(store, accountRevision) {
                 SlackAvatarLoader.createBitmapLoader()
             }
@@ -248,6 +254,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onNewDmDialogChange = store::setNewDmDialogOpen,
                 onNewDmQueryChange = { q -> accountScope.launch { store.searchPeopleForDm(q) } },
                 onSelectDmUser = { uid -> accountScope.launch { store.openDirectWithUser(uid) } },
+                onMemberProfile = { member -> if (currentVisit()) store.showMemberProfile(uiState, member) },
+                onMessageProfile = { member ->
+                    accountScope.launch { if (currentVisit()) store.openDirectWithUser(member.id, member) }
+                },
                 onApproveDraft = { draft -> accountScope.launch { store.approveDraft(draft) } },
                 onDeclineDraft = { draft -> accountScope.launch { store.declineDraft(draft) } },
                 onSignOutConfirmChange = store::setSignOutConfirmOpen,

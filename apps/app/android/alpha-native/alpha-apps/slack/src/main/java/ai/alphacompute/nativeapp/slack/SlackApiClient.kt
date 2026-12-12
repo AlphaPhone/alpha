@@ -316,8 +316,15 @@ class SlackApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed Slack users response.")
-                val users = json.arrayOrNull("users")?.objects()?.mapNotNull(::parseUser).orEmpty()
+                val malformed = SlackApiResult.Error("Malformed Slack users response.")
+                val rows = res.json?.arrayOrNull("users")?.items ?: return malformed
+                val seen = mutableSetOf<String>()
+                val users = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val user = parseUser(row) ?: return malformed
+                    if (!seen.add(user.id)) return malformed
+                    user
+                }
                 SlackApiResult.Ok(users)
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
@@ -499,7 +506,8 @@ class SlackApiClient(
                 channelName = json.nonBlankStringOrNull("channelName") ?: channel,
                 ts = ts,
                 user = json.stringOrNull("user").orEmpty(),
-                userName = json.nonBlankStringOrNull("userName") ?: "Member",
+                userName = json.nonBlankStringOrNull("userName")
+                    ?: SlackTextFormatter.knownSystemUserName(json.stringOrNull("user")) ?: "Member",
                 text = json.stringOrNull("text").orEmpty(),
             )
         }
