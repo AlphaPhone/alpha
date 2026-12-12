@@ -58,6 +58,7 @@ interface CallTiming {
   readonly complete: boolean;
   readonly messages: number;
   readonly tools: number;
+  readonly required: boolean;
   readonly called: string[];
   readonly answered: string[];
   readonly said: string;
@@ -167,7 +168,7 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, u
     else read(pending);
     const messages = Array.isArray(input.messages) ? input.messages.length : 0;
     const tools = Array.isArray(input.tools) ? input.tools.length : 0;
-    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
+    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, required: input.tool_choice === "required", called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
     fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
   };
   upstream.on("close", () => {
