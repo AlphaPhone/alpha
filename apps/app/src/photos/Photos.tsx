@@ -1110,6 +1110,10 @@ function PhotosReady({
   }
   const scanFromMenu = !browser && !selection && !inTrash && opened === 0 && state.visible && !secure && canScan;
   const status = inTrash ? bin.read.status : state.library.status;
+  const emptyTitle = inTrash ? "Trash empty"
+    : state.filter !== "Everything" ? "No matches"
+    : state.access.grant === "Limited" ? "Only selected items are visible"
+    : state.access.grant === "Granted" ? "No photos" : "Photos access needed";
   const dialog = state.shelf.dialog;
   const albumOutcome = albumOutcomeOf(state.shelf);
   const accessPrompts: Array<{ readonly label: string; readonly event: Event }> = [];
@@ -1214,7 +1218,8 @@ function PhotosReady({
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
-          <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
+          <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4"
+            data-story='spec/app/photos/index.md, "Story: Give Photos access"' data-quint={event.type} onClick={() => talk(event)}>
             <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
           </Button>
         ))}
@@ -1230,11 +1235,12 @@ function PhotosReady({
             day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openAlbumGrid.press} screen={offersMedia ? openAlbumGrid.screen : undefined}
             start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
-        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
+        {status === "Loaded" && !secure && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
           data-alpha-photos-empty={(clearFilterSurface && state.filter === "Everything") || (albumVisit !== undefined && albumLayer !== undefined) ? "" : undefined}
-          icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
+          icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={emptyTitle} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
-          {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
+          {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" data-story={inTrash ? undefined : 'spec/app/photos/index.md, "Story: Browse the library"'}
+            data-quint={inTrash ? undefined : "retry"} onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}
         {secure && status === "Loaded" && <p className={cn("shrink-0 px-4 pt-2 text-center text-meta text-muted-foreground", dockClearance)}>Unlock to continue</p>}
         {actions.length > 0 && <ToolBar tools={actions} albumChoice={offersAlbumChoice ? (button) => bindAlbumChooser(button, false) : undefined} />}

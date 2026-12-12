@@ -412,6 +412,16 @@ function renderCamera(S, ctx) {
 /* ============================================================================
    Photos Renderer (Library, Albums, Memory Graph, Viewer, Still & Clip Editors)
    ============================================================================ */
+const photosAccessStory = 'spec/app/photos/index.md, "Story: Give Photos access"';
+const photosBrowseStory = 'spec/app/photos/index.md, "Story: Browse the library"';
+
+function showPhotosAccess(S, permission) {
+  S.photos = { ...makeInitialPhotosState(), permission, items: [], albums: [] };
+  S.view = "Photos";
+  S.trail = ["Photos"];
+  S.dockPill = true;
+}
+
 function nativePhotosReady(Ph) {
   return P.nativeSuite && ["full", "limited"].includes(Ph.permission) && Ph.loadState === "ready" &&
     !Ph.selecting && !Ph.agentReview && !Ph.albumDialog && !Ph.stillEdit && !Ph.clipEdit &&
@@ -436,10 +446,14 @@ function visiblePhotosFor(Ph) {
 
 function renderPhotosGrid(Ph, items, isTrash) {
   if (items.length === 0) {
+    const filtered = P.nativeSuite && Ph.searchOpen && Ph.search.trim();
+    const limited = Ph.permission === "limited";
     return ui.emptyState({
       icon: isTrash ? "trash" : "photos",
-      title: isTrash ? "Trash empty" : "No photos",
-      detail: isTrash ? "Deleted items stay here for 30 days." : "Photos and videos you capture appear here.",
+      title: filtered ? "No matches" : limited ? "Only selected items are visible" : isTrash ? "Trash empty" :
+        Ph.tab === "Videos" ? "No videos" : Ph.tab === "Albums" && !Ph.activeAlbumId ? "No albums" : "No photos",
+      detail: filtered ? "Try a different search." : limited ? "" :
+        isTrash ? "Deleted items stay here for 30 days." : "Photos and videos you capture appear here.",
       id: isTrash ? "photos-trash-empty" : "photos-grid-empty",
     });
   }
@@ -671,15 +685,18 @@ function renderPhotos(S, ctx) {
 
   // Body content
   let bodyHtml = "";
-  if (Ph.permission === "denied") {
+  if (Ph.permission === "denied" || Ph.permission === "unasked") {
     bodyHtml = ui.emptyState({
       icon: "photos",
-      title: "Allow photos access",
+      title: "Photos access needed",
       detail: "Alpha Photos needs permission to view your library.",
       id: "photos-perm-denied",
       action: `<div class="mw-inline-wrap" style="justify-content:center;margin-top:0.5rem">
-        ${ui.button({ label: "Allow access", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-perm-allow-btn" })}
-        ${ui.button({ label: "Open Settings", variant: "secondary", size: "sm", act: "nav", attrs: { "data-view": "Settings" }, id: "ph-perm-settings-btn" })}
+        ${Ph.permission === "unasked"
+          ? ui.button({ label: "Allow access", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-perm-allow-btn",
+              attrs: { "data-story": photosAccessStory, "data-quint": "askAccess" } })
+          : ui.button({ label: "Open settings", variant: "secondary", size: "sm", act: "nav", id: "ph-perm-settings-btn",
+              attrs: { "data-view": "Settings", "data-story": photosAccessStory, "data-quint": "openSettings" } })}
       </div>`,
     });
   } else if (Ph.permission === "locked") {
@@ -688,7 +705,6 @@ function renderPhotos(S, ctx) {
       title: "Unlock to continue",
       detail: "Unlock the phone, then reopen Photos.",
       id: "photos-locked-state",
-      action: ui.button({ label: "Unlock", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-unlock-btn" }),
     });
   } else if (Ph.loadState === "loading") {
     bodyHtml = ui.loadingSkeleton({ rows: 4, id: "photos-loading-skel" });
@@ -698,18 +714,22 @@ function renderPhotos(S, ctx) {
       title: "Couldn't load",
       detail: "Unable to read the photo library right now.",
       id: "photos-load-error",
-      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load", id: "ph-retry-btn" }),
+      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load", id: "ph-retry-btn", attrs: { "data-story": photosBrowseStory, "data-quint": "retry" } }),
     });
   } else if (Ph.activeAlbumId) {
     bodyHtml = renderPhotosGrid(Ph, currentItems, isTrash);
-  } else if (Ph.tab === "Library" || (P.nativeSuite && Ph.tab === "Videos")) {
+  } else if (Ph.tab === "Library" || (P.nativeSuite && Ph.tab === "Videos") ||
+      (Ph.tab === "Albums" && !Ph.items.length && !Ph.albums.length)) {
     bodyHtml = `${Ph.permission === "limited" ? `<div class="screen-pad" style="padding-bottom:0.5rem">
       ${ui.banner({
         variant: "info",
-        text: "Showing chosen photos only.",
+        text: "You can choose more photos and videos.",
         id: "photos-limited-banner",
-        action: `<div class="mw-inline-row">
-          ${ui.button({ label: "Choose more photos", variant: "secondary", size: "sm", act: "ph-grant-all", id: "ph-choose-more" })}
+        action: `<div class="mw-inline-wrap">
+          ${ui.button({ label: "Choose items or allow all", variant: "secondary", size: "sm", act: "ph-choose-more", id: "ph-choose-more",
+            attrs: { "data-story": photosAccessStory, "data-quint": "pickItems" } })}
+          ${ui.button({ label: "Allow all photos", variant: "secondary", size: "sm", act: "nav", id: "ph-allow-all",
+            attrs: { "data-view": "Settings", "data-story": photosAccessStory, "data-quint": "openSettings" } })}
         </div>`,
       })}
     </div>` : ""}
@@ -828,6 +848,13 @@ function renderPhotos(S, ctx) {
               id: `ph-mem-row-${item.id}`,
             })),
           })}
+    </div>`;
+  }
+
+  if (!["full", "limited"].includes(Ph.permission) || Ph.loadState !== "ready") {
+    return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos">
+      ${ui.header({ title: "Photos", view: "Photos", id: "photos-header" })}
+      <div class="screen-scroll" data-proto-id="photos-scroll">${bodyHtml}</div>
     </div>`;
   }
 
@@ -1814,6 +1841,14 @@ P.registerDomain("camera-photos-files", {
       S.files = makeInitialFilesState();
       S.files.storageState = "unreadable";
     },
+    "photos-ask": (S) => showPhotosAccess(S, "unasked"),
+    "photos-error": (S) => {
+      showPhotosAccess(S, "full");
+      S.photos.loadState = "error";
+    },
+    "photos-denied": (S) => showPhotosAccess(S, "denied"),
+    "photos-limited": (S) => showPhotosAccess(S, "limited"),
+    "photos-locked": (S) => showPhotosAccess(S, "locked"),
     "signed-out": (S) => {
       S.camera = makeInitialCameraState();
       S.camera.status = "denied";
@@ -2056,11 +2091,14 @@ P.registerDomain("camera-photos-files", {
     },
     "ph-toggle-tools": (S) => { S.photos.toolsOpen = !S.photos.toolsOpen; },
     "ph-set-density": (S, el) => { S.photos.density = Number(el.dataset.density) || 3; S.photos.toolsOpen = false; },
-    "ph-toggle-limited": (S) => {
-      S.photos.permission = S.photos.permission === "limited" ? "full" : "limited";
-      S.photos.toolsOpen = false;
+    "ph-choose-more": (S) => {
+      if (S.photos.permission !== "limited") return;
+      const next = makeInitialPhotosState().items.find(i => !i.trashed && !S.photos.items.some(p => p.id === i.id));
+      if (next) S.photos.items.push(next);
     },
-    "ph-grant-all": (S) => { S.photos.permission = "full"; },
+    "ph-grant-all": (S) => {
+      if (S.photos.permission === "unasked") S.photos = makeInitialPhotosState();
+    },
     "ph-retry-load": (S) => { S.photos.loadState = "ready"; },
     "ph-show-more": (S) => { S.photos.pageLimit += 9; },
     "ph-open-album": (S, el) => {

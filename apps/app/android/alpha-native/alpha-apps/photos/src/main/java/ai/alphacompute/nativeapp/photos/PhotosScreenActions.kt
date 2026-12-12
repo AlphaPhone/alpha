@@ -127,7 +127,7 @@ internal class PhotosScreenFrames {
     fun capture(state: PhotosUiState?, mounted: Map<PhotoTarget, PhotoMount>): PhotosScreenFrame? {
         current = when {
             state == null || state.isPickMode || state.externalViewItem != null ||
-                state.permissionState == PhotosPermissionState.DENIED || state.isLoadingLibrary -> null
+                !state.permissionState.readable || state.libraryLoad != PhotosLibraryLoad.READY -> null
             !state.toolsOpen && (PhotoTarget.Button("Search") in mounted || PhotoTarget.Button("Hide search") in mounted) -> null
             !state.isInfoSheetOpen && PhotoTarget.Button(PHOTOS_CLOSE_INFO_LABEL) in mounted -> null
             else -> current?.takeIf { it.state === state && it.mounted == mounted } ?: PhotosScreenFrame(state, mounted)

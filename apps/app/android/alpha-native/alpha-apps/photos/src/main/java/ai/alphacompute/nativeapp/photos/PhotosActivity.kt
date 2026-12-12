@@ -60,6 +60,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     private var pendingConfirmLegacyDelete: PhotoItem? by mutableStateOf(null)
     private var mediaObserverRegistered = false
     private var libraryLoadJob: Job? = null
+    private var activeScope: PhotosScope? = null
     private var externalLoadJob: Job? = null
     private var pendingOpen: VerifiedAgentOpen? = null
     private var pendingRevision = 0L
@@ -79,7 +80,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     ) {
         requestingMedia = false
         syncPermissions()
-        if (isActivityResumed && store.uiState.value.permissionState != PhotosPermissionState.DENIED) {
+        if (isActivityResumed && store.uiState.value.permissionState.readable) {
             refreshLibrary()
         }
     }
@@ -164,6 +165,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                         onOpenCamera = { openNativeCamera() },
                         onRequestPermissions = { requestMediaPermissions(shownAccess) },
                         onOpenAppSettings = { openAppSettings() },
+                        onRetryLibrary = ::refreshLibrary,
                         onDismissStatus = { store.setStatusMessage(null) },
                     )
                 }
@@ -193,13 +195,14 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         isActivityResumed = true
         syncPermissions()
         resolvePendingExternal()
-        if (store.uiState.value.permissionState != PhotosPermissionState.DENIED) {
+        if (store.uiState.value.permissionState.readable) {
             refreshLibrary()
         }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        libraryLoadJob?.cancel()
         currentScreen()
         refusePendingOpen()
         externalLoadJob?.cancel()
@@ -211,6 +214,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             thumbnailCache.evictAll()
             pendingConfirmLegacyDelete = null
         }
+        if (!AlphaCrossAppIntents.isUnlocked(this)) syncPermissions(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -270,7 +274,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
             val needsLibraryLoad = segment in setOf("newest", "viewer", "item", "photo", "album") &&
-                store.uiState.value.permissionState != PhotosPermissionState.DENIED
+                store.uiState.value.permissionState.readable
             if (needsLibraryLoad) {
                 pendingOpen = verified
                 if (isActivityResumed) refreshLibrary()
@@ -292,6 +296,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     }
 
     private fun hasExternalRead(uri: Uri): Boolean {
+        if (!AlphaCrossAppIntents.isUnlocked(this)) return false
         if (uri.scheme != "content" || uri.authority.isNullOrBlank()) return false
         val explicit = checkUriPermission(
             uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
@@ -310,7 +315,13 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     private fun canUseExternal(item: PhotoItem): Boolean {
         val state = store.uiState.value
-        if (state.externalViewItem !== item) return state.items.any { it === item }
+        if (state.externalViewItem !== item) {
+            val scope = libraryScope()
+            if (scope == activeScope) return state.items.any { it === item }
+            syncPermissions(scope)
+            if (store.uiState.value.permissionState.readable) refreshLibrary()
+            return false
+        }
         if (hasExternalRead(Uri.parse(item.uriString))) return true
         store.closeViewer()
         thumbnailCache.evictAll()
@@ -322,6 +333,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     private fun resolvePendingExternal() {
         val request = pendingExternal ?: return
+        if (store.uiState.value.permissionState == PhotosPermissionState.LOCKED) return
         val revision = pendingRevision
         val uri = Uri.parse(request.uriString)
         externalLoadJob?.cancel()
@@ -433,21 +445,28 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     }
 
     private fun refreshLibrary() {
+        if (!isActivityResumed) return
         libraryLoadJob?.cancel()
-        if (store.uiState.value.permissionState == PhotosPermissionState.DENIED) {
+        val scope = libraryScope()
+        if (scope != activeScope) syncPermissions(scope)
+        if (scope == null || !scope.permission.readable) {
             refusePendingOpen()
             return
         }
         libraryLoadJob = lifecycleScope.launch {
-            store.setLoadingLibrary(true)
+            store.beginLibraryRead()
             try {
-                store.replaceItems(MediaStorePhotosRepository.loadLibrary(applicationContext))
+                val items = MediaStorePhotosRepository.loadLibrary(applicationContext, scope)
+                val current = libraryScope()
+                if (scope != current) {
+                    syncPermissions(current, readFailed = true)
+                    return@launch
+                }
+                store.replaceItems(items)
             } catch (e: CancellationException) {
-                if (libraryLoadJob === coroutineContext[Job]) store.setLoadingLibrary(false)
                 throw e
             } catch (_: Exception) {
-                store.setLoadingLibrary(false)
-                refusePendingOpen()
+                if (isActive) syncPermissions(readFailed = true)
                 return@launch
             }
             val pending = pendingOpen ?: return@launch
@@ -457,40 +476,28 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }
     }
 
-    private fun syncPermissions() {
-        val state = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                val hasImages = hasPermission(Manifest.permission.READ_MEDIA_IMAGES)
-                val hasVideos = hasPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                val hasSelected = hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                when {
-                    hasImages && hasVideos -> PhotosPermissionState.FULL
-                    hasSelected || hasImages || hasVideos -> PhotosPermissionState.PARTIAL
-                    else -> PhotosPermissionState.DENIED
-                }
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-                val hasImages = hasPermission(Manifest.permission.READ_MEDIA_IMAGES)
-                val hasVideos = hasPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                when {
-                    hasImages && hasVideos -> PhotosPermissionState.FULL
-                    hasImages || hasVideos -> PhotosPermissionState.PARTIAL
-                    else -> PhotosPermissionState.DENIED
-                }
-            }
-            else -> {
-                if (hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
-                    PhotosPermissionState.FULL
-                } else {
-                    PhotosPermissionState.DENIED
-                }
-            }
+    private fun libraryScope(): PhotosScope? {
+        if (!AlphaCrossAppIntents.isUnlocked(this)) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val granted = hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+            return PhotosScope(granted, granted)
         }
-        if (state != PhotosPermissionState.FULL) {
+        return PhotosScope(
+            images = hasPermission(Manifest.permission.READ_MEDIA_IMAGES),
+            videos = hasPermission(Manifest.permission.READ_MEDIA_VIDEO),
+            selected = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED),
+        )
+    }
+
+    private fun syncPermissions(scope: PhotosScope? = libraryScope(), readFailed: Boolean = false) {
+        activeScope = scope
+        val state = scope?.permission ?: PhotosPermissionState.LOCKED
+        if (state != PhotosPermissionState.FULL || readFailed) {
             libraryLoadJob?.cancel()
             thumbnailCache.evictAll()
             pendingConfirmLegacyDelete = null
-            if (state == PhotosPermissionState.DENIED) refusePendingOpen()
+            if (!state.readable || readFailed) refusePendingOpen()
         }
         val external = store.uiState.value.externalViewItem
         val granted = external != null && hasExternalRead(Uri.parse(external.uriString))
@@ -499,6 +506,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             state,
             askedLibrary = requests.getBoolean("library", false),
             externalReadGranted = granted,
+            readFailed = readFailed,
             supportsReselection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
         )
     }
