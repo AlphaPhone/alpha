@@ -700,13 +700,17 @@ identifies the incremental ZIP, compatibility record and partition verification
 by generation and digest. This private selection skips public promotion. Match the handset's full source fingerprint and the sideloaded
 ZIP digest to that receipt before recording the result of the physical drill.
 
-To produce field incrementals, publish the updater-enabled target through the
+Field incrementals are disabled until the reviewed signer supports them.
+To enable them, publish the updater-enabled target through the
 normal release lane first. In `pixel10a-bridge-sources.json`, review one
 `fieldTargets` entry with the source target-file digests, the target's
 versioned publication tag and bundle digest, the archived target release
 identities, unsigned targets, signer controller and attempt, build and signer
 receipts, and the completed stable ledger's parent, next and published object
-generations. Grant access to that exact pair, then dispatch `legacy_ota=field`
+generations. Grant access to that exact pair, bake the reviewed signer image,
+and pin the matching signer workflow and IAM binding. Then enable `field`
+in both the dispatch choices and the private admission step of
+`release-pixel.yml`. Dispatch `legacy_ota=field`
 with the launcher and alternate OS inputs empty. The `alpha-pixel-field-signing/v1`
 receipt binds each private incremental to the completed public target and
 the protected signer that produced it.
