@@ -278,9 +278,10 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
   for (const [app, field, value, noun] of [
     ["Calendar", "Title", "Planning", "event"],
     ["Reminders", "Title", "Check calendar", "reminder"],
+    ["Reminders", "List name", "Weekend", "list"],
     ["Contacts", "Name", "Kelly", "contact"],
   ] as const) {
-    const step = liveStep(app.toLowerCase() + "-draft");
+    const step = liveStep(noun === "list" ? "reminders-list-draft" : app.toLowerCase() + "-draft");
     const detail = value + "&#10;&#10;" + app + "&#10;&#10;This edits “" + field + "” in the open draft. It won’t save it.";
     const card = liveNode("Ask Alpha sheet") + liveNode("Stop") + liveNode("Fill “" + field + "”") + liveNode(detail)
       + decision("Decline") + decision("Approve");

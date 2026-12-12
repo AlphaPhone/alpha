@@ -123,7 +123,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
     private var listWindow: View? = null
-    private var focusedKeyboardInset = 0
+    private var keyboardBeforeFocusLoss: Int? = null
     private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -258,7 +258,6 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onSaveList = { draft -> sessionScope.launch { store.saveListDraft(draft) } },
                 onListRendered = { draft, root ->
                     displayedListDraft = draft
-                    if (root !== listWindow) focusedKeyboardInset = 0
                     listWindow = root
                     currentScreen()
                 },
@@ -329,7 +328,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        if (!topResumed) focusedKeyboardInset = 0
+        if (!topResumed) keyboardBeforeFocusLoss = null
         foreground.value = if (topResumed) foreground.value ?: Any() else null
         currentScreen()
     }
@@ -338,10 +337,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (listWindow == null && foreground.value != null) {
-            focusedKeyboardInset = window.decorView.keyboardInset()
-            currentScreen()
-        }
+        keyboardBeforeFocusLoss = if (hasFocus || foreground.value == null) null else window.decorView.keyboardInset()
+        currentScreen()
     }
 
     override fun currentScreen(): RemindersScreenFrame? {
@@ -357,8 +354,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
         val root = listWindow ?: window.decorView
-        if (root.hasWindowFocus() && foreground.value != null) focusedKeyboardInset = root.keyboardInset()
-        val availableBottom = root.height - focusedKeyboardInset
+        val availableBottom = root.height - (listWindow?.keyboardInset() ?: keyboardBeforeFocusLoss ?: root.keyboardInset())
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false
