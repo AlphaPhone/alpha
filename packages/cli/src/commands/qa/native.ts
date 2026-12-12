@@ -261,6 +261,14 @@ async function openSheet(phone: NativePhone): Promise<OverlayState | undefined> 
   }, 5000);
 }
 
+/** The sheet can extend behind the keyboard. Only the area above the composer contains replies. */
+export function transcriptFrame({ mode, sheet, composer }: OverlayState): Frame | undefined {
+  if (mode !== "SHEET" || !sheet || !composer || sheet.left < 0 || sheet.top < 0
+    || composer.left < sheet.left || composer.right > sheet.right || composer.right <= composer.left
+    || composer.top <= sheet.top || composer.bottom > sheet.bottom || composer.bottom <= composer.top) return undefined;
+  return { ...sheet, bottom: composer.top };
+}
+
 /** The words in `frame` of the screen, read from a screenshot by tesseract on this machine. */
 async function readText(phone: NativePhone, frame: Frame, name: string): Promise<string> {
   const file = await shot(phone, name);
@@ -288,8 +296,12 @@ async function ask(phone: NativePhone, prompt: string): Promise<string> {
     await sleepMs(2500);
     const now = await state(phone);
     if (now?.sheet === undefined) return "";
-    if (now.turnInFlight !== false) continue;
-    const said = await readText(phone, now.sheet, name);
+    const transcript = transcriptFrame(now);
+    if (now.turnInFlight !== false || !transcript) {
+      last = "";
+      continue;
+    }
+    const said = await readText(phone, transcript, name);
     if (said === last && said !== "") return replyAfterPrompt(said, prompt);
     last = said;
   }
