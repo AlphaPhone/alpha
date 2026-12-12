@@ -993,7 +993,7 @@ sys.exit(2)
         return { code, message: captured.err() + captured.out() };
       },
       readGithub, writeGithub, storeGcs,
-      latestTag() {
+      latestTag: () => {
         const state = readGithub();
         return state.releases.find(release => release.id === state.latest)?.tag_name;
       },
