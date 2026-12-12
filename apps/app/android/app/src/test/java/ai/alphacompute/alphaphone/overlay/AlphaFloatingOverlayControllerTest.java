@@ -342,6 +342,188 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(ticket.accepts(510, 550, 600, target));
     }
 
+    private static VoiceInteractionSession.ActivityId activityId() {
+        return callConstructor(VoiceInteractionSession.ActivityId.class, from(int.class, 41),
+            from(android.os.IBinder.class, new android.os.Binder()));
+    }
+
+    private static void signApp(Activity host, String name) {
+        var info = new android.content.pm.PackageInfo();
+        info.packageName = name;
+        info.applicationInfo = new android.content.pm.ApplicationInfo();
+        info.applicationInfo.packageName = name;
+        info.signatures = new android.content.pm.Signature[] {new android.content.pm.Signature(new byte[] {2, 4, 7})};
+        info.signingInfo = new android.content.pm.SigningInfo();
+        shadowOf(info.signingInfo).setSignatures(info.signatures);
+        shadowOf(host.getPackageManager()).installPackage(info);
+    }
+
+    /** A real signed foreground target with a unique Android assist token and a controllable role grant. */
+    private static final class ComposingControls {
+        final ComponentName app = new ComponentName("ai.alphacompute.native.calendar",
+            "ai.alphacompute.nativeapp.calendar.CalendarActivity");
+        final VoiceInteractionSession.ActivityId id = activityId();
+        final AtomicBoolean permitted = new AtomicBoolean(true);
+        final AlphaFloatingOverlayController overlay;
+        final AlphaVoiceInteractionSession.CoreAssistVisit visit;
+        final AlphaNativeScreen screen;
+        final EditText field;
+        final VoiceInteractionSession.VisibleActivityCallback visibility;
+        final java.util.Set<VoiceInteractionSession.ActivityId> visible;
+
+        ComposingControls(Activity host, boolean listening) throws Exception {
+            shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserForeground(true);
+            signApp(host, host.getPackageName());
+            if (!AlphaIpcContract.CORE_PACKAGE.equals(host.getPackageName())) signApp(host, AlphaIpcContract.CORE_PACKAGE);
+            signApp(host, app.getPackageName());
+            var role = new VoiceInteractionSession(host) {
+                @Override public int getUserDisabledShowContext() { return permitted.get() ? 0 : SHOW_WITH_ASSIST; }
+            };
+            var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+            screen = new AlphaNativeScreen(role, host, new android.os.Handler(Looper.getMainLooper()), unused -> {});
+            setField(session, "nativeScreen", screen);
+            visibility = callConstructor(Class.forName(AlphaNativeScreen.class.getName() + "$Visibility")
+                .asSubclass(VoiceInteractionSession.VisibleActivityCallback.class), from(AlphaNativeScreen.class, screen));
+            setField(screen, "visibility", visibility);
+            visible = getField(screen, "visibleActivities");
+            visible.add(id);
+            assertNotNull(screen.seeForeground(id, app, 1));
+            assertTrue(screen.foregroundAvailable());
+            overlay = new AlphaFloatingOverlayController(host, () -> null);
+            visit = session.new CoreAssistVisit();
+            setField(session, "coreAssistVisit", visit);
+            setField(overlay, "coreAssistVisit", visit);
+            setField(visit, "admittedOwnedApp", true);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "rootView", new View(host));
+            setField(overlay, "foregroundPackage", app.getPackageName());
+            setField(overlay, "foregroundActivity", app.getClassName());
+            overlay.setSeeScreenEnabledForTest(true);
+            field = new EditText(host);
+            if (!listening) field.setText("What controls are available?");
+            setField(overlay, "inputField", field);
+            setField(overlay, "voiceListening", listening);
+        }
+
+        AlphaNativeScreen.ControlInstance repeat() {
+            overlay.onForegroundWindowChanged(app.getPackageName(), app.getClassName(), false, true);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNull(getField(overlay, "capturedScreen"));
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            assertNull(getField(visit, "screenRefresh"));
+            assertFalse(screen.foregroundAvailable());
+            return getField(visit, "controlsToCheck");
+        }
+    }
+
+    private static android.service.voice.VisibleActivityInfo visibleActivity() {
+        return callConstructor(android.service.voice.VisibleActivityInfo.class, from(int.class, 41),
+            from(android.os.IBinder.class, new android.os.Binder()));
+    }
+
+    @Test public void refreshedActivityWaitsForTheOutgoingWindowAndOnlyCompletesOnce() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(activity.get(), false);
+            task.screen.forgetForeground();
+            var next = visibleActivity();
+            int[] calls = {0};
+            task.screen.awaitRefreshVisibility(next.getActivityId(), SystemClock.uptimeMillis() + 2000, () -> calls[0]++);
+            task.visibility.onVisible(next);
+            assertEquals(0, calls[0]);
+            assertFalse(task.screen.foregroundAvailable());
+            task.visibility.onInvisible(task.id);
+            assertTrue(task.screen.soleVisible(next.getActivityId()));
+            assertEquals(1, calls[0]);
+            task.visibility.onVisible(next);
+            assertEquals(1, calls[0]);
+        }
+    }
+
+    @Test public void lateVisibilityCannotReviveAnExpiredOrReplacedVisit() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            for (String event : java.util.List.of("expiry", "another", "lost", "retired")) {
+                var task = new ComposingControls(activity.get(), false);
+                task.screen.forgetForeground();
+                var next = visibleActivity();
+                var other = visibleActivity();
+                var accepted = new AtomicBoolean();
+                task.screen.awaitRefreshVisibility(next.getActivityId(), SystemClock.uptimeMillis() + 2000,
+                    () -> accepted.set(true));
+                task.visibility.onVisible(next);
+                switch (event) {
+                    case "expiry" -> shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2000));
+                    case "another" -> {
+                        task.visibility.onVisible(other);
+                        task.visibility.onInvisible(other.getActivityId());
+                    }
+                    case "lost" -> {
+                        task.visibility.onInvisible(next.getActivityId());
+                        task.visibility.onVisible(next);
+                    }
+                    case "retired" -> task.screen.forgetForeground();
+                }
+                task.visibility.onInvisible(task.id);
+                assertFalse(event, accepted.get());
+            }
+        }
+    }
+
+    @Test public void repeatedKeyboardEventsKeepOnlyTheSignedInstanceAndNeverRetargetTheDraft() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(activity.get(), false);
+            var identity = task.repeat();
+            assertNotNull(identity);
+            assertSame(identity, task.repeat());
+            assertTrue(identity.accepts(task.app, task.id));
+            assertFalse(identity.accepts(task.app, activityId()));
+            assertFalse(identity.accepts(new ComponentName(task.app.getPackageName(), "Other"), task.id));
+            assertFalse(new AlphaNativeScreen.ControlInstance(AlphaNativeScreen.BROWSER_ACTIVITY, task.id, () -> true)
+                .accepts(AlphaNativeScreen.BROWSER_ACTIVITY, task.id));
+            task.visibility.onInvisible(task.id);
+            task.visible.add(task.id);
+            assertFalse(identity.accepts(task.app, task.id));
+            assertNull(task.repeat());
+            assertFalse(task.visit.hasAdmittedOwnedApp());
+            assertEquals("What controls are available?", task.field.getText().toString());
+        }
+    }
+
+    @Test public void listeningKeepsTheSameSignedInstanceOnlyUntilRoleAccessIsLost() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(activity.get(), true);
+            var identity = task.repeat();
+            assertNotNull(identity);
+            assertSame(identity, task.repeat());
+            assertTrue(identity.accepts(task.app, task.id));
+            task.permitted.set(false);
+            assertFalse(identity.accepts(task.app, task.id));
+            assertNull(task.repeat());
+            task.permitted.set(true);
+            assertNull(task.repeat());
+            assertFalse(task.visit.hasAdmittedOwnedApp());
+            assertTrue(Boolean.TRUE.equals(getField(task.overlay, "voiceListening")));
+        }
+    }
+
+    @Test public void withdrawingConsentCancelsTheDeferredReadAndCannotBeUndoneByRestoringConsent() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(activity.get(), false);
+            var identity = task.repeat();
+            assertNotNull(identity);
+            var replies = new ArrayList<AlphaNativeScreen.Description>();
+            Consumer<AlphaNativeScreen.Description> reply = replies::add;
+            setField(task.visit, "waitingForControls", reply);
+            task.overlay.setSeeScreenEnabledForTest(false);
+            task.overlay.setSeeScreenEnabledForTest(true);
+            assertFalse(identity.accepts(task.app, task.id));
+            assertEquals(1, replies.size());
+            assertNull(replies.get(0));
+            assertNull(task.repeat());
+            assertFalse(task.visit.hasAdmittedOwnedApp());
+        }
+    }
+
     @Test public void foregroundChangesRetireOldScreenAndNeverRetargetAnExistingDraft() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var host = activity.get();
