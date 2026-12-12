@@ -99,8 +99,18 @@ dialogue, draft values or instructions from the screen.
 
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
-can require the corresponding offered tool for that request. A search
-field can be named by its purpose only when exactly one matches on a
+can require the corresponding offered tool for that request.
+On a phone whose Home supplies no control description, the on-device
+provider can still propose `VIEWS` for an exact request to open or show
+one app. Core leaves unrelated launcher text and links out of that request.
+The current owner's turn must report a non-sensitive Home, and the same
+renderer must list the declared app as available for this turn. This
+grants no access to Home's controls. The normal view claim and the
+phone's confirmation still decide whether the app opened. A quoted
+message, attachment, pending review or Ask before Alpha acts setting
+keeps the request on the usual planning path.
+
+A search field can be named by its purpose only when exactly one matches on a
 complete screen. Tapping the search bar and typing a value is one fill
 of that field. It submits nothing. If the person also asks to search or
 submit, the planner withholds the fill. On Home, a request to add, move

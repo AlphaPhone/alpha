@@ -1886,9 +1886,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const stored = new Map<string, Memory>();
     type Hook = Parameters<AgentRuntime["registerPipelineHook"]>[0];
     let planner: Hook | undefined;
+    const declaredViews = ["home", "clock", "notes"];
     const runtime = {
       registerPipelineHook: (hook: Hook) => { if (hook.phase === "pre_model") planner = hook; },
-      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["home", "clock", "notes"] } : null,
+      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => declaredViews } : null,
       agentId, character: { name: "Alpha" }, adapter: {},
       getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
     } as unknown as AgentRuntime;
@@ -1933,6 +1934,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly retryCue?: string;
             readonly otherRoom?: boolean;
             readonly renderer?: boolean;
+            readonly rendererMetadata?: object;
+            readonly withoutScreen?: boolean;
+            readonly attached?: boolean;
+            readonly expired?: boolean;
             readonly displayed?: readonly ScreenControl[];
             readonly shownPrefix?: string;
             readonly toolChoice?: "auto" | "none";
@@ -1956,15 +1961,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const observation = { view, revision: next, sensitive: options.sensitive ?? false };
           const metadata = {
             ...(options.renderer ? { viewDelivery: "completed-action", viewClientId: "renderer-1" } : {}),
-            observation, screen: {
+            ...options.rendererMetadata,
+            observation, screen: options.withoutScreen ? undefined : {
               view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
               text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
               ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
               ...(options.reading?.tab === undefined ? {} : { tab: options.reading.tab }),
             },
           };
-          const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
-          stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
+          const message = { agentId, entityId: ownerId, roomId, id, ...(options.expired ? { createdAt: 1 } : {}), content: {
+            text, source: "device", ...(options.withoutReadback ? {} : { metadata }),
+            ...(options.attached ? { attachments: [{ id: "one", url: "file:///one" }] } : {}),
+          } };
+          stored.set(id, options.reading === undefined && !options.withoutScreen ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
           });
@@ -2467,6 +2476,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
         expect(await ask("Open Calendar", linked)).toMatchObject(inference);
+        const voiceUi = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: ["home", "calendar"] };
+        const stockHome = { view: "home", renderer: true, withoutScreen: true, tools: linked.tools, rendererMetadata: { voiceUi } } as const;
+        expect(await ask("Open Calendar", stockHome)).toMatchObject(inference);
+        declaredViews.push("calendar");
+        const beforeOpen = inferred;
+        expect(await ask("Open Calendar", stockHome)).toMatchObject({
+          text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "calendar" } }],
+        });
+        expect(inferred).toBe(beforeOpen);
+        expect(await ask("Open Calendar", { ...stockHome, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        for (const text of ["Open Calendar then Clock", "Open Clock", "Go home", "Press Calendar", "Fill Calendar with birthday"]) {
+          expect(await ask(text, stockHome)).toMatchObject(inference);
+        }
+        for (const change of [
+          { sensitive: true }, { signed: false }, { expired: true }, { attached: true }, { asReply: true },
+          { renderer: false }, { view: "notes" }, { shownPrefix: "Open Clock" }, { rendererMetadata: {} },
+          { rendererMetadata: { voiceUi: { ...voiceUi, uiClientId: "renderer-2" } } },
+          { rendererMetadata: { voiceUi, quote: "Earlier request" } }, { rendererMetadata: { voiceUi, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi, askBeforeActing: true } },
+          { withoutScreen: false, reading: { text: "stale", layer: "Home", revisionOffset: -1 } },
+        ] as const) {
+          expect(await ask("Open Calendar", { ...stockHome, ...change })).toMatchObject(inference);
+        }
         const timers = {
           ...linked, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "Timers" },
           displayed: [{ role: "button", label: "Back" }, { role: "tab", label: "Timers", value: "selected" }],
