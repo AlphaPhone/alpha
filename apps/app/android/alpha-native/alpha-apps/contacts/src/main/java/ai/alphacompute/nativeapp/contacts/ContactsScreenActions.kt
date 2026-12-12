@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.contacts
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 
@@ -12,7 +13,6 @@ internal const val NEW_CONTACT_LABEL = "New contact"
 internal const val CLOSE_CONTACT_LABEL = "Back to contacts"
 internal const val EDIT_CONTACT_LABEL = "Edit contact"
 internal const val CANCEL_DRAFT_LABEL = "Cancel"
-internal const val LAST_CONTACT_POSITION = 60
 
 internal enum class ContactsRegion { DIRECTORY, ROWS, DETAIL, DRAFT_HEADER, DRAFT_FIELDS }
 
@@ -208,7 +208,7 @@ internal fun ContactsStore.contactsScreenSurface(
             })
         }
         val rows = frame.targets.filterIsInstance<ContactsPlacement.Row>()
-            .filter { it.position in 1..LAST_CONTACT_POSITION }.sortedBy { it.position }.take(11)
+            .filter { it.position in screenRowPositions }.sortedBy { it.position }.take(11)
         for (row in rows) {
             add(ScreenControl.Button("Open contact in position ${row.position}") {
                 if (!openContact(row.contactId)) return@Button false

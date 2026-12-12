@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import java.io.ByteArrayOutputStream
 import java.util.Locale
@@ -547,7 +548,7 @@ class MessagesStore(
         position: Int,
         mounted: () -> Boolean,
     ): ReadConversationVisit? {
-        if (position !in 1..MESSAGE_POSITION_LIMIT || _uiState.value !== before || before.activeThreadId != null || before.newChatDraft != null
+        if (position !in screenRowPositions || _uiState.value !== before || before.activeThreadId != null || before.newChatDraft != null
             || before.attachmentVisit != null || !canReadConversationRows(before) || !thread.canOpenReadConversation()) return null
         val current = MessagesOrganizer.filterThreads(before.threads, before.searchQuery).getOrNull(position - 1) ?: return null
         if (current != thread || !mounted()) return null

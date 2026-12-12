@@ -16,6 +16,10 @@ internal const val BACK_TO_TIMERS_LABEL = "Back to timers"
 internal const val START_TIMER_LABEL = "Start timer"
 internal const val TIMER_LABEL_FIELD = "Timer label"
 internal const val RESUME_STOPWATCH_LABEL = "Resume"
+internal const val SNOOZE_DURATION_LABEL = "Snooze duration"
+internal const val CLOSE_SNOOZE_LABEL = "Close snooze duration"
+internal const val MUTE_SOUND_LABEL = "Mute alarm sound"
+internal const val SELECT_SOUND_LABEL = "Select sound"
 internal const val VIBRATE_LABEL = "Vibrate"
 internal const val START_STOPWATCH_LABEL = "Start"
 internal const val PAUSE_STOPWATCH_LABEL = "Pause"
@@ -87,6 +91,10 @@ internal sealed interface ClockScreenPage {
         override val layer: String = if (draft.isEditing) "clock-edit-alarm" else "clock-new-alarm"
     }
 
+    data class Snooze(val visit: Long, val minutes: Int) : ClockScreenPage {
+        override val layer: String = "clock-snooze"
+    }
+
     data class TimerDraft(val visit: Long, val hours: Int, val minutes: Int, val seconds: Int, val label: String) : ClockScreenPage {
         override val layer: String = "clock-new-timer"
     }
@@ -128,8 +136,11 @@ internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
 
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
-    alarmDraft != null -> if (alarmDraft.isEditing && alarms.none { it == alarmDraft.original }) null
-        else ClockScreenPage.Alarm(alarmDraft)
+    alarmDraft != null -> when {
+        alarmDraft.isEditing && alarms.none { it == alarmDraft.original } -> null
+        alarmDraft.snoozeVisit != null -> ClockScreenPage.Snooze(alarmDraft.snoozeVisit, alarmDraft.snoozeMinutes)
+        else -> ClockScreenPage.Alarm(alarmDraft)
+    }
     cityPickerVisit != null -> cityPicker
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
@@ -197,6 +208,18 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
         ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
 
     val controls = when (val page = frame.page) {
+        is ClockScreenPage.Snooze -> buildList {
+            if (CLOSE_SNOOZE_LABEL !in frame.mounts) return null
+            fun choose(label: String, minutes: Int?) = ScreenControl.Button(label) {
+                changeAndConfirm(SNOOZE_DURATION_LABEL) { finishSnooze(page.visit, minutes) }
+            }
+            add(choose(CLOSE_SNOOZE_LABEL, null))
+            for (minutes in SnoozeChoices) {
+                val label = "${minutes}m"
+                if (label !in frame.mounts) continue
+                add(if (minutes == page.minutes) ScreenControl.SelectedOption(label) else choose(label, minutes))
+            }
+        }
         is ClockScreenPage.Alarm -> buildList {
             val draft = page.draft
             field(ALARM_LABEL_FIELD) { value ->
@@ -217,8 +240,16 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                     frames.confirm(frame, after, day.label) { uiState.value }
                 })
             }
-            button(VIBRATE_LABEL) {
-                changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
+            if (VIBRATE_LABEL in frame.mounts) {
+                add(ScreenControl.Toggle(VIBRATE_LABEL, draft.vibrate) {
+                    changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
+                })
+            }
+            if (!draft.silent) button(MUTE_SOUND_LABEL) {
+                changeAndConfirm(SELECT_SOUND_LABEL) { silenceAlarmDraft(draft.visit) }
+            }?.let(::add)
+            button(SNOOZE_DURATION_LABEL) {
+                changeAndConfirm(CLOSE_SNOOZE_LABEL) { openSnooze(draft.visit) }
             }?.let(::add)
             val period = AlarmScheduleCalculator.formatAlarmTimeParts(draft.hour, draft.minute).second
             button(period) {

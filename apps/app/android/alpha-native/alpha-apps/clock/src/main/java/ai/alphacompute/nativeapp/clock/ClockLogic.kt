@@ -64,6 +64,8 @@ data class AlarmRecord(
     val createdAtMs: Long = 0L,
 )
 
+internal val SnoozeChoices = listOf(5, 10, 15, 20, 30)
+
 data class AlarmDraft(
     val visit: Long,
     val editingAlarmId: String? = null,
@@ -76,9 +78,13 @@ data class AlarmDraft(
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
     internal val original: AlarmRecord? = null,
+    internal val snoozeVisit: Long? = null,
 ) {
     val isEditing: Boolean
         get() = editingAlarmId != null
+
+    val silent: Boolean
+        get() = ringtoneUri == "silent" || ringtoneTitle.equals("Silent", ignoreCase = true)
 }
 
 data class TimerRecord(
@@ -985,7 +991,7 @@ class ClockStore(
 
     fun updateAlarmDraftTime(visit: Long, hour: Int, minute: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(
                 alarmDraft = draft.copy(
@@ -999,7 +1005,7 @@ class ClockStore(
 
     fun toggleAlarmDraftDay(visit: Long, dayBit: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = draft.daysMask xor dayBit))
         }
@@ -1008,7 +1014,7 @@ class ClockStore(
 
     fun setAlarmDraftDaysMask(visit: Long, daysMask: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         val normalized = daysMask and AlarmScheduleCalculator.MASK_EVERY_DAY
         changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = normalized))
@@ -1018,32 +1024,42 @@ class ClockStore(
 
     fun updateAlarmDraftLabel(visit: Long, label: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen { it.copy(alarmDraft = draft.copy(label = label)) }
         return true
     }
 
     fun updateAlarmDraftVibrate(visit: Long, vibrate: Boolean): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen { it.copy(alarmDraft = draft.copy(vibrate = vibrate)) }
         return true
     }
 
     fun updateAlarmDraftRingtone(visit: Long, uri: String?, title: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(alarmDraft = draft.copy(ringtoneUri = uri, ringtoneTitle = title))
         }
         return true
     }
 
-    fun updateAlarmDraftSnooze(visit: Long, minutes: Int): Boolean {
+    fun silenceAlarmDraft(visit: Long) = updateAlarmDraftRingtone(visit, "silent", "Silent")
+
+    fun openSnooze(visit: Long): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
+        val picker = nextDraftVisit++
+        changeScreen { it.copy(alarmDraft = draft.copy(snoozeVisit = picker)) }
+        return true
+    }
+
+    fun finishSnooze(picker: Long, minutes: Int?): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.snoozeVisit != picker || (minutes != null && minutes !in SnoozeChoices)) return false
         changeScreen {
-            it.copy(alarmDraft = draft.copy(snoozeMinutes = minutes.coerceIn(1, 30)))
+            it.copy(alarmDraft = draft.copy(snoozeVisit = null, snoozeMinutes = minutes ?: draft.snoozeMinutes))
         }
         return true
     }
@@ -1057,7 +1073,7 @@ class ClockStore(
 
     fun saveAlarmDraft(visit: Long): AlarmRecord? {
         val draft = _uiState.value.alarmDraft ?: return null
-        if (draft.visit != visit) return null
+        if (draft.visit != visit || draft.snoozeVisit != null) return null
         val saved = upsertAlarmInternal(
             id = draft.editingAlarmId ?: "alarm-${UUID.randomUUID().toString().take(8)}",
             hour = draft.hour,

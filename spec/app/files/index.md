@@ -386,8 +386,8 @@ Confirmation waits for that child's mounted listing, including an empty
 folder.
 
 In the native Files app this includes the filtered storage listing and
-both grid and list layouts. Only fully visible child folders in the first
-60 positions are eligible. The offer carries at most 16 controls, keeping
+both grid and list layouts. Only fully visible child folders are eligible,
+at any scroll position. The offer carries at most 16 controls, keeping
 the visible toolbar and filter controls first. Names and paths stay private.
 
 In the options menu of an ordinary settled nested folder, Browse storage

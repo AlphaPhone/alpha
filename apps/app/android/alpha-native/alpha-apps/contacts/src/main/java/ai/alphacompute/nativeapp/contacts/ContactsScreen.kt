@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -502,10 +503,6 @@ private fun ContactsDirectoryScreen(
         ContactsOrganizer.filterContacts(uiState.contacts, uiState.filter, uiState.searchQuery)
     }
     val grouped = remember(filtered) { ContactsOrganizer.groupAlphabetically(filtered) }
-    val positions = remember(grouped) {
-        grouped.values.asSequence().flatten().take(LAST_CONTACT_POSITION)
-            .mapIndexed { index, contact -> contact.id to index + 1 }.toMap()
-    }
     val letters = remember(grouped) { ContactsOrganizer.availableIndexLetters(grouped) }
     val showFavoritesStrip = uiState.filter == ContactsFilter.ALL &&
         uiState.searchQuery.isBlank() &&
@@ -653,7 +650,10 @@ private fun ContactsDirectoryScreen(
                                     )
                                 }
                             }
+                            var rowCount = 0
                             for ((letter, sectionContacts) in grouped) {
+                                val firstPosition = rowCount + 1
+                                rowCount += sectionContacts.size
                                 item(key = "header-$letter") {
                                     Text(
                                         text = letter.toString(),
@@ -669,12 +669,11 @@ private fun ContactsDirectoryScreen(
                                         ),
                                     )
                                 }
-                                items(sectionContacts, key = { it.id }) { contact ->
-                                    val position = positions[contact.id]
+                                itemsIndexed(sectionContacts, key = { _, contact -> contact.id }) { index, contact ->
                                     ContactDirectoryRow(
                                         contact = contact,
-                                        rowModifier = if (position == null) Modifier else Modifier.trackContactPlacement(
-                                            placements, ContactsPlacement.Row(contact.id, position),
+                                        rowModifier = Modifier.trackContactPlacement(
+                                            placements, ContactsPlacement.Row(contact.id, firstPosition + index),
                                         ),
                                         isPickerMode = uiState.isPickerMode,
                                         onClick = { onSelectContact(contact) },

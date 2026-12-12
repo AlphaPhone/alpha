@@ -298,7 +298,7 @@ function nativePhoneContacts(C, offered, empty) {
     heading: favorite ? "Favorites" : "Contacts",
     rows: rows.map((c, i) => ui.listRow({
       title: esc(c.name), leading: svgAvatar(initialsOf(c.name), c.hue), act: "phone-contact-details",
-      attrs: { "data-id": c.id, ...ui.native(offered && i < 60 && `Open ${favorite ? "favorite " : ""}contact in position ${i + 1}`) },
+      attrs: { "data-id": c.id, ...ui.native(offered && `Open ${favorite ? "favorite " : ""}contact in position ${i + 1}`) },
       id: `phone-${favorite ? "favorite" : "contact"}-${i + 1}`,
     })),
   }) : "";
@@ -457,7 +457,7 @@ function renderPhone(S) {
       });
     } else {
       body = filtersHtml + `<div role="group" aria-label="Recent calls" data-proto-id="phone-recents-list">
-        ${list.map((r, i) => `<button type="button" class="phone-row" data-act="${P.nativeSuite ? "phone-expand-recent" : "phone-dial-recent"}"${P.nativeSuite ? ` aria-expanded="${r.id === C.phoneExpanded}"` : ""}${offered && i < 60 ? ` data-native-control="${r.id === C.phoneExpanded ? "Collapse" : "Expand"} recent call in position ${i + 1}"` : ""} data-id="${esc(r.id)}" data-proto-id="phone-recent-${esc(r.id)}">
+        ${list.map((r, i) => `<button type="button" class="phone-row" data-act="${P.nativeSuite ? "phone-expand-recent" : "phone-dial-recent"}"${P.nativeSuite ? ` aria-expanded="${r.id === C.phoneExpanded}"` : ""}${offered ? ` data-native-control="${r.id === C.phoneExpanded ? "Collapse" : "Expand"} recent call in position ${i + 1}"` : ""} data-id="${esc(r.id)}" data-proto-id="phone-recent-${esc(r.id)}">
           ${svgAvatar(initialsOf(r.name), r.hue)}
           <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.125rem">
             <span class="phone-row-title truncate${r.type === "missed" ? " missed" : ""}">${esc(r.name)}</span>
@@ -963,7 +963,7 @@ function renderMessages(S) {
       body = chips + `<div role="list" aria-label="Conversations" data-proto-id="sms-thread-list">
         ${threads.map((t, i) => {
           const last = t.messages[t.messages.length - 1];
-          const eligible = listOffered && i < 60 && t.systemThread && !t.unread && ordinarySmsThread(t);
+          const eligible = listOffered && t.systemThread && !t.unread && ordinarySmsThread(t);
           return `<button type="button" class="phone-row" data-act="sms-open-thread" data-id="${esc(t.id)}"${eligible ? ` data-native-control="Open conversation in position ${i + 1}"` : ""} data-proto-id="sms-thread-${esc(t.id)}">
             ${t.group ? `<span class="faces-stack"><span class="face-a">${svgAvatar("MC", 264, "avatar")}</span><span class="face-b">${svgAvatar("MV", 30, "avatar")}</span></span>` : svgAvatar(initialsOf(t.name), t.hue)}
             <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.125rem">
@@ -1154,7 +1154,7 @@ function renderContacts(S) {
           title: `<strong>${esc(c.name)}</strong>`,
           leading: svgAvatar(initialsOf(c.name), c.hue),
           act: "ct-open",
-          attrs: { "data-id": c.id, ...(index < 60 && ui.native(`Open contact in position ${index + 1}`)) },
+          attrs: { "data-id": c.id, ...ui.native(`Open contact in position ${index + 1}`) },
           id: `ct-row-${c.id}`,
         })),
       })}

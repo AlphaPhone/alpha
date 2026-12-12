@@ -1059,6 +1059,7 @@ const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?
 const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
 const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:(?:do|can) you see|am i looking at)\??$/iu;
+const nativeAlarmSwitch = /^(?:Vibrate|Repeat on (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))$/u;
 const clockRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
@@ -1193,6 +1194,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
 ]);
 
 const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["launcher", new Map([["launcher-home-menu", "Home menu"], ["launcher-apps", "Apps list"]])],
   ["browser", new Map([
     ["browser-bookmarks", "Bookmarks"],
     ["browser-history", "History"],
@@ -1218,6 +1220,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-edit-alarm", "Edit alarm"],
     ["clock-new-alarm", "New alarm"],
     ["clock-new-timer", "New timer"],
+    ["clock-snooze", "Snooze duration"],
     ["clock-stopwatch", "Stopwatch"],
     ["clock-timer", "Timers"],
     ["clock-world", "World Clock"],
@@ -1357,8 +1360,10 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (role !== "toggle" || (value !== "on" && value !== "off")) return undefined;
   if ((panel === "Notifications" && screen.layer === "settings-os-notifications")
     || (panel === "Phone Use" && screen.layer === "settings-os-phone-use")) return value;
-  return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms"
-    && !disabled && consequence === undefined && clockRepeatDay.test(label) ? value : undefined;
+  if (disabled || consequence !== undefined) return undefined;
+  if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
+    || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;
+  return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms" && clockRepeatDay.test(label) ? value : undefined;
 }
 
 function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {

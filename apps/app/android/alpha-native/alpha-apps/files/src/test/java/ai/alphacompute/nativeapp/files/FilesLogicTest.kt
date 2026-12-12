@@ -383,6 +383,19 @@ class FilesLogicTest {
         assertEquals(documents, store.uiState.value.currentDirectoryPath)
         assertEquals(sampleEntries, store.uiState.value.entries)
 
+        val folders = (1..80).map { n ->
+            sampleEntries.first().copy(id = "dir:$n", name = "Day $n", path = "$documents/Day $n", lastModifiedMs = 100L - n)
+        }
+        store.replaceEntries(folders)
+        val scrolled = frame((80 downTo 61).mapTo(mutableSetOf()) { "Open folder in position $it" })
+        val visible = requireNotNull(actions.offer(caller, scrolled)).targets
+        assertEquals(16, visible.size)
+        val day = visible.single { it.label == "Open folder in position 61" }
+        assertEquals(true, actions.perform(caller, scrolled, day.id, ScreenInput.Press))
+        assertEquals("$documents/Day 61", store.uiState.value.currentDirectoryPath)
+        assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+        store.replaceEntries(sampleEntries)
+
         store.selectSection(FilesSection.TRASH)
         beforeDraw = {
             store.setLoading(true)
