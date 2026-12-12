@@ -880,6 +880,8 @@ Filling drafts text in the form. Closing discards it without running a
 search. Apply filter uses the visible draft and the form's normal local search.
 The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
+In the launcher, a Reminders list is offered under its name. Its count
+is a separate value, so a change in count does not rename the control.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.
