@@ -49,6 +49,7 @@ import {
   canStageEmptyTrash,
 } from "../../gen/app__drive__sharing.ts";
 import { useMachine as useViewer } from "../../gen/app__drive__viewer.react.ts";
+import { viewerKindFor } from "../../gen/app__drive__viewer.ts";
 import { useMachineSelector as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { pickLocalFiles } from "../platform/index.vibe";
@@ -154,9 +155,10 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayC
                 for (const f of selectedFiles) {
                   const kind = fileKindOfMime(f.mimeType);
                   if (kind === "DriveFolder") continue;
-                  const num = store.fileNumber(f.id);
                   const cur = yield* dm.get();
-                  if (canToggleOfflinePin(cur, num, kind, "Owner")) {
+                  if (cur.account !== d.account || cur.pinVisit !== d.pinVisit) return;
+                  const num = store.fileNumber(f.id);
+                  if (!cur.offlinePinned.includes(num) && canToggleOfflinePin(cur, num, kind, "Owner")) {
                     yield* dm.send({ type: "toggleOfflinePin", itemId: num, targetKind: kind }, From.owner);
                   }
                 }
@@ -254,7 +256,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
         wifiOnly={snap.wifiOnly}
         cacheMb={Math.round((snap.offlineCacheBytes / (1024 * 1024)) * 10) / 10}
         onToggleWifiOnly={(next) => updateDriveStore(runtime, (now) => ({ ...now, wifiOnly: next }))}
-        onClearCache={() => { void runtime.runPromise(clearDriveCache(snap)); }}
+        onClearCache={() => { void runtime.runPromise(clearDriveCache(snap, d.pinVisit)); }}
         onOpenAccountSettings={() => openSettingsView(runtime)}
       />
     );
@@ -522,14 +524,17 @@ function useDriveAppActions(
       }
       return;
     }
+    if (store.snapshot().readGeneration !== snap.readGeneration) return;
+    const offlineAvailable = offlineSet.has(file.id);
+    if (!d.online && !offlineAvailable) return;
     const openEvt = {
       type: "openViewer" as const,
       account: d.account,
       itemId: store.fileNumber(file.id),
-      kind,
+      kind: viewerKindFor(kind, d.online, offlineAvailable),
       // spec/app/drive/access.md, "Story: Do only what the Google Drive grant allows"
-      writable: d.grant.write,
-      offlineAvailable: offlineSet.has(file.id),
+      writable: d.online && d.grant.write,
+      offlineAvailable,
       sizeBytes: file.size ?? 0,
       revision: store.revisionNumber(file.id, file.headRevisionId ?? "rev-1"),
     };

@@ -548,11 +548,12 @@ export effect function saveOfflinePin(cacheKey: string, entry: OfflinePinnedEntr
   } catch () => false
 }
 
-/** Accept only the SDK file shape and exact file ID in the requested offline slot. */
-export effect function readOfflinePin(cacheKey: string, fileId: string): (OfflinePinnedEntry | undefined)!!KeyValueStore.KeyValueStore {
+/** An absent slot can follow an interrupted reservation. A failed read cannot confirm a removal. */
+effect function readOfflineSlot(cacheKey: string, fileId: string): (OfflinePinnedEntry | null | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  const raw = store.get(`${offlineBlobPrefix}${cacheKey}/${fileId}`) catch () => undefined
-  if (raw === undefined) return undefined
+  const raw = store.get(`${offlineBlobPrefix}${cacheKey}/${fileId}`) catch () => null
+  if (raw === null) return undefined
+  if (raw === undefined) return null
   const decoded = decodeOfflinePin(raw)
   if (Option.isNone(decoded)) return undefined
   const pin = decoded.value
@@ -561,13 +562,20 @@ export effect function readOfflinePin(cacheKey: string, fileId: string): (Offlin
   return pin as OfflinePinnedEntry
 }
 
-/** List all locally pinned offline Drive files for `cacheKey`. */
-export effect function listOfflinePins(cacheKey: string): OfflinePinnedEntry[]!!KeyValueStore.KeyValueStore {
+/** Accept only the SDK file shape and exact file ID in the requested offline slot. */
+export effect function readOfflinePin(cacheKey: string, fileId: string): (OfflinePinnedEntry | undefined)!!KeyValueStore.KeyValueStore {
+  return (try readOfflineSlot(cacheKey, fileId)) ?? undefined
+}
+
+/** Return a complete cache snapshot, or no receipt if any read fails. */
+export effect function listOfflinePins(cacheKey: string): (OfflinePinnedEntry[] | undefined)!!KeyValueStore.KeyValueStore {
   const ids = try readOfflineIndex(cacheKey)
+  if (ids === undefined) return undefined
   const out: OfflinePinnedEntry[] = []
-  for (const id of ids ?? []) {
-    const entry = try readOfflinePin(cacheKey, id)
-    if (entry !== undefined) out.push(entry)
+  for (const id of ids) {
+    const entry = try readOfflineSlot(cacheKey, id)
+    if (entry === undefined) return undefined
+    if (entry !== null) out.push(entry)
   }
   return out
 }

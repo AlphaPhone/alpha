@@ -28,6 +28,9 @@ specs:
 > offline cache, pagination, folder breadcrumbs, sort options and list or grid
 > view to always reflect my active Google account and grant, never silently
 > losing write consent or showing stale results from an earlier request.
+> In the classic launcher I can keep a file offline, remove it after a restart
+> and clear my Google connection’s cache. I want a failed change to be visible,
+> with a way to retry it.
 
 ### Drive holds account readiness, navigation, pagination, sort, view mode, search, multi-select, offline pins, reads, mutations, resumable uploads, transfers and trash undo
 
@@ -97,6 +100,7 @@ type Drive = {
   searchPause: R::TypingPause,
   selectedIds: Set[int],
   offlinePinned: Set[int],
+  pinVisit: int,
   listing: R::Read,
   pageSize: int,
   pageCursor: int,
@@ -144,8 +148,8 @@ type Effect =
       offlineCache: bool,
     })
   | RequestWriteConsent({ account: int })
-  | CacheOfflineItem({ account: int, item: int })
-  | RemoveOfflineItem({ account: int, item: int })
+  | CacheOfflineItem({ account: int, item: int, visit: int })
+  | RemoveOfflineItem({ account: int, item: int, visit: int })
   | CopyWebViewLink({ account: int, item: int })
   | HandOffItem({ account: int, item: int, printMode: bool })
   | RunMutation({ attempt: int, account: int, kind: MutationKind, targets: Set[int], dest: int })
@@ -179,6 +183,7 @@ pure val initial: Drive = {
   searchPause: R::noTypingPause,
   selectedIds: Set(),
   offlinePinned: Set(),
+  pinVisit: 0,
   listing: R::unread,
   pageSize: maxListPageSize,
   pageCursor: 0,
@@ -251,6 +256,8 @@ pure val ticketValues = Set(1, 2, 3, 4)
 pure val attemptIdValues = Set(1, 2, 3)
 pure val folderIdValues = Set(1, 2)
 pure val itemIdValues = Set(1, 2)
+pure val visitValues = Set(0, 1, 2)
+pure val pinsValues = Set(Set(), Set(1), Set(1, 2))
 pure val targetValues = Set(0, 1, 2)
 pure val destValues = Set(0, 1, 2)
 pure val queryValues = Set("", "budget")
@@ -335,6 +342,7 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
     folderStack: if (forget) List() else d.folderStack,
     selectedIds: if (forget) Set() else d.selectedIds,
     offlinePinned: if (forget) Set() else d.offlinePinned,
+    pinVisit: if (forget) d.pinVisit + 1 else d.pinVisit,
     searching: if (forget) false else d.searching,
     query: if (forget) "" else d.query,
     filters: if (forget) defaultFilters else d.filters,
@@ -563,24 +571,51 @@ pure def canClearSelection(d: Drive, by: Actor): bool =
 
 pure def clearSelection(d: Drive, by: Actor): Drive =
   { ...d, selectedIds: Set() }
+```
 
+### Only a verified read of the current connection’s offline files changes its pin indicators
+
+The classic launcher verifies the Alpha organization, user, credential and
+sign-in before using a Google connection. A confirmed read grant permits
+access to pins stored under the organization, user and Google connection.
+Renewal can restore the same owner's pins once access is verified again.
+A short account number alone cannot identify a cache. An unavailable lookup
+hides unverified results without deleting those files. Explicit revocation
+removes the affected connection's cache. The split Files APK keeps no offline
+Drive cache.
+
+Requesting a pin or removal leaves the last verified set in place until a
+storage read confirms the result. A failed operation reports the error.
+A successful clear requires all indexed files and the index itself to be
+absent. It retires outstanding requests, as do a change of connection,
+lost read access or restart. Reopening a connection reads its own pins again.
+
+```quint
 pure def canToggleOfflinePin(d: Drive, itemId: int, targetKind: FileKind, by: Actor): bool =
   by == Owner and d.signedIn and d.account > 0 and allowsDrive(d.grant, DriveRead)
     and itemId > 0 and canOfflineKind(targetKind) and d.drawerView != TrashView and d.drawerView != SettingsView
     and (not(d.offlinePinned.contains(itemId)) implies d.online)
 
 pure def toggleOfflinePin(d: Drive, itemId: int, targetKind: FileKind, by: Actor): Moved =
-  val pinned = d.offlinePinned.contains(itemId)
-  if (pinned)
-    {
-      state: { ...d, offlinePinned: d.offlinePinned.exclude(Set(itemId)) },
-      out: List(RemoveOfflineItem({ account: d.account, item: itemId })),
-    }
-  else
-    {
-      state: { ...d, offlinePinned: d.offlinePinned.union(Set(itemId)) },
-      out: List(CacheOfflineItem({ account: d.account, item: itemId })),
-    }
+  val change = if (d.offlinePinned.contains(itemId))
+    RemoveOfflineItem({ account: d.account, item: itemId, visit: d.pinVisit })
+  else CacheOfflineItem({ account: d.account, item: itemId, visit: d.pinVisit })
+  { state: d, out: List(change) }
+
+pure def canOfflinePinsRead(d: Drive, account: int, visit: int, pins: Set[int], cleared: bool, by: Actor): bool =
+  by == Owner and d.signedIn and account > 0 and d.account == account and allowsDrive(d.grant, DriveRead)
+    and visit == d.pinVisit and pins.forall(id => id > 0) and (cleared implies pins.size() == 0)
+
+pure def offlinePinsRead(d: Drive, account: int, visit: int, pins: Set[int], cleared: bool, by: Actor): Drive =
+  { ...d, offlinePinned: pins, pinVisit: if (cleared) d.pinVisit + 1 else d.pinVisit }
+
+pure def lawOfflineRequestLeavesConfirmedPins(d: Drive, itemId: int, targetKind: FileKind, by: Actor): bool =
+  val after = toggleOfflinePin(d, itemId, targetKind, by).state.offlinePinned
+  after.subseteq(d.offlinePinned) and d.offlinePinned.subseteq(after)
+
+pure def lawClearingRetiresEarlierPins(d: Drive, account: int, visit: int, pins: Set[int], by: Actor): bool =
+  canOfflinePinsRead(d, account, visit, Set(), true, by) implies
+    not(canOfflinePinsRead(offlinePinsRead(d, account, visit, Set(), true, by), account, visit, pins, false, by))
 
 pure def canCopyItemLink(d: Drive, itemId: int, by: Actor): bool =
   by == Owner and d.signedIn and d.account > 0 and allowsDrive(d.grant, DriveRead)
@@ -952,6 +987,8 @@ pure def restart(d: Drive): Drive =
     ...d,
     drawerOpen: false,
     selectedIds: Set(),
+    offlinePinned: Set(),
+    pinVisit: d.pinVisit + 1,
     searchPause: R::noTypingPause,
     listing: R::retire(d.listing),
     mutation: A::cutOff(d.mutation),
@@ -995,6 +1032,7 @@ pure def lawAgentCannotMutateTrashOrAckAbuse(d: Drive, kind: MutationKind, targe
     and not(canConfirmAbuseDownload(d, Agent))
     and not(canStartExportFallback(d, Agent))
     and not(canToggleOfflinePin(d, itemId, targetKind, Agent))
+    and not(canOfflinePinsRead(d, d.account, d.pinVisit, Set(), true, Agent))
     and not(canCopyItemLink(d, itemId, Agent))
     and not(canSendCopyOrPrint(d, itemId, targetKind, true, Agent))
     and not(canSendCopyOrPrint(d, itemId, targetKind, false, Agent))
@@ -1029,6 +1067,7 @@ pure val eval_witness_sometimesOfflineCacheLoaded = (
 pure val eval_witness_sometimesReadOnlyPinnedOffline = (
   ("accountUpdated", true, 1, { read: true, write: false }, true, Owner),
   ("toggleOfflinePin", 1, PdfFile, Owner),
+  ("offlinePinsRead", 1, 1, Set(1), false, Owner),
 )
 
 pure val eval_witness_sometimesPaginatedLoadMore = (

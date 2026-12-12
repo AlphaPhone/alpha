@@ -689,6 +689,79 @@ describe("Alpha Phone Google Drive app", () => {
     expect((await rt.runPromise(Sharing.use((m) => m.get()))).collaborators).toContain(store.personNumber(member.id));
   });
 
+  it("Allows only confirmed pin receipts for the current owner visit and retires pending pins on clear (spec/app/drive/index.md)", () => {
+    const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: false }, online: true } as const;
+    const active = BrowserModel.step(BrowserModel.initial, account, "Owner").state;
+    const request = { type: "toggleOfflinePin", itemId: 17, targetKind: "GoogleDoc" } as const;
+    const queued = BrowserModel.step(active, request, "Owner");
+    expect(queued.out).toEqual([{ tag: "CacheOfflineItem", account: 3, visit: active.pinVisit, item: 17 }]);
+    expect(queued.state.offlinePinned).toEqual([]);
+    const receipt = { type: "offlinePinsRead" as const, account: 3, visit: active.pinVisit, pins: [17], cleared: false };
+    expect(BrowserModel.step(active, receipt, "Agent").state.offlinePinned).toEqual([]);
+    expect(BrowserModel.step(active, { ...receipt, account: 4 }, "Owner").state.offlinePinned).toEqual([]);
+    const loaded = BrowserModel.step(active, receipt, "Owner").state;
+    const removal = BrowserModel.step({ ...loaded, online: false }, request, "Owner");
+    expect(removal.out).toEqual([{ tag: "RemoveOfflineItem", account: 3, visit: active.pinVisit, item: 17 }]);
+    expect(removal.state.offlinePinned).toEqual([17]);
+    const cleared = BrowserModel.step(loaded, { ...receipt, cleared: true, pins: [] }, "Owner").state;
+    const restart = BrowserModel.step(loaded, { type: "restart" }, "Owner").state;
+    const other = BrowserModel.step(loaded, { ...account, account: 4 }, "Owner").state;
+    for (const stale of [cleared, restart, BrowserModel.step(other, account, "Owner").state]) {
+      expect(BrowserModel.step(stale, receipt, "Owner").state.offlinePinned).toEqual([]);
+      expect(BrowserModel.step(stale, { ...receipt, visit: stale.pinVisit }, "Owner").state.offlinePinned).toEqual([17]);
+    }
+  });
+
+  it("Preserves concurrent pins and ignores a replayed Clear after a new download (spec/app/drive/index.md)", async () => {
+    const { rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const doc = store.fileNumber("doc-q4");
+    const sheet = store.fileNumber("sheet-budget");
+    const read = () => rt.runPromise(Drive.use((m) => m.get()));
+    const pin = (itemId: number, targetKind: "GoogleDoc" | "GoogleSheet") =>
+      rt.runPromise(Drive.use((m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
+    await Promise.all([pin(doc, "GoogleDoc"), pin(sheet, "GoogleSheet")]);
+    await afterDraw(() => expect(new Set(store.snapshot().offlineFileIds)).toEqual(new Set(["doc-q4", "sheet-budget"])));
+    const pinned = await read();
+    expect(new Set(pinned.offlinePinned)).toEqual(new Set([doc, sheet]));
+    const settings = store.snapshot();
+    await rt.runPromise(clearDriveCache(settings, pinned.pinVisit));
+    expect((await read()).offlinePinned).toEqual([]);
+    await pin(sheet, "GoogleSheet");
+    await afterDraw(() => expect(store.snapshot().offlineFileIds).toEqual(["sheet-budget"]));
+    await rt.runPromise(clearDriveCache(settings, pinned.pinVisit));
+    expect((await read()).offlinePinned).toEqual([sheet]);
+    await rt.runPromise(syncDriveAccounts());
+    expect(store.snapshot().offlineFileIds).toEqual(["sheet-budget"]);
+  });
+
+  it("Opens an offline Workspace export in the read-only PDF viewer without consulting the network (spec/app/drive/viewer.md)", async () => {
+    for (const kind of ["GoogleDoc", "GoogleSheet", "GoogleSlide", "GoogleDrawing"] as const) {
+      expect(ViewerModel.viewerKindFor(kind, true, true)).toBe(kind);
+      expect(ViewerModel.viewerKindFor(kind, false, true)).toBe("PdfFile");
+    }
+    const { world, rt, alpha } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const itemId = store.fileNumber("doc-q4");
+    const account = store.snapshot().activeAccountNum;
+    await rt.runPromise(Drive.use((m) => m.send({ type: "toggleOfflinePin", itemId, targetKind: "GoogleDoc" }, From.owner)));
+    await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("doc-q4"));
+    await rt.runPromise(Drive.use((m) => m.send({ type: "accountUpdated", signedIn: true, account, grant: { read: true, write: true }, online: false }, From.owner)));
+    const requests = world.drive.recordedRequests.length;
+    expect(await rt.runPromise(openDriveTarget({ fileId: "no-such-pin" }))).toBe(false);
+    expect(await rt.runPromise(openDriveTarget({ fileId: "doc-q4" }))).toBe(true);
+    await until(alpha, rt, Viewer, (v) => v.content.status === "Loaded");
+    const viewing = await rt.runPromise(Viewer.use((m) => m.get()));
+    expect(viewing).toMatchObject({ writable: false, kind: "PdfFile", mode: "Viewing" });
+    expect(store.snapshot().viewer).toMatchObject({ docBodies: {}, sheets: [], slides: [], kind: "PdfFile" });
+    expect(store.snapshot().viewer?.pdfBytes?.byteLength).toBeGreaterThan(0);
+    expect(world.drive.recordedRequests).toHaveLength(requests);
+    await rt.runPromise(Viewer.use((m) => m.send({ type: "closeViewer" }, From.owner)));
+    await rt.runPromise(Drive.use((m) => m.send({ type: "toggleOfflinePin", itemId, targetKind: "GoogleDoc" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => !d.offlinePinned.includes(itemId));
+    await afterDraw(() => expect(store.snapshot().offlineFileIds).toEqual([]));
+  });
+
   it("Binds Drive grants to a verified sign-in and keeps offline keys stable only for the same owner (spec/app/drive/access.md)", () => {
     const person = { id: 13, organizationId: "org:division", userId: "user", credentialId: "cred-a" };
     const session = { ...Session.initial, account: person.id, signIn: 2, authority: JSON.stringify(["org:division", "user", "cred-a"]) };
@@ -731,22 +804,30 @@ describe("Alpha Phone Google Drive app", () => {
     world.drive.offline = false;
     await rt.runPromise(syncDriveAccounts());
     expect(store.snapshot().offlineFileIds).toEqual([file.id]);
-    await rt.runPromise(clearDriveCache(reviewed));
+    const restored = await rt.runPromise(Drive.use((m) => m.get()));
+    expect(restored.offlinePinned).toContain(store.fileNumber(file.id));
+    await rt.runPromise(clearDriveCache(reviewed, restored.pinVisit));
     expect(await rt.runPromise(readOfflinePin(key, file.id))).toEqual(entry);
     const kv = rt.runSync(KeyValueStore.KeyValueStore);
     const remove = kv.remove;
     const blocked = vi.spyOn(kv, "remove").mockImplementation((slot) =>
       slot === `alpha/drive/offline-blob/${key}/${file.id}` ? Effect.void : remove(slot));
     try {
-      await rt.runPromise(clearDriveCache(store.snapshot()));
+      await rt.runPromise(clearDriveCache(store.snapshot(), restored.pinVisit));
       expect(store.snapshot()).toMatchObject({ lastNotice: "Could not clear offline cache", offlineFileIds: [file.id] });
+      const failed = await rt.runPromise(Drive.use((m) => m.get()));
+      expect(failed.offlinePinned).toEqual(restored.offlinePinned);
+      expect(failed.pinVisit).toBe(restored.pinVisit);
       expect(await rt.runPromise(removeOfflinePin(key, file.id))).toBe(false);
     } finally {
       blocked.mockRestore();
     }
-    await rt.runPromise(clearDriveCache(store.snapshot()));
+    await rt.runPromise(clearDriveCache(store.snapshot(), restored.pinVisit));
     expect(store.snapshot()).toMatchObject({ lastNotice: "Cleared offline cache", offlineFileIds: [], offlineCacheBytes: 0 });
     expect(await rt.runPromise(readOfflinePin(key, file.id))).toBeUndefined();
+    const clear = await rt.runPromise(Drive.use((m) => m.get()));
+    expect(clear.offlinePinned).toEqual([]);
+    expect(clear.pinVisit).toBeGreaterThan(restored.pinVisit);
   });
 
   it("Rejects mismatched offline payloads and preserves an unreadable index for recovery (spec/app/drive/index.md)", async () => {
@@ -764,7 +845,8 @@ describe("Alpha Phone Google Drive app", () => {
     expect(await rt.runPromise(readOfflinePin(key, "other"))).toBeUndefined();
     await rt.runPromise(kv.set(index, "{"));
     expect(await rt.runPromise(saveOfflinePin(key, entry))).toBe(false);
-    await rt.runPromise(clearDriveCache(store.snapshot()));
+    const visit = await rt.runPromise(Drive.use((m) => Effect.map(m.get(), (state) => state.pinVisit)));
+    await rt.runPromise(clearDriveCache(store.snapshot(), visit));
     expect(store.snapshot().lastNotice).toBe("Could not clear offline cache");
     expect(await rt.runPromise(kv.get(index))).toBe("{");
     expect(await rt.runPromise(kv.get(blob))).toBe(JSON.stringify(entry));

@@ -40,6 +40,7 @@ import { From, type Job, type SentBy, answer, contained, reacting, run, started,
 import {
   a1Column,
   extractDocTabs,
+  fileKindOfMime,
   toUiSheets,
   toUiSlides,
 } from "./mapping.ts"
@@ -131,6 +132,33 @@ function loadFailed(ticket: number, err: ViewerError): Event {
   return { type: "contentLoaded", ticket, ok: false, err, pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
 }
 
+effect function openPdfBytes(
+  ticket: number,
+  viewerId: number,
+  file: DriveFile,
+  bytes: Uint8Array<ArrayBuffer>,
+  ownerKey: string,
+  comments: readonly ClientComment[],
+): Event!!ViewerPorts {
+  const store = try DriveStore
+  if (bytes.byteLength === 0) return loadFailed(ticket, "ViewerFailed")
+  if (bytes.byteLength > pdfLimitBytes) return loadFailed(ticket, "ViewerTooLarge")
+  const rendered = try Effect.promise((signal) => renderDrivePdfPage(bytes, 1, ownerKey, signal))
+  if (!(try viewerContentCurrent(viewerId, ticket))) {
+    revokeTrackedBlobUrls(ownerKey)
+    return loadFailed(ticket, "ViewerFailed")
+  }
+  const pageCount = rendered.ok ? rendered.pageCount : 1
+  const pages = Array.from({ length: pageCount }, (_, i) => ({
+    pageNumber: i + 1,
+    ...(i === 0 && rendered.ok ? { imageUrl: rendered.imageUrl } : {}),
+    title: `${file.name} — Page ${i + 1}`,
+    body: i === 0 && !rendered.ok ? rendered.message : "",
+  }))
+  try store.update((now) => ({ ...now, viewer: { ...baseViewer(viewerId, file, "PdfFile", comments), pdfBytes: bytes, pdfPages: pages } }))
+  return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: pageCount, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
+}
+
 effect function loadOfflineViewer(
   ticket: number,
   viewerId: number,
@@ -142,32 +170,29 @@ effect function loadOfflineViewer(
   const store = try DriveStore
   const pin = cacheKey === null ? undefined : try readOfflinePin(cacheKey, file.id)
   if (pin === undefined) return loadFailed(ticket, "ViewerOffline")
+  const original = fileKindOfMime(file.mimeType)
+  if (pin.file.mimeType !== file.mimeType || kind !== Viewer.viewerKindFor(original, false, true)) return loadFailed(ticket, "ViewerFailed")
+  if (kind === "PdfFile" && (pin.mimeType !== "application/pdf" || pin.contentBase64.length > 4 * Math.ceil(pdfLimitBytes / 3))) {
+    return loadFailed(ticket, pin.mimeType === "application/pdf" ? "ViewerTooLarge" : "ViewerFailed")
+  }
   const bytes = base64ToBytes(pin.contentBase64)
+  if (pin.contentBase64 && !bytes.byteLength) return loadFailed(ticket, "ViewerFailed")
   if (exceedsDecodedCap(kind, bytes.byteLength)) {
     return loadFailed(ticket, "ViewerTooLarge")
   }
   if (!(try viewerContentCurrent(viewerId, ticket))) {
     return loadFailed(ticket, "ViewerFailed")
   }
-  const isPdf = kind === "PdfFile" || pin.mimeType === "application/pdf"
+  if (kind === "PdfFile") return try openPdfBytes(ticket, viewerId, file, bytes, ownerKey, [])
   const imageUrl = kind === "ImageFile" ? createTrackedBlobUrl(ownerKey, bytes, pin.mimeType) : undefined
   const mediaUrl = kind === "VideoFile" || kind === "AudioFile" ? createTrackedBlobUrl(ownerKey, bytes, pin.mimeType) : undefined
   const textContent = kind === "PlainTextFile" ? decodeUtf8Base64(pin.contentBase64) : undefined
   const htmlContent = kind === "HtmlFile" ? sanitizeDriveHtml(decodeUtf8Base64(pin.contentBase64)) : undefined
-  const offlineDocBody = kind === "GoogleDoc" ? decodeUtf8Base64(pin.contentBase64) : ""
   try store.update((now) => ({
     ...now,
     viewer: {
       ...baseViewer(viewerId, file, kind, []),
       revisionId: file.headRevisionId ?? "offline",
-      docTabs: kind === "GoogleDoc" ? [{ id: "main", title: file.name }] : [],
-      docBodies: kind === "GoogleDoc" ? ({ main: offlineDocBody } as Record<string, string>) : ({} as Record<string, string>),
-      docSavedBodies: kind === "GoogleDoc" ? ({ main: offlineDocBody } as Record<string, string>) : ({} as Record<string, string>),
-      sheets: kind === "GoogleSheet" ? [{ id: "0", name: "Sheet1", displayCells: [[decodeUtf8Base64(pin.contentBase64)]] }] : [],
-      slides: kind === "GoogleSlide" ? [{ id: "s1", theme: "paper", title: file.name, body: "Offline copy", notes: "" }] : [],
-      slideLayouts: [{ id: "TITLE_AND_BODY", displayName: "Title and body" }],
-      ...(isPdf ? { pdfBytes: bytes } : {}),
-      pdfPages: isPdf ? [{ pageNumber: 1, title: file.name, body: "Offline PDF copy" }] : [],
       ...(mediaUrl ? { mediaUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
       ...(textContent !== undefined ? { textContent } : {}),
@@ -179,11 +204,11 @@ effect function loadOfflineViewer(
     ticket,
     ok: true,
     err: "ViewerOk",
-    pages: isPdf ? 1 : 0,
+    pages: 0,
     duration: kind === "VideoFile" || kind === "AudioFile" ? 86_400 : 0,
-    tabCount: kind === "GoogleDoc" ? 1 : 0,
-    sheetCount: kind === "GoogleSheet" ? 1 : 0,
-    slideCount: kind === "GoogleSlide" ? 1 : 0,
+    tabCount: 0,
+    sheetCount: 0,
+    slideCount: 0,
   }
 }
 
@@ -273,21 +298,7 @@ effect function loadNativeViewer(
     const res = try Effect.result(client.getFileContent(file.id, { previewKind: "pdf" }, scope))
     if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
     const bytes = base64ToBytes(res.success.dataBase64)
-    if (bytes.byteLength > pdfLimitBytes) return loadFailed(ticket, "ViewerTooLarge")
-    const rendered = try Effect.promise(() => renderDrivePdfPage(bytes, 1, ownerKey))
-    if (!(try viewerContentCurrent(viewerId, ticket))) {
-      revokeTrackedBlobUrls(ownerKey)
-      return loadFailed(ticket, "ViewerFailed")
-    }
-    const pageCount = rendered.ok ? rendered.pageCount : 1
-    const pages = Array.from({ length: pageCount }, (_, i) => ({
-      pageNumber: i + 1,
-      ...(i === 0 && rendered.ok ? { imageUrl: rendered.imageUrl } : {}),
-      title: `${file.name} — Page ${i + 1}`,
-      body: i === 0 && !rendered.ok ? rendered.message : "",
-    }))
-    try store.update((now) => ({ ...now, viewer: { ...baseViewer(viewerId, file, kind, comments), pdfBytes: bytes, pdfPages: pages } }))
-    return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: pageCount, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 0 }
+    return try openPdfBytes(ticket, viewerId, file, bytes, ownerKey, comments)
   }
 
   if (kind === "VideoFile" || kind === "AudioFile") {
@@ -353,8 +364,10 @@ effect function loadContentEffect(
   const driveState = try (try Drive.Machine).get()
   if (driveState.account !== accountNum || !driveState.grant.read) return loadFailed(ticket, "ViewerFailed")
   if (!driveState.online) {
+    if (!driveState.offlinePinned.includes(itemNum)) return loadFailed(ticket, "ViewerOffline")
     return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(store.snapshot().owner?.cacheId, account), ownerKey)
   }
+  if (kind !== fileKindOfMime(file.mimeType)) return loadFailed(ticket, "ViewerFailed")
   const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const commentsPage = cloudDriveClient(try Cloud).listComments(file.id, { pageSize: 25 }, scope) catch () => null
   if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
@@ -487,10 +500,13 @@ effect function drawPdfPageEffect(ticket: number, viewerId: number, page: number
     return { type: "pdfPageDrawn", ticket, ok: false }
   }
   const ownerKey = viewerOwnerKey(viewerId)
-  const rendered = try Effect.promise(() => renderDrivePdfPage(pdfBytes, page, ownerKey))
-  if (!(try viewerPdfDrawCurrent(viewerId, ticket))) {
+  const state = try (try Viewer.Machine).get()
+  const scoped = driveStoreFor(store, state.account)
+  if (!scoped || !(try viewerPdfDrawCurrent(viewerId, ticket))) return { type: "pdfPageDrawn", ticket, ok: false }
+  const rendered = try Effect.promise((signal) => renderDrivePdfPage(pdfBytes, page, ownerKey, signal))
+  if (!scoped.isCurrent() || !(try viewerPdfDrawCurrent(viewerId, ticket))) {
     const stillOpen = Viewer.isOpen(try (try Viewer.Machine).get())
-    if (!stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
+    if (!scoped.isCurrent() || !stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
     return { type: "pdfPageDrawn", ticket, ok: false }
   }
   if (!rendered.ok) {

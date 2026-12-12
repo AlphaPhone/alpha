@@ -799,7 +799,21 @@ function createDriveItems() {
   ];
 }
 
+function setOfflineCopy(item, enabled) {
+  item.offline = enabled;
+  delete item.offlinePages;
+  if (!enabled) return;
+  if (item.doc) item.offlinePages = [{ title: item.name, body: item.doc.body }];
+  if (item.workbook) item.offlinePages = item.workbook.sheets.map(sheet => ({
+    title: sheet.name,
+    body: sheet.cells.map((row, r) => row.map((_, c) => evalSheetCell(sheet, r, c)).join("   ")).join("\n"),
+  }));
+  if (item.deck) item.offlinePages = item.deck.slides.map(({ title, body }) => ({ title, body }));
+}
+
 function createInitialDriveState() {
+  const items = createDriveItems();
+  for (const item of items) if (item.offline) setOfflineCopy(item, true);
   return {
     tab: "home", // "home" | "starred" | "shared" | "files"
     homeSub: "suggested", // "suggested" | "activity"
@@ -816,6 +830,8 @@ function createInitialDriveState() {
     uploadProgress: null,
     accountSheetOpen: false,
     selectedAccountId: 1,
+    libraries: {},
+    pinVisit: 1,
     dismissedSuggestedIds: [],
 
     // Multi-select
@@ -860,10 +876,10 @@ function createInitialDriveState() {
       { id: "act-3", kind: "edit", actor: "Daniel Park", hue: 34, action: "edited", time: "Dec 9", fileId: "slide-keynote" },
     ],
 
-    settings: { wifiOnly: true, cacheMb: 184 },
+    settings: { wifiOnly: true },
     storage: { usedGb: 6.4, totalGb: 15 },
     agentShareApproval: null,
-    items: createDriveItems(),
+    items,
   };
 }
 
@@ -889,6 +905,18 @@ function getAccounts(S) {
 function activeAccount(S) {
   const accs = getAccounts(S);
   return accs.find((a) => a.id === S.drive.selectedAccountId) || accs[0];
+}
+
+function switchDriveAccount(S, id) {
+  const next = getAccounts(S).find(a => a.id === id);
+  const current = activeAccount(S);
+  if (!next || current.id === id || S.scenario === "signed-out") return false;
+  const key = account => JSON.stringify([S.account?.email || "", account.id, account.email]);
+  const { libraries, items, activities, storage, recentSearches, settings, pinVisit } = S.drive;
+  libraries[key(current)] = { items, activities, storage, recentSearches };
+  const library = libraries[key(next)] ?? { items: [], activities: [], storage: { usedGb: 0, totalGb: 15 }, recentSearches: [] };
+  S.drive = { ...createInitialDriveState(), ...library, settings, libraries, selectedAccountId: id, pinVisit: pinVisit + 1 };
+  return true;
 }
 
 function getItem(S, id) {
@@ -960,6 +988,10 @@ function openFileInDrive(S, id, ctx) {
   item.openedByMeTs = Date.now();
   D.openFileId = item.id;
   D.actionFileId = null;
+  if (S.scenario === "offline" && item.offlinePages) {
+    D.pdfViewer = { page: 1, searchOpen: false, searchQuery: "", matchIdx: 0 };
+    return;
+  }
   if (item.kind === "gdoc") {
     D.docEditor = { ...D.docEditor, editing: false, dirty: false, formatOpen: false, insertOpen: false, commentsOpen: false, findOpen: false, outlineOpen: false, wordCountOpen: false, moreOpen: false };
   } else if (item.kind === "gsheet") {
@@ -1848,6 +1880,7 @@ function renderTextViewer(S, item) {
 function renderActiveViewer(S) {
   const item = getItem(S, S.drive.openFileId);
   if (!item) return "";
+  if (S.scenario === "offline" && item.offlinePages) return renderPdfViewer(S, { ...item, pdfPages: item.offlinePages });
   if (item.kind === "gdoc") return renderDocsEditor(S, item);
   if (item.kind === "gsheet") return renderSheetsEditor(S, item);
   if (item.kind === "gslide") return renderSlidesEditor(S, item);
@@ -2264,6 +2297,14 @@ function renderActionSheet(S) {
   const isFolder = item.kind === "folder" || item.kind === "sharedDrive";
   const isWorkspace = item.kind === "gdoc" || item.kind === "gsheet" || item.kind === "gslide";
 
+  if (S.scenario === "offline" && item.offline) {
+    return `<div class="drv-sheet-scrim" data-act="drive-close-actions" data-proto-id="drive-actions-scrim">
+      <div class="drv-sheet" role="dialog" aria-label="Offline copy" data-stop="1">
+        <div class="drv-file-name">${esc(item.name)}</div>
+        <button type="button" class="drv-sheet-row" data-act="drive-toggle-offline" data-id="${esc(item.id)}" data-visit="${D.pinVisit}" data-proto-id="drive-remove-offline">Remove offline copy</button>
+      </div>
+    </div>`;
+  }
   if (item.trashed) {
     return `<div class="drv-sheet-scrim" data-act="drive-close-actions" data-proto-id="drive-actions-scrim">
       <div class="drv-sheet" role="dialog" aria-label="Trash actions" data-stop="1" data-proto-id="drive-trash-actions-sheet">
@@ -2297,7 +2338,7 @@ function renderActionSheet(S) {
       ${!isFolder ? `<div class="drv-sheet-row" data-proto-id="drive-act-offline">
         ${icon("offlinePin", "ico-sm")}
         <span style="flex:1">Make available offline</span>
-        ${ui.switchEl({ checked: item.offline, ariaLabel: "Make available offline", act: "drive-toggle-offline", attrs: { "data-id": item.id }, id: "drive-act-offline-switch" })}
+        ${ui.switchEl({ checked: item.offline, ariaLabel: "Make available offline", act: "drive-toggle-offline", attrs: { "data-id": item.id, "data-visit": D.pinVisit }, id: "drive-act-offline-switch" })}
       </div>` : ""}
       <button type="button" class="drv-sheet-row" data-act="drive-copy-link" data-id="${esc(item.id)}" data-proto-id="drive-act-copylink">${icon("link", "ico-sm")}<span>Copy link</span></button>
       ${!isFolder ? `<button type="button" class="drv-sheet-row" data-act="drive-make-copy" data-id="${esc(item.id)}" data-proto-id="drive-act-copy">${icon("copy", "ico-sm")}<span>Make a copy</span></button>` : ""}
@@ -2572,10 +2613,10 @@ function renderDriveView(S) {
         ${ui.switchEl({ checked: D.settings.wifiOnly, ariaLabel: "Transfer files only over Wi-Fi", act: "drive-settings-wifi", id: "drive-settings-wifi" })}
       </div>
       <div class="drv-drawer-divider" style="margin:0"></div>
-      <button type="button" class="drv-sheet-row" style="padding:0" data-act="drive-settings-clear-cache" data-proto-id="drive-settings-cache">
+      <button type="button" class="drv-sheet-row" style="padding:0" data-act="drive-settings-clear-cache" data-visit="${D.pinVisit}" data-proto-id="drive-settings-cache">
         <div style="flex:1">
           <div style="font-size:0.9375rem;font-weight:500">Clear cache</div>
-          <div style="font-size:0.78125rem;color:var(--drv-muted)">${D.settings.cacheMb} MB cached locally</div>
+          <div style="font-size:0.78125rem;color:var(--drv-muted)">${Math.round(D.items.reduce((sum, item) => sum + (item.offline ? item.bytes || 0 : 0), 0) / 1048576 * 10) / 10} MB cached locally</div>
         </div>
       </button>
       <div class="drv-drawer-divider" style="margin:0"></div>
@@ -2586,6 +2627,12 @@ function renderDriveView(S) {
         </div>
         ${icon("chevronRight", "ico-xs")}
       </button>
+    </div>`;
+  } else if (isOffline && D.drawerSection !== "offline") {
+    bodyHtml = `<div class="drv-empty">
+      ${icon("wifiOff", "ico-xl")}<strong>You’re offline</strong>
+      <span>Reconnect to browse Drive, or open files pinned on this device.</span>
+      <button type="button" class="drv-filled-btn" data-act="drive-drawer-nav" data-section="offline" data-proto-id="drive-offline-open">View Offline files</button>
     </div>`;
   } else if (D.drawerSection === "storage") {
     const pct = Math.round((D.storage.usedGb / D.storage.totalGb) * 100);
@@ -2686,7 +2733,7 @@ function renderDriveView(S) {
       : `<div class="drv-empty" data-proto-id="drive-folder-empty">${icon("gfolder", "ico-xl")}<strong>Folder is empty</strong></div>`;
   }
 
-  const offlineBanner = isOffline ? `<div class="drv-banner" style="padding:0.4375rem 0.875rem" data-proto-id="drive-offline-banner">
+  const offlineBanner = isOffline && D.drawerSection === "offline" ? `<div class="drv-banner" style="padding:0.4375rem 0.875rem" data-proto-id="drive-offline-banner">
     ${icon("wifiOff", "ico-xs")}
     <span class="drv-banner-text">Showing offline-pinned files</span>
   </div>` : "";
@@ -2699,7 +2746,7 @@ function renderDriveView(S) {
     <div class="drv-storage-bar"><div class="drv-storage-fill" style="width:${D.uploadProgress.pct}%"></div></div>
   </div>` : "";
 
-  const showFab = !D.drawerSection && !D.selecting && !D.createMenuOpen;
+  const showFab = !isOffline && !D.drawerSection && !D.selecting && !D.createMenuOpen;
   const showBottomNav = !D.drawerSection;
 
   const navTabs = [
@@ -3091,7 +3138,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     "drive-account-close": (S) => { S.drive.accountSheetOpen = false; },
     "drive-account-pick": (S, el, ctx) => {
       const id = Number(el.dataset.id || 1);
-      S.drive.selectedAccountId = id;
+      if (!switchDriveAccount(S, id)) return;
       if (S.inbox) S.inbox.selectedAccount = id;
       S.drive.accountSheetOpen = false;
       ctx.showToast(`Switched to ${activeAccount(S).email}`);
@@ -3185,9 +3232,11 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       ctx.showToast(files.length ? `Downloading ${files.length} file(s)` : "No downloadable files selected");
     },
     "drive-multi-offline": (S, _el, ctx) => {
-      for (const id of S.drive.selectedIds) { const it = getItem(S, id); if (it && it.kind !== "folder") it.offline = true; }
+      const selected = S.drive.selectedIds.map(id => getItem(S, id)).filter(item => item && !item.offline && !item.trashed && !["folder", "sharedDrive"].includes(item.kind));
+      if (S.scenario === "offline") return ctx.showToast("Reconnect to save a new offline copy");
+      for (const item of selected) setOfflineCopy(item, true);
       S.drive.multiMoreOpen = false; S.drive.selecting = false; S.drive.selectedIds = [];
-      ctx.showToast("Made available offline");
+      ctx.showToast(selected.length ? "Made available offline" : "No new files to save");
     },
     "drive-multi-copylink": (S, _el, ctx) => {
       S.drive.multiMoreOpen = false; S.drive.selecting = false; S.drive.selectedIds = [];
@@ -3308,8 +3357,13 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     },
     "drive-toggle-offline": (S, el, ctx) => {
       const it = getItem(S, el.dataset.id);
-      if (!it) return;
-      it.offline = !it.offline;
+      if (!it || it.trashed || ["folder", "sharedDrive"].includes(it.kind) || Number(el.dataset.visit) !== S.drive.pinVisit) return;
+      if (S.scenario === "offline" && !it.offline) return ctx.showToast("Reconnect to save a new offline copy");
+      setOfflineCopy(it, !it.offline);
+      if (S.scenario === "offline") {
+        S.drive.actionFileId = null;
+        S.drive.openFileId = null;
+      }
       ctx.showToast(it.offline ? "Available offline" : "Removed offline copy");
     },
     "drive-copy-link": (S, _el, ctx) => { S.drive.actionFileId = null; ctx.showToast("Link copied"); },
@@ -3549,7 +3603,12 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
 
     // Settings
     "drive-settings-wifi": (S) => { S.drive.settings.wifiOnly = !S.drive.settings.wifiOnly; },
-    "drive-settings-clear-cache": (S, _el, ctx) => { S.drive.settings.cacheMb = 0; ctx.showToast("Cache cleared"); },
+    "drive-settings-clear-cache": (S, el, ctx) => {
+      if (Number(el.dataset.visit) !== S.drive.pinVisit) return;
+      for (const item of S.drive.items) setOfflineCopy(item, false);
+      S.drive.pinVisit++;
+      ctx.showToast("Cleared offline cache");
+    },
 
     // Docs Editor
     "drive-doc-edit": (S) => { S.drive.docEditor.editing = true; S.drive.docEditor.dirty = false; },
@@ -3901,7 +3960,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     "drive-pdf-tap-page": (S, el) => { S.drive.pdfViewer.page = Number(el.dataset.page || 1); },
     "drive-pdf-match-step": (S, el) => {
       const it = getItem(S, S.drive.openFileId);
-      const pages = (it && it.pdfPages) || [];
+      const pages = (S.scenario === "offline" && it?.offlinePages) || it?.pdfPages || [];
       const q = S.drive.pdfViewer.searchQuery.trim().toLowerCase();
       if (!q) return;
       const matchPages = [];

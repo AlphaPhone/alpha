@@ -70,8 +70,10 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
     return false
   }
   if (target.fileId !== undefined && target.fileId !== "") {
+    const offlineAvail = store.snapshot().offlineFileIds.includes(target.fileId)
+    if (!dState.online && !offlineAvail) return false
     let file = store.fileById(target.fileId)
-    if (file === undefined) {
+    if (file === undefined && dState.online) {
       const cloud = try Cloud
       const client = cloudDriveClient(cloud)
       const fetched = client.getFile(target.fileId, scopeOf(store, dState.account)) catch () => undefined
@@ -81,22 +83,22 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
       }
     }
     if (file === undefined || !store.isCurrent()) return false
-    const kind = fileKindOfMime(file.mimeType)
+    const kind = Viewer.viewerKindFor(fileKindOfMime(file.mimeType), dState.online, offlineAvail)
     if (kind === "DriveFolder") {
       return try openDriveTarget({ folderId: file.id })
     }
     const itemNum = store.fileNumber(file.id)
     const revNum = store.revisionNumber(file.id, file.headRevisionId ?? "rev-1")
-    const offlineAvail = store.snapshot().offlineFileIds.includes(file.id)
+    const writable = dState.online && dState.grant.write
     const vState = try viewer.get()
     if (!store.isCurrent()) return false
-    if (Viewer.canOpenViewer(vState, dState.account, itemNum, kind, dState.grant.write, offlineAvail, file.size ?? 0, revNum, "Owner")) {
+    if (Viewer.canOpenViewer(vState, dState.account, itemNum, kind, writable, offlineAvail, file.size ?? 0, revNum, "Owner")) {
       return try contained(viewer.send({
         type: "openViewer",
         account: dState.account,
         itemId: itemNum,
         kind,
-        writable: dState.grant.write,
+        writable,
         offlineAvailable: offlineAvail,
         sizeBytes: file.size ?? 0,
         revision: revNum,

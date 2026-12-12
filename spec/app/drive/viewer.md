@@ -51,6 +51,9 @@ Security and API boundaries enforced by this spec and its shell:
 > account within safe memory bounds, close immediately on sign-out, account
 > switch or revoked read access, preserve my edits across save failures or
 > revision conflicts, and close cleanly without leaking resources.
+> In the classic launcher, when I am offline, a pinned Workspace file opens
+> as a read-only PDF. I can page through the saved copy without a network
+> request or an editable document.
 
 ### The viewer holds account binding, privacy state, read/draft/save state, Workspace editor state and native viewer controls
 
@@ -182,6 +185,13 @@ pure def isLoaded(v: Viewer): bool = isOpen(v) and v.content.status == R::Loaded
 
 pure def supportsRevisionConflict(k: FileKind): bool =
   k == GoogleDoc or k == GoogleSlide or k == PlainTextFile
+
+pure def viewerKindFor(kind: FileKind, online: bool, offlineAvailable: bool): FileKind =
+  if (not(online) and offlineAvailable and isWorkspaceKind(kind)) PdfFile else kind
+
+pure def lawPinnedWorkspaceOpensAsPdf(kind: FileKind): bool =
+  isWorkspaceKind(kind) implies
+    (viewerKindFor(kind, false, true) == PdfFile and not(isEditableKind(viewerKindFor(kind, false, true))))
 
 pure def exceedsNativeCap(kind: FileKind, sizeBytes: int): bool =
   (kind == PdfFile and sizeBytes > pdfLimitBytes)
